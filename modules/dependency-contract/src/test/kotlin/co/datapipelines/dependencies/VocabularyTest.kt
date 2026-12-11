@@ -37,7 +37,7 @@ class VocabularyTest {
     }
 
     @Test
-    fun `the section 11_1 relationship tokens are exactly the twelve section 6 rows`() {
+    fun `the section 11_1 relationship tokens are exactly the fourteen section 6 rows`() {
         Relationship.entries.map { "${it.wire}:${it.from}->${it.to}" } shouldContainExactly
             listOf(
                 "TEMPLATE:pipeline->template",
@@ -50,13 +50,15 @@ class VocabularyTest {
                 "PARAMETER_SET:dashboard->parameter_set",
                 "SOURCE_PIPELINE:dashboard->pipeline",
                 "VISUALIZATION:dashboard->visualization",
+                "END_USER_LOOKUP_TEMPLATE:dashboard->template",
+                "END_USER_LOOKUP_DATASOURCE:dashboard->datasource",
                 "PIPELINE_PIN:api_endpoint->pipeline",
                 "EXECUTOR_TARGET:schedule->pipeline",
             )
         Relationship.entries
             .map { it.from to it.to }
             .distinct()
-            .size shouldBe 12 // one token per family pair
+            .size shouldBe 14 // one token per family pair
         Relationship.between(FamilyKey.TEMPLATE, FamilyKey.PIPELINE) shouldBe null
     }
 

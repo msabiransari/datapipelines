@@ -1,5 +1,6 @@
 package co.datapipelines.application.dependencies
 
+import co.datapipelines.datasources.DashboardDatasourceReference
 import co.datapipelines.datasources.DatasourceReference
 import co.datapipelines.datasources.DatasourceReferences
 import co.datapipelines.datasources.ParameterSetDatasourceReference
@@ -48,6 +49,20 @@ class DatasourceReferencesAdapter(
                     parameterSetVersion = ref.version,
                     versionStatus = ref.status.name,
                     path = ref.path,
+                    workspaceId = workspaceId,
+                )
+            }
+        }
+
+    override fun dashboardReferencesTo(datasourceName: String): List<DashboardDatasourceReference> =
+        workspaces().flatMap { workspaceId ->
+            val rows = incoming.rows(workspaceId, InverseArm.DATASOURCE_FROM_DASHBOARD, datasourceName, null, InverseScope.ANY)
+            rows.map { row ->
+                DashboardDatasourceReference(
+                    dashboardName = row.dependentName,
+                    dashboardVersion = row.dependentVersion,
+                    versionStatus = checkNotNull(row.status).name,
+                    path = row.sourcePath,
                     workspaceId = workspaceId,
                 )
             }

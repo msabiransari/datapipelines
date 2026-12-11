@@ -156,7 +156,7 @@ class DashboardRuntimeConfiguration {
         evaluate: TemplateEvaluateService,
         contracts: TemplateDryRenderer,
         templates: TemplateService,
-    ): DashboardTransformer = WebDashboardTransformer(evaluate, contracts, templates)
+    ): WebDashboardTransformer = WebDashboardTransformer(evaluate, contracts, templates)
 
     /** The engine runs its blocking work (transform, ledger, audit) on the executor's own dispatcher, never a request thread. */
     @Bean

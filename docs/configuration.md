@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.120 (operator reference; source-traced configuration authority)
+**Status:** v1.121 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-11
 
@@ -174,6 +174,8 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.sse.heartbeat-interval-seconds` | `15` | Positive heartbeat-comment interval for execution, dashboard-refresh and observed-evaluation streams. Also the executor's polling interval for cross-instance cancellation flags in Redis |
 | `datapipelines.sse.disconnect-grace-seconds` | `30` | Nonnegative grace period after a stream is first observed disconnected before its in-flight execution is cancelled ([REST API §6.8](rest-api.md#68-client-disconnect)) — the same grace aborts a dashboard refresh (§23.3) and an observed parameter-set evaluation ([REST API §21.5](rest-api.md#215-the-observed-evaluation)) whose client stayed away. Detection and expiry are checked on heartbeat ticks, so this is not an exact timer from the network disconnect |
 | `datapipelines.sse.max-streams-per-user` | `50` | Positive concurrent SSE stream admission limit per user **on one instance** — execution, refresh and observed-evaluation registries count together; these counters are process-local |
+| `datapipelines.sse.max-streams-per-end-user` | `6` | `1..1000`. The most dashboard refresh streams one caller may hold open for one end user **on one instance**: a bound `dashboard` key, or a member using "View as", whose request names the person in `DP-End-User-Id`. At the limit that person's next refresh is `429` and nobody else's is ([REST API §12.1](rest-api.md#121-limits)) |
+| `datapipelines.sse.max-streams-per-dashboard-key` | `500` | `1..100000`. The most dashboard refresh streams one `dashboard` key may hold open **on one instance** for all the end users it names together. It stands in place of `max-streams-per-user` for those streams; the streams a key opens without naming anybody stay under `max-streams-per-user` ([REST API §12.1](rest-api.md#121-limits)) |
 
 ### 3.7 Rate Limiting
 
@@ -995,6 +997,8 @@ datapipelines:
     heartbeat-interval-seconds: ${DATAPIPELINES_SSE_HEARTBEAT_INTERVAL_SECONDS:15}
     disconnect-grace-seconds: ${DATAPIPELINES_SSE_DISCONNECT_GRACE_SECONDS:30}
     max-streams-per-user: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_USER:50}
+    max-streams-per-end-user: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_END_USER:6}
+    max-streams-per-dashboard-key: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_DASHBOARD_KEY:500}
 
   rate-limit:
     requests-per-second: ${DATAPIPELINES_RATE_LIMIT_REQUESTS_PER_SECOND:100}
@@ -1545,8 +1549,9 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-11 | v1.120 | 1229 (#1229) | **§3.25:** document the lake adapter's engine-wide credential and extension trust settings. |
-| 2026-12-10 | v1.119 | 1229 (#1229) | **§3.25:** the image bundles the four extensions for DuckDB core v2.0.1, the core of the pinned `duckdb_jdbc` 2.0.1.0. |
+| 2026-12-11 | v1.121 | 1229 (#1229) | **§3.25:** document the lake adapter's engine-wide credential and extension trust settings. |
+| 2026-12-10 | v1.120 | 1229 (#1229) | **§3.25:** the image bundles the four extensions for DuckDB core v2.0.1, the core of the pinned `duckdb_jdbc` 2.0.1.0. |
+| 2026-12-10 | v1.119 | 1136 (#1136, the stream limit follows the person) | **§3.6** and **§5** gain two settings. `datapipelines.sse.max-streams-per-end-user` (`DATAPIPELINES_SSE_MAX_STREAMS_PER_END_USER`, 6, `1..1000`): the most refresh streams one caller holds open for one end user. `datapipelines.sse.max-streams-per-dashboard-key` (`DATAPIPELINES_SSE_MAX_STREAMS_PER_DASHBOARD_KEY`, 500, `1..100000`): the most one dashboard key holds open for all its end users, in place of `max-streams-per-user`. A value outside its bounds stops the startup. Nothing to change on upgrade: an embedding application whose relay sends `DP-End-User-Id` is no longer held to `max-streams-per-user`; every other caller is, as before. |
 | 2026-12-05 | v1.118 | 1167 (#1167, #1168, #1169, the target client's answers are bounded) — renumbered at final sync after #1137's v1.110 | **§3.19:** `max-target-response-bytes` (16777216, `1048576..268435456`), the most bytes the sender reads of one answer from its target; the request wait now covers the answer's body; what the key does not bound (the sender's memory as a whole); `inventory-cache-ttl-seconds` and the planning-allowance paragraph updated so neither claims the target's answer is unbounded in time or size. **§5** its template line; **§7** its startup rule; **§8** its source binding. |
 | 2026-12-04 | v1.117 | 888 (#888, the tree shows what the target holds) — renumbered at final sync after #1137's v1.110 | **§3.19, `inventory-cache-ttl-seconds`:** the dependency tree's target marks read through this cache too. The row states what one tree read costs (L, the lens's own reads per reader and root, plus M, one read for the marks), per fresh window, per miss and with `0`; the outcome per reader and root when the target gives no usable answer; that a probe is the client's attempt whether or not it reaches the target, and that one probe per window holds only while the entry stays fresh through the whole read; that two simultaneous misses each probe; and what the two timeouts bound — the connect and the wait for the headers, NOT the arrival of the body — and that a tree read has no deadline of its own. No key, default or bound changed. |
 | 2026-12-04 | v1.116 | 879 (#879, promotion: APIs as rows) — renumbered at final sync after #1137's v1.110 | **§3.19:** the `plan-deadline-seconds` row counts six grouped reads, the API family's among them now that an API is a promotion row, and names an API version's one pin among the references a provider takes from a stored body. No key, default or range changed. |

@@ -501,13 +501,15 @@ class DefaultDatasourceRegistry(
             val referencing = references.referencesTo(name)
             // #873 §F.3 e: a parameter-set selector locks the name too — the same refusal, both families listed.
             val referencingSets = references.parameterSetReferencesTo(name)
-            if (referencing.isNotEmpty() || referencingSets.isNotEmpty()) {
+            val referencingDashboards = references.dashboardReferencesTo(name)
+            if (referencing.isNotEmpty() || referencingSets.isNotEmpty() || referencingDashboards.isNotEmpty()) {
                 return@definition DeleteResult(
                     deleted = false,
                     name = name,
                     errorCode = DatasourceErrorCodes.IN_USE,
                     references = referencing,
                     parameterSetReferences = referencingSets,
+                    dashboardReferences = referencingDashboards,
                 )
             }
             val deleted = repository.softDelete(name)

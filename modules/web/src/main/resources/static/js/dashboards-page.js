@@ -9,11 +9,8 @@
  * adapters do), NO polling (the dock's History partial re-fetches itself over htmx). What it
  * owns is the page contract:
  *
- *   - init with `credentials: "session"` and `version: "released"` — the released view's only
- *     value — or, since #369, the integer the preview page wrote into
- *     `data-dp-dashboard-version` (a DRAFT or named RELEASED version; dashboards.md §5.2/§7).
- *     The version crosses the SAME data-attribute channel the id rides; nothing else crosses
- *     into script data.
+ *   - init with session credentials and the concrete version in `data-dp-dashboard-version`.
+ *     On a per-person board the first pick starts the runtime.
  *   - options.onNotification is the page's sink: notifications land in window.__dpPage AND,
  *     for a boot failure, in the refusal region the server pre-rendered.
  *   - options.onStreamEvent is the #473 dock's feed: the runtime's `scope: "dashboard"`
@@ -81,16 +78,8 @@
 
   var id = container.getAttribute("data-dp-dashboard-id");
   if (!id) return;
-  // #369 — the draft preview names its version in the same data attribute channel the id rides
-  // (an integer attribute, never a script body); the released view writes none and stays on
-  // "released", the only value the first-party page may pass beside a number.
-  var versionAttribute = container.getAttribute("data-dp-dashboard-version");
-  var version = "released";
-  if (versionAttribute !== null && versionAttribute !== "") {
-    version = parseInt(versionAttribute, 10);
-    // A version attribute that is not an integer is the server's defect, never a bootable page.
-    if (!isFinite(version)) return;
-  }
+  var version = Number(container.getAttribute("data-dp-dashboard-version"));
+  if (!Number.isSafeInteger(version) || version < 1) return;
 
   var runtime = window.DatapipelinesDashboard;
   if (!runtime) return;
@@ -532,16 +521,26 @@
     region.hidden = false;
   }
 
-  try {
+  var clearSelection = null;
+  function start(endUserId) {
     var instance = runtime.init({
       server: { baseUrl: "", credentials: "session" },
       dashboard: { id: id, version: version },
       container: container,
-      adapter: runtime.adapters(container, {
-        // #473 — the parameters pane mounts in the LEFT panel (outside the grid container),
-        // the drawer's content at narrow widths.
-        parametersContainer: filtersPanel,
-      }),
+      parametersContainer: filtersPanel || undefined,
+      endUserId: endUserId,
+      adapterFactory: function (roots) {
+        return runtime.adapters(roots.container, { parametersContainer: roots.parametersContainer });
+      },
+      host: {
+        onSessionEnded: function () {
+          if (clearSelection) {
+            clearSelection();
+            if (pageState.instance) pageState.instance.setEndUserId(null);
+          }
+          clearView();
+        },
+      },
       options: {
         onNotification: function (n) {
           pageState.notifications.push(n);
@@ -553,20 +552,212 @@
       },
     });
     pageState.instance = instance;
-    instance.ready
-      .then(function () {
-        pageState.ready = true;
-      })
-      .catch(function (error) {
-        pageState.error = error;
-        pageState.code = error && error.code ? error.code : String(error);
-        showRefusal(pageState.code, error && error.message ? error.message : String(error));
-      });
-  } catch (e) {
-    pageState.code = e && e.code ? e.code : e.name;
-    pageState.error = String(e);
-    showRefusal(pageState.code, e && e.message ? e.message : String(e));
+    return instance.ready;
   }
+
+  function reportFailure(error) {
+    pageState.error = error;
+    pageState.code = error && error.code ? error.code : "bootstrap.failed";
+    showRefusal(pageState.code, error && error.message ? error.message : "The board could not start.");
+  }
+
+  function clearView() {
+    pageState.ready = false;
+    pageState.error = null;
+    pageState.code = null;
+    pageState.notifications.length = 0;
+    var refusal = refusalRegion();
+    if (refusal) {
+      refusal.hidden = true;
+      document.getElementById("dp-board-refusal-message").textContent = "";
+      document.getElementById("dp-board-refusal-code").textContent = "";
+    }
+    if (dockApi) dockApi.clear();
+  }
+
+  cleanups.push(function () {
+    if (pageState.instance) pageState.instance.dispose();
+    pageState.instance = null;
+    syncFiltersPresence();
+    clearView();
+  });
+
+  var viewAs = scope.querySelector("#dp-board-view-as");
+  if (viewAs) {
+    clearSelection = mountViewAs(viewAs, {
+      id: id,
+      version: version,
+      listen: listen,
+      select: function (value) {
+        clearView();
+        if (pageState.instance) {
+          try {
+            var switched = pageState.instance.setEndUserId(value);
+            syncFiltersPresence();
+            return switched;
+          } catch (error) {
+            if (!error || error.code !== "dashboard.disposed" || value === null) throw error;
+          }
+        }
+        return value === null ? Promise.resolve(undefined) : start(value);
+      },
+      ready: function () { pageState.ready = true; },
+      failure: reportFailure,
+    });
+    cleanups.push(function () {
+      clearSelection();
+      viewAs.querySelector("#dp-board-person").disabled = true;
+    });
+  } else {
+    try {
+      start().then(function () { pageState.ready = true; }, reportFailure);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+  }
+
+  function mountViewAs(root, board) {
+    var input = root.querySelector("#dp-board-person");
+    var list = root.querySelector("#dp-board-people");
+    var status = root.querySelector("[data-dp-person-status]");
+    var banner = root.querySelector("[data-dp-viewing]");
+    var label = root.querySelector("[data-dp-person-label]");
+    var choose = root.querySelector("[data-dp-choose-person]");
+    var stop = root.querySelector("[data-dp-view-as-stop]");
+    var timer = null;
+    var search = null;
+    var requestNumber = 0;
+    var viewNumber = 0;
+    var rows = [];
+    var active = -1;
+    var selected = null;
+
+    function highlight(index) {
+      active = index;
+      Array.from(list.children).forEach(function (option, i) {
+        option.setAttribute("aria-selected", String(index === i));
+      });
+      if (index < 0) input.removeAttribute("aria-activedescendant");
+      else input.setAttribute("aria-activedescendant", list.children[index].id);
+    }
+
+    function closeSearch() {
+      requestNumber++;
+      if (timer !== null) window.clearTimeout(timer);
+      if (search) search.abort();
+      timer = null;
+      search = null;
+      rows = [];
+      list.replaceChildren();
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      highlight(-1);
+      status.textContent = "";
+    }
+
+    function showRows(data) {
+      rows = data.end_users;
+      list.replaceChildren();
+      rows.forEach(function (row, index) {
+        var option = root.ownerDocument.createElement("li");
+        option.id = "dp-board-person-option-" + index;
+        option.setAttribute("role", "option");
+        option.textContent = row.display_value;
+        list.appendChild(option);
+      });
+      list.hidden = rows.length === 0;
+      input.setAttribute("aria-expanded", String(rows.length > 0));
+      highlight(-1);
+      status.textContent = data.truncated ? "More than 20 match. Keep typing." :
+        rows.length === 0 ? "No match." : rows.length === 1 ? "1 match." : rows.length + " matches.";
+    }
+
+    async function find(term, number) {
+      timer = null;
+      search = new AbortController();
+      try {
+        var response = await window.fetch("/api/v1/dashboards/" + encodeURIComponent(board.id) + "/end-users/search", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "DP-CSRF-Token": window.DpCsrf.token() },
+          body: JSON.stringify({ search: term, version: board.version }),
+          signal: search.signal,
+        });
+        if (number !== requestNumber || window.DpSession.leaveIfSignedOut(response)) return;
+        var data = await response.json();
+        if (number !== requestNumber) return;
+        if (response.ok) showRows(data);
+        else status.textContent = (data.error && data.error.user_message) || "The lookup could not be completed.";
+      } catch (error) {
+        if (number === requestNumber) status.textContent = "The lookup could not be completed.";
+      } finally {
+        if (number === requestNumber) search = null;
+      }
+    }
+
+    function pick(row) {
+      closeSearch();
+      input.value = "";
+      input.focus();
+      label.textContent = "Viewing as " + row.display_value;
+      banner.hidden = false;
+      choose.hidden = true;
+      if (selected === row.value) return;
+      selected = row.value;
+      var number = ++viewNumber;
+      function failed(error) {
+        if (number === viewNumber) board.failure(error);
+      }
+      try {
+        board.select(row.value).then(function () {
+          if (number === viewNumber) board.ready();
+        }, failed);
+      } catch (error) {
+        failed(error);
+      }
+    }
+
+    function clear() {
+      viewNumber++;
+      selected = null;
+      closeSearch();
+      input.value = "";
+      label.textContent = "";
+      banner.hidden = true;
+      choose.hidden = false;
+    }
+
+    board.listen(input, "input", function () {
+      closeSearch();
+      var term = input.value;
+      if (Array.from(term).length < 2) return;
+      var number = requestNumber;
+      timer = window.setTimeout(function () { find(term, number); }, 250);
+    });
+    board.listen(input, "keydown", function (event) {
+      if (event.key === "Escape") closeSearch();
+      else if (event.key === "Enter" && active >= 0) pick(rows[active]);
+      else if (event.key === "ArrowDown" && rows.length) highlight((active + 1) % rows.length);
+      else if (event.key === "ArrowUp" && rows.length) highlight(active <= 0 ? rows.length - 1 : active - 1);
+      else return;
+      event.preventDefault();
+    });
+    board.listen(list, "click", function (event) {
+      var index = Array.from(list.children).indexOf(event.target);
+      if (index >= 0) pick(rows[index]);
+    });
+    board.listen(stop, "click", function () {
+      clear();
+      try {
+        board.select(null).catch(board.failure);
+      } catch (error) {
+        board.failure(error);
+      }
+      input.focus();
+    });
+    input.disabled = false;
+    return clear;
   }
   window.DashboardPageMount = mount;
   var main = document.getElementById("app-main");

@@ -17,6 +17,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardLayout
 import co.datapipelines.visualization.DashboardObjectType
 import co.datapipelines.visualization.DashboardSource
+import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.ParameterBinding
 import co.datapipelines.visualization.RendererKind
 import co.datapipelines.visualization.RendererSpec
@@ -153,6 +154,7 @@ class ReleaseArtifactSeed(
         visualizations: List<Pair<String, Int>> = emptyList(),
         bound: List<String> = emptyList(),
         literals: List<String> = emptyList(),
+        lookup: EndUserLookup? = null,
     ) {
         val body =
             DashboardBody(
@@ -172,6 +174,7 @@ class ReleaseArtifactSeed(
                         VisualizationOccurrence("v$index", DashboardObjectType.VISUALIZATION, ArtifactRef(pin.first, pin.second))
                     },
                 layout = DashboardLayout(),
+                endUserLookup = lookup,
             )
         artifact("dashboards", "dashboard_versions", "dashboard_id", name, version, status) { BodyCodec.Dashboard.write(body) }
     }

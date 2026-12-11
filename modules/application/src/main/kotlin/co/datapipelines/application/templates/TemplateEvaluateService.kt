@@ -3,9 +3,13 @@ package co.datapipelines.application.templates
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.scripting.ConsoleLine
+import co.datapipelines.templates.ScriptBlocks
+import co.datapipelines.templates.ScriptContract
+import co.datapipelines.templates.ScriptInvariant
 import co.datapipelines.templates.ScriptTestInput
 import co.datapipelines.templates.ScriptTestRunner
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.TemplateVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import java.time.Instant
 import java.util.UUID
@@ -59,6 +63,53 @@ class TemplateEvaluateService(
                 version != null -> templates.findVersion(workspaceId, name, version) ?: throw notFound(name, version)
                 else -> templates.findWorking(workspaceId, name) ?: throw notFound(name, null)
             }
+        return evaluate(
+            ScriptContent(name, resolved.version, resolved.type, resolved.body, resolved.contract, resolved.invariants),
+            input,
+            now,
+        )
+    }
+
+    /** Evaluates the exact captured template version, without another registry lookup. */
+    fun evaluateCaptured(
+        version: TemplateVersion,
+        input: ScriptTestInput,
+        now: Instant,
+        deadlineNanos: Long,
+        worker: () -> AutoCloseable,
+    ): Evaluation =
+        evaluate(
+            ScriptContent(
+                version.id,
+                version.version,
+                version.type,
+                version.body,
+                ScriptBlocks.readContract(version.contractJson),
+                ScriptBlocks.readInvariants(version.invariantsJson),
+            ),
+            input,
+            now,
+            deadlineNanos,
+            worker,
+        )
+
+    private class ScriptContent(
+        val name: String,
+        val version: Int,
+        val type: TemplateType,
+        val body: String,
+        val contract: ScriptContract?,
+        val invariants: List<ScriptInvariant>?,
+    )
+
+    private fun evaluate(
+        resolved: ScriptContent,
+        input: ScriptTestInput,
+        now: Instant?,
+        deadlineNanos: Long? = null,
+        worker: (() -> AutoCloseable)? = null,
+    ): Evaluation {
+        val name = resolved.name
         if (!resolved.type.isScript) {
             throw DatapipelinesException(
                 code = PipelineErrorCodes.Template.CONTRACT_INVALID,
@@ -68,12 +119,8 @@ class TemplateEvaluateService(
                 details = mapOf("rule" to "type_not_script", "template_id" to name, "type" to resolved.type.wire),
             )
         }
-        val contract = resolved.contract
-        val invariants = resolved.invariants
-        if (contract == null || invariants == null) {
-            // chk_script_blocks says this cannot exist; fail closed rather than NPE.
-            throw notFound(name, version)
-        }
+        val contract = resolved.contract ?: throw notFound(name, resolved.version)
+        val invariants = resolved.invariants ?: throw notFound(name, resolved.version)
         val engine =
             runner.engineFor(resolved.type)
                 ?: throw DatapipelinesException(
@@ -95,6 +142,8 @@ class TemplateEvaluateService(
                     compiledInvariants = compiledInvariants,
                     input = input,
                     now = now,
+                    deadlineNanos = deadlineNanos,
+                    worker = worker,
                 )
         ) {
             is ScriptTestRunner.RunOutcome.Refused -> {

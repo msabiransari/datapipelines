@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
@@ -333,6 +334,82 @@ class DashboardPickerEndUserE2eTest {
                     "WHERE e.parameter_set_id = ${setIdSql(FAILS_SET)} ORDER BY q.started_at DESC LIMIT 1",
             ).single()
         history.getValue("error_code") shouldBe code
+    }
+
+    @Test
+    @Order(11)
+    fun `MCP separates picker execution failures from refused selections`() {
+        createTemplate(
+            TEST_LOOKUP,
+            "SELECT DISTINCT parent AS value, parent AS display_value FROM kids " +
+                "WHERE strpos(parent, :search) > 0 ORDER BY parent",
+        )
+        releaseTemplateBySql(TEST_LOOKUP)
+        addTestLookup(READER_BOARD)
+        addTestLookup(FAILS_BOARD)
+        val good = dashboardTest(READER_BOARD, "alice")
+        good.path("isError").asBoolean() shouldBe false
+        val picker = unpack(good).path("parameters").single()
+        picker.path("state").asText() shouldBe "ok"
+        picker.path("option_count").asInt() shouldBe 2
+        picker.path("selected_count").asInt() shouldBe 1
+        picker.toString() shouldNotContain "k-a1"
+        val before = queriesOf(READER_SET)
+        val refused = dashboardTest(READER_BOARD, "alice", mapOf("end_user_id" to "bob"))
+        refused.path("isError").asBoolean() shouldBe true
+        unpack(refused).path("error").path("code").asText() shouldBe "parameter.evaluate.unknown_parameter"
+        queriesOf(READER_SET) shouldBe before
+        val failed = unpack(dashboardTest(FAILS_BOARD, IDENTITY_MARKER))
+        failed.path("valid").asBoolean() shouldBe true
+        failed.path("state").asText() shouldBe "failed"
+        failed.path("refresh_id").isNull shouldBe true
+        val error = failed.path("parameters").single().path("error")
+        error.path("code").asText().isNotBlank() shouldBe true
+        failed.path("cards").single().path("error") shouldBe error
+        failed.toString() shouldNotContain DRIVER_MARKER
+        failed.toString() shouldNotContain IDENTITY_MARKER
+    }
+
+    private fun dashboardTest(
+        id: String,
+        endUserId: String,
+        selections: Map<String, String> = emptyMap(),
+    ): JsonNode {
+        val arguments = mapOf("id" to id, "end_user_id" to endUserId, "selections" to selections)
+        val body =
+            mapOf(
+                "jsonrpc" to "2.0",
+                "id" to UUID.randomUUID().toString(),
+                "method" to "tools/call",
+                "params" to mapOf("name" to "dashboards_test_run", "arguments" to arguments),
+            )
+        val response =
+            request()
+                .header("DP-API-Key", MCP_AUTHOR.plaintext)
+                .accept("application/json, text/event-stream")
+                .contentType(ContentType.JSON)
+                .body(mapper.writeValueAsString(body))
+                .post("/mcp")
+        withClue(response.asString().take(EXCERPT)) { response.statusCode shouldBe 200 }
+        return mapper.readTree(response.asString()).path("result")
+    }
+
+    private fun unpack(result: JsonNode): JsonNode =
+        mapper.readTree(
+            result
+                .path("content")
+                .single()
+                .path("text")
+                .asText(),
+        )
+
+    private fun addTestLookup(id: String) {
+        val layout = """{"grid":[{"name":"v1","x":0,"y":0,"w":6,"h":4}]}"""
+        val lookup = """{"template":{"id":"$TEST_LOOKUP","version":1},"datasource":"$DATASOURCE"}"""
+        sql(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(jsonb_set(body_json, '{layout}', '$layout'::jsonb)," +
+                " '{end_user_lookup}', '$lookup'::jsonb) WHERE dashboard_id = '$id'",
+        )
     }
 
     // ------------------------------------------------------------------------- harness
@@ -758,6 +835,7 @@ class DashboardPickerEndUserE2eTest {
         private const val SUPER_ADMIN = "super_admin"
         private const val SETUP_ID = "e1351000-0000-0000-0000-000000000009"
 
+        private const val TEST_LOOKUP = "dpick/templates/test_lookup.sql"
         private const val MY_CHILDREN = "dpick/templates/my_children.sql"
         private const val FAILS = "dpick/templates/fails.sql"
         private const val REGIONS = "dpick/templates/regions.sql"

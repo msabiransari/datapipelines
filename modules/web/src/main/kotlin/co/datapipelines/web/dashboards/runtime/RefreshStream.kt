@@ -47,6 +47,12 @@ class RefreshStream(
     private val subscriber: AuthenticatedPrincipal,
     private val authority: RefreshStreamAuthority,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    /**
+     * The end user this stream's data is FOR (#1136 D5); null when the relay sent no id. In memory for the life of the
+     * stream, used only for the stream-cap counts — [EndUserId] prints nothing of itself, and no frame ever carries it.
+     * Last with a default so every existing construction site binds as before.
+     */
+    val endUserId: EndUserId? = null,
 ) : RefreshEvents {
     private val log = LoggerFactory.getLogger(RefreshStream::class.java)
     private val nextId = AtomicInteger(1)
@@ -54,6 +60,17 @@ class RefreshStream(
     private val terminal = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val revoked = AtomicBoolean(false)
+
+    /** The dashboard key behind the subscriber, or null for a member or session — the key budget's identity (#1136). */
+    val keyId: String? get() = subscriber.keyId
+
+    val isDashboardKey: Boolean get() = subscriber.isDashboardKey
+
+    /**
+     * True when this stream still rides the legacy cross-family per-user cap (#1136): headerless streams always,
+     * and a "View as" member's streams even with an id — only identified dashboard-key streams are excluded.
+     */
+    val countsTowardUserBudget: Boolean get() = endUserId == null || !subscriber.isDashboardKey
 
     val isConnected: Boolean get() = connected.get()
 

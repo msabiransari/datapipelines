@@ -66,7 +66,7 @@ internal object ProductionPlanning {
                 TemplateReleaseProvider(templates, ceiling).descriptor(),
                 ParameterSetReleaseProvider(sets, TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
                 VisualizationReleaseProvider(VisualizationRepository(ceiling.jdbc), ceiling).descriptor(),
-                DashboardReleaseProvider(dashboards, ceiling).descriptor(),
+                DashboardReleaseProvider(dashboards, templates, ceiling).descriptor(),
                 DatasourceDependencyFamily.descriptor(DatasourceRepository(ceiling.jdbc), ceiling),
             ),
         )

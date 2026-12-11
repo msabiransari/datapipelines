@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateReleaser
 import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
+import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.DashboardRuntimeConfig
@@ -121,9 +122,7 @@ class VisualizationConfiguration {
         sets: ParameterSetFacts,
         visualizations: VisualizationRepository,
         runtime: DashboardRuntimeConfig,
-    ): DashboardValidator =
-        // L2: the validator's two runtime limits — the refresh deadline cap and the most distinct executions a refresh runs.
-        DashboardValidator(pipelines, sets, visualizations.pins, runtime.maxRefreshSeconds, runtime.maxExecutionsPerRefresh)
+    ): DashboardValidator = dashboardRules(pipelines, sets, visualizations.pins, runtime)
 
     /**
      * O2 of the L1c pass — an import that lands RELEASED judges its pins by the RELEASE rules: the same
@@ -188,6 +187,7 @@ class VisualizationConfiguration {
         // #873 §D.1 — the restore recheck walks the stored body's whole closure (the shared port) and its blocker bound.
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         bounds: co.datapipelines.pipeline.release.ReleaseBounds,
+        lookupPreparation: DashboardLookupPreparation,
     ): DashboardService =
         DashboardService(
             repository,
@@ -202,6 +202,7 @@ class VisualizationConfiguration {
                     .coordination { coordinator.getObject() },
             restoreGuard = restoreGuard,
             maxBlockers = bounds.maxBlockers,
+            lookupPreparation = lookupPreparation,
         )
 
     /**
@@ -213,9 +214,11 @@ class VisualizationConfiguration {
     fun templateBundle(
         templates: co.datapipelines.templates.TemplateRepository,
         templateImport: co.datapipelines.web.templates.TemplateImportService,
+        // #1234 — the trial of a lookup whose templates a dashboard import brings.
+        lookupTrial: co.datapipelines.web.dashboards.LookupTrial,
     ): co.datapipelines.visualization.TemplateBundle =
         co.datapipelines.web.visualizations
-            .TemplateBundleAdapter(templates, templateImport)
+            .TemplateBundleAdapter(templates, templateImport, lookupTrial)
 
     /**
      * The export/import acts of both families (rest-api §22/§23) — the import and the promotion receive bind
@@ -238,6 +241,10 @@ class VisualizationConfiguration {
         releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
         config: VisualizationConfig,
         guard: ReleaseMutationGuard,
+        // #1234 — a lookup's import judges its dashboard over the visualizations it brings: the same ports, its own pins.
+        pipelines: PipelineReleaseFacts,
+        sets: ParameterSetFacts,
+        runtime: DashboardRuntimeConfig,
     ): co.datapipelines.visualization.ArtifactTransferService =
         co.datapipelines.visualization
             .ArtifactTransferService(
@@ -250,5 +257,14 @@ class VisualizationConfiguration {
                 releaseRules = releaseRules,
                 config = config,
                 guard = guard,
+                dashboardRules = { pins -> dashboardRules(pipelines, sets, pins, runtime) },
             )
+
+    // L2: the validator's two runtime limits — the refresh deadline cap and the most distinct executions a refresh runs.
+    private fun dashboardRules(
+        pipelines: PipelineReleaseFacts,
+        sets: ParameterSetFacts,
+        pins: co.datapipelines.visualization.VisualizationPins,
+        runtime: DashboardRuntimeConfig,
+    ) = DashboardValidator(pipelines, sets, pins, runtime.maxRefreshSeconds, runtime.maxExecutionsPerRefresh)
 }

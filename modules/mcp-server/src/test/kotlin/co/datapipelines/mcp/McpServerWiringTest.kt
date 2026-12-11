@@ -197,7 +197,7 @@ class McpServerWiringTest {
     }
 
     @Test
-    fun `the server builds with all 61 tools and all three prompts registered`() {
+    fun `the server builds with all 63 tools and all three prompts registered`() {
         val transport = McpServerFactory.transport()
         val server =
             McpServerFactory.server(

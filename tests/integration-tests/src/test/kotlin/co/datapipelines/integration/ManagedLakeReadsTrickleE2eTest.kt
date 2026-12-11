@@ -125,8 +125,16 @@ class ManagedLakeReadsTrickleE2eTest {
                 println("READER_HEARTBEATS generation=$generation rounds=$beats close_threads=${physicalCloses.map { it.name }}")
                 beats shouldBeGreaterThanOrEqual 19
                 finishTrickle(proxy, run, physicalCloses, generation)
-                contextClose?.join(CLEANUP_JOIN_MS)
-                contextClose?.isAlive shouldBe if (shutdown) false else null
+                contextClose?.let { closer ->
+                    val endedAfter =
+                        ThreadEndWait.awaitEnd(
+                            "context-close",
+                            ThreadEndWait.productRequestChainMillis,
+                            threads = listOf(closer),
+                            clue = { trickleWaitClue(run, generation) },
+                        )
+                    println("READER_END site=context-close ended_after_ms=$endedAfter")
+                }
             } finally {
                 proxy.close()
                 run.thread.join(CLEANUP_JOIN_MS)
@@ -144,10 +152,24 @@ class ManagedLakeReadsTrickleE2eTest {
         generation: UUID,
     ) {
         proxy.close()
-        run.thread.join(CLEANUP_JOIN_MS)
-        run.thread.isAlive shouldBe false
-        closes.forEach { it.join(CLEANUP_JOIN_MS) }
-        closes.any { it.isAlive } shouldBe false
+        val bound = ThreadEndWait.productRequestChainMillis
+        val readerEndedAfter =
+            ThreadEndWait.awaitEnd(
+                "reader",
+                bound,
+                latch = run.ended,
+                threads = listOf(run.thread),
+                clue = { trickleWaitClue(run, generation) },
+            )
+        println("READER_END site=reader ended_after_ms=$readerEndedAfter outcome=${run.outcome.get()}")
+        val closersEndedAfter =
+            ThreadEndWait.awaitEnd(
+                "closers",
+                bound,
+                threads = closes,
+                clue = { trickleWaitClue(run, generation) },
+            )
+        println("READER_END site=closers ended_after_ms=$closersEndedAfter")
         val closedAt = fixture.databaseNow()
         awaitUntil(Instant.now().plusSeconds(10), "reader pins released after physical close") { generation !in fixture.readerRows() }
         val releasedAt = fixture.databaseNow()
@@ -155,6 +177,28 @@ class ManagedLakeReadsTrickleE2eTest {
         println("READER_RELEASE closed=$closedAt released=$releasedAt elapsed_ms=$elapsed")
         elapsed shouldBeLessThanOrEqual 5000L
     }
+
+    private fun trickleWaitClue(
+        run: LongRead,
+        generation: UUID,
+    ): String = "reader outcome=${run.outcome.get()} endedAt=${run.endedAt.get()}\n" + watchedStacks(generation).joinToString("\n")
+
+    private fun watchedStacks(generation: UUID): List<String> =
+        Thread
+            .getAllStackTraces()
+            .filterKeys { thread -> isWatchedThread(thread, generation) }
+            .map { (thread, frames) ->
+                "watched ${thread.name} state=${thread.state}\n" +
+                    frames.joinToString("\n") { "    at $it" }
+            }
+
+    private fun isWatchedThread(
+        thread: Thread,
+        generation: UUID,
+    ): Boolean =
+        thread.name == "managed-long-read" ||
+            thread.name == "reader-context-close" ||
+            thread.name.startsWith("dp-pool-interrupt-$generation-")
 
     private fun startRetiredClose(
         registry: Any,

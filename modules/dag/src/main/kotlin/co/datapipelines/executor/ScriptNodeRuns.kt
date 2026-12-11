@@ -146,11 +146,17 @@ internal data class GatedTable(
  */
 internal object ScriptNodeRuns {
     /**
-     * Compiled scripts of RELEASED pins, keyed `"id@version"` — a released body never varies,
-     * so it compiles once (record §2.1); a DRAFT recompiles every run. Bounded: past the cap
+     * Compiled scripts of RELEASED pins, keyed by the engine and exact content identity.
+     * A DRAFT recompiles every run. Bounded: past the cap
      * the map is dropped whole rather than evicting one entry at a time under a lock.
      */
-    private val compiledCache = ConcurrentHashMap<String, CompiledScript>()
+    private data class CompiledPin(
+        val engine: ScriptEngine,
+        val pin: String,
+        val bodyHash: String,
+    )
+
+    private val compiledCache = ConcurrentHashMap<CompiledPin, CompiledScript>()
 
     // The runner hands the collaborators through once; the registry miss and the §5.5 cleanup rethrows each name themselves.
     @Suppress("LongParameterList", "ThrowsCount")
@@ -164,7 +170,13 @@ internal object ScriptNodeRuns {
     ): NodeResult {
         val resolved =
             phase(ctx, NodePhase.RENDER, node.id) {
-                support.resolver.resolve(ctx.workspaceId, node.template)
+                val version =
+                    if (ctx.templatePins == null) {
+                        support.resolver.resolve(ctx.workspaceId, node.template)
+                    } else {
+                        ctx.templatePins.script(node.template)
+                    }
+                version
                     ?: throw DatapipelinesException(
                         code = PipelineErrorCodes.Node.TEMPLATE_NOT_FOUND,
                         message = "Template '${node.template.key}' is not in the template registry.",
@@ -247,9 +259,9 @@ internal object ScriptNodeRuns {
         resolved: ResolvedScript,
         engine: ScriptEngine,
     ): CompiledScript =
-        if (resolved.status == PipelineVersionStatus.RELEASED) {
+        if (resolved.status == PipelineVersionStatus.RELEASED && resolved.bodyHash.isNotBlank()) {
             if (compiledCache.size >= COMPILED_CACHE_CAP) compiledCache.clear()
-            compiledCache.getOrPut(node.template.key) { engine.compile(resolved.body) }
+            compiledCache.getOrPut(CompiledPin(engine, node.template.key, resolved.bodyHash)) { engine.compile(resolved.body) }
         } else {
             engine.compile(resolved.body)
         }
@@ -943,7 +955,9 @@ internal class ScriptRun(
     /** One pooled evaluation — the engine never runs on a `dag-executor` thread (record §4.3). */
     private fun evaluate(inputObject: Map<String, Any?>): Any? =
         try {
-            support.pool.run(limits, node.template.key) { engine.evaluate(script, inputObject, limits) }
+            support.pool.run(limits, node.template.key) {
+                ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
+            }
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
@@ -1294,9 +1308,7 @@ internal class ScriptInvariants(
         invariants.forEach { invariant ->
             val verdict =
                 try {
-                    support.pool.run(limits, "${node.template.key} invariant '${invariant.name}'") {
-                        jsonata.evaluate(jsonata.compile(invariant.expr), invariantObject, limits)
-                    }
+                    evaluateInvariant(jsonata, invariant, invariantObject)
                 } catch (
                     @Suppress("TooGenericExceptionCaught") e: Exception,
                 ) {
@@ -1312,6 +1324,15 @@ internal class ScriptInvariants(
         }
         return invariants.size
     }
+
+    private fun evaluateInvariant(
+        engine: ScriptEngine,
+        invariant: ScriptInvariant,
+        input: Map<String, Any?>,
+    ): Any? =
+        support.pool.run(limits, "${node.template.key} invariant '${invariant.name}'") {
+            ctx.physicalWorker?.invoke().use { engine.evaluate(engine.compile(invariant.expr), input, limits) }
+        }
 
     /** §5.4's second half: a non-empty rejects table with `strict: true` fails the node. */
     suspend fun checkStrict(

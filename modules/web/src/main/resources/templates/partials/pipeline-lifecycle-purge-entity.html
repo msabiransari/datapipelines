@@ -82,6 +82,7 @@
               <span class="u-secondary">
                 <th:block th:if="${!#lists.isEmpty(k.parameterSets)}">— parameter set(s): <span class="u-mono" th:text="${#strings.listJoin(k.parameterSets, ', ')}">acme/s/regions</span></th:block>
                 <th:block th:if="${!#lists.isEmpty(k.visualizations)}">— visualization(s): <span class="u-mono" th:text="${#strings.listJoin(k.visualizations, ', ')}">acme/charts/by_region</span></th:block>
+                <th:block th:if="${!#lists.isEmpty(k.dashboards)}">— dashboard(s): <span class="u-mono" th:text="${#strings.listJoin(k.dashboards, ', ')}">acme/board</span></th:block>
               </span>
             </li>
           </ul>

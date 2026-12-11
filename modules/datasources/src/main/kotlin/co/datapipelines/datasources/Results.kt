@@ -204,10 +204,11 @@ data class DeleteResult(
     val references: List<DatasourceReference> = emptyList(),
     /** #873 §F.3 e — the parameter-set selectors that lock the name, one per selector occurrence, in scan order. */
     val parameterSetReferences: List<ParameterSetDatasourceReference> = emptyList(),
+    val dashboardReferences: List<DashboardDatasourceReference> = emptyList(),
 ) {
     /** The refusal's evidence as [visibility] may see it; [DatasourceUsages.inUse] still counts every workspace. */
     fun usagesVisibleTo(visibility: ReferenceVisibility): DatasourceUsages =
-        DatasourceUsages.of(references, parameterSetReferences, visibility)
+        DatasourceUsages.of(references, parameterSetReferences, visibility, dashboardReferences)
 }
 
 /**
@@ -243,6 +244,7 @@ data class DatasourceUsages(
     val inUse: Boolean,
     val references: List<DatasourceReference>,
     val parameterSetReferences: List<ParameterSetDatasourceReference>,
+    val dashboardReferences: List<DashboardDatasourceReference> = emptyList(),
 ) {
     /** The named blocking pipelines, distinct, in scan order — what a message counts and names. */
     val referencingPipelines: List<String> get() = references.map { it.pipelineName }.distinct()
@@ -250,8 +252,11 @@ data class DatasourceUsages(
     /** The named blocking parameter sets, distinct, in scan order. */
     val referencingParameterSets: List<String> get() = parameterSetReferences.map { it.parameterSetName }.distinct()
 
+    /** The named blocking dashboards, distinct, in scan order. */
+    val referencingDashboards: List<String> get() = dashboardReferences.map { it.dashboardName }.distinct()
+
     /** True when the caller may be told which references block the delete — false when every one lies outside its scope. */
-    val named: Boolean get() = references.isNotEmpty() || parameterSetReferences.isNotEmpty()
+    val named: Boolean get() = references.isNotEmpty() || parameterSetReferences.isNotEmpty() || dashboardReferences.isNotEmpty()
 
     companion object {
         /** Scopes the any-version scan's two lists to [visibility]; the lock bit is computed BEFORE the filter. */
@@ -259,11 +264,13 @@ data class DatasourceUsages(
             references: List<DatasourceReference>,
             parameterSetReferences: List<ParameterSetDatasourceReference>,
             visibility: ReferenceVisibility,
+            dashboardReferences: List<DashboardDatasourceReference> = emptyList(),
         ): DatasourceUsages =
             DatasourceUsages(
-                inUse = references.isNotEmpty() || parameterSetReferences.isNotEmpty(),
+                inUse = references.isNotEmpty() || parameterSetReferences.isNotEmpty() || dashboardReferences.isNotEmpty(),
                 references = references.filter { visibility.admits(it.workspaceId) },
                 parameterSetReferences = parameterSetReferences.filter { visibility.admits(it.workspaceId) },
+                dashboardReferences = dashboardReferences.filter { visibility.admits(it.workspaceId) },
             )
     }
 }

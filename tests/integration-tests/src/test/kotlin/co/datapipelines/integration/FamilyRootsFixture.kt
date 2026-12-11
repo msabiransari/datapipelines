@@ -139,12 +139,19 @@ internal class FamilyRootsFixture(
         source: Node,
         visualization: Node,
         bound: List<String> = emptyList(),
+        lookup: Node? = null,
     ): Node {
         val parameters = bound.joinToString(", ") { "\"$it\": {\"parameter\": \"$it\"}" }
+        val lookupField =
+            lookup
+                ?.let {
+                    """"end_user_lookup": {"template": {"id": "${it.name}", "version": 1}, "datasource": "$datasource"},"""
+                }.orEmpty()
         val document =
             """
             {"name": "$name", "display_name": "Family roots", "description": "#873",
              "parameter_set": {"name": "${set.name}", "version": 1},
+             $lookupField
              "sources": [{"name": "revenue_source", "pipeline": {"name": "${source.name}", "version": 1},
                           "parameters": {$parameters}}],
              "visualizations": [{"name": "revenue_chart", "type": "visualization",

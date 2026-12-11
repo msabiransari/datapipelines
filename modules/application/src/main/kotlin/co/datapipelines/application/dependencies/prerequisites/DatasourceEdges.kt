@@ -15,6 +15,7 @@ import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeSource
 import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.Pipeline
+import co.datapipelines.visualization.EndUserLookup
 import java.util.UUID
 
 /**
@@ -91,6 +92,19 @@ object DatasourceEdges {
                 reference(workspaceId, name, Relationship.PARAMETER_SOURCE_DATASOURCE, "parameters[$index].source.datasource", dialect)
             }
         }
+
+    fun ofEndUserLookup(
+        workspaceId: UUID,
+        lookup: EndUserLookup,
+        dialect: String?,
+    ): Reference =
+        reference(
+            workspaceId,
+            lookup.datasource,
+            Relationship.END_USER_LOOKUP_DATASOURCE,
+            "end_user_lookup.datasource",
+            dialect?.let(Constraint::DatasourceDialect),
+        )
 
     /** The distinct datasource names [references] request, in first-occurrence order. */
     fun namesOf(references: List<Reference>): List<String> =

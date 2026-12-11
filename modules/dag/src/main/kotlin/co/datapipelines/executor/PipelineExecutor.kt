@@ -3,7 +3,6 @@ package co.datapipelines.executor
 import co.datapipelines.dag.Dag
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.IdentityBind
-import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.events.DataReady
 import co.datapipelines.events.EventEmitter
 import co.datapipelines.events.ExecutionAborted
@@ -437,13 +436,19 @@ class PipelineExecutor(
         // every task it submits log with the execution's ids. Without this the deadline scope's
         // lines are the one gap in the execution's correlation.
         val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
+        val lease = ctx.physicalWorker?.invoke()
         val body = scope.async { nodeRunner.run(node, ctx, startedAt) }
+        if (lease != null) body.invokeOnCompletion { lease.close() }
         try {
             return withTimeout(seconds.seconds) { body.await() }
         } catch (e: TimeoutCancellationException) {
-            throw deadlineOutcome(node, ctx, run, seconds, startedAt, body, e)
+            throw if (ctx.physicalWorker != null && cancelledByAncestor()) {
+                e
+            } else {
+                deadlineOutcome(node, ctx, run, seconds, startedAt, body, e)
+            }
         } catch (e: CancellationException) {
-            throw bodyOutcomeOr(body, e, ctx.handle)
+            throw if (ctx.physicalWorker != null) e else bodyOutcomeOr(body, e, ctx.handle)
         } finally {
             // Every non-timeout exit too: a sibling's failure, a cancel, an ancestor's deadline.
             // The body is done on the success path, so this is a no-op there; on every other it is
@@ -1382,13 +1387,10 @@ class PipelineExecutor(
         values: RunContext,
     ): NodeExecutionContext {
         val tempdbDialect = request.pipeline.settings.tempdb.engine.dialect
-        val identity = request.endUserIdentity
-        val staging =
-            if (identity != null && IdentityEnginePolicy.isH2(tempdbDialect)) {
-                IdentitySafeStaging(resources.staging, identity)
-            } else {
-                resources.staging
-            }
+        // 2026-12-08 ruling (#1124 r10): nodes get the staging engine itself even when an end
+        // user's id is bound — H2 tempdb accepts the id like any other value, and the refusal
+        // wrapper this call site used to select is gone.
+        val staging = resources.staging
         // B2: the pipeline's `settings.tempdb.config.max_memory_mb` may only ever LOWER the
         // operator's global ceiling, never raise it. Save-time validation only checks `> 0`, so an
         // author could otherwise declare 1_000_000 MB and disable `checkStagingBudget` — the ONLY
@@ -1438,6 +1440,9 @@ class PipelineExecutor(
             privateNodeValues = request.privateNodeValues,
             valueCapture = request.valueCapture,
             endUserIdentity = request.endUserIdentity,
+            templatePins = request.templatePins,
+            requirePinnedBodyHash = request.requirePinnedBodyHash,
+            physicalWorker = workerWithSlot(request),
             // §3.3: the family's transaction — a child inherits the root's through its request;
             // a root uses the one its planning gate enrolled. Null on ordinary runs.
             localWriteTransaction = request.localWriteTransaction ?: run.localWriteTransaction,
@@ -1452,6 +1457,31 @@ class PipelineExecutor(
             // 149: the periodic-sample cadence of `node_progress` (configuration §3.2).
             operations = NodeOperations(sampleIntervalMs = Duration.ofSeconds(config.progressSampleIntervalSeconds).toMillis()),
         )
+    }
+
+    private fun workerWithSlot(request: ExecuteRequest): (() -> AutoCloseable)? {
+        val worker = request.physicalWorker ?: return null
+        val slot = request.slotLease ?: return worker
+        return {
+            val retained = slot.retain()
+            val physical =
+                try {
+                    worker()
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") failure: Exception,
+                ) {
+                    // The worker setup may fail before it can hand back a lease to close.
+                    retained.close()
+                    throw failure
+                }
+            AutoCloseable {
+                try {
+                    retained.close()
+                } finally {
+                    physical.close()
+                }
+            }
+        }
     }
 
     private suspend fun emit(event: ExecutionEvent) = eventEmitter.emit(event)

@@ -194,14 +194,17 @@ class TemplateEngine(
      * #1135 r3 F1 — [render], with every version the render resolves (the root and each import the prologue loads) read
      * from [snapshot] instead of this engine's registry: the request that classified the pinned closure renders exactly
      * the content it classified. [snapshot] is this engine's workspace's ([WorkspaceTemplateEngines.engineFor]); the
-     * parsed-template cache is keyed by content hash, so a snapshot's draft never serves another request's.
+     * loader checks content identity, so a snapshot's draft never serves another request's. [maxOutputChars] and
+     * [onReference] carry the same execution budget and lineage observer as [render].
      */
     fun renderFrom(
         snapshot: TemplateSnapshot,
         ref: TemplateRef,
         context: Map<String, Any?>,
+        maxOutputChars: Long = this.maxOutputChars,
+        onReference: (TemplateRef, String) -> Unit = { _, _ -> },
     ): String =
-        when (val outcome = execute(ref, context, maxOutputChars, { _, _ -> }, snapshot)) {
+        when (val outcome = execute(ref, context, maxOutputChars, onReference, snapshot)) {
             is RenderOutcome.Success -> outcome.sql
             is RenderOutcome.UndefinedVariable -> throw TemplateRenderException(outcome.detail, ref)
             is RenderOutcome.NotFound -> throw TemplateRenderException(outcome.detail, ref, PipelineErrorCodes.Node.TEMPLATE_NOT_FOUND)

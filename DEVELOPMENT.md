@@ -1130,7 +1130,7 @@ every module the diff touched — its **unfiltered** `test` (so `verifyTestsExec
 meaningful), every other test task it carries (scripting's `breachSuite`, web's `editorJsTest`) and
 its coverage floor (`koverVerify`), each floor printed as a number beside it (2026-09-28's landing
 failed two gates on floors no pregate had run, #297); `editorJsTest` runs one `node --test` process
-per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (90 s) and captured to
+per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (810 s; see the constant's KDoc) and captured to
 `build/editor-js-test/<file>.tap`, so a hung or short-counted file is named in the build log with
 its TAP trace beside it (#508); (2b) for the two `tests/*` modules the
 changed test classes, focused — where the changed file is not itself a runnable test class (an
@@ -1437,10 +1437,13 @@ completed browser XML, and the dependency-graph tip's separate local serial brow
 minutes for 735 cases. Since #669 the browser suite is the `browser` job's. Its first sharded
 run on `next`, [43574307936](https://github.com/msabiransari/datapipelines/actions/runs/43574307936)
 at `c3c1dad1a` (2026-11-14), measured the successful gate build step at 32.48 minutes and the
-whole gate job at 35.80. The build step's limit is **50 minutes**: 1.5 times the observation,
-rounded up to five minutes. The job's **70 minutes** keeps another 20 for setup, reports and
+whole gate job at 35.80. The build step's limit became 50 minutes: 1.5 times the observation,
+rounded up to five minutes. The job's 70 minutes kept another 20 for setup, reports and
 uploads. These replace the initial 60/80 projections; the integration job retains its own
-90-minute budget. One cold run is the measurement; the headroom is a sizing choice.
+90-minute budget. 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
+exceeded 50 minutes. 2026-12-10 (#1230): step 70 → 95, job 90 → 115, by the same rule from the
+60 min 31 s of run 48279815646's successful build step. The build step's limit is **95 minutes**
+and the job's is **115 minutes**. One cold run is the measurement; the headroom is a sizing choice.
 
 Before #290 the four green jobs took
 48–57 min, and 19–23 of those were the coverage-report step RE-RUNNING tests: Kover 0.9.9's report

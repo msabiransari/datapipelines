@@ -144,10 +144,14 @@ object McpServerFactory {
         catalog: McpResourceCatalog,
         reader: McpResourceReader,
         version: String,
+        cancellations: DashboardTestCancellationRegistry = DashboardTestCancellationRegistry(),
     ): McpStatelessSyncServer =
         McpServer
-            .sync(PinnedTransport(transport) { McpResourceRequestHandler(it, catalog, reader) })
-            .serverInfo(SERVER_NAME, version)
+            .sync(
+                PinnedTransport(transport) {
+                    DashboardMcpRequestHandler(McpResourceRequestHandler(it, catalog, reader), cancellations)
+                },
+            ).serverInfo(SERVER_NAME, version)
             // The initialize result's `instructions` — the workspace context statement every
             // agent reads first (workspaces design §9): every tool and resource operates
             // inside the API key's pinned workspace; sibling workspaces are invisible, and
@@ -201,6 +205,7 @@ object McpServerFactory {
     internal fun transportContext(request: HttpServletRequest): McpTransportContext {
         val values =
             buildMap<String, Any> {
+                request.getAttribute(DashboardMcpConnection.ATTRIBUTE)?.let { put(DashboardMcpConnection.ATTRIBUTE, it) }
                 request.getAttribute(McpTransportKeys.PRINCIPAL)?.let { put(McpTransportKeys.PRINCIPAL, it) }
                 request.getAttribute(McpTransportKeys.CORRELATION_ID)?.let { put(McpTransportKeys.CORRELATION_ID, it) }
                 request

@@ -40,3 +40,37 @@ class TemplateSnapshot internal constructor(
     /** The keys read so far — what this request pinned (observable in tests). */
     internal fun pinnedKeys(): Set<String> = read.keys.toSet()
 }
+
+/** A transaction-local memo of exact version rows, without the workspace render cache. */
+fun TemplateRepository.captureSession(workspaceId: UUID): TemplateSnapshot =
+    TemplateSnapshot(
+        workspaceId,
+        object : TemplateRegistry {
+            override fun lookup(
+                id: String,
+                version: Int,
+            ): TemplateVersion? = lookupVersion(workspaceId, id, version)
+
+            override fun existsId(id: String): Boolean = this@captureSession.existsId(workspaceId, id)
+        },
+    )
+
+/** A closed read of exact repository versions captured in a caller's metadata transaction. */
+fun capturedTemplates(
+    workspaceId: UUID,
+    versions: Map<TemplateRef, TemplateVersion>,
+): TemplateSnapshot {
+    val captured = versions.toMap()
+    val names = captured.keys.mapTo(mutableSetOf()) { it.id }
+    return TemplateSnapshot(
+        workspaceId,
+        object : TemplateRegistry {
+            override fun lookup(
+                id: String,
+                version: Int,
+            ): TemplateVersion? = captured[TemplateRef(id, version)]
+
+            override fun existsId(id: String): Boolean = id in names
+        },
+    )
+}

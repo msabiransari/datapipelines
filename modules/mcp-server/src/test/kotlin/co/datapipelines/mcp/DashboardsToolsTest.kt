@@ -261,6 +261,8 @@ class DashboardsToolsTest {
                 "dashboards_update",
                 "dashboards_purge_draft",
                 "dashboards_validate",
+                "dashboards_end_users_search",
+                "dashboards_test_run",
             )
     }
 

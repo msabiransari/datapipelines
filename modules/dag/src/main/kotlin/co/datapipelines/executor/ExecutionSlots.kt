@@ -198,13 +198,25 @@ class ExecutionSlots(
 class SlotLease internal constructor(
     private val release: () -> Unit,
 ) : AutoCloseable {
-    private val released = AtomicBoolean(false)
+    private val ownerClosed = AtomicBoolean(false)
+    private val holders = AtomicInteger(1)
 
-    /** True once released. */
-    val isReleased: Boolean get() = released.get()
+    /** True once the underlying capacity has returned. */
+    val isReleased: Boolean get() = holders.get() == 0
+
+    /** Shares the lease with a physical worker that may outlive the execution's logical result. */
+    internal fun retain(): AutoCloseable {
+        check(holders.getAndUpdate { if (it > 0) it + 1 else it } > 0) { "The execution lease has already returned" }
+        val closed = AtomicBoolean(false)
+        return AutoCloseable { if (closed.compareAndSet(false, true)) releaseHolder() }
+    }
 
     override fun close() {
-        if (released.compareAndSet(false, true)) release()
+        if (ownerClosed.compareAndSet(false, true)) releaseHolder()
+    }
+
+    private fun releaseHolder() {
+        if (holders.decrementAndGet() == 0) release()
     }
 }
 
@@ -220,6 +232,13 @@ class SlotReservation internal constructor(
     private val releaseOne: () -> Unit,
 ) : AutoCloseable {
     private val unhandedOut = AtomicInteger(count)
+    private val outstanding = AtomicInteger(count)
+    private val returned = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    /** Called after the unused slots and every handed-out lease have returned. */
+    fun whenReturned(release: () -> Unit) {
+        returned.invokeOnCompletion { release() }
+    }
 
     /** Slots reserved and not yet handed out — the leak assertion surface. */
     val remaining: Int get() = unhandedOut.get()
@@ -233,12 +252,17 @@ class SlotReservation internal constructor(
         while (true) {
             val current = unhandedOut.get()
             check(current > 0) { "no reserved slot left to hand out" }
-            if (unhandedOut.compareAndSet(current, current - 1)) return SlotLease(releaseOne)
+            if (unhandedOut.compareAndSet(current, current - 1)) return SlotLease(::returnSlot)
         }
     }
 
     /** Releases the slots never handed out. */
     override fun close() {
-        repeat(unhandedOut.getAndSet(0)) { releaseOne() }
+        repeat(unhandedOut.getAndSet(0)) { returnSlot() }
+    }
+
+    private fun returnSlot() {
+        releaseOne()
+        if (outstanding.decrementAndGet() == 0) returned.complete(Unit)
     }
 }

@@ -497,9 +497,11 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 547 → 548 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
          *
-         * 548 → 547 with #1229: §13.5 loses #994's temporary `result_incomplete` row, with its constants.
+         * 548 → 555 with #1133: §13.23 gains the seven `dashboard.end_user_lookup.*` rows, landed with their constants.
+         *
+         * 555 → 554 with #1229: §13.5 loses #994's temporary `result_incomplete` row, with its constants.
          */
-        const val SECTION_13_ROW_COUNT = 547
+        const val SECTION_13_ROW_COUNT = 554
 
         /**
          * §12's distinct validation codes.

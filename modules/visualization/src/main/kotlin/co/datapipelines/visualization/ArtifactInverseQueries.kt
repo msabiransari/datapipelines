@@ -25,7 +25,15 @@ internal class ArtifactInverseQueries(
         request: InverseRequest,
         field: String,
         path: String,
-    ): List<InverseRow> = occurrences(request, "", "v.body_json$field", "'$path'")
+        keyField: String = "name",
+    ): List<InverseRow> = occurrences(request, "", "v.body_json$field", "'$path'", keyField = keyField)
+
+    /** An unversioned name stored as a JSON string. */
+    fun namePin(
+        request: InverseRequest,
+        field: String,
+        path: String,
+    ): List<InverseRow> = occurrences(request, "", "v.body_json$field", "'$path'", keyField = null)
 
     /** A pin at `<array>[i].<element>` for every element of the body's [array]. */
     fun arrayPin(
@@ -65,8 +73,16 @@ internal class ArtifactInverseQueries(
         path: String,
         prefilter: String = "",
         extra: Map<String, Any?> = emptyMap(),
+        keyField: String? = "name",
     ): List<InverseRow> {
-        val stored = InverseSql.jsonInt("$ref->'version'")
+        val stored = if (keyField == null) "NULL::integer" else InverseSql.jsonInt("$ref->'version'")
+        val key = if (keyField == null) "$ref #>> '{}'" else "$ref->>'$keyField'"
+        val jsonTypePredicate =
+            when (keyField) {
+                null -> "AND jsonb_typeof($ref) = 'string'"
+                "id" -> "AND jsonb_typeof($ref->'id') = 'string'"
+                else -> ""
+            }
         val exact = if (request.targetVersion == null) "" else "AND $stored = :targetVersion"
         val sql =
             """
@@ -77,7 +93,7 @@ internal class ArtifactInverseQueries(
               $lateral
              WHERE s.workspace_id = :workspaceId AND ${InverseSql.scope(request.scope, kind.versions, kind.fk)}
                $prefilter
-               AND $ref->>'name' = :targetKey
+               AND $key = :targetKey $jsonTypePredicate
                $exact
             """.trimIndent()
         val binds =
@@ -94,5 +110,9 @@ internal class ArtifactInverseQueries(
         const val SOURCE_PIPELINE = "pipeline"
         const val VISUALIZATIONS = "visualizations"
         const val VISUALIZATION = "visualization"
+        const val END_USER_LOOKUP_TEMPLATE = "->'end_user_lookup'->'template'"
+        const val END_USER_LOOKUP_TEMPLATE_PATH = "end_user_lookup.template"
+        const val END_USER_LOOKUP_DATASOURCE = "->'end_user_lookup'->'datasource'"
+        const val END_USER_LOOKUP_DATASOURCE_PATH = "end_user_lookup.datasource"
     }
 }

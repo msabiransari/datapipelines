@@ -151,7 +151,7 @@ class DashboardPageConformanceBrowserTest : DashboardBrowserSuite() {
         val root = ready("dpclock")
         val board = seedBoard(root)
         // The parameters route is HELD for this case: an evaluation stays pending, deterministically.
-        page.route("**/runtime/parameters") { route ->
+        page.route({ it.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/parameters" }) { route ->
             val response = route.fetch()
             Thread.sleep(1_500)
             route.fulfill(
@@ -243,7 +243,9 @@ class DashboardPageConformanceBrowserTest : DashboardBrowserSuite() {
         val board = seedBoardWithGrid(root)
         openBoard(board)
         page.waitForFunction("() => window.__dpPage.notifications.some(function (n) { return n.code === 'refresh.completed'; })")
-        page.route("**/runtime/visualizations") { route -> route.abort("connectionrefused") }
+        page.route({ it.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/visualizations" }) { route ->
+            route.abort("connectionrefused")
+        }
         page.evaluate("() => window.__dpPage.instance.refresh({ scope: 'all' })")
         page.waitForFunction("() => window.__dpPage.notifications.some(function (n) { return n.code === 'transport.network'; })")
         // The page's sink showed it (the refusal region is the notification region).
@@ -268,7 +270,7 @@ class DashboardPageConformanceBrowserTest : DashboardBrowserSuite() {
                 """It is never admissible here until an operator raises that setting.","details":{"retry_after_seconds":30,""" +
                 """"reason":"never_admissible","invocations":5,"ceiling":2,""" +
                 """"key":"datapipelines.executor.max-concurrent-executions-per-instance"}}}"""
-        page.route("**/runtime/visualizations") { route ->
+        page.route({ it.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/visualizations" }) { route ->
             route.fulfill(
                 com.microsoft.playwright.Route
                     .FulfillOptions()

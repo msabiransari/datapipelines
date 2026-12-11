@@ -73,7 +73,7 @@ class ArtifactGraphFactsPostgresTest {
             TemplateReleaseProvider(TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
             ParameterSetReleaseProvider(ParameterSetRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
             VisualizationReleaseProvider(visualizations, ceiling).descriptor(),
-            DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), ceiling).descriptor(),
+            DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
         )
     private val registry = FamilyRegistry.production(descriptors)
 

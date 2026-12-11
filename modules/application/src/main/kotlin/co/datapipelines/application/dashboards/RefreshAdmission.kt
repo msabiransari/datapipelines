@@ -67,16 +67,27 @@ class RefreshAdmission(
         neverAdmissible(executions)?.let { return it }
         val deadline = System.nanoTime() + Duration.ofSeconds(config.maxWaitSeconds.toLong()).toNanos()
         while (true) {
-            if (takeCounters(workspaceId, executions)) {
-                val reservation = reserve(executions, deadline)
-                if (reservation != null || executions == 0) {
-                    return AdmissionResult.Admitted(Admission(reservation) { giveCounters(workspaceId, executions) })
-                }
-                giveCounters(workspaceId, executions)
-            }
+            tryAdmission(workspaceId, executions, deadline)?.let { return AdmissionResult.Admitted(it) }
             val remainingNanos = deadline - System.nanoTime()
             if (remainingNanos <= 0) return AdmissionResult.Busy
             delay(minOf(POLL_MILLIS, Duration.ofNanos(remainingNanos).toMillis().coerceAtLeast(1)))
+        }
+    }
+
+    private suspend fun tryAdmission(
+        workspaceId: UUID,
+        executions: Int,
+        deadline: Long,
+    ): Admission? {
+        if (!takeCounters(workspaceId, executions)) return null
+        var handedOver = false
+        try {
+            val reservation = reserve(executions, deadline)
+            if (reservation == null && executions != 0) return null
+            handedOver = true
+            return Admission(reservation) { giveCounters(workspaceId, executions) }
+        } finally {
+            if (!handedOver) giveCounters(workspaceId, executions)
         }
     }
 
@@ -166,7 +177,11 @@ class Admission internal constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        reservation?.close()
-        release()
+        if (reservation == null) {
+            release()
+        } else {
+            reservation.whenReturned(release)
+            reservation.close()
+        }
     }
 }

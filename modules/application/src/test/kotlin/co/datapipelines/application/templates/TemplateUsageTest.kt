@@ -217,6 +217,7 @@ class TemplateUsageTest {
                 Triple(InverseArm.TEMPLATE_FROM_PIPELINE, InverseScope.WORKING, null),
                 Triple(InverseArm.TEMPLATE_FROM_PARAMETER_SET, InverseScope.WORKING, null),
                 Triple(InverseArm.TEMPLATE_FROM_VISUALIZATION, InverseScope.WORKING, null),
+                Triple(InverseArm.TEMPLATE_FROM_DASHBOARD, InverseScope.WORKING, null),
             )
     }
 
@@ -323,14 +324,15 @@ class TemplateUsageTest {
     }
 
     @Test
-    fun `everPins asks all four aggregates for ANY version under ANY - and is empty only when every arm is`() {
+    fun `everPins asks all five aggregates for ANY version under ANY - and is empty only when every arm is`() {
         usage.everPins(workspaceId, templateId).isEmpty() shouldBe true
-        asked.toSet() shouldBe
-            setOf(
+        asked shouldContainExactly
+            listOf(
                 Triple(InverseArm.TEMPLATE_FROM_PIPELINE, InverseScope.ANY, null),
                 Triple(InverseArm.TEMPLATE_FROM_PARAMETER_SET, InverseScope.ANY, null),
                 Triple(InverseArm.TEMPLATE_FROM_VISUALIZATION, InverseScope.ANY, null),
                 Triple(InverseArm.TEMPLATE_FROM_TEMPLATE, InverseScope.ANY, null),
+                Triple(InverseArm.TEMPLATE_FROM_DASHBOARD, InverseScope.ANY, null),
             )
 
         val viz = vizPin("acme/v/restorable", PipelineVersionStatus.DISCARDED, pinnedVersion = 1)

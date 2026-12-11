@@ -1,7 +1,10 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.VisualizationTestDb.AUTHOR
@@ -14,6 +17,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.util.UUID
 
 /**
  * [DashboardService]'s own rules against the real schema: the dashboard validates against the pinned visualization
@@ -101,6 +105,53 @@ class DashboardServiceIntegrationTest {
         val created = h.dashboards.create(WORKSPACE, h.dashboardDocument(1), AUTHOR, WriteSurface.MCP)
         created.detail.status shouldBe PipelineVersionStatus.DRAFT
         h.dashboards.validate(WORKSPACE, h.dashboardDocument(1)).shouldBeInstanceOf<ArtifactValidation.Valid<DashboardDocument>>()
+    }
+
+    @Test
+    fun `validate returns both trial failures in order for a valid dashboard shape`() {
+        val fixture = LookupValidationFixture()
+        val invalid =
+            fixture.harness.dashboards
+                .validate(WORKSPACE, fixture.document)
+                .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+
+        invalid.result.failures shouldBe listOf(fixture.templateFailure, fixture.datasourceFailure)
+        fixture.trials shouldBe listOf(fixture.draftLookup)
+        fixture.diagnosticReads shouldBe emptyList()
+    }
+
+    @Test
+    fun `validate appends lookup diagnostics to shape failures without running a trial`() {
+        val fixture = LookupValidationFixture()
+        val invalidShape = fixture.document.copy(body = fixture.document.body.copy(displayName = ""))
+
+        val invalid =
+            fixture.harness.dashboards
+                .validate(WORKSPACE, invalidShape)
+                .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+
+        invalid.result.failures shouldBe
+            listOf(
+                ValidationFailure(DashboardErrorCodes.BODY_INVALID, "display_name", "display_name is blank.", mapOf("reason" to "blank")),
+                fixture.datasourceFailure,
+            )
+        fixture.diagnosticReads shouldBe listOf(fixture.draftLookup)
+        fixture.trials shouldBe emptyList()
+    }
+
+    @Test
+    fun `create refuses a failed lookup trial and leaves no dashboard in the repository`() {
+        val fixture = LookupValidationFixture()
+
+        val refusal =
+            shouldThrow<ArtifactValidationException> {
+                fixture.harness.dashboards.create(WORKSPACE, fixture.document, AUTHOR, WriteSurface.MCP)
+            }
+
+        refusal.code shouldBe DashboardErrorCodes.BODY_INVALID
+        refusal.result.failures shouldBe listOf(fixture.templateFailure, fixture.datasourceFailure)
+        fixture.trials shouldBe listOf(fixture.draftLookup)
+        fixture.harness.dashboardRepository.findRecordByName(WORKSPACE, fixture.document.name) shouldBe null
     }
 
     // ---- L1b: the two lensed reads the MCP tools use ------------------------------------------------------
@@ -289,4 +340,59 @@ class DashboardServiceIntegrationTest {
             DashboardErrorCodes.IMPORT_MISSING_DEPENDENCY
         h.dashboardRepository.findRecord(OTHER_WORKSPACE, export.id) shouldBe null
     }
+}
+
+private class LookupValidationFixture {
+    private val lookup = EndUserLookup(TemplateRef("people/search.sql", 2), "school")
+    val templateFailure =
+        ValidationFailure(
+            DashboardErrorCodes.BODY_INVALID,
+            "end_user_lookup.template",
+            "The lookup query must bind :search as its only parameter.",
+            mapOf("reason" to "end_user_lookup_bind"),
+        )
+    val datasourceFailure =
+        ValidationFailure(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "end_user_lookup.datasource", "The lookup datasource is missing.")
+    val draftLookup = LookupCall(WORKSPACE, lookup, requireReleased = false)
+    val trials = mutableListOf<LookupCall>()
+    val diagnosticReads = mutableListOf<LookupCall>()
+    val harness =
+        LifecycleHarness(
+            lookupPreparation =
+                object : DashboardLookupPreparation {
+                    override fun prepare(
+                        workspaceId: UUID,
+                        lookup: EndUserLookup,
+                        requireReleased: Boolean,
+                    ): LookupPreparation {
+                        trials += LookupCall(workspaceId, lookup, requireReleased)
+                        return LookupPreparation.Refused(templateFailure, additional = listOf(datasourceFailure))
+                    }
+
+                    override fun diagnostics(
+                        workspaceId: UUID,
+                        lookup: EndUserLookup,
+                        requireReleased: Boolean,
+                    ): List<ValidationFailure> {
+                        diagnosticReads += LookupCall(workspaceId, lookup, requireReleased)
+                        return listOf(datasourceFailure)
+                    }
+                },
+        )
+    val document: DashboardDocument
+
+    init {
+        val pinned = harness.fakes.pipelines.getValue(ValidatorFakes.PIPELINE_REF)
+        harness.fakes.pipelines[ValidatorFakes.PIPELINE_REF] =
+            pinned.copy(parameters = pinned.parameters + PipelineParameterFact(EndUserParameter.NAME, required = true))
+        val visualization = harness.createVisualization()
+        val base = harness.dashboardDocument(visualization.detail.version)
+        document = base.copy(body = base.body.copy(endUserLookup = lookup))
+    }
+
+    data class LookupCall(
+        val workspaceId: UUID,
+        val lookup: EndUserLookup,
+        val requireReleased: Boolean,
+    )
 }

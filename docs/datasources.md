@@ -1,6 +1,6 @@
 # Datasources Specification
 
-**Status:** v2.89 (frozen contract — additive-only changes after this point)
+**Status:** v2.90 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
 **Last updated:** 2026-12-11
@@ -780,12 +780,14 @@ v1 that a later v2 dropped is a live reference: deleting the datasource out from
 that version's next execution at connect.
 
 This is the **any-version** scan, and it is deliberately not the one the pipelines listing uses.
+A dashboard's `end_user_lookup.datasource` also protects this name. Every stored version counts while the dashboard has a live draft or release, including a discarded lookup beside a live lookup-free version.
+
 The two questions are different and 040 already split them for templates:
 
 | Question | Scan | Reads |
 |---|---|---|
 | "Which pipelines am I looking at?" (the listing's datasource filter) | working version | each pipeline's current version |
-| "Would deleting this break anything?" (this guard) | **any version ever** | every stored version of every live pipeline |
+| "Would deleting this break anything?" (this guard) | **any version ever** | stored versions of eligible pipelines, parameter sets and dashboards |
 
 Conflating them is how the guard under-reports. It did: the delete guard read `current_version`
 only until 2026-09-03, so a released pipeline whose older version pinned the datasource was
@@ -795,7 +797,7 @@ The error response carries the distinct pipeline names AND one entry per referen
 the pipeline version and that version's status — the shape `template.in_use` uses — because the
 version is what tells the operator which body to go and change. Since #873 every `references` entry
 carries `kind` (`pipeline` or `parameter_set`); a parameter-set entry is `{kind, parameter_set,
-parameter_set_version, version_status, path}`, and `referencing_parameter_sets` lists the distinct sets.
+parameter_set_version, version_status, path}`, and `referencing_parameter_sets` lists the distinct sets. Visible dashboard lookup references add `referencing_dashboards` and rows with `kind: dashboard`, `dashboard`, `dashboard_version`, `version_status` and `path: end_user_lookup.datasource`.
 
 **The details are scoped to the caller's workspaces (#873).** The lock counts every workspace's
 references, so a datasource granted to another workspace stays protected while that workspace uses it.
@@ -806,7 +808,7 @@ link, count or workspace — a datasource in use only elsewhere is refused with 
 scope comes from the authenticated caller, never from the request.
 
 **A datasource is a prerequisite node, never released (#873).** In the dependency graph a datasource is a
-leaf that pipelines and parameter sets point at. It has no version and no release status, so a release plan
+leaf that pipelines, parameter sets and dashboard lookups point at. It has no version and no release status, so a release plan
 lists it in `prerequisites` (never as a node to tick), consent over it is that the named datasource exists
 when the release applies, recreating it under the same name does not invalidate a plan, and planning never
 connects to it. This name lock is what keeps consent by name safe: the name cannot disappear while a stored
@@ -1935,10 +1937,11 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-11 | v2.89 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |
-| 2026-12-11 | v2.88 | 1229 (#1229) | **§5.8:** the standing part of the author-SQL guard also refuses statements: `ATTACH`, `IMPORT DATABASE`, and two kinds new in DuckDB 2.0. **§3.2 and §4.2A:** what a lake's `attach` location may be, refused at save and at pool build. **§5.9:** the dated compatibility entry. |
-| 2026-12-11 | v2.87 | 1229 (#1229) | **§4.2A and §5.6–§5.8:** lake startup closes implicit cloud credential fallback and custom extension trust. The author-SQL guard has temporary and standing refusals, and the reviewed table-function inventory is checked on each upgrade. |
-| 2026-12-10 | v2.86 | 1229 (#1229) | §5.6 loses its fifth, temporary kind: `jdbc_stream_results` is accepted again on DUCKDB and LAKE in both carriers, because the pinned driver (2.0.1.0) now raises an engine error from a streamed cursor (#994 closed). §8C.9: a database file named `main`, `temp` or `system` in any case takes the `_db` suffix, as the 2.0 engine names it. **New §5.9 "DuckDB 2.0 and saved author SQL":** `~`, `!~` and the arrow lambda read differently on 2.0, with the rewrite that means the same on both. |
+| 2026-12-11 | v2.90 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |
+| 2026-12-11 | v2.89 | 1229 (#1229) | **§5.8:** the standing part of the author-SQL guard also refuses statements: `ATTACH`, `IMPORT DATABASE`, and two kinds new in DuckDB 2.0. **§3.2 and §4.2A:** what a lake's `attach` location may be, refused at save and at pool build. **§5.9:** the dated compatibility entry. |
+| 2026-12-11 | v2.88 | 1229 (#1229) | **§4.2A and §5.6–§5.8:** lake startup closes implicit cloud credential fallback and custom extension trust. The author-SQL guard has temporary and standing refusals, and the reviewed table-function inventory is checked on each upgrade. |
+| 2026-12-10 | v2.87 | 1229 (#1229) | §5.6 loses its fifth, temporary kind: `jdbc_stream_results` is accepted again on DUCKDB and LAKE in both carriers, because the pinned driver (2.0.1.0) now raises an engine error from a streamed cursor (#994 closed). §8C.9: a database file named `main`, `temp` or `system` in any case takes the `_db` suffix, as the 2.0 engine names it. **New §5.9 "DuckDB 2.0 and saved author SQL":** `~`, `!~` and the arrow lambda read differently on 2.0, with the rewrite that means the same on both. |
+| 2026-12-09 | v2.86 | #1133 | §6.2 includes dashboard lookups in the any-version delete guard and visible refusal details. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
 | 2026-12-06 | v2.84 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |
 | 2026-12-04 | v2.83 | #792 the lake question inside Promote | §8C.9 "Who reads it": the sender reads its rows of every planned release before the first push and asks the target about each name as written (rest-api §18.3); a name the target cannot serve refuses the press before anything is sent. |

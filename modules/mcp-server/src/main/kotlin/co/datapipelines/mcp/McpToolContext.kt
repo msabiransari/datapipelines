@@ -2,6 +2,7 @@ package co.datapipelines.mcp
 
 import co.datapipelines.auth.AuthenticatedPrincipal
 import io.modelcontextprotocol.common.McpTransportContext
+import kotlinx.coroutines.Deferred
 import java.util.UUID
 
 /**
@@ -26,6 +27,9 @@ data class McpToolContext(
      * §6.2.3, and this round moves code without changing what the surface DOES on the wire.
      */
     val idempotencyKey: String? = null,
+    val requestId: Any? = null,
+    val disconnected: Deferred<Long>? = null,
+    val entryNanos: Long? = null,
 )
 
 /**
@@ -44,6 +48,9 @@ object McpTransportKeys {
 
     /** Transport-context key holding the request's `Idempotency-Key` header (056/D6). */
     const val IDEMPOTENCY_KEY: String = "co.datapipelines.mcp.idempotency_key"
+
+    internal const val REQUEST_ID = "co.datapipelines.mcp.request_id"
+    internal const val ENTRY_NANOS = "co.datapipelines.mcp.entry_nanos"
 }
 
 /**
@@ -63,5 +70,8 @@ fun McpTransportContext.toolContext(): McpToolContext {
         principal = principal,
         correlationId = correlationId,
         idempotencyKey = get(McpTransportKeys.IDEMPOTENCY_KEY) as? String,
+        requestId = get(McpTransportKeys.REQUEST_ID),
+        disconnected = (get(DashboardMcpConnection.ATTRIBUTE) as? DashboardMcpConnection)?.disconnected,
+        entryNanos = get(McpTransportKeys.ENTRY_NANOS) as? Long,
     )
 }

@@ -56,9 +56,9 @@ class TemplatesPurgeDraftTool(
             description =
                 "Hard-delete a template that has NEVER been released: the only version is a DRAFT, created by " +
                     "this key's user, and pinned by nothing — no pipeline version anywhere, draft or released, " +
-                    "no parameter-set version either (#194), no visualization version (#320), and no template version " +
-                    "that imports it (#877) may reference any version of it (the refusal names the pinning pipelines, " +
-                    "sets, visualizations or importing templates " +
+                    "no parameter-set version either (#194), no visualization version (#320), no template version " +
+                    "that imports it (#877), and no dashboard lookup (#1133) may reference any version of it " +
+                    "(the refusal names the pinning pipelines, sets, visualizations, importing templates or dashboards " +
                     "your view admits; templates_used_by " +
                     "answers the working-version scan if you need to inspect them). The sole-draft purge takes " +
                     "the entity row with it. A template holding any RELEASED or discarded version, another " +
@@ -123,6 +123,14 @@ class TemplatesPurgeDraftTool(
             "template version(s)",
             "referencing_templates",
         )
+        refuseArm(
+            id,
+            usage.dashboardsReferencedAnywhere(workspaceId, everything, id).map { it.name },
+            caller.dashboards,
+            "dashboard version(s)",
+            "referencing_dashboards",
+            omitEmpty = true,
+        )
     }
 
     /**
@@ -135,6 +143,7 @@ class TemplatesPurgeDraftTool(
         lens: co.datapipelines.pipeline.ReadLens,
         kind: String,
         detailsKey: String,
+        omitEmpty: Boolean = false,
     ) {
         val names = pinners.distinct()
         if (names.isEmpty()) return
@@ -147,7 +156,7 @@ class TemplatesPurgeDraftTool(
             details =
                 buildMap {
                     put("template_id", id)
-                    put(detailsKey, admitted)
+                    if (!omitEmpty || admitted.isNotEmpty()) put(detailsKey, admitted)
                     if (hidden > 0) put("pins_hidden", true)
                 },
         )

@@ -189,7 +189,7 @@
       "js/datapipelines-dashboard-kpi.js"
     ],
     "sha256": {
-      "js/datapipelines-dashboard.js": "c38e222addca47fb5690b6eb0ca3ea939324ae8c1d32055aa7e8fbb541e28094",
+      "js/datapipelines-dashboard.js": "877205af83e2c282107a29b47bd12221fc5d53db9bca0f4298f4201dc6678683",
       "js/datapipelines-chart-interactions.js": "9eb349eed13d7e658b88718132ea65babf3ba795410f8c7565335cdf7477eee6",
       "js/datapipelines-dashboard-chart.js": "ca3adabea63c305fb6cab92a9dd9c8d57675b85510474e8eac5f84f06006ce71",
       "js/datapipelines-dashboard-table.js": "6ddbdb96fe5e1ed91443e674e8d2d5dede41a85ded14532040fe84fe6b2e25f7",

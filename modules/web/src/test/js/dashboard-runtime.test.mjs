@@ -115,6 +115,7 @@ function installDom(options) {
   doc.querySelectorAll = () => [];
   doc.createElement = (tag) => {
     const el = fakeElement(tag);
+    el.ownerDocument = doc;
     const originalSetAttribute = el.setAttribute;
     el.setAttribute = (k, v) => {
       originalSetAttribute(k, v);
@@ -2706,3 +2707,450 @@ test("a failed empty draw stays failed through later no-data frames of the same 
     instance.dispose();
   }
 });
+
+function viewAsHarness(t, config = { requires_end_user_id: true }, sharedHost = false) {
+  const doc = installDom();
+  const runtime = require(runtimePath);
+  if (!runtime._internal.renderers().stub) {
+    runtime.registerRenderer({ kind: "stub", version: 1, create: () => ({ renderData: () => "rendered" }) });
+  }
+  const chart = doc.createElement("div");
+  const filters = sharedHost ? chart : doc.createElement("div");
+  const notifications = [];
+  const kinds = [];
+  const fetcher = fakeFetch();
+  const oldStream = [];
+  fetcher.otherwise("/runtime/config", () => fetcher.envelope(configPayload({
+    parameter_set: { name: "filters" },
+    visualizations: [{ name: "chart", renderer: { kind: "stub", version: "1" } }],
+    ...config,
+  })));
+  fetcher.otherwise("/runtime/parameters", (_url, init) => fetcher.envelope(evaluatedState({
+    values: { marker: "filters-" + (init.headers["DP-End-User-Id"] || "ordinary") },
+    parents: ["year"],
+  })));
+  fetcher.otherwise("/runtime/visualizations", (_url, init) => {
+    const refreshId = JSON.parse(init.body).refresh_id;
+    const marker = "chart-" + (init.headers["DP-End-User-Id"] || "ordinary");
+    const frames = [
+      fetcher.frame("refresh_started", { refresh_id: refreshId }),
+      fetcher.frame("visualization_data", { refresh_id: refreshId, name: "chart", rows: 1, bindings: { marker: [marker] } }),
+    ];
+    if (marker === "chart-PERSON-A") return fetcher.heldStream(frames.join(""), oldStream);
+    return fetcher.stream(frames);
+  });
+  fetcher.otherwise("/abort", () => fetcher.envelope({}));
+  const options = {
+    server: { credentials: "session" },
+    dashboard: { id: "board", version: 7 },
+    container: chart,
+    parametersContainer: filters,
+    host: {
+      fetch: fetcher,
+      requestHeaders: ({ kind }) => { kinds.push(kind); return {}; },
+      onNotification: (value) => notifications.push(value),
+      log: () => {},
+    },
+  };
+  const instances = [];
+  t.after(() => {
+    instances.forEach((instance) => instance.dispose());
+    oldStream.forEach((release) => release(""));
+    uninstallDom();
+  });
+  return {
+    chart, filters, options, fetcher, notifications, kinds, runtime,
+    init(extra) {
+      const instance = runtime.init({ ...options, ...extra });
+      instances.push(instance);
+      return instance;
+    },
+  };
+}
+
+function barrier() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+async function assertViewAsLatePaints(t, sharedHost) {
+  const h = viewAsHarness(t, undefined, sharedHost);
+  const paintedA = barrier();
+  const paintA = barrier();
+  const filtersA = barrier();
+  const renderFiltersA = barrier();
+  const chartControl = h.chart.appendChild(h.chart.ownerDocument.createElement("button"));
+  const filterControl = h.filters.appendChild(h.filters.ownerDocument.createElement("button"));
+  const mounts = [];
+  const detached = [];
+  const instance = h.init({
+    endUserId: "PERSON-A",
+    ...(sharedHost ? { parametersContainer: undefined } : {}),
+    adapterFactory(roots) {
+      assert.deepEqual(Object.keys(roots).sort(), ["container", "parametersContainer"]);
+      const first = mounts.length === 0;
+      const adapter = scriptedAdapter({
+        async renderParameters({ values }) {
+          if (values.marker === "filters-PERSON-A-HELD") {
+            renderFiltersA.release();
+            await filtersA.promise;
+          }
+          roots.parametersContainer.textContent = values.marker;
+        },
+        mountVisualization() {
+          return {
+            async renderData(_ref, _rows, bindings) {
+              if (first) {
+                paintedA.release();
+                await paintA.promise;
+              }
+              roots.container.textContent = bindings.marker[0];
+              return "rendered";
+            },
+            dispose() {
+              detached.push([roots.container.parentNode, roots.parametersContainer.parentNode]);
+              if (first) throw new Error("failed teardown");
+            },
+          };
+        },
+        dispose() {
+          detached.push([roots.container.parentNode, roots.parametersContainer.parentNode]);
+        },
+      });
+      mounts.push({ ...roots, adapter });
+      return adapter;
+    },
+  });
+  const ready = instance.ready;
+  await ready;
+  await paintedA.promise;
+  h.fetcher.on("/runtime/parameters", (_url, init) => h.fetcher.envelope(evaluatedState({
+    values: { marker: "filters-" + (init.headers["DP-End-User-Id"] === "PERSON-A" ? "PERSON-A-HELD" : "PERSON-B") },
+  })));
+  // Start a parent re-evaluation independently of the already held chart paint.
+  mounts[0].adapter.commitCb({ name: "year", type: "parameter" });
+  await renderFiltersA.promise;
+
+  const pick = instance.setEndUserId("PERSON-B");
+  assert.deepEqual(detached, [[null, null], [null, null]]);
+  assert.equal(chartControl.parentNode, h.chart);
+  assert.equal(filterControl.parentNode, h.filters);
+  await pick;
+  assert.equal(instance.ready, ready);
+  await settle();
+  assert.equal(mounts[1].container.parentNode, h.chart);
+  assert.equal(mounts[1].parametersContainer.parentNode, h.filters);
+  assert.equal(mounts[1].container.textContent, "chart-PERSON-B");
+  assert.equal(mounts[1].parametersContainer.textContent, "filters-PERSON-B");
+
+  const eventCount = h.notifications.length;
+  paintA.release();
+  filtersA.release();
+  mounts[0].adapter.actionCb({ action: "unknown" });
+  await settle();
+  assert.equal(mounts[1].container.textContent, "chart-PERSON-B");
+  assert.equal(mounts[1].parametersContainer.textContent, "filters-PERSON-B");
+  assert.equal(h.notifications.length, eventCount);
+  assert.doesNotMatch(JSON.stringify(h.notifications), /PERSON-[AB]/);
+
+  const before = h.fetcher.calls.length;
+  await instance.setEndUserId("PERSON-B");
+  assert.equal(h.fetcher.calls.length, before);
+  const stop = instance.setEndUserId(null);
+  assert.deepEqual(h.chart.children, sharedHost ? [chartControl, filterControl] : [chartControl]);
+  if (!sharedHost) assert.deepEqual(h.filters.children, [filterControl]);
+  await stop;
+  await instance.setEndUserId(null);
+  assert.equal(h.fetcher.calls.filter(({ url }) => url.includes("/visualizations")).length, 2);
+  assert.deepEqual(new Set(h.kinds), new Set(["config", "parameters", "refresh", "abort"]));
+  for (const { url, init } of h.fetcher.calls) {
+    assert.ok(url.endsWith("?version=7"), url);
+    if (url.includes("/config") || url.includes("/abort")) assert.equal(init.headers["DP-End-User-Id"], undefined);
+    else assert.match(init.headers["DP-End-User-Id"], /^PERSON-[AB]$/);
+  }
+}
+
+test("View as detaches both old roots before teardown and isolates late paints on separate hosts", async (t) => {
+  await assertViewAsLatePaints(t, false);
+});
+
+test("View as keeps host controls and isolates late paints when both roots share one host", async (t) => {
+  await assertViewAsLatePaints(t, true);
+});
+
+test("View as rejects invalid modes and adapter forms before claiming the mount or sending", async (t) => {
+  const h = viewAsHarness(t, { requires_end_user_id: false });
+  const invalid = { code: "init.invalid" };
+  const adapter = scriptedAdapter();
+  assert.throws(() => h.init({}), invalid);
+  assert.throws(() => h.init({ adapter, adapterFactory: () => adapter }), invalid);
+  assert.throws(() => h.init({ adapterFactory: () => ({}) }), invalid);
+  for (const value of [null, "", "ends-in-newline\n", "has space", "ñ", "a".repeat(257)]) {
+    assert.throws(() => h.init({ adapterFactory: () => adapter, endUserId: value }), invalid);
+  }
+  assert.throws(() => h.init({ adapter, endUserId: "PERSON-A" }), invalid);
+  assert.throws(() => h.init({ adapterFactory: () => adapter, endUserId: "PERSON-A", server: { credentials: { proxyBaseUrl: "" } } }), invalid);
+  assert.throws(() => h.init({ adapter, endUserId: "PERSON-A", server: { fixtures: { config: {} } } }), invalid);
+  assert.equal(h.chart.getAttribute(h.runtime._internal.MOUNTED_ATTRIBUTE), null);
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+  assert.equal(h.fetcher.calls.length, 0);
+
+  const instance = h.init({ adapter });
+  await instance.ready;
+  const requests = h.fetcher.calls.length;
+  const rendered = adapter.log.slice();
+  assert.throws(() => instance.setEndUserId("PERSON-A"), invalid);
+  assert.throws(() => instance.setEndUserId(null), invalid);
+  assert.deepEqual(adapter.log, rendered);
+  assert.equal(h.fetcher.calls.length, requests);
+});
+
+for (const [fact, restarts] of [[false, true], [true, false], [undefined, false], ["false", false]]) {
+  test("Stop during pending config uses only the active Boolean fact " + fact, async (t) => {
+    const h = viewAsHarness(t);
+    const first = barrier();
+    const second = barrier();
+    let loads = 0;
+    h.fetcher.on("/runtime/config", async () => {
+      const pending = ++loads === 1 ? first : second;
+      const requiresIdentity = await pending.promise;
+      return h.fetcher.envelope(configPayload({
+        parameter_set: { name: "filters" },
+        visualizations: [],
+        requires_end_user_id: requiresIdentity,
+      }));
+    });
+    const instance = h.init({ adapterFactory: () => scriptedAdapter(), endUserId: "PERSON-A" });
+    await settle();
+    assert.equal(loads, 1);
+    await instance.setEndUserId(null);
+    assert.equal(h.chart.children.length + h.filters.children.length, 0);
+    await settle();
+    assert.equal(loads, 2);
+    first.release(false);
+    await settle();
+    assert.equal(h.fetcher.calls.filter(({ url }) => url.includes("/parameters")).length, 0);
+
+    second.release(fact);
+    await settle();
+    const evaluations = h.fetcher.calls.filter(({ url }) => url.includes("/parameters"));
+    assert.equal(evaluations.length, restarts ? 1 : 0);
+    if (restarts) assert.equal(evaluations[0].init.headers["DP-End-User-Id"], undefined);
+  });
+}
+
+test("View as keeps the bootstrap ready barrier through a superseded pick and cleans up a failed mount", async (t) => {
+  const h = viewAsHarness(t);
+  const first = barrier();
+  h.fetcher.on("/runtime/config", () => first.promise);
+  const previousMounts = [];
+  let failMount = false;
+  const instance = h.init({
+    parametersContainer: undefined,
+    adapterFactory(roots) {
+      previousMounts.push(roots);
+      return scriptedAdapter({
+        mountLayout() {
+          if (failMount) throw new Error("private renderer text");
+        },
+      });
+    },
+  });
+  const ready = instance.ready;
+  await settle();
+  const picked = instance.setEndUserId("PERSON-B");
+  await settle();
+  const replacement = h.fetcher.envelope(configPayload({ visualizations: [], requires_end_user_id: true }));
+  first.release(replacement);
+  await picked;
+  await ready;
+  assert.equal(instance.ready, ready);
+  assert.equal(h.chart.children.length, 2);
+
+  failMount = true;
+  await assert.rejects(instance.setEndUserId("PERSON-C"), { code: "bootstrap.failed", message: "the dashboard could not be mounted" });
+  assert.equal(instance.ready, ready);
+  assert.equal(h.chart.children.length, 0);
+  for (const { container, parametersContainer } of previousMounts) {
+    assert.equal(container.parentNode, null);
+    assert.equal(parametersContainer.parentNode, null);
+  }
+  assert.equal(h.fetcher.calls.filter(({ url }) => url.includes("/visualizations")).length, 1);
+});
+
+test("View as detaches the shipped composite's roots on suspension, local Stop and disposal", async (t) => {
+  const h = viewAsHarness(t);
+  const mounts = [];
+  const instance = h.init({
+    endUserId: "PERSON-B",
+    adapterFactory(roots) {
+      mounts.push(roots);
+      return h.runtime.adapters(roots.container, { parametersContainer: roots.parametersContainer });
+    },
+  });
+  await instance.ready;
+  assert.ok(h.chart.querySelector(".dp-dashboard-card"));
+  assert.ok(h.filters.querySelector(".dp-dashboard-parameter"));
+
+  h.fetcher.on("/abort", () => h.fetcher.error("auth.session_expired", 401));
+  // A fresh stream remains active until the hit to its headerless abort suspends the dashboard.
+  const streams = [];
+  h.fetcher.on("/runtime/visualizations", () => h.fetcher.heldStream("", streams));
+  const refreshId = await instance.refresh({ scope: "all" });
+  await settle();
+  await instance.abort(refreshId);
+  assert.equal(mounts[0].container.parentNode, null);
+  assert.equal(mounts[0].parametersContainer.parentNode, null);
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+
+  assert.throws(() => instance.setEndUserId("PERSON-C"), { code: "session.ended" });
+  const beforeStop = h.fetcher.calls.length;
+  await instance.setEndUserId(null);
+  assert.equal(h.fetcher.calls.length, beforeStop);
+
+  await instance.recover("retry");
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+  h.fetcher.on("/abort", () => h.fetcher.envelope({}));
+  await instance.setEndUserId("PERSON-C");
+  assert.ok(h.chart.querySelector(".dp-dashboard-card"));
+  assert.ok(h.filters.querySelector(".dp-dashboard-parameter"));
+  instance.dispose();
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+  assert.throws(() => instance.setEndUserId(null), { code: "dashboard.disposed" });
+  streams.forEach((release) => release(""));
+});
+
+test("View as retry after a draft edit only restarts ordinary work with the new false config", async (t) => {
+  const h = viewAsHarness(t);
+  let requiresIdentity = true;
+  h.fetcher.on("/runtime/config", () => h.fetcher.envelope(configPayload({
+    parameter_set: { name: "filters" },
+    visualizations: [{ name: "chart", renderer: { kind: "stub", version: "1" } }],
+    requires_end_user_id: requiresIdentity,
+  })));
+  const instance = h.init({ endUserId: "PERSON-B", adapterFactory: () => scriptedAdapter() });
+  const ready = instance.ready;
+  await ready;
+  const sends = () => h.fetcher.calls.filter(({ url }) => /\/(parameters|visualizations)\?/.test(url));
+  await untilRuntime(() => sends().length === 2);
+  await instance.setEndUserId(null);
+  await settle();
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+  const original = sends().slice();
+  assert.deepEqual(original.map(({ init }) => init.headers["DP-End-User-Id"]), ["PERSON-B", "PERSON-B"]);
+
+  await instance.recover("retry");
+  assert.deepEqual(sends(), original);
+  requiresIdentity = false;
+  await instance.recover("retry");
+  await untilRuntime(() => sends().length === original.length + 2);
+  assert.equal(instance.ready, ready);
+  const ordinary = sends().slice(original.length);
+  assert.deepEqual(ordinary.map(({ url }) => url.split("/").at(-1)), ["parameters?version=7", "visualizations?version=7"]);
+  assert.ok(ordinary.every(({ init }) => init.headers["DP-End-User-Id"] === undefined));
+});
+
+async function assertRetiredWrites(t, action, composite, sharedHost) {
+  const h = viewAsHarness(t, undefined, sharedHost);
+  const startChart = barrier();
+  const startFilters = barrier();
+  const paintChart = barrier();
+  const paintFilters = barrier();
+  const writes = [];
+  t.after(() => {
+    paintChart.release();
+    paintFilters.release();
+  });
+  const mounts = [];
+  const instance = h.init({
+    endUserId: "PERSON-A",
+    parametersContainer: sharedHost ? undefined : h.filters,
+    adapterFactory(roots) {
+      const adapter = composite
+        ? h.runtime.adapters(roots.container, { parametersContainer: roots.parametersContainer })
+        : scriptedAdapter();
+      const entry = { roots, commit: null, detachedAtDispose: null };
+      const first = mounts.length === 0;
+      mounts.push(entry);
+      const registerCommit = adapter.onCommit.bind(adapter);
+      const renderParameters = adapter.renderParameters.bind(adapter);
+      const mountVisualization = adapter.mountVisualization.bind(adapter);
+      const dispose = adapter.dispose.bind(adapter);
+      adapter.onCommit = (commit) => {
+        entry.commit = commit;
+        return registerCommit(commit);
+      };
+      adapter.renderParameters = async (data, options) => {
+        if (first && data.values.marker === "late-filter") {
+          startFilters.release();
+          await paintFilters.promise;
+          roots.parametersContainer.textContent = "retired filter output";
+          writes.push("filters");
+        }
+        return renderParameters(data, options);
+      };
+      adapter.mountVisualization = async (...args) => {
+        const renderer = await mountVisualization(...args);
+        if (!first) return renderer;
+        const renderData = renderer.renderData.bind(renderer);
+        renderer.renderData = async (...frame) => {
+          startChart.release();
+          await paintChart.promise;
+          roots.container.textContent = "retired chart output";
+          writes.push("chart");
+          return renderData(...frame);
+        };
+        return renderer;
+      };
+      adapter.dispose = () => {
+        entry.detachedAtDispose = [roots.container.parentNode, roots.parametersContainer.parentNode];
+        return dispose();
+      };
+      return adapter;
+    },
+  });
+  await instance.ready;
+  await startChart.promise;
+  h.fetcher.on("/runtime/parameters", (_url, init) => h.fetcher.envelope(evaluatedState({
+    values: { marker: init.headers["DP-End-User-Id"] === "PERSON-A" ? "late-filter" : "replacement-filter" },
+    parents: ["year"],
+  })));
+  mounts[0].commit({ name: "year", type: "parameter" });
+  await startFilters.promise;
+
+  if (action === "switch") await instance.setEndUserId("PERSON-B");
+  if (action === "stop") await instance.setEndUserId(null);
+  if (action === "dispose") instance.dispose();
+  if (action === "suspend") {
+    h.fetcher.on("/abort", () => h.fetcher.error("auth.session_expired", 401));
+    const started = h.fetcher.calls.find(({ url }) => url.includes("/runtime/visualizations"));
+    await instance.abort(JSON.parse(started.init.body).refresh_id);
+  }
+  const activeCharts = [...h.chart.children];
+  const activeFilters = [...h.filters.children];
+  assert.deepEqual(mounts[0].detachedAtDispose, [null, null]);
+  assert.equal(activeCharts.length, action === "switch" ? (sharedHost ? 2 : 1) : 0);
+  assert.equal(activeFilters.length, activeCharts.length);
+
+  paintChart.release();
+  paintFilters.release();
+  await untilRuntime(() => writes.length === 2);
+  assert.deepEqual(h.chart.children, activeCharts);
+  assert.deepEqual(h.filters.children, activeFilters);
+  assert.equal(mounts[0].roots.container.parentNode, null);
+  assert.equal(mounts[0].roots.parametersContainer.parentNode, null);
+  assert.doesNotMatch(JSON.stringify(h.notifications), /retired (chart|filter) output/);
+}
+
+for (const action of ["switch", "stop", "suspend", "dispose"]) {
+  for (const composite of [false, true]) {
+    for (const sharedHost of [false, true]) {
+      const adapter = composite ? "composite" : "custom adapter";
+      const layout = sharedHost ? "shared host" : "separate hosts";
+      test(`View as leaves late chart and filter writes detached across ${action}, ${adapter}, ${layout}`, async (t) => {
+        await assertRetiredWrites(t, action, composite, sharedHost);
+      });
+    }
+  }
+}

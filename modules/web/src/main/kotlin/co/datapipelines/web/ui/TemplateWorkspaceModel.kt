@@ -149,17 +149,20 @@ class TemplateWorkspaceModel(
         val pins = usage.pipelinesReferencedAnywhere(workspaceId, view, name)
         val setPins = usage.referencedAnywhere(workspaceId, view, name)
         val visualizationPins = usage.visualizationsReferencedAnywhere(workspaceId, view, name)
+        val dashboardPins = usage.workingDashboardPins(workspaceId, view, name)
         val pipelineCount = pins.map { it.pipelineId }.distinct().size
         return UsedByFacts(
             pipelines = pins,
             pipelineCount = pipelineCount,
             sets = setPins,
             visualizations = visualizationPins,
+            dashboards = dashboardPins,
             summary =
                 usedBySummary(
                     pipelines = pipelineCount,
                     parameterSets = setPins.map { it.setId }.distinct().size,
                     visualizations = visualizationPins.map { it.artifactId }.distinct().size,
+                    dashboards = dashboardPins.map { it.artifactId }.distinct().size,
                 ),
         )
     }
@@ -169,11 +172,13 @@ class TemplateWorkspaceModel(
         pipelines: Int,
         parameterSets: Int,
         visualizations: Int,
+        dashboards: Int,
     ): String =
         listOfNotNull(
             plural(pipelines, "pipeline", "pipelines"),
             plural(parameterSets, "parameter set", "parameter sets"),
             plural(visualizations, "visualization", "visualizations"),
+            plural(dashboards, "dashboard", "dashboards"),
         ).joinToString(" · ").ifEmpty { "nothing" }
 
     private fun plural(
@@ -270,6 +275,7 @@ class TemplateWorkspaceModel(
         val sets: List<co.datapipelines.parameters.ParameterSetPin>,
         val visualizations: List<co.datapipelines.visualization.ArtifactPin>,
         val summary: String,
+        val dashboards: List<co.datapipelines.visualization.ArtifactPin> = emptyList(),
     )
 
     companion object {

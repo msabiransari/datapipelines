@@ -24,6 +24,10 @@ package co.datapipelines.parameters
  * three regexes did, and the runtime's row order stays the author's contract (P7).
  */
 internal object SqlClauseText {
+    private val ORDER_BY = Regex("\\border\\s+by\\b", RegexOption.IGNORE_CASE)
+
+    fun containsOrderBy(sql: CharSequence): Boolean = ORDER_BY.containsMatchIn(blanked(sql))
+
     /** [sql] with every comment, string literal and quoted identifier replaced by one space. */
     fun blanked(sql: CharSequence): String {
         val out = StringBuilder(sql.length)

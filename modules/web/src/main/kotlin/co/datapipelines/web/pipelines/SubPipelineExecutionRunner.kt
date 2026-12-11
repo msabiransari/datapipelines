@@ -163,6 +163,7 @@ class SubPipelineExecutionRunner(
         val (record, child, metadata) = loadChild(node, ref, workspaceId)
         ctx.lakeLineage?.childPipelineUsed(ref, metadata, child.parameters)
         ctx.pipelineAdmission?.invoke(child, record.id, ref.version)
+        ctx.requirePinnedBodyHash?.invoke(record.id, ref.version, metadata.bodyHash)
 
         // Minted before execution starts: the parent's node stats and any failure detail must be
         // able to name the child execution even when it never completes.
@@ -325,6 +326,9 @@ class SubPipelineExecutionRunner(
         // #463: a read-only parent's children read only too; a writable parent's stay writable.
         readOnly = ctx.readOnly,
         pipelineAdmission = ctx.pipelineAdmission,
+        templatePins = ctx.templatePins,
+        requirePinnedBodyHash = ctx.requirePinnedBodyHash,
+        physicalWorker = ctx.physicalWorker,
         // (write-transactions §3.3) The family's local write transaction is inherited, never
         // created: the root's plan already walked THIS child's nodes, and only the root settles.
         localWriteTransaction = ctx.localWriteTransaction,
@@ -389,6 +393,9 @@ class SubPipelineExecutionRunner(
         } catch (e: CancellationException) {
             // Family cancellation (design §4.3, D8) — never relabelled as a node failure.
             throw e
+        } catch (e: DatapipelinesException) {
+            if (request.templatePins != null && e.code in CAPTURED_DEPENDENCY_REFUSALS) throw e
+            throw childFailure(node, request.executionId, e)
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
@@ -774,6 +781,13 @@ class SubPipelineExecutionRunner(
     }
 
     private companion object {
+        val CAPTURED_DEPENDENCY_REFUSALS =
+            setOf(
+                PipelineErrorCodes.Dashboard.RUNTIME_CONFIGURATION_STALE,
+                PipelineErrorCodes.Dashboard.RUNTIME_DEPENDENCY_MISSING,
+                PipelineErrorCodes.Dashboard.SOURCE_NOT_READ_ONLY,
+            )
+
         /** §12.9's whole `${parent_param}` reference form — the same pattern CompositionRules validates. */
         val PARAMETER_REFERENCE = Regex("^\\$\\{([a-z_][a-z0-9_]*)\\}$")
 

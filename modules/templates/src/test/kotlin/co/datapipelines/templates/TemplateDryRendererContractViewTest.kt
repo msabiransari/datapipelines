@@ -127,6 +127,18 @@ class TemplateDryRendererContractViewTest {
             )
     }
 
+    @Test
+    fun `a contract not stored yet has the view its stored version would have (#1234)`() {
+        mapOf(
+            "test/row.jsonata" to rowContract,
+            "test/value.jsonata" to valueContract,
+            "test/obj.jsonata" to objContract,
+            "test/body.jsonata" to bodyContract,
+        ).forEach { (id, contract) ->
+            contract.view() shouldBe dryRenderer.scriptContract(workspaceId, TemplateRef(id, 1))
+        }
+    }
+
     private fun script(
         id: String,
         contract: ScriptContract,

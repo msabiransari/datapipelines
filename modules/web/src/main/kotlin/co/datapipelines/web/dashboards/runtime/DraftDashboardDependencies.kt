@@ -30,6 +30,7 @@ internal class DraftDashboardDependencies(
         visualizations: Map<String, ArtifactVersion<VisualizationBody>>,
         set: ParameterSetVersion?,
         sources: Map<String, ResolvedSource>,
+        lookup: TemplateRef? = null,
     ): List<String> {
         val hashes = mutableListOf<String>()
         val templatePins = ArrayDeque<TemplateRef>()
@@ -40,7 +41,12 @@ internal class DraftDashboardDependencies(
         }
         set?.body?.parameters?.forEach { parameter -> parameter.source?.template?.let(templatePins::addLast) }
         pipelineHashes(workspaceId, sources, templatePins, hashes)
-        templateHashes(workspaceId, templatePins, hashes)
+        val seenTemplates = mutableSetOf<TemplateRef>()
+        templateHashes(workspaceId, templatePins, hashes, seenTemplates, "template")
+        lookup?.let {
+            templatePins.addLast(it)
+            templateHashes(workspaceId, templatePins, hashes, seenTemplates, "end_user_lookup.template")
+        }
         return hashes
     }
 
@@ -105,15 +111,16 @@ internal class DraftDashboardDependencies(
         workspaceId: UUID,
         templatePins: ArrayDeque<TemplateRef>,
         hashes: MutableList<String>,
+        seenTemplates: MutableSet<TemplateRef>,
+        kind: String,
     ) {
-        val seenTemplates = mutableSetOf<TemplateRef>()
         while (templatePins.isNotEmpty()) {
             val ref = templatePins.removeFirst()
             if (!seenTemplates.add(ref)) continue
             val template =
                 templates.findVersion(workspaceId, ReadLens.Everything, ref.id, ref.version)
-                    ?: throw missing("template", ref.id, NOT_FOUND)
-            if (!admitted(template.status, allowDraft = true)) throw missing("template", ref.id, NOT_RELEASED)
+                    ?: throw missing(kind, ref.id, NOT_FOUND)
+            if (!admitted(template.status, allowDraft = true)) throw missing(kind, ref.id, NOT_RELEASED)
             hashes += "template|${ref.id}|${ref.version}|${template.bodyHash}"
             template.imports.forEach { templatePins.addLast(TemplateRef(it.id, it.version)) }
         }

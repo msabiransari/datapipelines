@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.events.DataReady
 import co.datapipelines.events.ExecutionAborted
 import co.datapipelines.events.NodeCompleted
@@ -461,6 +462,50 @@ class PipelineExecutorTest {
                 failure.failedNodeId shouldBe "caller"
                 failure.errorCode shouldBe PipelineErrorCodes.Node.DATASOURCE_NOT_FOUND
                 h.emitter.count(SseEventType.PIPELINE_COMPLETED) shouldBe 0
+            }
+        }
+
+    /**
+     * The 2026-12-08 ruling (#1124 r10): the executor hands nodes the staging engine itself even
+     * when an end user's id is bound and the tempdb is H2. A pipeline whose query result carries
+     * the id stages it into tempdb and a second node reads it back to the caller; the wrapper
+     * this call site used to select would fail exactly this execution, so SUCCESS is the
+     * discriminator.
+     */
+    @Test
+    fun `an execution carrying the end user's id stages it through H2 tempdb to the caller`() =
+        runBlocking<Unit> {
+            val marker = "IDENTITY-EXEC-STAGING-9f4"
+            val source =
+                h2Datasource(
+                    "eu_src",
+                    listOf("CREATE TABLE eu_src (viewer VARCHAR(64))", "INSERT INTO eu_src VALUES ('$marker')"),
+                )
+            val registry = FakeDatasourceRegistry(mapOf("eu_src" to source))
+
+            harness(
+                mapOf(
+                    "stage_viewer" to "SELECT viewer FROM eu_src",
+                    "emit_viewer" to """SELECT viewer FROM "stg_viewer" """,
+                ),
+                registry = registry,
+            ).use { h ->
+                val request =
+                    Fixtures
+                        .request(
+                            Fixtures.pipeline(
+                                listOf(
+                                    Fixtures.node("stage_viewer", source = "eu_src", output = NodeOutput.Tempdb("stg_viewer")),
+                                    Fixtures.node("emit_viewer", source = "tempdb", dependsOn = listOf("stage_viewer")),
+                                ),
+                            ),
+                        ).copy(endUserIdentity = IdentityBind(marker))
+
+                val result = h.executor.execute(request)
+
+                result.status shouldBe ExecutionStatus.SUCCESS
+                result.nodeStats.sumOf { it.rowsOut } shouldBe 2
+                h.emitter.count(SseEventType.PIPELINE_FAILED) shouldBe 0
             }
         }
 

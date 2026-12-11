@@ -33,7 +33,7 @@ import java.util.UUID
 /**
  * #877 §A.4: the PRODUCTION registry — every descriptor bean `ReleaseConfiguration`, `EndpointsConfiguration` and
  * `DependencyGraphNonArtifactConfiguration` declare, over a real PostgreSQL — answers [IncomingResult.Page] for each of
- * the twelve arms of the record §14 table, and [IncomingResult.Unsupported] for every other (target, dependents) pair of
+ * the fourteen arms of the record §14 table, and [IncomingResult.Unsupported] for every other (target, dependents) pair of
  * the production families. An adapter throws on `Unsupported` (fail closed, a lifecycle verb rolls back), so this is
  * what makes that throw unreachable in a correctly wired app: unregister one arm and this test is red.
  */
@@ -61,7 +61,7 @@ class IncomingArmWiringTest {
     }
 
     @Test
-    fun `the twelve arms answer a page and every other pair is unsupported`() {
+    fun `the fourteen arms answer a page and every other pair is unsupported`() {
         context.run { context ->
             val answered =
                 FamilyKey.PRODUCTION.keys.flatMap { target ->
@@ -77,7 +77,7 @@ class IncomingArmWiringTest {
                 }
             }
             answered.count { it.third is IncomingResult.Page } shouldBe ARMS.values.sumOf { it.size }
-            ARMS.values.sumOf { it.size } shouldBe TWELVE
+            ARMS.values.sumOf { it.size } shouldBe FOURTEEN
         }
     }
 
@@ -117,16 +117,17 @@ class IncomingArmWiringTest {
         val DATA_SOURCE = SharedPostgres.dataSource()
         val WORKSPACE: UUID = UUID.randomUUID()
         val BUDGET: Duration = Duration.ofSeconds(30)
-        const val TWELVE = 12
+        const val FOURTEEN = 14
 
         /** Record §14's arm table: target family → the dependent families whose stored references it answers. */
         val ARMS: Map<FamilyKey, Set<FamilyKey>> =
             mapOf(
-                FamilyKey.TEMPLATE to setOf(FamilyKey.PIPELINE, FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION),
+                FamilyKey.TEMPLATE to
+                    setOf(FamilyKey.PIPELINE, FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD),
                 FamilyKey.PIPELINE to setOf(FamilyKey.PIPELINE, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT, FamilyKey.SCHEDULE),
                 FamilyKey.PARAMETER_SET to setOf(FamilyKey.DASHBOARD),
                 FamilyKey.VISUALIZATION to setOf(FamilyKey.DASHBOARD),
-                FamilyKey.DATASOURCE to setOf(FamilyKey.PIPELINE, FamilyKey.PARAMETER_SET),
+                FamilyKey.DATASOURCE to setOf(FamilyKey.PIPELINE, FamilyKey.PARAMETER_SET, FamilyKey.DASHBOARD),
             )
     }
 }

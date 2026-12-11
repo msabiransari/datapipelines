@@ -1,6 +1,6 @@
 # Dashboards
 
-**Status:** v0.108 — the fifteen chart types have one choosing table and a test case's `mark_count` is counted by the type (§2.1.2, §2.1.3, #1079), beside v0.107 — a picker of the pinned set may bind the end user's id as `:end_user_id`, so a dashboard whose set reads it demands the relay's header, and an embedded caller's inline parameter errors carry only a code, a fixed sentence and an allowlisted reason (§2.2, §5.2, §5.5, §5.7, #1135), beside v0.106 — a dashboard whose pipelines declare `end_user_id` reads the end user's id from the relay's `DP-End-User-Id` header, refuses it from a signed-in session (every other key kind is refused by kind first), a malformed value and a missing one, and never lets a document bind or override it (§2.2, §5.2, §5.4, §5.5, §5.7, #1124), beside the relay's wire contract lives in the relay document (§6.5, #1120), a KPI card accepts an ISO currency code (§2.1.2, #1126), the dashboard runtime has a served error reference (§5.9, #1127), the client exposes host hooks (§6.1, #1123), and the reference proxy implements the relay rules (§6.5, #1119), beside v0.100 — promotion sends one dashboard per step with no arm ceiling, and the promoter lens is R2a (§3.3, §4.1, §5; #523) beside a chart refuses a draw whose occupied category-band marks run under one CSS pixel, naming the axis and counts, recoverable in a larger frame (§2.1.2, #1117) beside a gauge's bands and target are checked at save (§2.1.2, #1103) beside radar compares series over category spokes with one zero-based scale (#1077) beside sparkline draws one trend on a bare frame with a fitted last value and selected-point card (#1076) beside histogram distributions use nice bins and whole count ticks (#1071) beside combo layers share a category axis with one or two value axes (#1069) beside a count value axis on a linear scale marks whole numbers only (#1102) beside a line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick (#1094) beside treemap draws nested rectangles sized by value (#1078) beside gauge draws one aggregate on a required range with optional tone bands and a target (#1075) beside waterfall draws running changes and a closing total (#1073) beside box draws quartiles and whiskers per category (#1072) beside heatmap draws one shaded cell per pair of categories (#1070) beside pie and donut draw parts of a whole (#1068) beside a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the datapipelines-dashboard client, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
+**Status:** v0.114 §5.7's inventory expands each depth's frontier in a step of its own, so its run time no longer depends on which tables have planner statistics and its report is unchanged (#1244), beside v0.113 — §6.1 lists all five position-warning chart types on `chart.rule.null-position` and separates engine render refusals (`chart.rule.negative-part` on pie, funnel, radar and treemap among them) from render warnings (§6.1, #1231), beside v0.112 carries a dashboard's end-user lookup through export, import and promotion (§3.3, #1234), beside v0.111 counts a bound key's refresh streams by the person each is for (§6.5, #1136), beside v0.110 — View as through an end-user lookup — beside v0.108 — the fifteen chart types have one choosing table and a test case's `mark_count` is counted by the type (§2.1.2, §2.1.3, #1079), beside v0.107 — a picker of the pinned set may bind the end user's id as `:end_user_id`, so a dashboard whose set reads it demands the relay's header, and an embedded caller's inline parameter errors carry only a code, a fixed sentence and an allowlisted reason (§2.2, §5.2, §5.5, §5.7, #1135), beside v0.106 — a dashboard whose pipelines declare `end_user_id` reads the end user's id from the relay's `DP-End-User-Id` header, refuses it from a signed-in session (every other key kind is refused by kind first), a malformed value and a missing one, and never lets a document bind or override it (§2.2, §5.2, §5.4, §5.5, §5.7, #1124), beside the relay's wire contract lives in the relay document (§6.5, #1120), a KPI card accepts an ISO currency code (§2.1.2, #1126), the dashboard runtime has a served error reference (§5.9, #1127), the client exposes host hooks (§6.1, #1123), and the reference proxy implements the relay rules (§6.5, #1119), beside v0.100 — promotion sends one dashboard per step with no arm ceiling, and the promoter lens is R2a (§3.3, §4.1, §5; #523) beside a chart refuses a draw whose occupied category-band marks run under one CSS pixel, naming the axis and counts, recoverable in a larger frame (§2.1.2, #1117) beside a gauge's bands and target are checked at save (§2.1.2, #1103) beside radar compares series over category spokes with one zero-based scale (#1077) beside sparkline draws one trend on a bare frame with a fitted last value and selected-point card (#1076) beside histogram distributions use nice bins and whole count ticks (#1071) beside combo layers share a category axis with one or two value axes (#1069) beside a count value axis on a linear scale marks whole numbers only (#1102) beside a line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick (#1094) beside treemap draws nested rectangles sized by value (#1078) beside gauge draws one aggregate on a required range with optional tone bands and a target (#1075) beside waterfall draws running changes and a closing total (#1073) beside box draws quartiles and whiskers per category (#1072) beside heatmap draws one shaded cell per pair of categories (#1070) beside pie and donut draw parts of a whole (#1068) beside a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the datapipelines-dashboard client, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
 board's small-slot margins and its breakpoint collapse (§6.2, §6.3, #386/#387), 328's release-record judgement (§4.3)
 permissions (§4, lane L1b); the transfer routes and their limits' honest contract (§3.3, lanes L1c/L1c-b/L1c-c: the
 import's atomicity, the RELEASE rules on a landing, the aggregate count ceiling, the wire's per-family arms); the server
@@ -15,7 +15,7 @@ page, the screenshot upload and the two test tools — §3.4.1 (lane L4b, #353).
 [MCP Server](mcp-server.md) (§6.2.50–§6.2.62 — the tools), [Auth](auth.md) (§7.6 — the permissions)
 **Design:** the [dashboard implementation spec](superpowers/specs/2026-09-28-dashboard-implementation-spec.md) and
 the [design record](superpowers/specs/2026-09-25-dashboard-authoring-design-draft.md) (decisions D1–D63)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-11
 
 A dashboard presents pipeline results. Draft development admits draft dependencies; published boards require released dependencies. It is built from two versioned artifacts: **visualizations** —
 a chart, table or KPI bound to named inputs, reusable across dashboards — and **dashboards**, which pin exact pipeline versions as sources, map their results onto visualization inputs, and arrange visualizations, groups, actions and
@@ -533,6 +533,7 @@ the case runs; a `DECIMAL` is a JSON number on the wire (type-system §3), so wr
 |---|---|
 | names | The occurrences', groups', actions' and action controls' names and the pinned set's parameter names share ONE namespace (D15): an object name is `[a-z][a-z0-9_]{0,63}`, and no two share a name across kinds (`dashboard.validation.duplicate_name`). Sources are unique among themselves. Every object carries a `type` that matches its list ([Enumerations §34](enums.md)) |
 | `parameter_set` | Optional: at most one pinned set version (D40); a DRAFT is accepted here, the release requires it RELEASED. A pinned version whose picker reads the end user's id on an H2 datasource, or cannot be read there, is refused (`dashboard.validation.body_invalid`, `details.reason` `end_user_unsupported`, naming the parameter and the datasource; #1135) |
+| `end_user_lookup` | A closed object `{"template":{"id":"people/search.sql","version":2},"datasource":"accounts"}`. Required when a source or picker reads the end user. Omit it when all pins resolve as nonreaders. The exact SQL template and its imports use a datasource visible to the dashboard's workspace. |
 | `sources[]` | A pinned live pipeline version (DRAFT or RELEASED during authoring; RELEASED at release/import, `dashboard.validation.source_not_released`) that must pass the read-only rule, child pipelines included (`dashboard.validation.source_not_read_only`, D38). `parameters` binds each pipeline parameter EITHER to a set parameter (`{"parameter": …}`) OR to a literal (`{"value": …}` — a scalar or a list of scalars); every REQUIRED pipeline parameter is bound, here or by an outgoing override (`dashboard.validation.parameter_unbound`). The reserved name `end_user_id` is never bound here: the runtime supplies it (§5.5, #1124), so a binding is refused (`dashboard.validation.body_invalid`, `details.reason` `end_user_bound`) and a required `end_user_id` is never reported unbound |
 | `visualizations[]` | An occurrence of a pinned visualization version (a DRAFT is accepted here); `inputs` maps EVERY input of that visualization to a source (`dashboard.validation.input_unbound`), whose caller output columns must supply each input column by name and type (`dashboard.validation.input_contract_mismatch`, naming the column). `timeout_seconds` is 1–900 |
 | `groups[]` | Containers for composition and action scope, never a name or evaluation scope (D47). A member is an occurrence, a group, an action control or a set parameter; nothing belongs to two groups and no group contains itself |
@@ -556,6 +557,13 @@ declares `end_user_id`, or (#1135) a picker of the pinned set binds `:end_user_i
 ([REST §23.2](rest-api.md)). When the set's queries cannot be read — a pin or an import that does not resolve, a
 template that names the key in an expression — and no release declares the name, the answer is unknown and the member
 is omitted.
+
+The lookup query binds `:search` as its only parameter, includes `ORDER BY`, and returns exactly two text
+columns named `value` and `display_value` in either order. Use `value` for the exact id the host sends and
+`display_value` for the name the author can choose. A bound read-only trial checks the column metadata even
+if it finds zero rows. Full validation applies on save, validate, release and restore. A released historical
+reader without a lookup can still run with an admitted id. A released dashboard's ordinary execution can
+continue if its lookup fails and its other dependencies remain healthy.
 
 **H2 does not receive the end user's id (#1135).** A picker whose query reads the end user's id is unsupported on
 every H2 datasource. H2 writes its own driver trace, outside the application's logging, and that trace can quote a
@@ -689,8 +697,72 @@ lands promoted artifacts through the WIRE, never through the import verb, ONE ST
 envelopes), bound through the same strict readers (the bounds hold on receive as on save) and saved in that step's
 own transaction. **A dashboard's pins travel as steps of their own** — each pinned visualization, and each template
 and parameter set it pins, is sent before the dashboard, so the dashboard's step finds them stored; the steps
-already saved stay when a later one is refused. An export is
+already saved stay when a later one is refused. A lookup's template and libraries are such steps, and its datasource
+must be on the target already ([Versioning §10.5](versioning.md#105-datasource-pre-validation)). An export is
 lensed BEFORE it is built — a visualization or dashboard the promoter lens hides is the same 404 an absent id gets.
+
+**A dashboard with an end-user lookup carries its templates (#1234).** Its export adds three members, and an export
+without a lookup has none of them: `templates`, the lookup's template and every library it imports, each at the exact
+released version it pins; `manifest.template_pins`, the same list as `{id, version}`; and `manifest.datasource`, the
+NAME of the lookup's datasource. The datasource is local to each server: its address, its credentials and its rows
+never travel. The server that imports the dashboard needs, in the importing workspace, the pinned pipelines and set,
+and a datasource of that name, granted to it, whose tables the lookup's SQL can read. One real export, its
+`visualizations` and the libraries' other members shortened:
+
+```json
+{
+  "dashboard": { "id": "a27be0d8-79a8-495a-8d9f-b6a84d622c64", "name": "dltx/boards/people", "version": 1,
+                 "end_user_lookup": { "template": { "id": "dltx/lookup/people.sql", "version": 1 }, "datasource": "dltx-customers" } },
+  "visualizations": [],
+  "templates": [
+    { "schema_version": 1, "id": "dltx/lookup/people.sql", "engine": "freemarker", "type": "sql", "dialect": "POSTGRES",
+      "display_name": "people.sql", "description": "", "is_library": false, "version": 1,
+      "body": "SELECT CAST(account_id AS TEXT) AS value, display_name AS display_value FROM accounts WHERE <@by_name.match/> OR <@by_id.match/> ORDER BY display_name, account_id",
+      "body_hash": "9c131a5ee14788cd863768e80f622d3f5d24046457e9b5efb9e4b23dcb1fce17",
+      "imports": [ { "id": "dltx/lookup/by_name.sql", "version": 1, "alias": "by_name" },
+                   { "id": "dltx/lookup/by_id.sql", "version": 1, "alias": "by_id" } ] },
+    { "id": "dltx/lookup/by_name.sql", "version": 1 },
+    { "id": "dltx/lookup/by_id.sql", "version": 1 },
+    { "id": "dltx/lookup/search.sql", "version": 1 }
+  ],
+  "manifest": {
+    "dashboard_id": "a27be0d8-79a8-495a-8d9f-b6a84d622c64", "dashboard_version": 1,
+    "dashboard_body_hash": "aaf903cf33ae7d100c7bea0ee0b3ca943ab16f9d29003d64d914120a4544c178",
+    "exported_at": "2026-12-10T14:00:30.394189412Z", "evidence": null,
+    "visualization_pins": [ { "name": "dltx/charts/first", "version": 1 }, { "name": "dltx/charts/second", "version": 1 } ],
+    "pipeline_pins": [ { "name": "dltx/pipelines/reads", "version": 1 } ],
+    "parameter_set_pin": null,
+    "template_pins": [ { "id": "dltx/lookup/people.sql", "version": 1 }, { "id": "dltx/lookup/by_name.sql", "version": 1 },
+                       { "id": "dltx/lookup/by_id.sql", "version": 1 }, { "id": "dltx/lookup/search.sql", "version": 1 } ],
+    "datasource": "dltx-customers"
+  }
+}
+```
+
+Both libraries import `search.sql`, which is one entry: a template is listed once however many import it.
+
+**What its import reads.** Two places may hold a template: the envelope's own `templates` and each visualization's.
+Either may supply what the other's document needs, and a template already released in the workspace needs no copy. The
+manifest is a list for a reader and decides nothing: leaving it out, adding to it or reordering it changes no answer.
+Every entry of the envelope's own `templates` is an exact `{id, version}` that the lookup or a bundled visualization's
+script reaches; the first that is not is refused `400 dashboard.validation.body_invalid` at `templates[i]`. A
+visualization's own list stays open: an extra entry there is imported as before. A dashboard WITHOUT a lookup ignores
+a top-level `templates` altogether.
+
+**The order it is judged in.** The envelope's shape, the bounds and each entry's pin; then what the lookup needs and
+does not have (`400 dashboard.import.missing_dependency`, or `409 dashboard.release.dependency_not_released` for a
+version here that is not RELEASED, at `end_user_lookup.template`), a damaged or conflicting copy of it
+(`409 template.version.conflict`); then the first unrelated entry; then the templates, the visualizations and the
+dashboard by the rules above; then the lookup's query, run once for at most two rows against this server's
+datasource. Until that query has answered nothing is written, and a refusal before it never opens the datasource.
+
+**The order it is written in.** One transaction, under the workspace's writer guard: the templates, a library before
+what imports it and otherwise in the order supplied (the envelope's own first), then the visualizations, then the
+dashboard. The datasource, its grant and every template the query read are checked again inside it: a change since the
+query is `400 dashboard.validation.body_invalid` (`end_user_lookup_changed`), a grant that went is
+`400 dashboard.import.missing_dependency`, and either one takes the whole bundle back. A template supplied in two
+versions serves the one that landed first; one that already serves a version here keeps it. Importing the same envelope
+again changes nothing.
 
 ### 3.4 The test sessions and the evidence (#352, the spec's §11)
 
@@ -864,11 +936,13 @@ that contrast is the point of the record).
 | `visualizations_create`, `visualizations_update` | create / update | Write the document (the arguments ARE its keys); the new-root confirmation on create; `expected_hash` on update |
 | `visualizations_purge_draft` | `visualization.version.manage` | Purge a draft at its hash — never one a live dashboard pins |
 | `visualizations_test_start`, `visualizations_test_submit` | `visualization.update` | §3.4.1's start and submit — the preview URL on start, the single-use upload on a GREEN submit (the upload itself is the REST route) |
-| `dashboards_list`, `dashboards_get` | `dashboard.read` | Browse; read the working version with each pin's status, each source's release and read-only verdict (lensed), and `last_refresh` (the CALLER's own latest refresh — id, version, status, stamps — or null; through an MCP key, which is its own identity, it is null today: no tool refreshes a dashboard, §5) |
+| `dashboards_list`, `dashboards_get` | `dashboard.read` | Browse; read the working version with each pin's status, each source's release and read-only verdict (lensed), and `last_refresh` (the latest member-owned refresh — id, version, status and stamps — or null. A key-owned test returns its own refresh ID) |
 | `dashboards_create`, `dashboards_update`, `dashboards_purge_draft` | create / update / version.manage | As the visualization tools |
 | `dashboards_validate` | `dashboard.update` | §4.2 |
+| `dashboards_end_users_search` | `dashboard.view_as` | Search the working version's lookup. |
+| `dashboards_test_run` | `dashboard.view_as` | Test the working version and read picker and card outcomes. |
 
-No tool releases or executes anything. The served manual's `dashboards` guide is the authoring loop in the order
+No tool releases anything. One tool runs a dashboard, as a test. `dashboards_test_run` runs the working version and answers what happened, without data. The served manual's `dashboards` guide is the authoring loop in the order
 an agent needs it, including the test loop of §3.4.1.
 
 ---
@@ -933,8 +1007,8 @@ looked up). An explicitly selected DRAFT dashboard admits live DRAFT or RELEASED
 DISCARDED or unsafe dependencies refuse `dashboard.runtime.dependency_missing`. A dashboard with no release is absent
 from the default released runtime read; its explicitly selected draft remains available to an authorized session.
 
-The parameters and refresh routes read one more request header, `DP-End-User-Id` — the end user's id, sent only by a
-host's relay holding a `dashboard` key (§5.5, #1124). The configuration and abort routes ignore it.
+The parameters and refresh routes read one more request header, `DP-End-User-Id` — the end user's id, sent by a
+host's relay holding a bound `dashboard` key or by an interactive session with `dashboard.view_as`. The configuration and abort routes ignore it.
 
 Through a `dashboard` key, a parameters answer's inline errors (each parameter's `state.errors`) are projected before
 they are written (#1135, relay design record §4.6): each keeps its `code`, a fixed sentence for its `message` chosen by
@@ -962,6 +1036,10 @@ rejection is `render.failed`, and a missed acknowledgment is `render.timeout` (�
 `timeouts` also carries `heartbeat_seconds` — the server's `datapipelines.sse.heartbeat-interval-seconds`
 ([Configuration §3.6](configuration.md)) — which the client's stall watchdog uses (§6.6): an open stream
 that delivers no byte for three heartbeats is cut and reported.
+
+For an interactive session holding `dashboard.view_as`, config appends `requires_end_user_id`
+after `budgets`. The Boolean describes the resolved version's parameters and refresh admission
+rule. A reading source, a reading picker or an undecidable picker makes it true.
 
 ### 5.4 Parameters
 
@@ -1000,7 +1078,7 @@ evaluated — an invalid selection is a 400 before anything is held; then the pl
   application that embeds it."). Nothing runs with an empty value, and a dashboard that does not read the end user
   ignores a well-formed header from a `dashboard` key. The plan gives the id, unchanged, to every source whose release
   declares the name, AFTER its bindings and outgoing overrides; a source whose release does not declare it never
-  receives the name. No refusal, log line or stream frame carries the value.
+  receives the name. No refusal or stream frame carries the value.
 - **A picker that depends on the person (#1135).** A dashboard also reads the end user when a picker of its pinned set
   binds `:end_user_id` in its query — read over every template-backed picker's pinned template and its declared imports,
   every branch of every conditional included, never by rendering one path. Both evaluations of the set — the parameters
@@ -1093,10 +1171,11 @@ end user's id. The id travels to each execution as its pipeline's `end_user_id` 
 execution's parameters like any parameter value. That includes the parameter list of the execution's own
 `execution_started` event, which is kept with the execution's event history and replayed to whoever reads that
 execution's events (`docs/rest-api.md` §6.4.1). A member who may read that execution can read both, and nobody else can.
-The platform puts the id in no other event, no failure and no log line, and nothing it adds to the dashboard's own
-stream or sends to a browser carries it; only a result column the pipeline itself selects does, and that is the
-author's (below). Two end users' refreshes of one dashboard share nothing: an execution is shared only within one
-refresh (§5.5). Send an id, never a name or an email address.
+Datapipelines' own logs, traces, events and authorized records may contain the id — a query's trace can show it as the
+bound value of its parameter. Nothing the platform adds to the dashboard's own stream or sends to a browser carries
+it; only a result column the pipeline itself selects does, and that is the author's (below). Two end users' refreshes
+of one dashboard share nothing: an execution is shared only within one refresh (§5.5). Send an id, never a name or an
+email address.
 
 **A set's pickers and the end user's id (#1135).** An evaluation's record (the set's history) stores ids, names,
 codes, counts and reason words, never a value or a bind, so the end user's id is not in it. Two evaluations share
@@ -1259,13 +1338,20 @@ WITH RECURSIVE versions AS (
                   ) AS frontier
          ) n
    WHERE w.depth <= 10 AND w.reached <= 10000 AND cardinality(n.frontier) > 0
-), steps AS (
-  SELECT w.workspace_id, w.root, w.depth + 1 AS depth, f.node AS parent, e.child
+), expanded AS MATERIALIZED (
+  -- One row per root, depth and version of that depth's frontier. Kept as its own materialized step: unnesting an
+  -- array needs one nested loop whatever is set above, and inside a larger join the planner is free to put that
+  -- loop around the edges, which grows with the square of a wide graph. Here it has nothing else to go around.
+  SELECT w.workspace_id, w.root, w.depth, f.node
     FROM walk w
    CROSS JOIN LATERAL unnest(w.frontier) AS f(node)
-    JOIN stored st ON st.workspace_id = w.workspace_id AND st.node = f.node
-    JOIN edges e ON e.workspace_id = w.workspace_id AND e.parent = f.node AND e.valid
-   WHERE st.type = 'sql' AND (w.depth = 0 OR st.is_library) AND w.depth <= 10 AND w.reached <= 10000
+   WHERE w.depth <= 10 AND w.reached <= 10000
+), steps AS (
+  SELECT x.workspace_id, x.root, x.depth + 1 AS depth, x.node AS parent, e.child
+    FROM expanded x
+    JOIN stored st ON st.workspace_id = x.workspace_id AND st.node = x.node
+    JOIN edges e ON e.workspace_id = x.workspace_id AND e.parent = x.node AND e.valid
+   WHERE st.type = 'sql' AND (x.depth = 0 OR st.is_library)
 ), reentry AS (
   -- An import back to the picker's own template, directly or through libraries: the product's path starts at that
   -- template, so this is a cycle, and an import of a template that is not a library is ineligible besides. The walk
@@ -1535,6 +1621,39 @@ instance.resize(); instance.dispose();
 instance.recover("retry" | "reload"); instance.on("edit" | "commit" | "action", listener);
 ```
 
+A session dashboard that uses View as initializes with a factory:
+
+```js
+const board = DatapipelinesDashboard.init({
+  server: { baseUrl: "", credentials: "session" },
+  dashboard: { id: dashboardId, version: dashboardVersion },
+  container: chartHost,
+  parametersContainer: filtersHost,
+  adapterFactory({ container, parametersContainer }) {
+    return DatapipelinesDashboard.adapters(container, { parametersContainer });
+  },
+  endUserId: selectedId,
+});
+await board.setEndUserId(anotherId);
+await board.setEndUserId(null);
+```
+
+Give one of `adapter` and `adapterFactory`. The legacy `adapter` form continues to run ordinary
+sessions. A custom adapter factory returns the same twelve-method adapter and paints all
+person-specific output inside the two supplied child elements. The chart host contains both when
+the outer `parametersContainer` is omitted. A switch, Stop, session suspension or disposal
+detaches both children before calling teardown, preserving the host's controls. The factory
+receives elements only. The public instance and its original `ready` promise span the changes.
+
+An omitted or undefined `endUserId` starts without identity. Passing a valid id to the setter
+starts the new person's evaluation and refresh. Pick resolves after refresh start and a superseded
+call settles without publishing. Repeating the same id is a no-op. Stop synchronously drops
+the previous person's state and settles without waiting on a restart. Only a current successful
+config with `requires_end_user_id === false` permits a headerless restart. Stop with a pending config
+waits for active-version metadata before any restart. Repeated Stop is a no-op. While the session
+is suspended a pick throws `session.ended` and local Stop still clears. Identity requires a session
+dashboard and factory. Invalid calls throw `init.invalid` before sends or state changes.
+
 **The host hooks.** `host` is an optional object; every member is optional. The client reads each member
 once at `init` and refuses a wrong type, an unknown member, or an invalid `locale`/`timeZone` with
 `init.invalid` naming the member. A hook that throws, rejects, or returns the wrong type never breaks a
@@ -1565,8 +1684,7 @@ so the client works inside a frame it was not loaded in. The clock, timers, rand
 DOM are the browser's, not hooks. `options.onStreamEvent` and `options.parameterLockSeconds` are read by
 the code and are not hooks — the first witnesses every frame, the second is the parameter lock window.
 
-`version` is `"released"` — the current release and the first-party page's own DEFAULT (the workspace writes no
-version attribute unless the URL named one) — or, since #369, a positive INTEGER naming the version a named-version
+`version` is `"released"` for the current release, or a positive integer naming the version a named-version
 view is looking at (§5.2; the server refuses a version the caller may not see, and a `dashboard` key never names one). Anything else is refused with `init.version_unsupported`. Re-initialising
 a container that already mounts an instance throws `DashboardAlreadyMounted`; after `dispose()` the
 container is unmarked and a fresh `init` is legitimate.
@@ -1579,14 +1697,18 @@ drawn by the datapipelines client library"; the message never echoes the host's 
 While drawing, a chart publishes render warnings — `{ scope: "render", severity: "warning", code, name, refreshId }`,
 each code once per occurrence per refresh, superseded by the next refresh's frame: `chart.rule.null-category` (rows
 with a null category or series were left out), `chart.rule.non-finite` (a value too large to draw was left out; a gauge also uses it for an overflowing domain span),
-`chart.rule.negative-part` (a pie, funnel or treemap with a negative aggregate): "This chart cannot show negative values."; `chart.rule.null-position` (rows of a line, an area or a sparkline whose position is null, is a time that cannot be read or is not
-a finite number were left out), `chart.rule.log-nonpositive` (on a log axis of any chart type a value at or below
+`chart.rule.null-position` (rows of a line, an area or a sparkline whose position is null, is a time that cannot be read or is not
+a finite number, of a scatter whose `x`, `y` or `size` is null or whose time `x` cannot be read, or of a histogram whose `x` is null were left out), `chart.rule.log-nonpositive` (on a log axis of any chart type a value at or below
 zero was not drawn), `chart.frame-too-small`, `chart.text.width-missing`, and `chart.token-refused` — once per
 refused token, naming it — when the page's value of a `--chart-*` token is not one that token may hold and its
 default was drawn (§6.3). No rows is not a warning: the chart draws its no-data picture and the card shows its empty
 state. A warning carries its code and a fixed sentence, never document text or a bound value: each code the engine
 warns with has its own sentence, and a code the page's adapter does not know (an engine newer than the adapter)
-shows the general sentence "the chart was drawn with a warning".
+shows the general sentence "the chart was drawn with a warning". An engine render refusal — `chart.rule.negative-part`
+(a pie, funnel, radar or treemap with a negative aggregate: "This chart cannot show negative values."),
+`chart.rule.radar-axes`, `chart.rule.category-density`, `chart.too_many_rows`, `chart.too_many_series` or
+`chart.too_many_marks` — is not a render warning: it rejects the draw (`state` `"refused"`) and reports `render.failed`
+with the refusal's fixed sentence shown on the card (§6.3, §6.6).
 
 Bootstrap is the four-step barrier, each step awaited: validate the adapter → fetch the configuration → mount the layout → fetch and render the parameter state (an explicit
 no-op without a set) → mount the occurrences → invoke the `initial` actions. Any failure rejects
@@ -1852,10 +1974,17 @@ The loader adds no page-policy allowance.
   `DASHBOARD_KEY`, `RELAY_SIGN_IN` and `RELAY_ALLOWED_DASHBOARDS` from env; `node proxy.mjs` — the README beside it
   names every setting, its default and the relay's own answers). Its tests, and the checking tool any relay runs,
   are listed in [the relay document's section 13](dashboard-relay.md#13-the-two-worked-examples-and-the-tool).
-- **One key = one budget.** The stream cap (`datapipelines.sse.max-streams-per-user`,
-  [Configuration §3.6](configuration.md)) and the rate limit count the key, so every person behind one relay shares
-  its budget; a key's refresh records carry `principal_key_id` (never a person) and its executions
-  `executed_by_key_kind = 'dashboard'`.
+- **A key's streams are counted by the person; its requests are not.** A refresh a bound key opens with an admitted
+  `DP-End-User-Id` is counted against that person on that key first — `datapipelines.sse.max-streams-per-end-user` (6)
+  open streams — and then against the key — `datapipelines.sse.max-streams-per-dashboard-key` (500) — **in place of**
+  `datapipelines.sse.max-streams-per-user` (50), so one person at their limit refuses nobody else. A refresh the key
+  opens without the header is counted by `max-streams-per-user` alone, and the two never fill each other. A "View as"
+  member's refresh is counted against its person first and then, beside the member's every other stream, by
+  `max-streams-per-user`. A refusal is `429 rate_limit.exceeded` without `Retry-After`; `error.details.scope` names the
+  limit (`end_user`, `key` or `user`) and no part of it names the person. The counts are per instance
+  ([Configuration §3.6](configuration.md#36-sse), [REST API §12.1](rest-api.md#121-limits)). The request rate limit
+  counts the key, so every person behind one relay shares it. A key's refresh records carry `principal_key_id` (never a
+  person) and its executions `executed_by_key_kind = 'dashboard'`.
 
 **The relay's contract is [the relay document](dashboard-relay.md).** What the host's backend does to carry the four
 runtime routes and the client's files, in any language — the rules with their reasons and how each is checked, the
@@ -2005,6 +2134,12 @@ before metadata projection. The flat catalog retains its existing server-rendere
 A row — catalog or tree leaf —
 opens the workspace through prepared main-content navigation (#460, §6.4). A draft-only dashboard's row says so (`draft v1 pending
 release`): the list page's promise, kept as a ROW state.
+
+**View as.** Authors, workspace administrators and super admins can search for an end user on
+a board whose source or picker reads that person's id. The workspace pins the resolved version
+across search, config, parameters and refresh. The first pick starts the runtime and displays
+the returned label above the results. Stop clears the view. Search terms, selections and the
+current label live in memory and are cleared before saving a navigation snapshot.
 
 **The workspace.** One URL names one dashboard, one viewed version and one tab. The
 resolution is the family's: the working-version read through the lens first (absent,
@@ -2166,9 +2301,15 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v0.114 | 1244 (#1244, the inventory's plan) — renumbered at merge after #1231's v0.113 | §5.7's inventory expands each depth's frontier in a step of its own, so its run time no longer depends on which tables have planner statistics and its report is unchanged. |
+| 2026-12-11 | v0.113 | 1231 (#1231, chart render warnings and refusals) — renumbered at merge after #1234's v0.112 | **§6.1:** `chart.rule.null-position` also names scatter (null `x`, `y` or `size`, or an unreadable time `x`) and histogram (null `x`); `chart.rule.negative-part` leaves the `severity: "warning"` list and sits with the engine's six render refusals (`state` `"refused"` → `render.failed` on the card, §6.3/§6.6), naming radar beside pie, funnel and treemap. Text only: no code, schema, route, tool or permission row changes. |
+| 2026-12-10 | v0.112 | #1234 — renumbered at merge after #1079's v0.108 | **§3.3:** a dashboard's end-user lookup travels: the export's `templates`, `manifest.template_pins` and `manifest.datasource`, the two places an import reads templates from, the indexed refusal of an unrelated one, the order of judging and writing, one bundle saved or none. |
+| 2026-12-10 | v0.111 | #1136 — renumbered at merge after #1079's v0.108 | **§6.5:** a bound key's refresh streams are counted by the end user each names and then by the key, in place of the per-user cap; a "View as" member's by the person and then by the member. The request rate stays the key's. |
+| 2026-12-09 | v0.110 | #1134 — renumbered at merge after #1079's v0.108 | §4.4 adds working-version search and test runs through MCP. |
+| 2026-12-09 | v0.109 | #1133 — renumbered at merge after #1079's v0.108 | **§2:** Lookup document, bound query and trial. **§§5–7:** View as search and session adapter lifecycle, concrete version pinning and Stop. |
 | 2026-12-09 | v0.108 | 1079 (#1079, conformance and docs) | **§2.1.2:** a choosing table for the fifteen chart types (what each answers, and when another type is the better choice), in the order of [Enumerations §63](enums.md). **§2.1.3:** `mark_count` is the marks a chart draws counted by its type, the visualization tools' `tests` description the authority for every type (the bar's cells kept as the example). No schema, rule or count changes. |
 | 2026-12-06 | v0.107 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory, an executable read-only procedure over every stored set version and each picker's exact pins through transitive imports, conservative (it clears only plain-text bodies it read completely; `reserved_control`, `names_end_user`, `dynamic_template`, `unresolved_pin`, `ineligible_dependency`, `malformed_dependency`, `malformed_set`, `cycle` and `cutoff`, each with object, version, field and pin path, reported before the edge is pruned), its fail-fast `psql` invocation and the exit-status and `inventory_complete` checks before any row is read, its interpretation, the findings to clear before activation, and the rollback with the relay document §3.10's prerequisite. |
-| 2026-12-04 | v0.106 | 1124 (#1124, the end user's id) | **§2.2:** a source binding or an outgoing override of the reserved `end_user_id` is refused (`body_invalid`, `end_user_bound` / `end_user_overridden`), a required `end_user_id` is never unbound, an import and a discarded version's restore judge by the same rules, and validate answers `reads_end_user`. **§2.3:** the id's bound lives at the runtime. **§5.2, §5.4, §5.5:** the parameters and refresh routes judge `DP-End-User-Id` after the dashboard resolves — `403 dashboard.end_user.refused` (`caller_may_not_send`) from a signed-in session (an `mcp`, `endpoint` or `server` key is refused by its kind first, `403 endpoint.key_kind_refused`), `400` `repeated`/`empty`/`too_long`/`bad_character`, `400 dashboard.end_user.missing` when the dashboard reads the end user and none came — and the plan gives the id to every source whose release declares it, after bindings and overrides. **§5.7:** the refresh record gains nothing; the id is stored with each execution's parameters, including its own `execution_started` event's parameter list (kept and replayed with its event history), readable by the members who may read that execution and by nobody else, and in no other event, failure or log line; a member may run such a pipeline with any value (not hidden from members). |
+| 2026-12-04 | v0.106 | 1124 (#1124, the end user's id) | **§2.2:** a source binding or an outgoing override of the reserved `end_user_id` is refused (`body_invalid`, `end_user_bound` / `end_user_overridden`), a required `end_user_id` is never unbound, an import and a discarded version's restore judge by the same rules, and validate answers `reads_end_user`. **§2.3:** the id's bound lives at the runtime. **§5.2, §5.4, §5.5:** the parameters and refresh routes judge `DP-End-User-Id` after the dashboard resolves — `403 dashboard.end_user.refused` (`caller_may_not_send`) from a signed-in session (an `mcp`, `endpoint` or `server` key is refused by its kind first, `403 endpoint.key_kind_refused`), `400` `repeated`/`empty`/`too_long`/`bad_character`, `400 dashboard.end_user.missing` when the dashboard reads the end user and none came — and the plan gives the id to every source whose release declares it, after bindings and overrides. **§5.7:** the refresh record gains nothing; the id is stored with each execution's parameters, including its own `execution_started` event's parameter list (kept and replayed with its event history), readable by the members who may read that execution and by nobody else, and in no other event or failure; a member may run such a pipeline with any value (not hidden from members). |
 | 2026-11-30 | v0.105 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1126's v0.104 | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.103 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). **§5.8:** the sentence on the `dashboard` key points to the relay document for the wire contract and keeps §6.5 for the two credential modes. **§5.9:** the client's name across a line break. No route, tool or permission row. |
 | 2026-11-29 | v0.104 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |
 | 2026-11-28 | v0.103 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the datapipelines-dashboard client's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |

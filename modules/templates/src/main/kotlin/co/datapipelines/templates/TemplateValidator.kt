@@ -62,6 +62,13 @@ class TemplateValidator(
     private val citableFacts: CitableFacts = CitableFacts.NONE,
 ) {
     /**
+     * #1234 — these same rules with imports resolved through [resolver]: a dashboard import judges the templates it brings
+     * before any of them is stored, so a library of the same bundle must resolve too.
+     */
+    fun over(resolver: LibraryResolver): TemplateValidator =
+        TemplateValidator(resolver, maxBodyChars, scriptEngines, suiteRunner, citableFacts)
+
+    /**
      * Runs §7 against [draft] and returns every failure. Imports resolve within
      * [workspaceId] (design 2026-08-16-workspaces §3 — cross-workspace references do not
      * exist in v1); no default, so validation without an explicit workspace does not compile.
