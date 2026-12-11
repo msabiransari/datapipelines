@@ -354,20 +354,6 @@ class MetadataLoginGuardIntegrationTest {
                     ),
                 ),
                 defaultPrivilege(
-                    "default on sequences in schema public for a role two memberships away",
-                    "$FAR on sequences in schema public",
-                    listOf(
-                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON SEQUENCES TO $FAR",
-                        "GRANT $FAR TO $BETWEEN",
-                        "GRANT $BETWEEN TO $RUNTIME",
-                    ),
-                    listOf(
-                        "REVOKE $BETWEEN FROM $RUNTIME",
-                        "REVOKE $FAR FROM $BETWEEN",
-                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON SEQUENCES FROM $FAR",
-                    ),
-                ),
-                defaultPrivilege(
                     "default EXECUTE on routines in every schema with NOINHERIT membership",
                     "$BETWEEN on routines in every schema",
                     listOf(
@@ -389,6 +375,20 @@ class MetadataLoginGuardIntegrationTest {
                     listOf(
                         "REVOKE $BETWEEN FROM $RUNTIME",
                         "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE SELECT ON TABLES FROM $BETWEEN",
+                    ),
+                ),
+                defaultPrivilege(
+                    "default on sequences in schema public for a role two memberships away",
+                    "$FAR on sequences in schema public",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON SEQUENCES TO $FAR",
+                        "GRANT $FAR TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "REVOKE $FAR FROM $BETWEEN",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON SEQUENCES FROM $FAR",
                     ),
                 ),
             )
