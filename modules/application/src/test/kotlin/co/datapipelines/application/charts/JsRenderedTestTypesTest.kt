@@ -415,7 +415,9 @@ class JsRenderedTestTypesTest {
         const val DEFAULT_WORKERS = 6
         const val MAX_WORKERS = 6
         const val IDENTITY_BATCH_FIXTURES = 6
-        const val SWEEP_BATCH_FIXTURES = 2
+        // One fixture's 175 frames per evaluation, under the product's 10 s budget. Two per evaluation
+        // ran past that budget twice in one full gate (2026-12-11), when the CPU-capped test slice was busy.
+        const val SWEEP_BATCH_FIXTURES = 1
         const val MAP_TIMEOUT_SECONDS = 300L
         const val EXECUTOR_DRAIN_SECONDS = 30L
         const val CLOSE_TIMEOUT_MILLIS = 2_000L
