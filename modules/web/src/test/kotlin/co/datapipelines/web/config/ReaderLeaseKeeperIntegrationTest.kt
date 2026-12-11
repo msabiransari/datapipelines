@@ -32,7 +32,7 @@ class ReaderLeaseKeeperIntegrationTest {
 
     @BeforeEach
     fun reset() {
-        jdbc.execute("TRUNCATE lake_leases")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE lake_leases")
     }
 
     @Test

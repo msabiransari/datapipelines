@@ -35,10 +35,10 @@ dependencies {
     implementation(libs.spring.boot.starter.jdbc)
 
     // Flyway: this module is the ONLY one that may depend on it (§3.1 rule 2).
-    // Nothing compiles against it — Spring Boot autoconfigures the migration on
-    // startup — so both artifacts are runtimeOnly. Since Flyway 10 the Postgres
-    // support is a separate artifact; flyway-core alone cannot migrate Postgres.
-    runtimeOnly(libs.flyway.core)
+    // Spring Boot autoconfigures the migration on startup; flyway-core is a COMPILE dependency
+    // only for #1236's `MetadataLoginGuard`, the strategy Boot hands its one `Flyway` to. Since
+    // Flyway 10 the Postgres support is a separate artifact; flyway-core alone cannot migrate Postgres.
+    implementation(libs.flyway.core)
     runtimeOnly(libs.flyway.database.postgresql)
 
     // Metadata-DB driver at runtime.

@@ -107,7 +107,7 @@ class RemoveMemberRollbackIntegrationTest {
     fun `a failure AFTER the membership delete rolls the row back - the revoke is refused (T1)`() {
         val fx = fixture()
         plantRefuseFunction()
-        jdbc.jdbcTemplate.execute(
+        SharedPostgres.ownerJdbc.execute(
             "CREATE TRIGGER dp205_revoke_refuse BEFORE UPDATE ON api_keys FOR EACH ROW " +
                 "WHEN (NEW.is_revoked AND NOT OLD.is_revoked) EXECUTE FUNCTION dp205_refuse()",
         )
@@ -126,7 +126,7 @@ class RemoveMemberRollbackIntegrationTest {
     fun `a failure at the LAST write rolls the delete AND the revoke back - the deactivation is refused (T2)`() {
         val fx = fixture()
         plantRefuseFunction()
-        jdbc.jdbcTemplate.execute(
+        SharedPostgres.ownerJdbc.execute(
             "CREATE TRIGGER dp205_deactivate_refuse BEFORE UPDATE ON users FOR EACH ROW " +
                 "WHEN (OLD.is_active AND NOT NEW.is_active) EXECUTE FUNCTION dp205_refuse()",
         )
@@ -328,7 +328,7 @@ class RemoveMemberRollbackIntegrationTest {
 
     /** The one RAISE both triggers share: the message is the oracle, `TG_TABLE_NAME` the diagnosis. */
     private fun plantRefuseFunction() {
-        jdbc.jdbcTemplate.execute(REFUSE_FUNCTION_SQL)
+        SharedPostgres.ownerJdbc.execute(REFUSE_FUNCTION_SQL)
     }
 
     /**
@@ -338,9 +338,9 @@ class RemoveMemberRollbackIntegrationTest {
      * THIS lane's own triggers.
      */
     private fun dropPlantedRefusal() {
-        jdbc.jdbcTemplate.execute("DROP TRIGGER IF EXISTS dp205_revoke_refuse ON api_keys")
-        jdbc.jdbcTemplate.execute("DROP TRIGGER IF EXISTS dp205_deactivate_refuse ON users")
-        jdbc.jdbcTemplate.execute("DROP FUNCTION IF EXISTS dp205_refuse() CASCADE")
+        SharedPostgres.ownerJdbc.execute("DROP TRIGGER IF EXISTS dp205_revoke_refuse ON api_keys")
+        SharedPostgres.ownerJdbc.execute("DROP TRIGGER IF EXISTS dp205_deactivate_refuse ON users")
+        SharedPostgres.ownerJdbc.execute("DROP FUNCTION IF EXISTS dp205_refuse() CASCADE")
     }
 
     // ------------------------------------------------------------------ off-classpath access

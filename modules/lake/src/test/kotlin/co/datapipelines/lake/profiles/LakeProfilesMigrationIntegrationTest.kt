@@ -1,6 +1,7 @@
 package co.datapipelines.lake.profiles
 
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.MetadataLogins
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import org.junit.jupiter.api.Test
@@ -81,14 +82,14 @@ class LakeProfilesMigrationIntegrationTest {
         upTo: Int,
     ): JdbcTemplate {
         val jdbc = JdbcTemplate(DriverManagerDataSource(LakeTestDb.urlFor(LakeTestDb.freshDatabase(database)), "dp", LakeTestDb.password))
-        versioned().filter { it.first <= upTo }.forEach { jdbc.execute(it.second.readText()) }
+        versioned().filter { it.first <= upTo }.forEach { jdbc.execute(MetadataLogins.migration(it.second.readText())) }
         return jdbc
     }
 
     private fun applyFrom(
         jdbc: JdbcTemplate,
         version: Int,
-    ) = versioned().filter { it.first >= version }.forEach { jdbc.execute(it.second.readText()) }
+    ) = versioned().filter { it.first >= version }.forEach { jdbc.execute(MetadataLogins.migration(it.second.readText())) }
 
     private fun versioned() = LakeTestDb.migrations().map { requireNotNull(VERSION.find(it.name)).groupValues[1].toInt() to it }
 

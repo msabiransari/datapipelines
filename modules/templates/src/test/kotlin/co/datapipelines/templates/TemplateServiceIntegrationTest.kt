@@ -47,7 +47,7 @@ class TemplateServiceIntegrationTest {
         jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
         repository = TemplateRepository(jdbc)
         service = TemplateService(repository)
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",

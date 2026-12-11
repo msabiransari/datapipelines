@@ -10,8 +10,8 @@ import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.GenericContainer
@@ -41,8 +41,14 @@ import javax.sql.DataSource
 @SpringBootTest(classes = [DatapipelinesApplication::class])
 @Suppress("LargeClass") // one class per shipped migration family, asserted schema-line-by-schema-line (§5.10)
 class FlywayMigrationIntegrationTest {
-    @Autowired
-    private lateinit var dataSource: DataSource
+    /**
+     * The catalog as the login that OWNS it sees it: `information_schema` shows a login only what it may touch, and the
+     * application may not even read the migration history (V70, #1236). What the application itself may do is
+     * `MetadataPrivilegeSplitIntegrationTest`'s subject.
+     */
+    private val dataSource: DataSource by lazy {
+        DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.MIGRATOR, postgres.password)
+    }
 
     // One row per shipped migration: the list grows with every migration by design (#785 took it past 60 lines).
     @Test
@@ -218,6 +224,9 @@ class FlywayMigrationIntegrationTest {
                 // #1111 (V69) — the namespace-writes opt-in on a GET binding, false by default and on every existing row,
                 // CHECKed to GET rows only (metadata-db §4.14).
                 "69|endpoint binding namespace writes|true",
+                // #1236 (V70) — the application stops owning its own database: the empty schema `customer_auth`, and
+                // grants that leave the runtime login able to read and write rows and no more (metadata-db §7.9).
+                "70|metadata privilege split|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).

@@ -31,8 +31,8 @@ class CleanupOrphanIntegrationTest {
 
     @AfterEach
     fun close() {
-        LakeTestDb.jdbc.execute("DROP TRIGGER IF EXISTS zz_test_962_hold ON iceberg_tables")
-        LakeTestDb.jdbc.execute("DROP FUNCTION IF EXISTS test_962_hold()")
+        LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS zz_test_962_hold ON iceberg_tables")
+        LakeTestDb.ownerJdbc.execute("DROP FUNCTION IF EXISTS test_962_hold()")
         h.close()
     }
 
@@ -192,11 +192,11 @@ class CleanupOrphanIntegrationTest {
     }
 
     private fun holdLateCommit(table: MaintenanceTable): HeldCommit {
-        LakeTestDb.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE OR REPLACE FUNCTION test_962_hold() RETURNS trigger LANGUAGE plpgsql AS " +
                 "\$\$ BEGIN PERFORM pg_advisory_xact_lock_shared($ADVISORY_KEY); RETURN NEW; END \$\$",
         )
-        LakeTestDb.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE TRIGGER zz_test_962_hold AFTER UPDATE ON iceberg_tables FOR EACH ROW EXECUTE FUNCTION test_962_hold()",
         )
         val lock = LakeTestDb.connect()

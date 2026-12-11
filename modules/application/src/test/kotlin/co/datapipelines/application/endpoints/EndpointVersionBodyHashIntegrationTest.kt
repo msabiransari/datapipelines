@@ -49,8 +49,8 @@ class EndpointVersionBodyHashIntegrationTest {
 
     @BeforeEach
     fun seed() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log CASCADE")
         userId = UUID.randomUUID()
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",

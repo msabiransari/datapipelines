@@ -37,6 +37,8 @@ class DatasourceValidator(
      * role — it is the entry-point refusal the owner's "never store unchecked data" rule asks for.
      */
     private val fileRoots: DatasourceFileRoots = DatasourceFileRoots.EMPTY,
+    /** #1236 — refuses a datasource that reaches the application's own database or uses its logins (§5.9). */
+    private val metadataTargets: MetadataTargetPolicy = MetadataTargetPolicy.NONE,
 ) {
     /**
      * @param isCreate true on create (the credential secret becomes required, §9).
@@ -57,7 +59,14 @@ class DatasourceValidator(
         validateQueryTimeout(datasource.queryTimeoutSeconds, errors)
         validateIntrospectionIncludeSchemas(datasource, errors)
         validateJdbcUrl(datasource, errors)
-        validateProperties(datasource, errors)
+        // #1236: judged BEFORE the test pool build, which a refused target must never reach — a pool, even one that
+        // is told not to wait for a connection, may still try to open one while it exists.
+        val metadataRefusal = metadataTargets.refusalFor(datasource)
+        if (metadataRefusal != null && errors.none { it.field == JDBC_URL_FIELD }) {
+            // A URL already refused as malformed has its own error; "we cannot tell where it goes" would only repeat it.
+            errors += error(DatasourceErrorCodes.METADATA_TARGET_FORBIDDEN, metadataRefusal.field, MetadataTargetPolicy.MESSAGE)
+        }
+        validateProperties(datasource, errors, buildTestPool = metadataRefusal == null)
 
         return ValidationResult.of(errors)
     }
@@ -340,6 +349,7 @@ class DatasourceValidator(
     private fun validateProperties(
         datasource: Datasource,
         errors: MutableList<ValidationError>,
+        buildTestPool: Boolean,
     ) {
         val props = datasource.properties
         // Per-key/structural property errors are collected separately so they can gate the full
@@ -427,7 +437,7 @@ class DatasourceValidator(
                 )
             return
         }
-        if (propertyErrors.isEmpty()) testPoolBuild(datasource, errors)
+        if (propertyErrors.isEmpty() && buildTestPool) testPoolBuild(datasource, errors)
     }
 
     /**
@@ -558,6 +568,9 @@ class DatasourceValidator(
 
         /** §5.4: negative initializationFailTimeout → pool constructs without connecting. */
         private const val TEST_POOL_NO_CONNECT = -1L
+
+        /** The field a refused URL is reported under ([JdbcUrlGuard], the in-process form rules). */
+        private const val JDBC_URL_FIELD = "jdbc_url"
 
         /**
          * Stand-in credential for the save-time pool build of a `PUT` that omits the credential.

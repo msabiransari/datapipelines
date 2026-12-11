@@ -88,7 +88,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
 
     @Test
     fun `an executing managed query is terminated by the reaper's hard close at the ceiling - proof c`() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(
@@ -157,7 +157,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     @Test
     @Suppress("LongMethod") // one timeline is the witness: calibrate, retire, general-ceiling reap, completion, managed reap
     fun `a retired managed generation is hard-closed at the managed ceiling - never at the general one (#824)`() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(
@@ -245,7 +245,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     @Test
     @Suppress("LongMethod") // one timeline is the witness: build, burn, retiring reap, deadline, closing reap, end
     fun `with no later borrower the reaper retires an executing reader's generation past its age bound and closes it`() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(

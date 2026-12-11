@@ -73,7 +73,7 @@ class ManagedLakeRegistryIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         owner = insertUser()
         catalogTables = emptyList()
         catalogFailure = null

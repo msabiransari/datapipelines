@@ -73,7 +73,7 @@ class ExecutionCaptureIntegrationTest {
     @BeforeEach
     fun seed() {
         storeClock.set(now)
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         otherWorkspaceId = UUID.randomUUID()

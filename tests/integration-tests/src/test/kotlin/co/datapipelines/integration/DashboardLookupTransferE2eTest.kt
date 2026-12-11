@@ -76,12 +76,13 @@ class DashboardLookupTransferE2eTest {
             "INSERT INTO accounts VALUES (42, 'Anna')",
         )
         // Every insert of the transfer's version tables, counted where a rollback cannot take the count back.
-        sql("CREATE SEQUENCE landed_versions")
+        sql("CREATE SEQUENCE landed_versions; GRANT USAGE ON SEQUENCE landed_versions TO PUBLIC")
         sql(
             "CREATE FUNCTION count_landed() RETURNS trigger LANGUAGE plpgsql AS " +
                 "'BEGIN PERFORM nextval(''landed_versions''); RETURN NEW; END'",
         )
         sql("CREATE TABLE landing_order (seq BIGSERIAL, template_id UUID, version INTEGER)")
+        sql("GRANT INSERT ON landing_order TO PUBLIC; GRANT USAGE ON SEQUENCE landing_order_seq_seq TO PUBLIC")
         sql(
             "CREATE FUNCTION log_landed() RETURNS trigger LANGUAGE plpgsql AS " +
                 "'BEGIN INSERT INTO landing_order (template_id, version) VALUES (NEW.template_id, NEW.version); RETURN NEW; END'",

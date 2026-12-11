@@ -31,7 +31,7 @@ class LakeProjectionRepairIntegrationTest {
 
     @AfterEach
     fun removeDatasource() {
-        h.jdbc.execute("ALTER TABLE datasources DROP CONSTRAINT IF EXISTS chk_799_projection_bump")
+        LakeTestDb.ownerJdbc.execute("ALTER TABLE datasources DROP CONSTRAINT IF EXISTS chk_799_projection_bump")
         h.jdbc.update("DELETE FROM lake_tables WHERE datasource_id = ?", LAKE)
         h.jdbc.update("DELETE FROM datasources WHERE name = ?", LAKE)
     }
@@ -92,7 +92,7 @@ class LakeProjectionRepairIntegrationTest {
         register()
         pointer("one")
         val before = stamp()
-        h.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "ALTER TABLE datasources ADD CONSTRAINT chk_799_projection_bump " +
                 "CHECK (name <> 'lake799' OR updated_at < '2001-01-01'::timestamptz)",
         )
@@ -102,7 +102,7 @@ class LakeProjectionRepairIntegrationTest {
             stamp() shouldBe before
             changes shouldBe emptyList()
         } finally {
-            h.jdbc.execute("ALTER TABLE datasources DROP CONSTRAINT chk_799_projection_bump")
+            LakeTestDb.ownerJdbc.execute("ALTER TABLE datasources DROP CONSTRAINT chk_799_projection_bump")
         }
     }
 

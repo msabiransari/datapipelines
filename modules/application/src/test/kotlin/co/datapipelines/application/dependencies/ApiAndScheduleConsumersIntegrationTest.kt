@@ -112,7 +112,7 @@ class ApiAndScheduleConsumersIntegrationTest {
     fun seed() {
         // Clean what we touch (DEVELOPMENT.md §9.1): the CASCADE from `users` reaches workspaces, pipelines, their
         // versions, published endpoints and their versions, and schedules.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         pipelineId = UUID.randomUUID()

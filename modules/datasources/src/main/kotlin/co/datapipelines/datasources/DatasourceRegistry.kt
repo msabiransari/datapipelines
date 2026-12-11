@@ -220,8 +220,17 @@ interface DatasourceRegistry {
      * Live connectivity probe (§8.1), or **null when no live datasource has this name** — the
      * caller maps that to HTTP 404, while §8.1's "HTTP 200 always" applies only to a datasource
      * that exists (§6.1, v1.4). Failure to *connect* is data, never an exception.
+     *
+     * @throws MetadataTargetForbiddenException #1236 — the row may not be connected to at all, so nothing was probed.
      */
     fun testConnection(name: String): TestResult?
+
+    /**
+     * #1236 — every saved registration the metadata-target policy refuses (§5.9), judged from the rows alone: no
+     * credential is read and nothing is connected to. The start-up inventory logs it, so an operator upgrading an
+     * installation learns which rows to move. Default empty — a registry with no policy refuses none.
+     */
+    fun metadataTargetConflicts(): List<MetadataTargetConflict> = emptyList()
 
     /**
      * The probe for an ALREADY-GATED [datasource] (§5.3 surfaces, 025 C3): the visibility

@@ -130,8 +130,8 @@ class EndpointReleaseCascadeE2eTest {
     private fun plantWitness() {
         connect().use { connection ->
             connection.createStatement().use { statement ->
-                statement.execute("CREATE SEQUENCE $CHILD_FIRST")
-                statement.execute("CREATE SEQUENCE $ROOT_FIRST")
+                statement.execute("CREATE SEQUENCE $CHILD_FIRST; GRANT USAGE ON SEQUENCE $CHILD_FIRST TO PUBLIC")
+                statement.execute("CREATE SEQUENCE $ROOT_FIRST; GRANT USAGE ON SEQUENCE $ROOT_FIRST TO PUBLIC")
                 statement.execute(
                     """
                     CREATE FUNCTION $FUNCTION() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}

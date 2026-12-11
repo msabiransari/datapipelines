@@ -125,6 +125,7 @@ class ExecutionCommitOutcomeDowngradeBarrierIntegrationTest {
     @Order(7)
     fun `the V66 rollback refuses later migrations without changing history or columns`() {
         val newer = SharedE2e.scratchDatabase("v66_newer")
+        MetadataLogins.provision(newer.jdbcUrl, newer.username, newer.password)
         migrate(newer, allShipped, allBarriers)
         val historySql = "SELECT COALESCE(version, 'R') || '|' || script FROM flyway_schema_history ORDER BY installed_rank"
         val originalHistory = query(historySql, newer)
@@ -200,6 +201,7 @@ class ExecutionCommitOutcomeDowngradeBarrierIntegrationTest {
         type
             .getMethod("dataSource", String::class.java, String::class.java, String::class.java)
             .invoke(configuration, target.jdbcUrl, target.username, target.password)
+        type.getMethod("placeholders", Map::class.java).invoke(configuration, mapOf("runtimeRole" to MetadataLogins.RUNTIME))
         type
             .getMethod("locations", Array<String>::class.java)
             .invoke(configuration, locations.map { "filesystem:${it.absolutePath}" }.toTypedArray())

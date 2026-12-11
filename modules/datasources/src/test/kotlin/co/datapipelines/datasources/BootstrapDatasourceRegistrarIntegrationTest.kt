@@ -55,7 +55,7 @@ class BootstrapDatasourceRegistrarIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         actor = insertActor()
         repository = DatasourceRepository(jdbc)
         registrar =

@@ -62,6 +62,7 @@ class LocalWriteCompatibilityPackagedIntegrationTest {
                 withClue("the report wrote to the metadata store") { fingerprint(admin) shouldBe before }
 
                 // ---- the same store, upgraded to the current schema --------------------------
+                MetadataLogins.provision(store.jdbcUrl, store.username, store.password)
                 applyMigrations(admin) { it > PRE_UPGRADE_VERSION }
                 withClue("V65 adds the method column") { hasMethodColumn(admin) shouldBe true }
                 seedMutationApis(admin)
@@ -176,7 +177,7 @@ class LocalWriteCompatibilityPackagedIntegrationTest {
                 }.filter { (version, _) -> admit(version) }
                 .sortedBy { it.first }
         check(scripts.isNotEmpty()) { "no migration admitted" }
-        scripts.forEach { (_, file) -> connection.createStatement().use { it.execute(file.readText()) } }
+        scripts.forEach { (_, file) -> connection.createStatement().use { it.execute(MetadataLogins.migration(file.readText())) } }
     }
 
     private fun hasMethodColumn(connection: Connection): Boolean =

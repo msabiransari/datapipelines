@@ -111,7 +111,7 @@ class DatasourcePoolInvalidationE2eTest {
         // running against that datasource lost its connection and failed. Retirement means the
         // pool leaves the map immediately and closes only once the statement finishes.
         //
-        // The datasource is the metadata Postgres itself, because the query has to be genuinely
+        // The datasource is a business database on the metadata Postgres server, because the query has to be genuinely
         // SLOW and H2 has no sleep function: `pg_sleep` is the same lever the two-instance shell
         // harness pulls.
         seedAuthRows()
@@ -119,7 +119,7 @@ class DatasourcePoolInvalidationE2eTest {
         // several of them, so the datasource is registered with the bare host/port/database form.
         registerDatasource(
             SLOW_DS,
-            metadataJdbcUrl(),
+            businessJdbcUrl(),
             dialect = "POSTGRES",
             username = postgres.username,
             password = postgres.password,
@@ -270,7 +270,7 @@ class DatasourcePoolInvalidationE2eTest {
         }
     }
 
-    private fun metadataJdbcUrl(): String = postgres.jdbcUrl.substringBefore('?')
+    private fun businessJdbcUrl(): String = MetadataLogins.businessDatabase(postgres)
 
     /** A DELETE on one instance, asserting the documented 204. */
     private fun deleteOn(

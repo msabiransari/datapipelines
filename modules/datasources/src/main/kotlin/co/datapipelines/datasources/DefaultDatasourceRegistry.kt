@@ -128,6 +128,12 @@ class DefaultDatasourceRegistry(
      */
     private val poolCloser: PoolCloser = PoolCloser.SYNCHRONOUS,
     private val generationPins: ManagedGenerationPins = ManagedGenerationPins.NONE,
+    /**
+     * #1236 — the rule that no datasource reaches the metadata database or uses its logins (§5.9), re-checked
+     * before EVERY connection this registry opens: the pool factory, the probe and the bootstrap resync. The
+     * validator holds the same instance for the save-time half; a row can predate the rule or bypass the save.
+     */
+    private val metadataTargets: MetadataTargetPolicy = MetadataTargetPolicy.NONE,
 ) : DatasourceRegistry {
     private val log = org.slf4j.LoggerFactory.getLogger(DefaultDatasourceRegistry::class.java)
 
@@ -168,6 +174,7 @@ class DefaultDatasourceRegistry(
                     requireNotNull(repository.findByName(datasource.name)) {
                         "datasource '${datasource.name}' not found for pool build"
                     }
+                metadataTargets.requireAllowed(row.toDatasource())
                 poolRowVersions[datasource.name] = row.updatedAt
                 audit(DatasourceAuditEvents.POOL_BUILD, datasource.name, DatasourceAuditEvent.SYSTEM_ACTOR)
                 val withCredential = row.toDatasource(decryptOrNull(row))
@@ -726,6 +733,8 @@ class DefaultDatasourceRegistry(
      */
     override fun testConnection(name: String): TestResult? {
         val row = repository.findByName(name) ?: return null
+        // #1236: refused before the credential is even read — an explicit outcome, never a failed TestResult.
+        metadataTargets.requireAllowed(row.toDatasource())
         val datasource = row.toDatasource(decryptOrNull(row))
         audit(DatasourceAuditEvents.CONNECTION_TEST, name, DatasourceAuditEvent.SYSTEM_ACTOR)
         return probe(datasource).also { record(name, it) }
@@ -755,6 +764,7 @@ class DefaultDatasourceRegistry(
         val row = repository.findByName(name) ?: return CredentialResync.NO_LIVE_ROW
         // #818: the managed row's credential comes from configuration only; this write would bypass refuseManagedWrite.
         if (row.toDatasource().isManagedLake()) return CredentialResync.MANAGED_ROW
+        if (metadataTargets.refusalFor(row.toDatasource()) != null) return CredentialResync.METADATA_TARGET_FORBIDDEN
         val stored = decryptStored(row)
         // The CREDENTIAL_MATCHES gate keeps rule 3 free on a healthy boot: equal credentials mean
         // there is no desync to diagnose, and probing every bootstrap datasource on every restart
@@ -765,6 +775,11 @@ class DefaultDatasourceRegistry(
             else -> decideByProbing(row, stored, fileCredential)
         }
     }
+
+    override fun metadataTargetConflicts(): List<MetadataTargetConflict> =
+        repository.findAll(Dialect.POSTGRES).mapNotNull { row ->
+            metadataTargets.refusalFor(row.toDatasource())?.let { MetadataTargetConflict(row.name.safeForDiagnostics(), it) }
+        }
 
     /**
      * The stored plaintext, or **null when the ciphertext cannot be read at all** — a wrong

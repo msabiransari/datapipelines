@@ -11,6 +11,8 @@ import co.datapipelines.datasources.DatasourceReferences
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.DatasourceTestOutcome
 import co.datapipelines.datasources.DeleteResult
+import co.datapipelines.datasources.MetadataTargetForbiddenException
+import co.datapipelines.datasources.MetadataTargetReason
 import co.datapipelines.datasources.ParameterSetDatasourceReference
 import co.datapipelines.datasources.TestResult
 import co.datapipelines.datasources.pooling.PoolSettings
@@ -195,6 +197,18 @@ class DatasourcePartialControllerTest {
 
         model["variant"] shouldBe "danger"
         model["message"] shouldBe "pg — refused"
+    }
+
+    @Test
+    fun `a datasource the metadata rule refuses renders the danger toast with the code REST answers with`() {
+        every { datasources.getVisible("pg", workspaceId) } returns ds("pg")
+        every { datasources.testConnection("pg") } throws MetadataTargetForbiddenException("pg", MetadataTargetReason.TARGET)
+
+        controller.test(model, "pg") shouldBe "partials/toast"
+
+        model["variant"] shouldBe "danger"
+        model["title"] shouldBe "Datasource not allowed"
+        model["message"].toString() shouldContain "datasource.validation.metadata_target_forbidden"
     }
 
     // ------------------------------------------------------------ register

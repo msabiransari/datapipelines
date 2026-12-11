@@ -97,7 +97,7 @@ class PromotionIdempotencyMigrationTest {
         // exactly as a live deployment would have received them. The migration under test is
         // still V8's.
         ShippedMigrations.migrations(dir).filter { it.first > 8 }.forEach { pair ->
-            jdbc.jdbcTemplate.execute(pair.second.readText())
+            jdbc.jdbcTemplate.execute(MetadataLogins.migration(pair.second.readText()))
         }
     }
 

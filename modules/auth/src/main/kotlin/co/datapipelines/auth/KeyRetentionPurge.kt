@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional
  * last step, where a revoked key and its `service` identity are deleted **once nothing
  * references them any more**. The foreign keys make that safe, and this class refuses to
  * out-run them: the "nothing references" predicate is DERIVED from the live schema
- * (`information_schema`), not hard-coded, so a migration that adds a new FK referencing
+ * (`pg_constraint`), not hard-coded, so a migration that adds a new FK referencing
  * `users` automatically blocks the purge without anyone remembering to extend a list.
  *
  * ## The predicate, precisely
@@ -72,27 +72,25 @@ open class KeyRetentionPurge(
      * predicate the whole purge is built from, re-read per run. Excludes the constraint's own
      * table when it is `users` (no self-reference exists, but the query stays honest).
      *
-     * The PROJECTED side is the referencing one (`kcu.*`): `ccu` still SELECTS the referenced
-     * side — `ccu.table_name = 'users' AND ccu.column_name = 'id'` is what makes the list "FKs
-     * to users" — but the rows the purge needs name the tables and columns that HOLD the
-     * reference. (233c, B5: the first draft projected `ccu.*`, so every row was
-     * `('users','id')` and both NOT EXISTS predicates compared `users.id` to itself — nothing
-     * was ever purged, silently.)
+     * Read from `pg_constraint`, never `information_schema`: those views show a login only what it OWNS, and the
+     * application owns nothing (#1236), so to it they say that nothing references `users` at all.
+     *
+     * The PROJECTED side is the referencing one: the rows the purge needs name the tables and columns that HOLD the
+     * reference. (233c, B5: the first draft projected the referenced side, so every row was `('users','id')` and both
+     * NOT EXISTS predicates compared `users.id` to itself — nothing was ever purged, silently.)
      */
     private fun foreignKeysToUsers(): List<Pair<String, String>> =
         jdbc
             .query(
                 """
-                SELECT kcu.table_name AS referencing_table, kcu.column_name AS referencing_column
-                  FROM information_schema.table_constraints tc
-                  JOIN information_schema.key_column_usage kcu
-                    ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema
-                  JOIN information_schema.constraint_column_usage ccu
-                    ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-                 WHERE tc.constraint_type = 'FOREIGN KEY'
-                   AND tc.table_schema = 'public'
-                   AND ccu.table_name = 'users' AND ccu.column_name = 'id'
-                   AND kcu.table_name <> 'users'
+                SELECT CAST(CAST(fk.conrelid AS regclass) AS text) AS referencing_table, col.attname AS referencing_column
+                  FROM pg_catalog.pg_constraint fk
+                 CROSS JOIN LATERAL unnest(fk.conkey, fk.confkey) AS pair (referencing, referenced)
+                  JOIN pg_catalog.pg_attribute col ON col.attrelid = fk.conrelid AND col.attnum = pair.referencing
+                  JOIN pg_catalog.pg_attribute ref ON ref.attrelid = fk.confrelid AND ref.attnum = pair.referenced
+                 WHERE fk.contype = 'f'
+                   AND fk.confrelid = CAST('public.users' AS regclass) AND ref.attname = 'id'
+                   AND fk.conrelid <> fk.confrelid
                 """.trimIndent(),
                 emptyMap<String, Any?>(),
             ) { rs, _ -> rs.getString("referencing_table") to rs.getString("referencing_column") }

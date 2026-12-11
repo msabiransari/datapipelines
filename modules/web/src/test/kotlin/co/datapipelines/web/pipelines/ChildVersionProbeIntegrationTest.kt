@@ -73,7 +73,7 @@ class ChildVersionProbeIntegrationTest {
     fun setUp() {
         repository = PipelineRepository(jdbc)
         // The CASCADE reaches workspaces (created_by) and pipelines, so both workspaces are re-seeded.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         for ((id, name) in listOf(WORKSPACE to "default", OTHER_WORKSPACE to "other")) {
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",

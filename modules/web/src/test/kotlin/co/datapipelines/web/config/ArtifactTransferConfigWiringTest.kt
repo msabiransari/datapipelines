@@ -12,6 +12,7 @@ import co.datapipelines.visualization.VisualizationKey
 import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
+import co.datapipelines.web.MetadataLogins
 import co.datapipelines.web.SharedPostgres
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -58,7 +59,7 @@ class ArtifactTransferConfigWiringTest {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = SharedPostgres.postgres.jdbcUrl
-                username = SharedPostgres.postgres.username
+                username = MetadataLogins.RUNTIME
                 password = SharedPostgres.postgres.password
                 maximumPoolSize = 4
             },
@@ -78,7 +79,7 @@ class ArtifactTransferConfigWiringTest {
     fun reset() {
         // The cleaning rule: this suite truncates exactly the artifact tables it touches and reseeds its
         // own suite-unique workspaces and users — never another suite's rows.
-        jdbc.jdbcTemplate.execute(
+        SharedPostgres.ownerJdbc.execute(
             "TRUNCATE dashboard_versions, dashboards, visualization_versions, visualizations CASCADE",
         )
         jdbc.jdbcTemplate.execute(

@@ -57,7 +57,7 @@ internal class MaintenanceHarness(
 
     fun reset() {
         defs.reset()
-        LakeTestDb.jdbc.execute("TRUNCATE lake_maintenance_runs")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE lake_maintenance_runs")
         audit.events.clear()
     }
 

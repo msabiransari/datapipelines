@@ -86,8 +86,10 @@ class ConfigValidator(
          * sum against the container limit, its two keys judged whether or not the lake is enabled).
          * 51 since #1043 added `EndpointCaptureRules.checkEndpointsCaptureDurations` (§3.22 / §7 — the capture window and
          * detail retention are positive integers whose deadlines are representable).
+         * 55 since #1236 added `MetadataDatabaseRules.checkMigrationLogin`, `checkRuntimeLogin` and
+         * `checkMetadataHostAliases` (§2 / §7 / §3.26 — the metadata database's two logins and its other host names).
          */
-        internal const val CHECK_COUNT = 52
+        internal const val CHECK_COUNT = 55
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -130,6 +132,8 @@ class ConfigValidator(
             val warnings = mutableListOf<String>()
             val notices = mutableListOf<String>()
             checkRequiredKeys(snapshot, violations)
+            // §2 / §7 (#1236) — the metadata database's two logins and its other host names; their own file.
+            MetadataDatabaseRules.judge(snapshot, violations)
             checkSecretStrength(snapshot, violations)
             checkKeyProvider(snapshot, violations)
             checkUiTheme(snapshot, violations, warnings)
@@ -980,7 +984,7 @@ class ConfigValidator(
                     environment.getProperty("datapipelines.auth.allow-local-only", Boolean::class.java) ?: false,
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
-            )
+            ).withMetadataDatabase(environment)
 
         /**
          * §3.2 (156, #2) — the per-dialect map, read through the same Binder the map-typed
@@ -1092,6 +1096,14 @@ internal data class ConfigSnapshot(
     val datasourceUrl: String?,
     val datasourceUsername: String?,
     val datasourcePassword: String?,
+    /** §2 (#1236) — the migration login; null = key absent, and refused. The URL is null unless an operator set it. */
+    val flywayUser: String? = null,
+    val flywayPassword: String? = null,
+    val flywayUrl: String? = null,
+    /** §7 (#1236) — every Flyway placeholder as configured, so an override of the runtime login is a NAMED violation. */
+    val flywayPlaceholders: Map<String, String> = emptyMap(),
+    /** §3.26 (#1236) — the raw alias list, so a malformed entry is a NAMED violation; null = key absent. */
+    val metadataHostAliases: String? = null,
     val redisHost: String?,
     val redisPassword: String?,
     /** §3.1 (#488) — the two client bounds as raw text, so a bad value is a NAMED violation; null = unset. */
@@ -1250,6 +1262,11 @@ internal data class ConfigSnapshot(
             "datasourceUrl=$datasourceUrl, " +
             "datasourceUsername=$datasourceUsername, " +
             "datasourcePassword=<redacted>, " +
+            "flywayUser=$flywayUser, " +
+            "flywayPassword=<redacted>, " +
+            "flywayUrl=$flywayUrl, " +
+            "flywayPlaceholders=${flywayPlaceholders.keys.sorted()}, " +
+            "metadataHostAliases=$metadataHostAliases, " +
             "redisHost=$redisHost, " +
             "redisPassword=<redacted>, " +
             "redisCommandTimeout=$redisCommandTimeout, " +

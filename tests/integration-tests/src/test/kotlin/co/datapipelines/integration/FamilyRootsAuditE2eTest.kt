@@ -415,8 +415,8 @@ class FamilyRootsAuditE2eTest {
             ).joinToString(" AND ")
         connect().use { c ->
             c.createStatement().use { s ->
-                s.execute("CREATE SEQUENCE $ROOT_FLIPS")
-                s.execute("CREATE SEQUENCE $CHILD_FIRST")
+                s.execute("CREATE SEQUENCE $ROOT_FLIPS; GRANT USAGE ON SEQUENCE $ROOT_FLIPS TO PUBLIC")
+                s.execute("CREATE SEQUENCE $CHILD_FIRST; GRANT USAGE ON SEQUENCE $CHILD_FIRST TO PUBLIC")
                 s.execute(
                     """
                     CREATE FUNCTION $FUNCTION() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}

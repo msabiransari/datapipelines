@@ -43,7 +43,7 @@ class KeyRetentionPurgeIntegrationTest {
     fun setUp() {
         // The cleaning rule: this suite truncates the one root it seeds (users) and re-seeds
         // the workspace the key rows pin.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
@@ -53,11 +53,11 @@ class KeyRetentionPurgeIntegrationTest {
 
     @Test
     fun `the purge's predicate is the live catalog's FK list - printed`() {
-        // The derivation the purge runs (KeyRetentionPurge.foreignKeysToUsers is private by
-        // design — this is the same query, run for the record): the REFERENCING side projected,
-        // the referenced side named in WHERE.
+        // The list the purge derives (KeyRetentionPurge.foreignKeysToUsers is private by design), read
+        // another way for the record: from `information_schema`, as the administrator, because those
+        // views show a login only what it owns and the application's owns nothing (#1236).
         val referencing =
-            jdbc
+            NamedParameterJdbcTemplate(SharedPostgres.ownerJdbc)
                 .query(
                     """
                     SELECT kcu.table_name AS referencing_table, kcu.column_name AS referencing_column

@@ -190,6 +190,40 @@ Registering a datasource whose dialect has no driver on the classpath fails at s
 
 Connection keys (URL, credentials, Hikari pool size) are defined in [Configuration §2 / §3.13](configuration.md#2-required-configuration).
 
+#### 4.1.1 The metadata database's logins
+
+The database is used through **three logins, and the application is given two of them** (#1236):
+
+| Login | Shipped name | Settings | Who signs in with it |
+|---|---|---|---|
+| runtime | `dp_runtime` | `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | the application. It reads and writes rows and owns nothing |
+| migration | `dp_migrator` | `SPRING_FLYWAY_USER`, `SPRING_FLYWAY_PASSWORD` | the application's startup migrations, and nothing after them. It owns the database |
+| administrator | `datapipelines` | `POSTGRES_USER`, `POSTGRES_PASSWORD` | you, and the provisioning step below. **Never given to the application** |
+
+Give each its own password. What each may do, and what startup checks about them, is [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236).
+
+**The provisioning step** (`deploy/postgres/provision-roles.sh`) makes the first two logins exist with the passwords you give it and makes the second the owner of the database and everything in it. It touches no row, drops nothing, and is safe to run again: the second run changes nothing. Run it before the first start, after changing either password, and once when upgrading an installation from before the split (§8.3).
+
+- **Compose** runs it for you: the `postgres-roles` service runs before every application start, on a new volume and an old one alike. To run it on its own:
+  ```bash
+  docker compose -f deploy/compose.yml \
+    --env-file deploy/env/defaults.env --env-file deploy/secrets.env run --rm postgres-roles
+  ```
+- **A database you host** (Kubernetes, systemd, a managed service): run it once, from anywhere that has `psql` 14 or newer and reaches the database, signed in as an administrator:
+  ```bash
+  PGHOST=<host> PGPORT=5432 PGDATABASE=datapipelines PGUSER=<administrator> PGPASSWORD=<…> \
+  SPRING_DATASOURCE_USERNAME=dp_runtime SPRING_DATASOURCE_PASSWORD=<…> \
+  SPRING_FLYWAY_USER=dp_migrator SPRING_FLYWAY_PASSWORD=<…> \
+    deploy/postgres/provision-roles.sh
+  ```
+  The administrator does not have to be a superuser. It must own the database and its objects, or be able to give them away, and be able to create roles.
+
+Where the operator's own practice is to create roles another way, do that instead: what matters is the state, and the application refuses to start, naming what is wrong, when it is not the one [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236) lists.
+
+**The demo's sample loader has a login of its own,** `SAMPLE_PG_PROVISION_USER` (`dp_sample_loader`) and `SAMPLE_PG_PROVISION_PASSWORD`. It may create databases and roles, because it restores the sample database and its read-only login, and it has no rights in the metadata database. The service `sample-data-roles` runs `deploy/postgres/provision-roles.sh sample` before the load, and hands it a sample database loaded before the split. Running `provision-roles.sh sample` by hand requires the administrator `PG*` variables, both metadata login names (`SPRING_DATASOURCE_USERNAME` and `SPRING_FLYWAY_USER` — names only, never their passwords), `SAMPLE_PG_PROVISION_USER`, `SAMPLE_PG_PROVISION_PASSWORD`, `SAMPLE_PG_DB` and `SAMPLE_DB_USER`. Before changing any role, membership or owner, the step refuses if either metadata login name is missing, if the loader or the reader matches `SPRING_DATASOURCE_USERNAME`, `SPRING_FLYWAY_USER` or `PGUSER` or matches each other, if `SAMPLE_PG_DB` is `PGDATABASE` or is owned by a metadata login, if an existing loader or reader is a member (directly or transitively) of any of those three protected identities, or if an existing reader holds `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; a sample database owned by the administrator stays accepted for pre-split hand-over. It relies on PostgreSQL 16, where a login that may create roles may not change roles it did not create; on an older server, do not run the demo beside a metadata database you care about.
+
+A datasource may not reach this database or use the first two logins ([Datasources §5.9](datasources.md#59-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
+
 ### 4.2 Redis (result store and coordination)
 
 - **Version**: 6+ recommended.
@@ -294,7 +328,7 @@ Use the exact environment placeholders in [Configuration §5](configuration.md#5
 
 The app **fail-fasts** on startup if any of the following is missing. Full definitions: [Configuration §2](configuration.md#2-required-configuration).
 
-1. Metadata Postgres: `spring.datasource.url`, `spring.datasource.username`, `spring.datasource.password`.
+1. Metadata Postgres: `spring.datasource.url`, `spring.datasource.username`, `spring.datasource.password`, and the login its migrations run as, `spring.flyway.user` and `spring.flyway.password`. Both logins must already exist in the database (§4.1.1).
 2. Redis: `datapipelines.redis.host`.
 3. `datapipelines.jwt.secret` — internal JWT signing secret.
 4. `datapipelines.db.encryption-key` — AES-256 master key for datasource credentials. **There is no fallback source**: no KMS lookup, no auto-generated key file. Lose it and every stored datasource credential is unrecoverable, so it belongs in a secret manager and in the operator's backup plan. (KMS sourcing is a [ROADMAP §2](ROADMAP.md#2-v11-candidates) item.)
@@ -1290,16 +1324,37 @@ with the instruction to stop every other instance on the database. The success l
    ./scripts/local-write-compatibility-report.sh <new datapipelines-app.jar>`. It starts no
    application and opens no customer connection. It prints one line per current, schedule-pinned
    and API-pinned version (`unchanged`, `enrolled`, `refused` with its reason, or `unreadable`) and a
-   `SUMMARY` line. It runs BEFORE the migrations of step 7, so it reads the schema the previous
+   `SUMMARY` line. It runs BEFORE the migrations of step 8, so it reads the schema the previous
    release still owns: a route stored before V65 is reported as a `GET` route, none dropped. A
    `refused` line is refused after the upgrade with the same reason; fix it or accept it before
    deploying. What it inspects, its exit codes and how to act on each line:
    [DAG Executor §16.7](dag-executor.md#167-operating-the-transaction-1036). The engines and
    operations the transaction admits: [§16.6](dag-executor.md#166-engine-qualification-1036).
-6. Signal shutdown and let the instance drain (§8.3.1 — this is automatic, not a manual step).
-7. Start the new version (migrations apply on startup).
-8. Verify `/health` returns UP.
-9. Restore traffic.
+6. **Builds from V70 on (#1236), once: the application gets a login of its own.** An installation
+   from before ran everything as one login. Do this while the old version is still serving; it is
+   not affected until step 8.
+   1. **Keep the login and password you have now.** They become the administrator's: under
+      Compose, `POSTGRES_PASSWORD` is the value `SPRING_DATASOURCE_PASSWORD` has today (and
+      `POSTGRES_USER` is `datapipelines`, or whatever `SPRING_DATASOURCE_USERNAME` is today if you
+      changed it). PostgreSQL keeps the password its volume was created with, so a new value here
+      would simply not work.
+   2. **Choose the two new logins' passwords:** new values for `SPRING_DATASOURCE_PASSWORD` and
+      `SPRING_FLYWAY_PASSWORD` (`openssl rand -base64 24`), with `SPRING_DATASOURCE_USERNAME` and
+      `SPRING_FLYWAY_USER` left at their defaults, `dp_runtime` and `dp_migrator`. Delete an old
+      `SPRING_DATASOURCE_USERNAME` line. With the nyc demo, also `SAMPLE_PG_PROVISION_PASSWORD`.
+   3. **Look for datasources that use the metadata database.** They stop working, on purpose
+      ([Datasources §5.9](datasources.md#59-the-metadata-database-is-never-a-datasource)). The new
+      version names each one in a `datasource.metadata_target_conflict` warning when it starts;
+      point it at a database of its own, or delete it.
+
+   With `./app.sh` and Compose there is nothing else to do: the step that creates the logins and
+   hands the database over runs at the next start, and `./app.sh --start` refuses before stopping
+   anything if a password is missing. For a database you host, run §4.1.1's step between steps 7
+   and 8, with the old version stopped: the hand-over changes the owner under it.
+7. Signal shutdown and let the instance drain (§8.3.1 — this is automatic, not a manual step).
+8. Start the new version (migrations apply on startup).
+9. Verify `/health` returns UP.
+10. Restore traffic.
 
 For k8s: rolling update via `kubectl rollout`. Each terminated pod flips its readiness and cancels its in-flight executions on the way out (§8.3.1); the `preStop` and `terminationGracePeriodSeconds` settings in §8.3.2 keep that orderly.
 
@@ -1388,6 +1443,15 @@ lifecycle:
 - **Execution commit outcomes (V66, #1035/#1036): older-image boundary.** An image older than V66 refuses to start on a migrated database (Flyway: `Detected applied migration not resolved locally: execution commit outcome downgrade barrier`). It cannot read `OUTCOME_UNKNOWN`, and its stale sweep would relabel an attempted commit `ABORTED`. To roll back deliberately, stop admitting runs (pause schedules, set `datapipelines.endpoints.mutations-enabled=false`, stop interactive traffic). Let in-flight runs drain (§8.3.1) or abort them. Keep every `OUTCOME_UNKNOWN` execution and its record; never rewrite one to `FAILED`. Settle each one by checking its target database ([DAG Executor §16.7](dag-executor.md#167-operating-the-transaction-1036)). Then run [Metadata DB §7.5](metadata-db.md#75-rolling-back-v66-execution-commit-outcomes-1035)'s documented block, which refuses while an unknown outcome or an unsettled commit attempt exists. An older image runs every writing run as independent commits again.
 - **Published mutation reservations (V67, #1039): no barrier, drain first.** An image older than V67 starts on a migrated database and simply refuses every published `POST`, `PUT` and `DELETE` (`503 endpoint.mutations_disabled`); it never reads `published_mutation_reservations`. Before rolling back, set `datapipelines.endpoints.mutations-enabled=false` — which withholds FRESH mutations only, so clients' identical retries and polling of already admitted runs keep working while they settle — and let admitted runs finish. After the rollback, polling of a mutation-started run answers `404` and a retry answers `503 endpoint.mutations_disabled` until the newer image returns (the reservations survive, so the retry is then answered from its original run); the optional table removal is [Metadata DB §7.6](metadata-db.md#76-rolling-back-v67-published-mutation-reservations-1039).
 - **Replay digests and `DATAPIPELINES_JWT_SECRET` (#1039).** A published mutation's reservation is found by a keyed digest derived from the JWT signing secret, so every replica must share that secret (it already must, for sessions). Rotating it makes every live reservation unrecognisable: an identical retry of a request admitted under the old secret is then admitted as a NEW request and can run again. Rotate only with mutations drained — `mutations-enabled=false`, admitted runs settled, and clients told that retries spanning the rotation are new requests — or after `datapipelines.idempotency.ttl-seconds` has passed since the last admission.
+- **The privilege split (V70, #1236): no barrier, but the older image needs the old login.** The runtime login cannot migrate, and an older image migrates as the login it runs as. Two ways back, and the choice is yours:
+  - *The image only:* take traffic off, stop every instance, set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` to the administrator's (the pair the installation ran as before), start the older image, check `/health`, restore traffic. The database is left as it is.
+  - *The database as well:* take traffic off, stop every instance, restore the pre-upgrade backup **as a whole**, put back the pre-upgrade `secrets.env`, start the older image, check `/health`, restore traffic. Anything written since the backup is lost. From a `pg_dump -Fc` backup, as the administrator:
+    ```bash
+    dropdb --if-exists datapipelines && pg_restore --create --dbname=postgres --exit-on-error <backup>
+    ```
+    `--create` is what brings back the database's own owner and grants; without it, run §4.1.1's provisioning step afterwards. Roles belong to the server and not to a database, so they are not in the backup: restoring onto a **new** server, run §4.1.1's step (or create the roles) first.
+
+  Do not take the pieces of a schema change away by hand instead ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)).
 - **For MINOR upgrades**: schema changes are additive; rollback usually works.
 - **For MAJOR upgrades**: take a DB backup before upgrade; restore it to roll back.
 
@@ -1468,8 +1532,11 @@ services:
       - "8080:8080"
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/datapipelines
-      SPRING_DATASOURCE_USERNAME: datapipelines
+      # REQUIRED — two logins, set up by `postgres-roles` below (§4.1.1).
+      SPRING_DATASOURCE_USERNAME: dp_runtime
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: dp_migrator
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD}
 
       DATAPIPELINES_REDIS_HOST: redis
       # REQUIRED whenever redis runs with --requirepass. Must be the SAME value
@@ -1494,19 +1561,41 @@ services:
       # The OIDC provider list is a nested structure — supply it as YAML.
       - ./application.yml:/etc/datapipelines/application.yml:ro
     depends_on:
-      - postgres
-      - redis
+      postgres-roles:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: datapipelines
+      # The administrator. The application is never given it.
       POSTGRES_USER: datapipelines
-      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
+
+  # Makes the application's two logins, before every start; harmless the second time.
+  postgres-roles:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/postgres-roles/provision-roles.sh"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: datapipelines
+      PGUSER: datapipelines
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_DATASOURCE_USERNAME: dp_runtime
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: dp_migrator
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD}
+    volumes:
+      - ./postgres:/opt/postgres-roles:ro   # deploy/postgres in the repository
+    depends_on:
+      - postgres
+    restart: "no"
 
   redis:
     image: redis:7-alpine
@@ -1910,6 +1999,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.86 | 1236 (#1236, the metadata database's logins) | New **§4.1.1**: the runtime, migration and administrator logins, the provisioning step, the sample loader's own login (and the sample step's required variables and pre-mutation identity/database refusals). **§5.1 item 1:** the migration login is required. **§8.3:** the one-time upgrade step (steps 6–9 renumbered 7–10). **§8.4:** rolling back V70. **Appendix A:** the sketch has both logins and `postgres-roles`. |
 | 2026-11-25 | v1.85 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution whose `--max-time 10` bound is curl's own (not an external `timeout`), so the status and MIME survive a stream still open at the ten-second mark, and which classifies a refusal, a transport failure, a missing status line, a zero-frame answer or an immediate burst that then closes as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-12-04 | v1.84 | promotion-tree-walk, APIs as rows | **§6.3A:** an API travels only to a level-2 target; a sender lists no API against a level-1 target. |
 | 2026-12-02 | v1.83 | 523 (#523, promotion walks the tree) | **§6.3A:** the upgrade order (either server first: `steps_unsupported` from a new sender, `sender_outdated` from a new target; no API promoted until #879); the datasource pre-check runs before the first step; the request-body cap applies per step, and the steps saved before a refused one stay. |

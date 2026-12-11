@@ -28,6 +28,8 @@ cp deploy/env/defaults.env "$tmp/deploy/env/defaults.env"
 cp deploy/secrets.env.example "$tmp/deploy/secrets.env.example"
 cat >"$tmp/deploy/secrets.env" <<'EOF2'
 SPRING_DATASOURCE_PASSWORD=stub
+SPRING_FLYWAY_PASSWORD=stub
+POSTGRES_PASSWORD=stub
 DATAPIPELINES_REDIS_PASSWORD=stub
 DATAPIPELINES_JWT_SECRET=stub
 DATAPIPELINES_DB_ENCRYPTION_KEY=stub

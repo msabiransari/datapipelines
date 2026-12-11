@@ -17,6 +17,7 @@ import org.junit.jupiter.api.assertAll
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.sql.Statement
 
 /**
  * The 123 §A three-state rule against the module's shared Postgres container (the
@@ -82,12 +83,12 @@ class TableResolverPostgresIntegrationTest {
             connection.createStatement().use { st ->
                 st.execute("DROP VIEW IF EXISTS task123_companies_v")
                 st.execute("DROP TABLE IF EXISTS task123_companies")
-                // The roles' only grants live on the fixture table, so with it dropped the
-                // roles go cleanly (a previous failed run leaves no dependency behind).
-                st.execute("DROP ROLE IF EXISTS task123_colonly")
-                st.execute("DROP ROLE IF EXISTS task123_noselect")
+                // A role that still holds a grant cannot be dropped, so a previous run's grants go first.
+                dropRoles(st)
                 st.execute("CREATE ROLE task123_colonly LOGIN PASSWORD 'task123'")
                 st.execute("CREATE ROLE task123_noselect LOGIN PASSWORD 'task123'")
+                // The metadata schema is closed to PUBLIC (#1236); these two are let in to look.
+                st.execute("GRANT USAGE ON SCHEMA public TO task123_colonly, task123_noselect")
                 st.execute("CREATE TABLE task123_companies (id BIGINT PRIMARY KEY, note VARCHAR(50))")
                 st.execute("INSERT INTO task123_companies SELECT i, 'note-' || i FROM generate_series(1, 5) i")
                 st.execute("CREATE VIEW task123_companies_v AS SELECT id FROM task123_companies")
@@ -99,14 +100,19 @@ class TableResolverPostgresIntegrationTest {
         wire(noSelect)
     }
 
+    private fun dropRoles(statement: Statement) =
+        listOf("task123_colonly", "task123_noselect").forEach { role ->
+            val exists = statement.executeQuery("SELECT 1 FROM pg_roles WHERE rolname = '$role'").use { it.next() }
+            if (exists) statement.execute("DROP OWNED BY $role; DROP ROLE $role")
+        }
+
     @AfterEach
     fun cleanup() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { st ->
                 st.execute("DROP VIEW IF EXISTS task123_companies_v")
                 st.execute("DROP TABLE IF EXISTS task123_companies")
-                st.execute("DROP ROLE IF EXISTS task123_colonly")
-                st.execute("DROP ROLE IF EXISTS task123_noselect")
+                dropRoles(st)
             }
         }
     }

@@ -12,6 +12,7 @@ import co.datapipelines.scheduler.Schedule
 import co.datapipelines.scheduler.ScheduleRepository
 import co.datapipelines.scheduler.SchedulerAutoConfiguration
 import com.fasterxml.jackson.databind.JsonNode
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.Connection
 import java.time.Clock
@@ -29,6 +30,8 @@ import javax.sql.DataSource
  */
 class NonArtifactSeed(
     private val jdbc: NamedParameterJdbcTemplate,
+    /** The database's owner, because the application's own login may not `TRUNCATE` (#1236). */
+    private val owner: JdbcTemplate,
 ) {
     var userId: UUID = UUID.randomUUID()
         private set
@@ -40,7 +43,7 @@ class NonArtifactSeed(
     private val schedules = ScheduleRepository(jdbc, SchedulerAutoConfiguration.JSON)
 
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         jdbc.update(

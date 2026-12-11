@@ -28,7 +28,7 @@ class DeliveryLedgerIntegrationTest {
     @BeforeEach
     fun clean() {
         LakeTestDb.reset()
-        jdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries, lake_tables_managed, lake_namespaces CASCADE")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries, lake_tables_managed, lake_namespaces CASCADE")
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'Lane 799', 'google', ?) " +
                 "ON CONFLICT (id) DO NOTHING",

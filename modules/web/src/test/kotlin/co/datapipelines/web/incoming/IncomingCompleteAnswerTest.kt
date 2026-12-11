@@ -60,7 +60,7 @@ import java.util.UUID
 class IncomingCompleteAnswerTest {
     private val dataSource = SharedPostgres.dataSource()
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val seed = CompleteAnswerSeed(jdbc)
+    private val seed = CompleteAnswerSeed(jdbc, SharedPostgres.ownerJdbc)
     private val pipelines = PipelineRepository(jdbc)
     private val templates = TemplateRepository(jdbc)
     private val wiring = wiring()

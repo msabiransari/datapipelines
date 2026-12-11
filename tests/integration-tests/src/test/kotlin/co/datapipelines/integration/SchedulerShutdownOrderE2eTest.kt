@@ -314,9 +314,8 @@ class SchedulerShutdownOrderE2eTest {
     }
 
     /**
-     * The metadata Postgres itself, as a datasource: the read has to be genuinely SLOW and H2 has
-     * no sleep function (DatasourcePoolInvalidationE2eTest's lever). Testcontainers' URL carries
-     * driver parameters the §5.6 guard refuses, so the bare form is registered.
+     * A business database on the metadata Postgres's own server, as a datasource: the read has to be genuinely SLOW and
+     * H2 has no sleep function (DatasourcePoolInvalidationE2eTest's lever).
      */
     private fun registerPostgresDatasource() {
         session()
@@ -327,7 +326,7 @@ class SchedulerShutdownOrderE2eTest {
                         "name" to PG_DATASOURCE,
                         "display_name" to "Shutdown order Postgres",
                         "dialect" to "POSTGRES",
-                        "jdbc_url" to postgres.jdbcUrl.substringBefore('?'),
+                        "jdbc_url" to MetadataLogins.businessDatabase(postgres),
                         "username" to postgres.username,
                         "password" to postgres.password,
                     ),

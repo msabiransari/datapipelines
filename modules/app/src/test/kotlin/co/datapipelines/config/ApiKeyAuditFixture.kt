@@ -1,5 +1,6 @@
 package co.datapipelines.config
 
+import co.datapipelines.SharedPostgres
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.springframework.aop.support.AopUtils
@@ -172,8 +173,8 @@ internal class ApiKeyAuditFixture(
         event: String,
         narrowing: String,
     ) {
-        jdbc.jdbcTemplate.execute(REFUSE_FUNCTION_SQL)
-        jdbc.jdbcTemplate.execute(
+        SharedPostgres.ownerJdbc.execute(REFUSE_FUNCTION_SQL)
+        SharedPostgres.ownerJdbc.execute(
             "CREATE TRIGGER dp704_audit_refuse BEFORE INSERT ON audit_log FOR EACH ROW " +
                 "WHEN (NEW.event = '$event' AND $narrowing) EXECUTE FUNCTION dp704_refuse()",
         )
@@ -181,8 +182,8 @@ internal class ApiKeyAuditFixture(
 
     /** CASCADE on the lane-namespaced function: it can only ever drop THIS lane's trigger. */
     fun dropPlant() {
-        jdbc.jdbcTemplate.execute("DROP TRIGGER IF EXISTS dp704_audit_refuse ON audit_log")
-        jdbc.jdbcTemplate.execute("DROP FUNCTION IF EXISTS dp704_refuse() CASCADE")
+        SharedPostgres.ownerJdbc.execute("DROP TRIGGER IF EXISTS dp704_audit_refuse ON audit_log")
+        SharedPostgres.ownerJdbc.execute("DROP FUNCTION IF EXISTS dp704_refuse() CASCADE")
     }
 
     // ------------------------------------------------------------------ off-classpath access (RemoveMemberRollbackIntegrationTest's)

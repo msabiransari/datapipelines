@@ -105,7 +105,8 @@ The script exits non-zero unless BOTH tests pass, and always tears down with
   later calls use the `DP-API-Key` header (CSRF-exempt).
 - The slow execution is a one-node DQL pipeline whose template body is
   `SELECT pg_sleep(300) AS slept`, registered against a POSTGRES datasource
-  that points at the metadata Postgres itself. The execute call streams SSE;
+  on a business database of its own, beside the metadata one (a datasource may not
+  reach the metadata database, #1236; `business-db.sh`). The execute call streams SSE;
   the harness keeps curl alive until the container dies, because closing the
   client early triggers the 30s disconnect-grace cancellation and would
   pollute the evidence.

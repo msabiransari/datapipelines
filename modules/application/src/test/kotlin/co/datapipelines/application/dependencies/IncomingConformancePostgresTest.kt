@@ -56,8 +56,8 @@ class IncomingConformancePostgresTest {
     /** ONE DataSource: the ceiling checks that the transaction it bounds is bound to its own source. */
     private val dataSource = SharedPostgres.dataSource()
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val seed = ReleaseArtifactSeed(jdbc)
-    private val others = NonArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
+    private val others = NonArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
     private val ceiling = PostgresStatementCeiling(dataSource)
     private val pipelines = PipelineRepository(ceiling.jdbc)
     private val dashboards = DashboardRepository(ceiling.jdbc)

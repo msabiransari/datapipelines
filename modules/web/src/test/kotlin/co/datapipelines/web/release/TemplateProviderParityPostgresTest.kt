@@ -32,7 +32,7 @@ import java.time.Duration
  * `ArtifactReleaseProvidersPostgresTest` (the providers live there).
  */
 class TemplateProviderParityPostgresTest {
-    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()))
+    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()), SharedPostgres.ownerJdbc)
     private val dataSource = SharedPostgres.dataSource()
     private val manager = DataSourceTransactionManager(dataSource)
     private val ceiling = PostgresStatementCeiling(dataSource)

@@ -1,5 +1,6 @@
 package co.datapipelines.lake.definitions
 
+import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.delivery.DeliverySettlementHarness
 import co.datapipelines.lake.delivery.ScriptedFileIo
 import io.kotest.matchers.shouldBe
@@ -36,11 +37,11 @@ class LakeSweepPerTableCatchIntegrationTest {
         val (first, second) = h.jdbc.queryForList("SELECT id FROM lake_tables_managed ORDER BY id", UUID::class.java)
         names.forEach { (id, name) -> h.applyingWithEvidence(id, name) }
         // The first table's applied stamp is refused by the database, inside verifyApplying, on every visit.
-        h.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE OR REPLACE FUNCTION $TRIGGER() RETURNS trigger LANGUAGE plpgsql AS " +
                 "\$\$ BEGIN RAISE EXCEPTION 'injected 822 sweep fault'; END \$\$",
         )
-        h.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE TRIGGER $TRIGGER BEFORE UPDATE ON lake_tables_managed FOR EACH ROW " +
                 "WHEN (NEW.id = '$first'::uuid AND NEW.apply_state = 'applied') EXECUTE FUNCTION $TRIGGER()",
         )
@@ -52,7 +53,7 @@ class LakeSweepPerTableCatchIntegrationTest {
         h.applyState(second) shouldBe LakeApplyState.APPLIED
     }
 
-    private fun dropTrigger() = h.jdbc.execute("DROP TRIGGER IF EXISTS $TRIGGER ON lake_tables_managed")
+    private fun dropTrigger() = LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS $TRIGGER ON lake_tables_managed")
 
     private companion object {
         const val TRIGGER = "lane822_sweep_fault"

@@ -83,7 +83,7 @@ class TemplateVersionProbeIntegrationTest {
         templates = TemplateRepository(jdbc)
         pipelines = PipelineRepository(jdbc)
         // The CASCADE reaches workspaces (created_by), templates and pipelines, so both workspaces are re-seeded.
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, pipelines, users CASCADE")
         for ((id, name) in listOf(WORKSPACE to "default", OTHER_WORKSPACE to "other")) {
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",

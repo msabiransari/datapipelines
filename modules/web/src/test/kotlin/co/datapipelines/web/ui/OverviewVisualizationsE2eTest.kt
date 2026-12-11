@@ -13,6 +13,7 @@ import co.datapipelines.visualization.BodyCodec
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
+import co.datapipelines.web.MetadataLogins
 import co.datapipelines.web.SharedPostgres
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -293,7 +294,7 @@ class OverviewVisualizationsE2eTest {
             HikariDataSource(
                 HikariConfig().apply {
                     jdbcUrl = SharedPostgres.postgres.jdbcUrl
-                    username = SharedPostgres.postgres.username
+                    username = MetadataLogins.RUNTIME
                     password = SharedPostgres.postgres.password
                     maximumPoolSize = 2
                 },

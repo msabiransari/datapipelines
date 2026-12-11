@@ -120,7 +120,7 @@ class PipelineDependencyReleaseRollbackE2eTest {
     private fun plantRefuseFunction() {
         connect().use { connection ->
             connection.createStatement().use { statement ->
-                statement.execute("CREATE SEQUENCE $WITNESS")
+                statement.execute("CREATE SEQUENCE $WITNESS; GRANT USAGE ON SEQUENCE $WITNESS TO PUBLIC")
                 statement.execute(
                     """
                     CREATE FUNCTION $FUNCTION() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}

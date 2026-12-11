@@ -287,10 +287,13 @@ class DatasourceWriterGuardIntegrationTest {
         rows.grantees(name) shouldContain lacking
     }
 
-    /** Whether backend [pid] is inside an open transaction, read on a fresh connection. */
+    /** Whether backend [pid] is inside an open transaction: read as the administrator, who sees every login's sessions. */
     private fun openTransaction(pid: Int): Boolean =
-        rows.jdbc.queryForObject("SELECT state = 'idle in transaction' FROM pg_stat_activity WHERE pid = ?", Boolean::class.java, pid) ==
-            true
+        SharedPostgres.ownerJdbc.queryForObject(
+            "SELECT state = 'idle in transaction' FROM pg_stat_activity WHERE pid = ?",
+            Boolean::class.java,
+            pid,
+        ) == true
 
     /** What [writer] failed with (it must fail), unwrapped from the executor. */
     private fun failureOf(writer: Future<*>): Throwable {

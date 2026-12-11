@@ -65,6 +65,12 @@ file roots; for those, the right person to ask is a super admin, not a workspace
 the encryption keys come from is a deployment seam (`datapipelines.db.key-provider`) with a
 written extension procedure — `docs/key-providers.md`; do not redesign the crypto.
 
+**`datasource.validation.metadata_target_forbidden`.** The datasource points at this deployment's
+own internal database, or signs in as one of its logins. That is refused when it is saved and
+again before anything connects, so no query, probe or test will reach it, and retrying cannot
+help. It is not an outage: tell the person, and ask an administrator to point the datasource at
+a database of its own with a login of its own (a different database on the same server is fine).
+
 ## Common mistakes
 
 Guessing a datasource or table name (a guess is always not-found and tells you nothing —

@@ -120,7 +120,7 @@ class SelectorRunnerIntegrationTest {
         failure.code shouldBe ParameterErrorCodes.SELECTOR_QUERY_FAILED
         failure.details["datasource_code"] shouldBe PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED
         customers.leases.get() shouldBe 0
-        ParametersTestDb.jdbc.jdbcTemplate.queryForObject("SELECT count(*) FROM sel.state", Int::class.java) shouldBe 5
+        ParametersTestDb.ownerJdbc.queryForObject("SELECT count(*) FROM sel.state", Int::class.java) shouldBe 5
     }
 
     @Test

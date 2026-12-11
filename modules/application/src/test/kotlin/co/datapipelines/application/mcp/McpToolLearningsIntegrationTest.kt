@@ -40,7 +40,7 @@ class McpToolLearningsIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
     }
 
     /** One `mcp.tool.called` row in the shape the dispatcher writes it (identifiers only). */
