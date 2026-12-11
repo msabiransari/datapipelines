@@ -38,9 +38,7 @@ internal object ReferenceRules {
         // node binding `:that_key` dry-renders against its sample, and the interpolation scan
         // refuses it in a conditional exactly like a calculator key.
         val scriptKeys = pipeline.scriptOutputKeys()
-        val sampleContext =
-            ContextKeys.deploymentValues(orgContext) +
-                ParameterBinder(pipeline.parameters, calculatorKeys, scriptKeys = scriptKeys).sampleContext()
+        val sampleContext = pipeline.sampleContext(orgContext, calculatorKinds)
         val guarded = calculatorKeys.keys + scriptKeys
         pipeline.nodes.forEachIndexed { index, node ->
             if (node.type == NodeType.CALCULATOR) {

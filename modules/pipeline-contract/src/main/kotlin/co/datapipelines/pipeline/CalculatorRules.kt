@@ -4,7 +4,6 @@ import co.datapipelines.calculators.CalculatorInput
 import co.datapipelines.calculators.CalculatorKind
 import co.datapipelines.calculators.CalculatorRegistry
 import co.datapipelines.pipeline.PipelineErrorCodes.Validation
-import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.typesystem.ParameterCoercion
 import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
@@ -47,31 +46,20 @@ internal object CalculatorRules {
     @Suppress("LongParameterList")
     fun check(
         pipeline: Pipeline,
-        orgContext: OrgContext,
+        providers: ContextProviders,
         templates: TemplateDryRenderer,
         workspaceId: UUID,
         into: FailureCollector,
         kinds: (String) -> CalculatorKind? = CalculatorRegistry::find,
     ) {
-        // FIRST writer wins the key, so a duplicate is reported once — on the node that came
-        // second — and names the one that already owns it. Keeping the last writer instead would
-        // report the collision on the FIRST node and name the second, which reads backwards.
-        // 7c: the map includes value-mode SCRIPT writers, so a calculator (or a SQL node)
-        // binding a script-written key resolves and orders it exactly like a calculator
-        // key; a script's own collisions stay §12.13's to report (ScriptRules).
-        val writers = pipeline.nodes.filter { it.type == NodeType.CALCULATOR || it.type == NodeType.SCRIPT }
-        val keyToWriter =
-            writers
-                .flatMap { node -> writtenKeys(node).map { it to node.id } }
-                .groupBy({ it.first }, { it.second })
-                .mapValues { (_, ids) -> ids.first() }
-        val ancestors = Ancestry.of(pipeline, keyToWriter.values)
-        val deploymentKeys = orgContext.keys + ContextKeys.PLATFORM
-
+        // A duplicate key is reported once, on the node that came second. The writers include the
+        // value-mode SCRIPT ones (7c), so a calculator (or a SQL node) binding a script-written
+        // key resolves and orders it like a calculator key; a script's own collisions stay
+        // §12.13's to report (ScriptRules).
         pipeline.nodes.forEachIndexed { index, node ->
             when (node.type) {
                 NodeType.CALCULATOR -> {
-                    checkCalculatorNode(index, node, pipeline, deploymentKeys, keyToWriter, ancestors, kinds, into)
+                    checkCalculatorNode(index, node, pipeline, providers, kinds, into)
                 }
 
                 NodeType.SCRIPT -> {
@@ -85,7 +73,7 @@ internal object CalculatorRules {
 
                 else -> {
                     checkForeignFields(index, node, into)
-                    checkSqlBindOrdering(index, node, templates, workspaceId, keyToWriter, ancestors, into)
+                    checkSqlBindOrdering(index, node, templates, workspaceId, providers, into)
                 }
             }
         }
@@ -111,22 +99,6 @@ internal object CalculatorRules {
             mapOf("node" to node.id.truncateForError(), "fields" to present),
         )
     }
-
-    /**
-     * Every Context key [node] would write under either mapping shape — the shape verdicts are
-     * §12.10's, and this set exists so a key an author named is tracked for collision and
-     * ordering even while its mapping shape is being refused.
-     */
-    private fun writtenKeys(node: Node): List<String> =
-        buildList {
-            node.contextKey
-                ?.takeUnless { it.isBlank() }
-                ?.let(::add)
-            node.contextKeys
-                ?.values
-                ?.filter { it.isNotBlank() }
-                ?.let(::addAll)
-        }
 
     // ---- shape ----
 
@@ -157,18 +129,16 @@ internal object CalculatorRules {
         index: Int,
         node: Node,
         pipeline: Pipeline,
-        deploymentKeys: Set<String>,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
+        providers: ContextProviders,
         kinds: (String) -> CalculatorKind?,
         into: FailureCollector,
     ) {
         checkNoSqlFields(index, node, into)
         val kind = checkKind(index, node, kinds, into)
-        checkContextKeys(index, node, pipeline, keyToWriter, into)
+        checkContextKeys(index, node, pipeline, providers.keyToWriter, into)
         if (kind == null) return
         checkOutputShape(index, node, kind, into)
-        checkInputs(index, node, kind, pipeline, deploymentKeys, keyToWriter, ancestors, kinds, into)
+        checkInputs(index, node, kind, providers, into)
     }
 
     private fun checkNoSqlFields(
@@ -430,11 +400,7 @@ internal object CalculatorRules {
         index: Int,
         node: Node,
         kind: CalculatorKind,
-        pipeline: Pipeline,
-        deploymentKeys: Set<String>,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
-        kinds: (String) -> CalculatorKind?,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
         val supplied = node.inputs.orEmpty()
@@ -465,7 +431,7 @@ internal object CalculatorRules {
                     ),
                 )
             } else {
-                checkInputValue(index, node, kind, input, value, pipeline, deploymentKeys, keyToWriter, ancestors, kinds, into)
+                checkInputValue(index, node, kind, input, value, providers, into)
             }
         }
     }
@@ -477,11 +443,7 @@ internal object CalculatorRules {
         kind: CalculatorKind,
         input: CalculatorInput,
         value: JsonNode,
-        pipeline: Pipeline,
-        deploymentKeys: Set<String>,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
-        kinds: (String) -> CalculatorKind?,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
         val path = "nodes[$index].inputs.${input.name}"
@@ -493,7 +455,7 @@ internal object CalculatorRules {
         elements.forEach { element ->
             val reference = referenceIn(element)
             if (reference != null) {
-                checkReference(path, node, kind, input, reference, deploymentKeys, pipeline, keyToWriter, ancestors, kinds, into)
+                checkReference(path, node, kind, input, reference, providers, into)
             } else {
                 checkLiteral(path, node, kind, input, element, into)
             }
@@ -507,58 +469,42 @@ internal object CalculatorRules {
         kind: CalculatorKind,
         input: CalculatorInput,
         reference: String,
-        deploymentKeys: Set<String>,
-        pipeline: Pipeline,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
-        kinds: (String) -> CalculatorKind?,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
-        // The reference's canonical type when the tier owning the key pins one: platform keys
-        // from ContextKeys.PLATFORM_TYPES, every org value STRING on purpose (§0.2), a declared
-        // parameter its own type. The deployment tiers are read FIRST because they already win
-        // the existence check below without a depends_on edge — a calculator shadowing an org or
-        // platform key (§0.2 tier 5) is typed by the key it shadows, consistently.
-        val declaredType =
-            when {
-                reference in ContextKeys.PLATFORM_TYPES -> ContextKeys.PLATFORM_TYPES.getValue(reference)
-                reference in deploymentKeys -> LogicalType.STRING
-                else -> pipeline.parameters[reference]?.type
+        when (val provider = providers.resolve(node.id, reference)) {
+            null -> {
+                into.add(
+                    Validation.CALCULATOR_INPUT_UNKNOWN,
+                    path,
+                    "Reference '\$$reference' names no Context key: it is not an org or platform key, not a " +
+                        "declared parameter, and no node writes it.",
+                    mapOf(
+                        "node" to node.id.truncateForError(),
+                        "reason" to "reference",
+                        "reference" to reference.truncateForError(),
+                    ),
+                )
             }
-        if (declaredType == null) {
-            val writer = keyToWriter[reference]
-            when {
-                writer == null -> {
-                    into.add(
-                        Validation.CALCULATOR_INPUT_UNKNOWN,
-                        path,
-                        "Reference '\$$reference' names no Context key: it is not an org or platform key, not a " +
-                            "declared parameter, and no node writes it.",
-                        mapOf(
-                            "node" to node.id.truncateForError(),
-                            "reason" to "reference",
-                            "reference" to reference.truncateForError(),
-                        ),
-                    )
-                    return
-                }
 
-                writer != node.id && !ancestors.reaches(node.id, writer) -> {
-                    unordered(path, node, reference, writer, into)
-                    return
-                }
+            is ContextProvider.Unordered -> {
+                ContextProviders.unordered(path, node, reference, provider.writer, into)
+            }
+
+            else -> {
+                checkReferenceType(path, node, kind, input, reference, provider, into)
             }
         }
-        checkReferenceType(path, node, kind, input, reference, declaredType, pipeline, keyToWriter, kinds, into)
     }
 
     /**
      * The save-time type check for a `$reference`, the counterpart of [checkLiteral] for a value
      * the body does not carry inline. Both sides must be knowable: an `ANY` input (null
      * [CalculatorInput.type]) takes everything, and an `ANY`-output writer (null
-     * [CalculatorKind.output]) is typed only by the run — either one skips the check rather than
-     * guesses. A bare `"$ref"` for a LIST input resolves to one value at run, so it types against
-     * the element type, which is what [CalculatorInput.type] holds either way.
+     * [CalculatorKind.output]) or an ordinary SCRIPT key is typed only by the run — either one
+     * skips the check rather than guesses. A bare `"$ref"` for a LIST input resolves to one value
+     * at run, so it types against the element type, which is what [CalculatorInput.type] holds
+     * either way.
      */
     @Suppress("LongParameterList")
     private fun checkReferenceType(
@@ -567,19 +513,12 @@ internal object CalculatorRules {
         kind: CalculatorKind,
         input: CalculatorInput,
         reference: String,
-        declaredType: LogicalType?,
-        pipeline: Pipeline,
-        keyToWriter: Map<String, String>,
-        kinds: (String) -> CalculatorKind?,
+        provider: ContextProvider,
         into: FailureCollector,
     ) {
+        if (provider is ContextProvider.Written && !provider.checkedAtSave) return
         val inputType = input.type ?: return
-        val referenceType =
-            declaredType
-                ?: keyToWriter[reference]
-                    ?.let { writer -> pipeline.nodes.firstOrNull { it.id == writer } }
-                    ?.let { writer -> writer.kind?.let(kinds)?.let { kind -> outputTypeOf(writer, kind, reference) } }
-                ?: return
+        val referenceType = provider.type ?: return
         if (referenceType != inputType) {
             typeMismatch(
                 path,
@@ -592,38 +531,6 @@ internal object CalculatorRules {
             )
         }
     }
-
-    /**
-     * The type a reference to one of [writer]'s keys resolves to: the kind's output for a
-     * single-output node, the mapped output's own type for a multi-output one (121) — the same
-     * derivation [Pipeline.calculatorOutputs] uses, so the declared set and this check cannot
-     * disagree about what a key IS. Null when the key is unmapped or the kind pins no type:
-     * §12.10 owns the mapping verdict, and an ANY-typed value is typed only by the run.
-     */
-    private fun outputTypeOf(
-        writer: Node,
-        kind: CalculatorKind,
-        key: String,
-    ): LogicalType? = calculatorOutputEntries(writer, kind).firstOrNull { it.first == key }?.second
-
-    private fun unordered(
-        path: String,
-        node: Node,
-        key: String,
-        writer: String,
-        into: FailureCollector,
-    ) = into.add(
-        Validation.CALCULATOR_INPUT_UNORDERED,
-        path,
-        "'${key.truncateForError()}' is written by node '${writer.truncateForError()}', which " +
-            "'${node.id.truncateForError()}' does not depend on. Add '${writer.truncateForError()}' to its " +
-            "depends_on — sequencing is topology, not array order.",
-        mapOf(
-            "node" to node.id.truncateForError(),
-            "context_key" to key.truncateForError(),
-            "written_by" to writer.truncateForError(),
-        ),
-    )
 
     @Suppress("LongParameterList")
     private fun checkLiteral(
@@ -673,24 +580,25 @@ internal object CalculatorRules {
 
     // ---- the SQL side of the same ordering rule ----
 
+    /**
+     * The binds of the node's whole pinned closure, not its root alone: a macro's SQL runs in the caller's statement,
+     * and an org or platform key of the same spelling would otherwise answer for a writer that has not run.
+     */
     @Suppress("LongParameterList")
     private fun checkSqlBindOrdering(
         index: Int,
         node: Node,
         templates: TemplateDryRenderer,
         workspaceId: UUID,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
-        if (keyToWriter.isEmpty() || node.template.id.isBlank()) return
+        if (providers.keyToWriter.isEmpty() || node.template.id.isBlank()) return
         templates
-            .boundParameters(workspaceId, node.template)
+            .boundParametersInClosure(workspaceId, listOf(node.template))
             .forEach { bound ->
-                val writer = keyToWriter[bound] ?: return@forEach
-                if (!ancestors.reaches(node.id, writer)) {
-                    unordered("nodes[$index].template", node, bound, writer, into)
-                }
+                val writer = providers.unorderedWriter(node.id, bound) ?: return@forEach
+                ContextProviders.unordered("nodes[$index].template", node, bound, writer, into)
             }
     }
 

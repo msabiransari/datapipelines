@@ -67,7 +67,7 @@ class LakeReferenceConfiguration {
     ): LakeReferenceScanService =
         LakeReferenceScanService(
             pipelines = pipelines,
-            nodeSql = NodeSqlResolver(pipelines, templates, engines),
+            nodeSql = NodeSqlResolver(pipelines, templates, engines, org),
             templates = templates,
             parameterSets = parameterSets,
             selectors = selectors,

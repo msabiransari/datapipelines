@@ -197,6 +197,7 @@ class WebsiteFactsGuardTest {
                 templates = mockk<TemplateRepository>(),
                 datasources = mockk<DatasourceRegistry>(),
                 introspector = mockk<SchemaIntrospector>(),
+                org = co.datapipelines.pipeline.OrgContext.DEFAULTS,
                 executions = mockk<ExecutionRepository>(),
                 executor = mockk<PipelineExecutor>(),
                 resultStore = mockk<ResultStore>(),

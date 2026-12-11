@@ -80,11 +80,17 @@ Four rules, and the third is the one that bites:
 | `current_timestamp` | TIMESTAMP | The execution's start instant |
 | `execution_id` | STRING | This execution's id |
 
+The `org_*` keys belong to the deployment you are on. Read the ones it defines from
+`calculators_list` (`context_keys.org`): a save refuses any other, and a pipeline that reads one
+is refused where it is imported or promoted if that deployment does not define it
+(`pipeline.import.context_key_missing`).
+
 Precedence, lowest first — **org config < platform < declared `parameters` < execute-time
 inputs < calculator outputs**. Declaring a parameter named `org_timezone` overrides the
 deployment's, and that override is visible in the body, which is the point. A calculator may
 shadow an org or platform key; it may **never** shadow a declared parameter
-(`calculator_output_collision`), and two nodes may not write the same key.
+(`calculator_output_collision`), and two nodes may not write the same key. A key a node writes is
+readable only from a node that depends on it, whatever else has a value under that name.
 
 After a run, `executions_get` shows each CALCULATOR node's `context_key` and `context_value` in
 its `node_stats` entry, and `parameters` carries the fully resolved Context — every tier, the

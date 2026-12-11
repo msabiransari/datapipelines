@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.100 (revised — see Change Log)
+**Status:** v3.101 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-10
@@ -999,7 +999,7 @@ Since slice (b) there is **one** axis, the ROLE ([§7.5](#75-key-roles), [§11A]
 | `semantic.read` | Read learned facts; the datasource facts dialog (since 7e the read carries each WORKSPACE fact's `implemented_by`, narrowed by the reader's `template.read` lens — a field on `semantics_list` and the datasource listings; the dialog does not render it). REST/UI: `GET /partials/datasources/{name}/facts`. MCP: `semantics_list` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `semantic.record` | Record a learned fact (D-S8); a DATASOURCE-scope record also needs the datasource granted here. MCP: `semantics_record` | ✗ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ |
 | `semantic.retire` | Retire a learned fact; retiring a DATASOURCE fact another workspace established additionally needs `datasource.manage`, asked in the service. MCP: `semantics_retire` | ✗ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ |
-| `calculator.read` | The calculator catalog — a property of the build. MCP: `calculators_list`, `calculators_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
+| `calculator.read` | The calculator catalog — a property of the build — and the org key names of the deployment. MCP: `calculators_list`, `calculators_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `docs.read` | The shipped skill docs — a property of the build. MCP: `docs_list`, `docs_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.read` | The promotion page (owner rule 13); the promote verb on it renders by `promotion.promote`; and the target marks inside a dependency tree (#888: without it every node's `target` is `null` and the read makes no call to the target). REST/UI: `GET /promotion` | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.promote` | Promote to the higher environment — the sending side (D5). REST/UI: `POST /promotion/promote` | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ |
@@ -1027,7 +1027,7 @@ Since slice (b) there is **one** axis, the ROLE ([§7.5](#75-key-roles), [§11A]
 | `profile.password` | Change your own password (current password verified in-handler); the password page. REST/UI: `POST /partials/account/password`, `GET /settings/password` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | Read the audit log — **reserved** (D12) | no surface yet: `audit_log` has no page and no endpoint (verified 2026-09-20 — the only reads are the serve/MCP existence checks and the tool learnings, none caller-facing). When one lands it adds a permission on this row | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ |
 
-(**There is no datasource WRITE on the MCP surface at all** (094): registering one means handing over a live database credential, and no credential travels through an agent — creating, editing and deleting a datasource are UI/REST-only. Nor is there a workspace, membership, release or promote tool: those are human verbs (D-R2, O-2), which is the same reason no key is ever a super admin (B1). 38 of the 42 tools operate inside the API key's pinned workspace; the four exceptions are `calculators_list` / `calculators_get` (072) and `docs_list` / `docs_get` (120), and only because they touch no workspace data at all — the calculator catalog and the shipped skill docs are properties of the BUILD, identical for every caller.)
+(**There is no datasource WRITE on the MCP surface at all** (094): registering one means handing over a live database credential, and no credential travels through an agent — creating, editing and deleting a datasource are UI/REST-only. Nor is there a workspace, membership, release or promote tool: those are human verbs (D-R2, O-2), which is the same reason no key is ever a super admin (B1). 38 of the 42 tools operate inside the API key's pinned workspace; the four exceptions are `calculators_list` / `calculators_get` (072) and `docs_list` / `docs_get` (120), and only because they touch no workspace data at all — the calculator catalog and the shipped skill docs are properties of the BUILD, and the org key names beside the catalog of the DEPLOYMENT, identical for every caller.)
 
 **UI screens** reference the same permissions as the routes they call; per-screen minimums are listed in [UI Screens](ui-screens.md) and MUST match this matrix. Since round 2 (114) they also RENDER by it: a verb this matrix would refuse is not drawn at all, and the screen-by-screen inventory — every verb, the role boolean that renders it, and the permission it answers to — is [UI Screens §4.3e](ui-screens.md#43e-role-visibility--every-verb-and-the-role-boolean-that-renders-it-114-normative). There is deliberately no "UI" column here: the rendering rule is derived from the role columns, and a second copy of it in this table would be a second thing to keep true. The htmx partials (`/partials/**`) and the workspace screen actions declare their REST twin's permission with the same `@RequiredScope` mechanism, and the ScopeInterceptor governs every non-public route with the same default-deny: an unannotated handler is refused (`auth.permission.undeclared`), and a mutating partial enforces its twin's permission. Three rail items follow a row since 2026-09-20 and are drawn only for the roles that hold it: Executions (`execution.read`), Promotion (`promotion.read`), Workspaces (`workspace.read`; a principal with no workspace keeps the link because the no-workspace page is the one screen that explains their state).
 
@@ -2005,6 +2005,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v3.101 | #1245 | **§7.6, the `calculator.read` row:** its description names the deployment's org key names, which `calculators_list` now answers. No cell changed: no action, no permission. |
 | 2026-12-10 | v3.100 | #1136 | **Dashboard delegated runtime reads:** a key's refresh streams are counted by the end user each names and then by the key, in place of the per-user cap; a "View as" member's by the person and then by the member. The request rate stays the key's. §7.6 unchanged: no action, no permission. |
 | 2026-12-10 | v3.99 | #1134 | §7.6 names both dashboard test tools on the existing View as permission. §8.6.1 updates the `mcpTransport` servlet row to `DashboardMcpServlet` (wrapping `HttpServletStatelessServerTransport` for async dashboard tool lifecycle). §10.1 records named MCP test starts. |
 | 2026-12-09 | v3.98 | #1133 | **§7.6 and §10.1:** Author and administrator access to View as, lookup and refresh-start audit events. |

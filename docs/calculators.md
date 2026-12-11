@@ -75,7 +75,8 @@ time phrase gets its interpretation.
 | `current_timestamp` | TIMESTAMP | The execution's start instant |
 | `execution_id` | STRING | This execution's id |
 
-Anything else must be a declared pipeline `parameter` or another calculator's `context_key`. The
+The `org_*` keys are the deployment's own: `calculators_list` names the ones yours defines, and a save
+refuses any other. Anything else must be a declared pipeline `parameter` or another calculator's `context_key`. The
 full precedence table is [Pipeline Contract §7.2](pipeline-contract.md).
 
 ---
