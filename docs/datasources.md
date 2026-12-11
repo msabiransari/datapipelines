@@ -635,7 +635,7 @@ The bundled engine is DuckDB 2.0. Two expressions an author may have saved befor
 |---|---|---|---|
 | `SELECT name FROM names WHERE name ~ 'cat'` | `cat` (the whole value must match) | `cat`, `bobcat` (a match anywhere) | `WHERE regexp_full_match(name, 'cat')` → `cat` |
 | `SELECT name FROM names WHERE name !~ 'cat'` | `bobcat` | no row | `WHERE NOT regexp_full_match(name, 'cat')` → `bobcat` |
-| `SELECT list_transform([2,4], x -> x + 1)` | `[3, 5]` | refused: `Binder Error: Deprecated lambda arrow (->) detected` | `list_transform([2,4], lambda x : x + 1)` → `[3, 5]` |
+| `SELECT list_apply([2,4], x -> x + 1)` | `[3, 5]` | refused: `Binder Error: Deprecated lambda arrow (->) detected` | `list_apply([2,4], lambda x : x + 1)` → `[3, 5]` |
 
 The first two are the ones to look for: they still run, and return other rows. The third fails the node, so a run shows it.
 
