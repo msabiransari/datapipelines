@@ -243,7 +243,11 @@ class LakeReferenceIndexE2eTest {
         val name = "lk$RUN/lake/events_read_writer_bind"
         val id = pipelineId(name)
         sourceJdbc.execute("DELETE FROM lake_reference_scans WHERE entity_id = '$id'")
-        val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload(name)))
+        val payload = pipelinePayload(name)
+        // GET /export uses PipelineResponses.full, which merges DerivedInputs into parameters (#1261); strip derived
+        // entries so the portable body matches the stored version's body_hash on re-import.
+        (payload.get("parameters") as? ObjectNode)?.remove("run_fiscal_quarter")
+        val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(payload))
         withClue("the writer-bind import must answer 200: $body") { status shouldBe 200 }
         sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "exact"
         assertWriterTableIndexed(id)
