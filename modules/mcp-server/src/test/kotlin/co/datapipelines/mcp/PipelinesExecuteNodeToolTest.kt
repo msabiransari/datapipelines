@@ -6,6 +6,7 @@ import co.datapipelines.datasources.QueryRows
 import co.datapipelines.datasources.SqlRunner
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeType
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
@@ -24,6 +25,9 @@ import io.mockk.verify
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.time.Instant
 import java.util.UUID
 
@@ -336,13 +340,10 @@ class PipelinesExecuteNodeToolTest {
         verify(exactly = 1) { runner.select(readonly, any(), any(), any()) }
     }
 
-    /**
-     * #1245 — the tool of the list the SERVER ships, over a real resolver, engine, runner and H2: a node reading an org
-     * key this deployment defines runs with the deployment's own value, in the directive and in the bind. A resolver
-     * wired to the shipped defaults cannot render this template at all.
-     */
-    @Test
-    fun `the shipped tool resolves the deployment's own org keys`() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = ["AED"])
+    fun `the shipped tool resolves the deployment locale and optional currency in real SQL`(currencyCode: String?) {
         val template = TemplateRef("test/fetch.sql", 1)
         val pipelines = mockk<co.datapipelines.pipeline.PipelineRepository>()
         val templates = mockk<co.datapipelines.templates.TemplateRepository>()
@@ -364,7 +365,9 @@ class PipelinesExecuteNodeToolTest {
                 dialect = Dialect.H2,
                 isLibrary = false,
                 imports = emptyList(),
-                body = "SELECT <#if org_region == \"EU\">CAST(:org_region AS VARCHAR)<#else>'elsewhere'</#if> AS \"region\"",
+                body = "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", " +
+                    "<#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>'none'</#if> AS \"currency\" " +
+                    "WHERE CAST(:current_date AS DATE) IS NOT NULL",
                 createdAt = Instant.parse("2026-08-01T00:00:00Z"),
                 createdBy = McpFixtures.USER,
             )
@@ -380,10 +383,7 @@ class PipelinesExecuteNodeToolTest {
             }
         val shipped =
             realShippedTools(
-                org =
-                    co.datapipelines.pipeline.OrgContext.ofValues(
-                        co.datapipelines.pipeline.OrgContext.DEFAULTS.values + ("org_region" to "EU"),
-                    ),
+                org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = currencyCode),
                 pipelines = pipelines,
                 templates = templates,
                 templateEngines = co.datapipelines.templates.WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),
@@ -393,10 +393,10 @@ class PipelinesExecuteNodeToolTest {
         val payload =
             payloadOf(shipped.call(McpArguments(mapOf("pipeline_id" to pipelineId.toString(), "node_id" to "fetch")), ctx))
 
-        assertAll(
-            { payload["sql"] shouldBe "SELECT CAST(:org_region AS VARCHAR) AS \"region\"" },
-            { payload["rows"] shouldBe listOf(mapOf("region" to "EU")) },
-        )
+        val currencySql = if (currencyCode == null) "'none'" else "CAST(:org_currency_code AS VARCHAR)"
+        payload["sql"] shouldBe
+            "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", $currencySql AS \"currency\" WHERE CAST(:current_date AS DATE) IS NOT NULL"
+        payload["rows"] shouldBe listOf(mapOf("locale" to "ar-AE", "currency" to (currencyCode ?: "none")))
     }
 
     @Test

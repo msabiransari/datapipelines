@@ -55,14 +55,14 @@ internal object ConfigSnapshots {
             bootstrapDatasourcesFile = null,
             bootstrapExamplesFile = null,
             bootstrapAdminEmail = null,
-            // §3.21 — the shipped org defaults. The baseline must be VALID, and an unset org
-            // block is not: every one of the five keys has a default in application.yml, so a
-            // null here would mean a deployment whose yml lost the block entirely.
+            // §3.21 — the shipped org defaults.
             orgCurrencyName = "Dollar",
             orgCurrencySymbol = "$",
             orgFiscalStartDate = "01-01",
             orgWeekStart = "monday",
             orgTimezone = "UTC",
+            orgLocale = "en-US",
+            orgCurrencyCode = "",
             scriptEvaluateTimeoutSeconds = 10,
             scriptSuiteTimeoutSeconds = 60,
             scriptAbandonGraceSeconds = 30,

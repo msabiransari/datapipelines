@@ -37,7 +37,7 @@ class CalculatorsListTool(
                     "relative time phrase ('last quarter', 'month to date') is resolved by that lookup, never " +
                     "by interpreting it yourself. Also returns the Context keys every pipeline can reference " +
                     "without declaring anything: the org_* keys THIS deployment defines " +
-                    "(`context_keys.org`; another deployment may define others) and the platform keys " +
+                    "(`context_keys.org`, including org_locale and, if configured, org_currency_code) and the platform keys " +
                     "current_date, current_timestamp and execution_id. Read-only.",
             schema =
                 """

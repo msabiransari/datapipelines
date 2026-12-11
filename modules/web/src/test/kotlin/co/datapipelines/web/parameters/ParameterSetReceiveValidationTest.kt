@@ -120,22 +120,24 @@ class ParameterSetReceiveValidationTest {
      */
     @Test
     fun `a selector binding an org key is judged by the receiver's own org tier`() {
-        val body = SELECT_BODY.replace(" ORDER BY", " AND region = :org_region ORDER BY")
+        val body = SELECT_BODY.replace(" ORDER BY", " AND currency = :org_currency_code AND locale = :org_locale ORDER BY")
         val binds = slot<Map<String, Any?>>()
         every { probe.probe(any(), DATASOURCE, any(), capture(binds), any()) } returns SELECT_PROBED
-        val regional = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
 
-        val accepted = validationFor(regional).validate(workspaceId, listOf(templatePayload(body)), listOf(entry(DOCUMENT)))
+        val accepted = validationFor(configured).validate(workspaceId, listOf(templatePayload(body)), listOf(entry(DOCUMENT)))
 
         accepted.single().bound.name shouldBe SET_NAME
-        binds.captured["org_region"] shouldBe "EU"
+        binds.captured["org_currency_code"] shouldBe "AED"
+        binds.captured["org_locale"] shouldBe "ar-AE"
 
         val refusal =
             shouldThrow<ParameterSetValidationException> {
                 validation.validate(workspaceId, listOf(templatePayload(body)), listOf(entry(DOCUMENT)))
             }
         val failure = refusal.result.failures.single()
-        failure.message shouldContain "org_region"
+        failure.message shouldContain "org_currency_code"
+        failure.code shouldBe ParameterErrorCodes.BIND_UNDECLARED
         verify(exactly = 1) { probe.probe(any(), any(), any(), any(), any()) }
     }
 

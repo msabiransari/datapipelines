@@ -58,7 +58,7 @@ class CalculatorToolsTest {
         // either declare a parameter it does not need or guess a key that does not resolve.
         val keys = list.call(McpArguments(emptyMap()), ctx).asMap()["context_keys"].asMap()
 
-        keys["org"] shouldBe OrgContext.KEYS
+        keys["org"] shouldBe DEFAULT_ORG_KEYS
 
         @Suppress("UNCHECKED_CAST")
         val platform = keys["platform"] as List<Map<String, Any?>>
@@ -74,16 +74,18 @@ class CalculatorToolsTest {
     fun `list names the org keys of this deployment, not the ones the build recognizes`() {
         val more = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
         val fewer = OrgContext.ofValues(OrgContext.DEFAULTS.values - OrgContext.WEEK_START)
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
 
-        orgKeysListedOn(more) shouldBe OrgContext.KEYS + "org_region"
-        orgKeysListedOn(fewer) shouldBe OrgContext.KEYS - OrgContext.WEEK_START
-        orgKeysListedOn(OrgContext.DEFAULTS) shouldBe OrgContext.KEYS
+        orgKeysListedOn(more) shouldBe DEFAULT_ORG_KEYS.dropLast(1) + listOf("org_region", "org_locale")
+        orgKeysListedOn(fewer) shouldBe DEFAULT_ORG_KEYS - OrgContext.WEEK_START
+        orgKeysListedOn(OrgContext.DEFAULTS) shouldBe DEFAULT_ORG_KEYS
+        orgKeysListedOn(configured) shouldBe DEFAULT_ORG_KEYS + "org_currency_code"
     }
 
     /** auth.md §7.6, spelled out: every member role and member key role reads the deployment's names; a machine key none. */
     @Test
     fun `every caller the row admits reads the same deployment's keys, and a machine key is refused`() {
-        val org = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+        val org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
         val dispatcher = McpToolDispatcher(listOf(CalculatorsListTool(org)), mockk<AuditEventSink>(relaxed = true))
         val members =
             WorkspaceRole.entries.map { McpFixtures.principal(workspace = WorkspaceContext(McpFixtures.WORKSPACE_ID, "acme", it)) }
@@ -99,7 +101,7 @@ class CalculatorToolsTest {
         (members + memberKeys).forEach { principal ->
             withClue("${principal.workspace?.role} / ${principal.keyRole}") {
                 val listed = McpFixtures.payloadOf(reply(principal))["context_keys"]["org"].map { it.asText() }
-                listed shouldBe OrgContext.KEYS + "org_region"
+                listed shouldBe DEFAULT_ORG_KEYS + "org_currency_code"
             }
         }
         machineKeys.forEach { principal ->
@@ -248,6 +250,9 @@ class CalculatorToolsTest {
     private fun Any?.asMap(): Map<String, Any?> = this as Map<String, Any?>
 
     private companion object {
+        val DEFAULT_ORG_KEYS =
+            listOf("org_currency_name", "org_currency_symbol", "org_fiscal_start_date", "org_week_start", "org_timezone", "org_locale")
+
         /** The throwaway multi-output fixture kind (121) — the D6 wire shape's test double. */
         val MULTI_FIXTURE: CalculatorKind =
             object : CalculatorKind {

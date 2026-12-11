@@ -47,6 +47,8 @@ class RunContextTierTest {
         context[OrgContext.FISCAL_START_DATE] shouldBe "04-06"
         context[OrgContext.WEEK_START] shouldBe "sunday"
         context[OrgContext.TIMEZONE] shouldBe "Europe/London"
+        context[OrgContext.LOCALE] shouldBe "en-US"
+        context.containsKey(OrgContext.CURRENCY_CODE) shouldBe false
     }
 
     @Test
@@ -75,6 +77,30 @@ class RunContextTierTest {
         context[OrgContext.FISCAL_START_DATE] shouldBe "09-15"
         // Only the declared key is overridden; the rest of the org tier is untouched.
         context[OrgContext.TIMEZONE] shouldBe "Europe/London"
+    }
+
+    @Test
+    fun `the configured Dubai date crosses midnight while UTC is still on the preceding day`() {
+        val org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        val instant = Instant.parse("2025-12-31T20:30:00Z")
+        val context = create(org = org, started = instant)
+
+        context[ContextKeys.CURRENT_DATE] shouldBe LocalDate.of(2026, 1, 1)
+        context[ContextKeys.CURRENT_TIMESTAMP] shouldBe instant
+        context[OrgContext.LOCALE] shouldBe "ar-AE"
+        context[OrgContext.CURRENCY_CODE] shouldBe "AED"
+    }
+
+    @Test
+    fun `locale and currency names keep the declared parameter type`() {
+        val org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        val declaration = Parameter(LogicalType.INTEGER, default = JsonNodeFactory.instance.numberNode(7))
+        val context = create(org = org, parameters = mapOf(OrgContext.LOCALE to declaration, OrgContext.CURRENCY_CODE to declaration))
+
+        context[OrgContext.LOCALE] shouldBe 7
+        context[OrgContext.CURRENCY_CODE] shouldBe 7
+        org.values[OrgContext.LOCALE] shouldBe "ar-AE"
+        org.values[OrgContext.CURRENCY_CODE] shouldBe "AED"
     }
 
     @Test
@@ -164,13 +190,14 @@ class RunContextTierTest {
         org: OrgContext = this.org,
         parameters: Map<String, Parameter> = emptyMap(),
         inputs: Map<String, JsonNode> = emptyMap(),
+        started: Instant = startedAt,
     ): RunContext =
         RunContext.create(
             org = org,
             pipeline = Fixtures.pipeline(listOf(Fixtures.node("a")), parameters = parameters),
             inputs = inputs,
             executionId = executionId,
-            startedAt = startedAt,
+            startedAt = started,
         )
 
     private fun orgIn(zone: String): OrgContext = OrgContext.of("Pound", "£", "04-06", "sunday", ZoneId.of(zone).id)

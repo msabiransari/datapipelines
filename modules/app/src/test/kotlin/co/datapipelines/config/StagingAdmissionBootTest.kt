@@ -6,13 +6,16 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.beans.factory.support.RootBeanDefinition
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.support.GenericApplicationContext
+import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.Base64
+import kotlin.io.path.writeText
 
 /**
  * #804 R2 — the DuckDB staging admission refused at a REAL application start with the lake DISABLED, by the
@@ -24,8 +27,8 @@ import java.util.Base64
  *
  * "Refused by the report" is pinned three ways, so a boot that fails for another reason (Postgres, Redis, a bind,
  * an unrelated key) is red: the ROOT of the failure chain is the [IllegalStateException] thrown by
- * [ConfigValidator.validateOnStartup] whose message starts [REFUSED]; the report carries exactly ONE violation,
- * naming the case's key; and no [IllegalArgumentException] or bind failure appears anywhere in the chain.
+ * [ConfigValidator.validateOnStartup] whose message starts [REFUSED]; the report names each case's offending
+ * properties; and no [IllegalArgumentException] or bind failure appears anywhere in the chain.
  *
  * The fourth case is the adversary the order guard exists for: a bean registered AHEAD of every other one that
  * pulls `stagingFactory` (as any of the web beans that inject a `StagingFactory` may). Registration order alone
@@ -63,6 +66,42 @@ class StagingAdmissionBootTest {
         report shouldContain "$STAGING_MEMORY_LIMIT (524288B) must be at least 1 MiB"
     }
 
+    @Test
+    fun `an early org context consumer gets the aggregate report for bad locale currency and zone`() {
+        val report =
+            refusal(
+                "datapipelines.org.locale" to "en-GB",
+                "datapipelines.org.currency.code" to "XAU",
+                "datapipelines.org.timezone" to "Mars/Olympus",
+                initializer = EarlyOrgConsumer(),
+            )
+        report shouldContain "en-US | ar-AE"
+    }
+
+    @Test
+    fun `the installation boots with direct organization YAML`(
+        @TempDir directory: Path,
+    ) {
+        val yaml = directory.resolve("organization.yml")
+        yaml.writeText(
+            """
+            datapipelines:
+              org:
+                locale: AR-ae
+                timezone: Asia/Dubai
+                currency:
+                  code: AED
+            """.trimIndent(),
+        )
+        val args = baseArgs() + listOf("--datapipelines.lake.enabled=false", "--spring.config.additional-location=${yaml.toUri()}")
+        SpringApplicationBuilder(DatapipelinesApplication::class.java).run(*args.toTypedArray()).use { context ->
+            context.getBean(ConfigValidatorPrecedence.ORG_CONTEXT)
+            context.environment.getProperty("datapipelines.org.locale") shouldBe "AR-ae"
+            context.environment.getProperty("datapipelines.org.currency.code") shouldBe "AED"
+            context.environment.getProperty("datapipelines.org.timezone") shouldBe "Asia/Dubai"
+        }
+    }
+
     /**
      * Boots with [overrides] and the lake off; returns the report's text once the failure is proven to be the
      * validator's catalogued refusal and nothing else (see the class KDoc).
@@ -93,8 +132,8 @@ class StagingAdmissionBootTest {
 
         val report = root.message.orEmpty()
         val lines = report.lines().drop(1)
-        check(lines.size == 1) { "expected exactly one violation, the case's own; got: $lines" }
-        lines.single() shouldContain overrides.last().first
+        lines.size shouldBe overrides.size
+        overrides.forEach { (key, _) -> lines.count { key in it } shouldBe 1 }
         return report
     }
 
@@ -122,6 +161,13 @@ class StagingAdmissionBootTest {
         override fun initialize(applicationContext: ConfigurableApplicationContext) {
             val definition = RootBeanDefinition(Any::class.java).apply { setDependsOn(ConfigValidatorPrecedence.STAGING_FACTORY) }
             (applicationContext as GenericApplicationContext).registerBeanDefinition("earlyStagingConsumer", definition)
+        }
+    }
+
+    private class EarlyOrgConsumer : ApplicationContextInitializer<ConfigurableApplicationContext> {
+        override fun initialize(applicationContext: ConfigurableApplicationContext) {
+            val definition = RootBeanDefinition(Any::class.java).apply { setDependsOn(ConfigValidatorPrecedence.ORG_CONTEXT) }
+            (applicationContext as GenericApplicationContext).registerBeanDefinition("earlyOrgConsumer", definition)
         }
     }
 

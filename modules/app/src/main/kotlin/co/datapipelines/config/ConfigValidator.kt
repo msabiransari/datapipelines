@@ -105,12 +105,6 @@ class ConfigValidator(
         /** §3.10 — the directory the UI theme is validated against, on the classpath. */
         internal const val THEME_ROOT = "static/vendor/design-system"
 
-        /** §3.21 — the legal `datapipelines.org.week-start` values. */
-        private val WEEK_STARTS = setOf("monday", "sunday")
-
-        /** §3.21 — `MM-DD`, shape only; [isCalendarDay] then asks the calendar. */
-        private val FISCAL_START_DATE = Regex("\\d{2}-\\d{2}")
-
         /** configuration.md §3.2's default, so an unset key is judged as what actually runs. */
         private const val DEFAULT_MAX_CONCURRENT_PER_INSTANCE = 100
 
@@ -167,7 +161,7 @@ class ConfigValidator(
             RedisRules.checkRedisTimeoutBounds(snapshot, violations)
             // §3.2 (#325) — the lifecycle-write bound under the scheduler's start wait, its own file too.
             ExecutorRules.checkLifecycleWriteCeiling(snapshot, violations)
-            checkOrgSettings(snapshot, violations)
+            OrgSettingsRules.checkOrgSettings(snapshot, violations)
             ScriptRules.checkScriptBounds(snapshot, violations)
             // §3.30 (#194) — the parameter engine's limits, in their own file like the script bounds.
             ParametersRules.checkParametersBounds(snapshot, violations)
@@ -741,57 +735,6 @@ class ConfigValidator(
         }
 
         /**
-         * §7 / §3.21 — the organisation facts (calculators design §0.1).
-         *
-         * Every value here enters every execution's Context, so a bad one is not a startup
-         * inconvenience: it is a wrong number in every report the deployment produces. All four
-         * rules report together, like the rest of §7 — an operator fixing a fiscal start and a
-         * timezone one restart at a time is the cost this validator exists to remove.
-         *
-         * `fiscal-start-date` is `MM-DD` and a real calendar day. `MonthDay` is the parser
-         * precisely because it is the type: it refuses `02-30` and `13-01` on the calendar, and
-         * it accepts `02-29`, which the fiscal kinds resolve to 02-28 in a non-leap year
-         * (`MonthDay.atYear`). A month NAME (`SEP-15`) fails the same parse, and the message
-         * names the `MM-DD` form because "text could not be parsed" sends nobody anywhere.
-         */
-        private fun checkOrgSettings(
-            snapshot: ConfigSnapshot,
-            violations: MutableList<String>,
-        ) {
-            val fiscal = snapshot.orgFiscalStartDate?.trim()
-            if (fiscal.isNullOrEmpty() || !FISCAL_START_DATE.matches(fiscal) || !isCalendarDay(fiscal)) {
-                violations +=
-                    "datapipelines.org.fiscal-start-date is '${fiscal.orEmpty()}' (§3.21); it must be MM-DD — " +
-                    "a two-digit month and a two-digit day that exist on the calendar, e.g. 01-01 or 09-15. " +
-                    "Month names are not accepted."
-            }
-            val weekStart = snapshot.orgWeekStart?.trim()?.lowercase()
-            if (weekStart !in WEEK_STARTS) {
-                violations +=
-                    "datapipelines.org.week-start is '${snapshot.orgWeekStart.orEmpty()}' (§3.21); " +
-                    "it must be one of ${WEEK_STARTS.joinToString(" | ")}."
-            }
-            val timezone = snapshot.orgTimezone?.trim()
-            if (timezone.isNullOrEmpty() || !isIanaZone(timezone)) {
-                violations +=
-                    "datapipelines.org.timezone is '${timezone.orEmpty()}' (§3.21); it must be an IANA zone id, " +
-                    "e.g. UTC or Europe/London."
-            }
-            if (snapshot.orgCurrencyName.isNullOrBlank()) {
-                violations += "datapipelines.org.currency.name is blank (§3.21); it names the deployment's currency."
-            }
-            if (snapshot.orgCurrencySymbol.isNullOrBlank()) {
-                violations += "datapipelines.org.currency.symbol is blank (§3.21); it is rendered beside amounts."
-            }
-        }
-
-        /** True when `MM-DD` names a day the calendar has — `02-30` and `13-01` do not. */
-        private fun isCalendarDay(value: String): Boolean = runCatching { java.time.MonthDay.parse("--$value") }.isSuccess
-
-        /** True for a zone id this JVM's tz database knows; a fixed offset (`+02:00`) is not one. */
-        private fun isIanaZone(value: String): Boolean = value in java.time.ZoneId.getAvailableZoneIds()
-
-        /**
          * §7 — passwordless Redis off loopback is a WARNING under `development`. Under
          * `hardened` the same state is [PostureRules.checkHardenedRedisPassword]'s REFUSAL
          * (#189), and this rule stays quiet there: one line per fact, and a refusal's line
@@ -916,6 +859,8 @@ class ConfigValidator(
                 orgFiscalStartDate = environment.getProperty("datapipelines.org.fiscal-start-date"),
                 orgWeekStart = environment.getProperty("datapipelines.org.week-start"),
                 orgTimezone = environment.getProperty("datapipelines.org.timezone"),
+                orgLocale = environment.getProperty("datapipelines.org.locale"),
+                orgCurrencyCode = environment.getProperty("datapipelines.org.currency.code"),
                 // §3.28 (7b, #7) — the script budgets.
                 scriptEvaluateTimeoutSeconds =
                     environment.getProperty(
@@ -1193,12 +1138,14 @@ internal data class ConfigSnapshot(
     val promotionRunBudgetSeconds: String? = null,
     /** §3.19 (#1168) — `max-target-response-bytes`, raw. */
     val promotionMaxTargetResponseBytes: String? = null,
-    /** §3.21 — org facts, raw. Never secrets; they are in every Context and every report. */
+    /** §3.21 — raw organization settings for validation before projection. */
     val orgCurrencyName: String? = null,
     val orgCurrencySymbol: String? = null,
     val orgFiscalStartDate: String? = null,
     val orgWeekStart: String? = null,
     val orgTimezone: String? = null,
+    val orgLocale: String? = null,
+    val orgCurrencyCode: String? = null,
     // §3.28 (7b, #7) — the script budgets the bounds check reads.
     val scriptEvaluateTimeoutSeconds: Long? = null,
     val scriptSuiteTimeoutSeconds: Long? = null,
@@ -1243,7 +1190,7 @@ internal data class ConfigSnapshot(
     /** §3.27 (137) — the mail block, its own value so the snapshot builder stays readable. */
     val mail: MailSnapshot = MailSnapshot(),
 ) {
-    // Lists every snapshot field and redacts the secrets, like the snapshot builder.
+    // Render diagnostic fields while keeping credentials and raw locale and currency input out of the log.
     @Suppress("LongMethod")
     override fun toString() =
         "ConfigSnapshot(" +

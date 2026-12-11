@@ -4,6 +4,11 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EmptySource
+import org.junit.jupiter.params.provider.NullAndEmptySource
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 
 /**
  * §7's organisation rules (§3.21, 072 calculators), in their own suite.
@@ -66,6 +71,38 @@ class ConfigValidatorOrgTest {
         ConfigValidator.validate(validSnapshot().copy(orgTimezone = "+02:00")).violations.shouldHaveSize(1)
         ConfigValidator.validate(validSnapshot().copy(orgTimezone = "Mars/Olympus")).violations.shouldHaveSize(1)
         ConfigValidator.validate(validSnapshot().copy(orgTimezone = " ")).violations.shouldHaveSize(1)
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = ["en-US", "ar-AE", "AR-ae"])
+    fun `omitted and supported locales pass configuration validation`(locale: String?) {
+        ConfigValidator.validate(validSnapshot().copy(orgLocale = locale)).violations.shouldBeEmpty()
+    }
+
+    @ParameterizedTest
+    @EmptySource
+    @ValueSource(strings = [" ar-AE", "ar-AE ", "ar_AE", "ar", "ar-Arab-AE", "ar-AE-u-nu-arab", "en-GB", "fr-FR"])
+    fun `invalid locale reports the property and both supported tags`(locale: String) {
+        val violations = ConfigValidator.validate(validSnapshot().copy(orgLocale = locale)).violations
+        violations.shouldHaveSize(1)
+        violations.single() shouldContain "datapipelines.org.locale"
+        violations.single() shouldContain "en-US | ar-AE"
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = ["AED"])
+    fun `optional currency can be omitted empty or a conventional ISO code`(code: String?) {
+        ConfigValidator.validate(validSnapshot().copy(orgCurrencyCode = code)).violations.shouldBeEmpty()
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["aed", " ", " AED", "null", "XAU", "XXX", "ZZZ"])
+    fun `unrecognized or non monetary currency reports the configuration key`(code: String) {
+        val violations = ConfigValidator.validate(validSnapshot().copy(orgCurrencyCode = code)).violations
+        violations.shouldHaveSize(1)
+        violations.single() shouldContain "datapipelines.org.currency.code"
     }
 
     @Test

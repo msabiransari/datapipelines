@@ -22,15 +22,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.context.annotation.Bean
-import org.springframework.context.annotation.Import
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.junit.jupiter.SpringExtension
@@ -83,7 +79,6 @@ import java.util.concurrent.atomic.AtomicBoolean
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 )
-@Import(LakeReferenceIndexE2eTest.RegionalOrg::class)
 @Suppress("LargeClass") // one two-deployment walk over one fixture; a split would boot both servers per piece
 class LakeReferenceIndexE2eTest {
     @LocalServerPort
@@ -136,18 +131,13 @@ class LakeReferenceIndexE2eTest {
             listOf(Triple("read_branch", "lk", "events"), Triple("read_exact", "lk", "events"))
     }
 
-    /**
-     * #1245 — the scan renders with THIS deployment's org tier: a lake node whose table is chosen by an org key only this
-     * deployment defines ([RegionalOrg]), and which binds it and a platform key, indexes the table a run here reads. A
-     * scanner wired to the shipped keys cannot render the node and indexes nothing.
-     */
     @Test
     @Order(2)
-    fun `a lake node reading the deployment's own org key indexes the table a run here reads`() {
+    fun `a configured currency selects the lake table indexed on release`() {
         createTemplate(
             REGIONAL_TEMPLATE,
-            "SELECT id FROM <#if org_region == \"EU\">lk.events<#else>lk.retired</#if> " +
-                "WHERE CAST(:org_region AS VARCHAR) = 'EU' AND CAST(:current_date AS DATE) IS NOT NULL",
+            "SELECT id FROM <#if (org_currency_code!\"\") == \"AED\">lk.events<#else>lk.uncoded</#if> " +
+                "WHERE CAST(:org_locale AS VARCHAR) IS NOT NULL AND CAST(:current_date AS DATE) IS NOT NULL",
         )
         val (id, hash) = createPipeline(REGIONAL_PIPELINE, listOf("read_regional" to REGIONAL_TEMPLATE))
         releaseTemplate(REGIONAL_TEMPLATE)
@@ -471,6 +461,76 @@ class LakeReferenceIndexE2eTest {
         println("#791 kind (a) rows: source=${sourceJdbc.scalar(kindA)} receiver=${receiverJdbc.scalar(kindA)}")
         sourceJdbc.scalar(kindA) shouldBe "0"
         receiverJdbc.scalar(kindA) shouldBe "0"
+    }
+
+    @Test
+    @Order(14)
+    fun `the receiver with no currency code indexes the guarded fallback table`() {
+        registerEventsTableOn(receiverPort, table = "uncoded")
+        landPinnedTemplates(REGIONAL_PIPELINE)
+
+        val (status, body) = pushStep(pipelineStep(REGIONAL_PIPELINE))
+        withClue(body) { status shouldBe 200 }
+        val id = pipelineId(REGIONAL_PIPELINE)
+        receiverJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "uncoded"))
+    }
+
+    @Test
+    @Order(15)
+    fun `a mandatory currency bind imports on the configured deployment and is refused by promotion receive`() {
+        val template = "lk$RUN/events_currency.sql"
+        val name = "lk$RUN/lake/events_read_currency"
+        createTemplate(template, "SELECT id FROM lk.events WHERE CAST(:org_currency_code AS VARCHAR) = 'AED'")
+        val (id, hash) = createPipeline(name, listOf("read_currency" to template))
+        releaseTemplate(template)
+        release(id, hash).first shouldBe 200
+        val (imported, importedBody) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload(name)))
+        withClue(importedBody) { imported shouldBe 200 }
+
+        landPinnedTemplates(name)
+        val before = receiverFingerprint()
+        val (refused, body) = pushStep(pipelineStep(name))
+        withClue(body) { refused shouldBe 409 }
+        val error = body.path("error")
+        error.path("code").asText() shouldBe "pipeline.import.context_key_missing"
+        error.path("details").path("missing_context_keys").map { it.asText() } shouldBe listOf("org_currency_code")
+        receiverFingerprint() shouldBe before
+    }
+
+    @Test
+    @Order(16)
+    fun `live calculator discovery shows the locale on both servers and the code only where configured`() {
+        val always =
+            listOf("org_currency_name", "org_currency_symbol", "org_fiscal_start_date", "org_week_start", "org_timezone", "org_locale")
+
+        orgKeysViaMcp(port) shouldBe always + "org_currency_code"
+        orgKeysViaMcp(receiverPort) shouldBe always
+    }
+
+    private fun orgKeysViaMcp(target: Int): List<String> {
+        val (status, minted) =
+            rest("POST", "/api/v1/auth/api-keys", """{"name":"locale-discovery","kind":"mcp","role":"promoter"}""", target = target)
+        status shouldBe 201
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$target/mcp"))
+                .header("DP-API-Key", minted.path("data").path("key").asText())
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .POST(
+                    HttpRequest.BodyPublishers.ofString(
+                        """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"calculators_list","arguments":{}}}""",
+                    ),
+                ).build()
+        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
+        response.statusCode() shouldBe 200
+        val result = mapper.readTree(response.body()).path("result")
+        result.path("isError").asBoolean(false) shouldBe false
+        val payload = mapper.readTree(result.path("content").path(0).path("text").asText())
+        return payload.path("context_keys").path("org").map { it.asText() }
     }
 
     // ---- #791 helpers ----------------------------------------------------------------------------
@@ -935,34 +995,6 @@ class LakeReferenceIndexE2eTest {
             )
         }
 
-    /**
-     * #1245 — the SOURCE deployment's org tier with one key the shipped block does not have, put on the container's own
-     * `orgContext` bean. By name and reflection: this module sees only `app`, never the domain's types. Imported
-     * explicitly (a nested `@TestConfiguration` beside `classes = …` is not picked up, `PermissionSeamE2eTest`).
-     */
-    @TestConfiguration(proxyBeanMethods = false)
-    @Suppress("UtilityClassWithPublicConstructor") // Spring instantiates a configuration class
-    class RegionalOrg {
-        companion object {
-            @Bean
-            @JvmStatic
-            fun regionalOrgContext(): BeanPostProcessor =
-                object : BeanPostProcessor {
-                    override fun postProcessAfterInitialization(
-                        bean: Any,
-                        beanName: String,
-                    ): Any {
-                        if (beanName != "orgContext") return bean
-                        val values = bean.javaClass.getMethod("getValues").invoke(bean) as Map<*, *>
-                        val companion = bean.javaClass.getField("Companion").get(null)
-                        return companion.javaClass
-                            .getMethod("ofValues", Map::class.java)
-                            .invoke(companion, values + ("org_region" to "EU"))
-                    }
-                }
-        }
-    }
-
     companion object {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
         private val RUN: String = UUID.randomUUID().toString().substring(0, 8)
@@ -1035,6 +1067,9 @@ class LakeReferenceIndexE2eTest {
             registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
             registry.add("datapipelines.auth.local.enabled") { "true" }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            registry.add("datapipelines.org.locale") { "AR-ae" }
+            registry.add("datapipelines.org.timezone") { "Asia/Dubai" }
+            registry.add("datapipelines.org.currency.code") { "AED" }
             // #791 — this context is the SENDER of cases 9 to 11: its target is the receiver, booted in [bootReceiver]
             // before these suppliers are read (the two keys `PromotionTwoDeploymentE2eTest` passes its dev deployment).
             registry.add("datapipelines.deployment.promotion.target.base-url") { "http://localhost:$receiverPort" }
