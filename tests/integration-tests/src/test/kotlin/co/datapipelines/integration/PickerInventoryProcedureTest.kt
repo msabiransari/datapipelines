@@ -1,8 +1,11 @@
 package co.datapipelines.integration
 
+import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldStartWith
+import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -65,12 +68,29 @@ class PickerInventoryProcedureTest {
         val run = psql(db, procedure())
         withClue(run.toString()) {
             run.exit shouldBe 0
-            run.completion shouldBe
-                "17 set versions, 30 controls, 22 template pins, 20038 template versions reached, ${EXPECTED.size} findings"
+            run.completion shouldBe PLANTED_COMPLETION
             run.findings shouldBe EXPECTED
             verdict(run.exit, run.stdout) shouldBe Verdict("REVIEW", 1)
+            withClue("one transaction, from the procedure's first line to its last") { run.tags shouldBe ONE_TRANSACTION }
         }
         snapshot() shouldBe before
+    }
+
+    @Test
+    fun `the documented procedure completes when every table it reads has planner statistics`() {
+        connection().use { batchLines(it, "ANALYZE") }
+        val analyzedTables =
+            connection().use {
+                batchLines(it, "SELECT DISTINCT tablename FROM pg_stats WHERE schemaname = 'public'")
+            }
+        analyzedTables.filter { it in TABLES }.toSet() shouldBe TABLES.toSet()
+
+        val run = psql(db, procedure())
+        withClue(run.toString()) {
+            run.exit shouldBe 0
+            run.completion shouldBe PLANTED_COMPLETION
+            run.findings shouldBe EXPECTED
+        }
     }
 
     @Test
@@ -142,23 +162,46 @@ class PickerInventoryProcedureTest {
             }
         withClue(run.toString()) {
             (run.exit != 0) shouldBe true
-            run.errors shouldContain "canceling statement due to statement timeout"
+            run.errors shouldContain TIMEOUT_ERROR
+            run.timeoutAttribution.orEmpty() shouldStartWith "TIMED OUT (SQLSTATE 57014): the inventory SELECT"
             run.completion shouldBe null
             run.findings shouldBe emptyList()
             verdict(run.exit, run.stdout) shouldBe FAILED
         }
     }
 
+    @Test
+    fun `a timed-out run names the statement psql located, and only when psql located one`() {
+        val script = procedure()
+        val located = { line: Int -> "psql:/tmp/picker-inventory-1.sql:$line: ERROR:  $TIMEOUT_ERROR" }
+        val (setting, first, last) = listOf(TIMEOUT_ANCHOR, QUERY_FIRST_LINE, QUERY_LAST_LINE).map { lineOf(script, it) }
+        timeoutAttribution(script, located(last)) shouldBe
+            "TIMED OUT (SQLSTATE 57014): the inventory SELECT (script lines $first–$last), cancelled at line $last"
+        timeoutAttribution(script, located(setting)) shouldBe
+            "TIMED OUT (SQLSTATE 57014): NOT the inventory SELECT; script line $setting: $TIMEOUT_ANCHOR"
+        timeoutAttribution(script, "ERROR:  $TIMEOUT_ERROR") shouldBe
+            "TIMED OUT (SQLSTATE 57014): psql gave no location; the statement is not established"
+        timeoutAttribution(script, "psql:/tmp/picker-inventory-1.sql:$last: ERROR:  relation \"x\" does not exist") shouldBe null
+        val missingBoundary = script.replace(QUERY_LAST_LINE, " ORDER BY part")
+        timeoutAttribution(missingBoundary, located(last)).orEmpty() shouldStartWith
+            "TIMED OUT (SQLSTATE 57014): NOT the inventory SELECT; script line $last:"
+    }
+
     /**
-     * Partial and inconsistent outputs never clear: the clean run's own output is the positive control (CLEAR), then each
-     * damaged copy of it, and a copy that forges the completion count over real findings, reads FAILED.
+     * The clean run must yield CLEAR and the findings run must yield REVIEW before their reports are altered.
+     * Each damaged report must then yield FAILED, including the findings report with only its completion count changed.
      */
     @Test
     fun `the verdict clears only a complete run - empty, partial, reordered or forged output is FAILED`() {
         val cleanRun = psql(clean, procedure())
         val findingsRun = psql(db, procedure())
         val out = cleanRun.stdout
-        withClue("positive control") { verdict(0, out) shouldBe CLEAR }
+        withClue("positive control, the clean run: $cleanRun") { verdict(cleanRun.exit, out) shouldBe CLEAR }
+        withClue("positive control of the forged case, the findings run: $findingsRun") {
+            findingsRun.exit shouldBe 0
+            verdict(findingsRun.exit, findingsRun.stdout) shouldBe Verdict("REVIEW", 1)
+            occurrences(findingsRun.stdout, "${EXPECTED.size} findings|") shouldBe 1
+        }
         val lines = out.trimEnd('\n').lines()
         val damaged =
             mapOf(
@@ -177,15 +220,25 @@ class PickerInventoryProcedureTest {
         }
     }
 
+    /**
+     * The write runs in the transaction the document's own lines open, after its last setting and instead of its query, so
+     * the refusal neither waits for the query nor can come from another statement (#1244). What follows the query is read
+     * here, and its statements are pinned by the case that runs the whole procedure.
+     */
     @Test
     fun `the procedure's transaction is read-only - a write inside it is refused and nothing changes`() {
         val before = snapshot()
         val script = procedure()
-        val planted = script.replace(ROLLBACK, "DELETE FROM parameter_set_versions;\n$ROLLBACK")
-        withClue("the plant's anchor occurs exactly once") { Regex(Regex.escape(ROLLBACK)).findAll(script).count() shouldBe 1 }
-        val refusal = runCatching { run(planted) }.exceptionOrNull()
-        withClue(refusal.toString()) { (refusal as SQLException).sqlState shouldBe READ_ONLY_SQL_STATE }
+        withClue("the query's first line occurs exactly once") { occurrences(script, QUERY_FIRST_LINE) shouldBe 1 }
+        withClue("the query's last line occurs exactly once") { occurrences(script, QUERY_LAST_LINE) shouldBe 1 }
+        withClue("nothing stands between the inventory query and the procedure's ROLLBACK") {
+            script.substringAfter(QUERY_LAST_LINE).substringAfter('\n').trim() shouldBe ROLLBACK
+        }
+        val write = writeAfter(script.substringBefore(QUERY_FIRST_LINE))
         snapshot() shouldBe before
+        withClue("the write was ACCEPTED inside the procedure's transaction") { write.isFailure shouldBe true }
+        val refusal = write.exceptionOrNull()
+        withClue(refusal.toString()) { refusal.shouldBeInstanceOf<SQLException>().sqlState shouldBe READ_ONLY_SQL_STATE }
     }
 
     @Test
@@ -250,9 +303,53 @@ class PickerInventoryProcedureTest {
         val completion: String?,
         val errors: String,
         val stdout: String,
+        val timeoutAttribution: String?,
     ) {
-        override fun toString(): String = "PsqlRun(exit=$exit, findings=$findings, completion=$completion, errors=$errors)"
+        /** The output's statement tags: every line that is neither a report row nor the report's row count. */
+        val tags: List<String>
+            get() = stdout.trimEnd('\n').lines().filterNot { '|' in it || ROW_COUNT.matches(it) }
+
+        override fun toString(): String {
+            val summary = "PsqlRun(exit=$exit, findings=$findings, completion=$completion, errors=$errors)"
+            return listOfNotNull(timeoutAttribution, summary).joinToString("\n")
+        }
     }
+
+    /** Which statement of [script] a timed-out run's [stderr] says was cancelled; null when no statement timed out. */
+    private fun timeoutAttribution(
+        script: String,
+        stderr: String,
+    ): String? {
+        val error = stderr.lines().firstOrNull { TIMEOUT_ERROR in it } ?: return null
+        val line = PSQL_LOCATION.find(error)?.run { groupValues[1].toIntOrNull() }
+        val first = lineOf(script, QUERY_FIRST_LINE)
+        val last = lineOf(script, QUERY_LAST_LINE)
+        val query = if (first > 0 && last >= first) first..last else IntRange.EMPTY
+        val statement =
+            when (line) {
+                null -> "psql gave no location; the statement is not established"
+                in query -> "the inventory SELECT (script lines ${query.first}–${query.last}), cancelled at line $line"
+                else -> "NOT the inventory SELECT; script line $line: ${script.lines().getOrNull(line - 1)}"
+            }
+        return "TIMED OUT (SQLSTATE $TIMEOUT_SQL_STATE): $statement"
+    }
+
+    private fun lineOf(
+        script: String,
+        anchor: String,
+    ): Int =
+        script
+            .lineSequence()
+            .withIndex()
+            .filter { it.value.startsWith(anchor) }
+            .singleOrNull()
+            ?.index
+            ?.plus(1) ?: 0
+
+    private fun occurrences(
+        text: String,
+        anchor: String,
+    ): Int = Regex.fromLiteral(anchor).findAll(text).count()
 
     /**
      * Runs [script] on [database] exactly as the document says, `psql -X -A -F '|' -v ON_ERROR_STOP=1 -f <file>`, inside
@@ -277,11 +374,22 @@ class PickerInventoryProcedureTest {
             completion = if (complete) last[COMPLETION_FIELD] else null,
             errors = result.stderr,
             stdout = result.stdout,
+            timeoutAttribution = timeoutAttribution(script, result.stderr),
         )
     }
 
-    /** Runs [script] as one simple-protocol batch; returns each result row as one comparable line. */
-    private fun run(script: String): List<String> = connection().use { batchLines(it, script) }
+    /** Runs the procedure's own [setup], then a write on the transaction it opened, and rolls back; returns the write's outcome. */
+    private fun writeAfter(setup: String): Result<Boolean> =
+        connection().use { connection ->
+            connection.createStatement().use { statement ->
+                try {
+                    withClue("the procedure's own transaction setup") { shouldNotThrowAny { statement.execute(setup) } }
+                    runCatching { statement.execute("DELETE FROM parameter_set_versions") }
+                } finally {
+                    statement.execute(ROLLBACK)
+                }
+            }
+        }
 
     /** Every row of every result [script] produces on [connection], in order. */
     private fun batchLines(
@@ -327,7 +435,20 @@ class PickerInventoryProcedureTest {
         const val PACKAGED_DOC = "docs/dashboards.md"
         const val ROLLBACK = "ROLLBACK;"
         const val READ_ONLY_SQL_STATE = "25006"
+        const val TIMEOUT_SQL_STATE = "57014"
+        const val TIMEOUT_ERROR = "canceling statement due to statement timeout"
+
+        /** The inventory query's first line, and the start of its last: what stands between the settings and [ROLLBACK]. */
+        const val QUERY_FIRST_LINE = "WITH RECURSIVE versions AS ("
+        const val QUERY_LAST_LINE = " ORDER BY part, workspace COLLATE \"C\""
+
+        /** Where `psql -f` says an error is: a statement of several lines is located on its last. */
+        val PSQL_LOCATION = Regex("^psql:.+:(\\d+): ERROR:")
+        val ROW_COUNT = Regex("\\(\\d+ rows?\\)")
+        val ONE_TRANSACTION = listOf("BEGIN", "SET", "SET", "SET", "ROLLBACK")
         const val VERDICT_SECONDS = 30L
+        val PLANTED_COMPLETION: String
+            get() = "17 set versions, 30 controls, 22 template pins, 20038 template versions reached, ${EXPECTED.size} findings"
         val TABLES = listOf("parameter_sets", "parameter_set_versions", "templates", "template_versions", "workspaces", "datasources")
         val CLEAR = Verdict("CLEAR", 0)
         val FAILED = Verdict("FAILED", 2)
