@@ -15,6 +15,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The types for tests only across the runtimes (brief 1049 D5; design record 2026-11-14-js-rendered-charts §8 A2, A3,
@@ -265,6 +266,9 @@ class JsRenderedTestTypesTest {
         // The Node sweep's lists (invariants.test.mjs, types.test.mjs through geometry.mjs), as emit.mjs wrote them.
         widths shouldBe (240..1600 step 40).toList()
         heights shouldBe listOf(100, 140, 200, 240, 480)
+        // One fixture at one height per evaluation (35 frames): each stays well inside the product's 10 s
+        // budget while six run at once. A whole fixture (175 frames) ran past it under full-gate load.
+        val slowestSweepNanos = AtomicLong(0)
         val batches =
             pictures.keys
                 .groupBy { it.substringBefore('/') }
@@ -276,18 +280,20 @@ class JsRenderedTestTypesTest {
                                 "base" to emitted("$fixture/960x540.input.json"),
                                 "expect" to expectedMarks(name, fixture.substringAfter('/')),
                             )
-                        }.chunked(SWEEP_BATCH_FIXTURES)
-                        .map { items -> SweepBatch(name, items) }
+                        }.flatMap { item -> heights.map { height -> SweepBatch(name, listOf(item), height) } }
                 }
         val outcomes =
             mapBounded(batches) { batch ->
+                val started = System.nanoTime()
+
                 @Suppress("UNCHECKED_CAST")
                 val r =
                     evaluateSandbox(
                         typeSource(batch.typeName) + "\n" + SWEEP,
-                        mapOf("items" to batch.items, "widths" to widths, "heights" to heights),
+                        mapOf("items" to batch.items, "widths" to widths, "heights" to listOf(batch.height)),
                         withInvariants = true,
                     ) as Map<String, Any?>
+                slowestSweepNanos.accumulateAndGet(System.nanoTime() - started) { a, b -> maxOf(a, b) }
                 val counts =
                     intArrayOf(
                         (r["pictures"] as Number).toInt(),
@@ -306,7 +312,8 @@ class JsRenderedTestTypesTest {
         }
         println(
             "JsRenderedTestTypesTest sweep: ${pictures.size} fixtures x ${widths.size * heights.size} frames = ${seen[0]} pictures " +
-                "(${seen[1]} rendered), ${seen[2]} texts, ${seen[3]} marks",
+                "(${seen[1]} rendered), ${seen[2]} texts, ${seen[3]} marks; slowest of ${batches.size} evaluations " +
+                "${TimeUnit.NANOSECONDS.toMillis(slowestSweepNanos.get())} ms of the ${JsRenderedSandbox.LIMITS.wallClock.toMillis()} ms budget",
         )
         violations.take(12) shouldBe emptyList()
         seen[0] shouldBe pictures.size * widths.size * heights.size
@@ -408,6 +415,7 @@ class JsRenderedTestTypesTest {
     private data class SweepBatch(
         val typeName: String,
         val items: List<Map<String, Any>>,
+        val height: Int,
     )
 
     private companion object {
@@ -415,10 +423,6 @@ class JsRenderedTestTypesTest {
         const val DEFAULT_WORKERS = 6
         const val MAX_WORKERS = 6
         const val IDENTITY_BATCH_FIXTURES = 6
-
-        // One fixture's 175 frames per evaluation, under the product's 10 s budget. Two per evaluation
-        // ran past that budget twice in one full gate (2026-12-11), when the CPU-capped test slice was busy.
-        const val SWEEP_BATCH_FIXTURES = 1
         const val MAP_TIMEOUT_SECONDS = 300L
         const val EXECUTOR_DRAIN_SECONDS = 30L
         const val CLOSE_TIMEOUT_MILLIS = 2_000L
