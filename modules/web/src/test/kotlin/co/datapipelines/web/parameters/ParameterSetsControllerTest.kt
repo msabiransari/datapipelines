@@ -148,7 +148,7 @@ class ParameterSetsControllerTest {
 
     /**
      * #1245 — the save judges a selector by THIS deployment's org tier, through the container's own validator bean, the
-     * real service and the create route: a `:org_region` this deployment defines saves, and reaches the dry run with its
+     * real service and the create route: a `:org_currency_code` this deployment defines saves, and reaches the dry run with its
      * value; a deployment that does not define it refuses the same body.
      */
     @Test
@@ -164,14 +164,16 @@ class ParameterSetsControllerTest {
         every { repository.create(workspaceId, any(), any(), any(), userId, any(), any()) } returns draftDetail
         every { repository.findVersion(workspaceId, any(), 1) } returns loaded
 
-        val saved = savingOn(OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU")), binds).create(document)
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        val saved = savingOn(configured, binds).create(document)
 
         saved.data.get("status").asText() shouldBe "DRAFT"
-        binds.captured["org_region"] shouldBe "EU"
+        binds.captured["org_currency_code"] shouldBe "AED"
+        binds.captured["org_locale"] shouldBe "ar-AE"
 
         val refusal = shouldThrow<ParameterSetValidationException> { savingOn(OrgContext.DEFAULTS, binds).create(document) }
         refusal.result.failures.map { it.code to it.details["bind"] } shouldBe
-            listOf(ParameterErrorCodes.BIND_UNDECLARED to "org_region")
+            listOf(ParameterErrorCodes.BIND_UNDECLARED to "org_currency_code")
         verify(exactly = 1) { repository.create(any(), any(), any(), any(), any(), any(), any()) }
     }
 
@@ -180,11 +182,13 @@ class ParameterSetsControllerTest {
         org: OrgContext,
         binds: CapturingSlot<Map<String, Any?>>,
     ): ParameterSetsController {
-        val sql = "SELECT code AS \"value\", name AS \"display_value\", FALSE AS \"is_default\" FROM s WHERE r = :org_region ORDER BY 1"
+        val sql =
+            "SELECT code AS \"value\", name AS \"display_value\", FALSE AS \"is_default\" " +
+                "FROM s WHERE currency = :org_currency_code AND locale = :org_locale ORDER BY 1"
         val templates =
             mockk<TemplateDryRenderer> {
                 every { lookup(workspaceId, any()) } returns TemplateLookup.Found(Dialect.POSTGRES)
-                every { boundParameters(workspaceId, any()) } returns listOf("org_region")
+                every { boundParameters(workspaceId, any()) } returns listOf("org_currency_code", "org_locale")
                 every { interpolatedParameters(any(), any(), any(), any()) } returns emptyList()
                 every { interpolatedParametersInClosure(any(), any(), any(), any()) } returns emptyList()
                 every { bindReading(any(), any(), any()) } returns BindReading.DOES_NOT_BIND

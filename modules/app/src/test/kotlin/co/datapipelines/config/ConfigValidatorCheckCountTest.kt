@@ -60,6 +60,7 @@ class ConfigValidatorCheckCountTest {
         val RULE_FILES =
             listOf(
                 "modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt",
+                "modules/app/src/main/kotlin/co/datapipelines/config/OrgSettingsRules.kt",
                 "modules/app/src/main/kotlin/co/datapipelines/config/PostureRules.kt",
                 // #819 — the process memory admission, its own file.
                 "modules/app/src/main/kotlin/co/datapipelines/config/ProcessMemoryAdmission.kt",

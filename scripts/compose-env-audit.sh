@@ -50,6 +50,8 @@
 #      compose.local-build.yml (the renderer is the app jar's EgressProxyConfigMain: another
 #      image renders with another renderer, or none), and it sets no `user:` — the image's own
 #      non-root user owns the volume's mountpoint (Dockerfile), so root is never needed.
+#  13. THE LOCALE DEFAULT APPLIES ONLY WHEN UNSET (#1246). Explicit empty locale reaches
+#      startup validation as empty, where it is refused.
 #
 # Values built by CONCATENATION (`${OTHER:+literal}${OTHER2:+,literal}`) are DERIVED,
 # not pass-throughs: the demo's bootstrap lists are assembled from the family ON
@@ -87,11 +89,15 @@ if [[ "${1:-}" == "--self-test" ]]; then
   # loader variable (8), an unlisted foreign environment name (9), a renderer-input
   # default the app does not ship, outside the service block (10), and the renderer's
   # anchor carrying an unknown name / missing one of the six (11), and the renderer run as
-  # root with a local-build image that is not the app's (12).
+  # root with a local-build image that is not the app's (12). A locale default that
+  # consumes an explicit empty value exercises (13).
   python3 - "$tmp/$COMPOSE" "$tmp/$DEFAULTS_ENV" "$tmp/$SECRETS_EXAMPLE" "$tmp/$LOCAL_BUILD" <<'PY'
 import sys, re
 p, defaults, secrets_example, local_build = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 t = open(p).read()
+locale = "${DATAPIPELINES_ORG_LOCALE-en-US}"
+assert t.count(locale) == 1, "expected one unset-only locale expansion"
+t = t.replace(locale, "${DATAPIPELINES_ORG_LOCALE:-en-US}")
 # Class 12: the renderer given root, and its local-build image diverged from the app's.
 t = re.sub(r"(?m)^(  egress-config:\n)", r'\g<1>    user: "0"\n', t, count=1)
 lb = open(local_build).read()
@@ -133,8 +139,9 @@ PY
     echo "SELF-TEST FAILED: doctored audit exited $status, expected 1" >&2; exit 1
   fi
   if ! grep -q '^  8 ' <<< "$output" || ! grep -q '^  9 ' <<< "$output" || ! grep -q '^  10 ' <<< "$output" \
-     || ! grep -q '^  11 ' <<< "$output" || [[ $(grep -c '^  12 ' <<< "$output") -ne 2 ]]; then
-    echo "SELF-TEST FAILED: missing a class-8, class-9, class-10 or class-11 failure, or the two class-12 ones" >&2; exit 1
+     || ! grep -q '^  11 ' <<< "$output" || [[ $(grep -c '^  12 ' <<< "$output") -ne 2 ]] \
+     || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output"; then
+    echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 13" >&2; exit 1
   fi
   echo "self-test OK: doctored compose correctly fails the audit"; exit 0
 fi
@@ -221,6 +228,7 @@ DECLARED_OVERRIDES = {
     # resurrect the committed default and make the feature impossible to turn off under
     # compose. The default itself still mirrors application.yml's.
     "DATAPIPELINES_DEMO_API_KEY": "unset-fallback form (`-` not `:-`): an explicitly EMPTY value is the kill switch",
+    "DATAPIPELINES_ORG_LOCALE": "unset-only fallback so an explicit empty locale reaches startup validation",
     # #845 — the managed reads' egress proxy is the compose-internal SERVICE (egress-proxy:3128), the Redis host's
     # precedent; application.yml ships it empty because a compose-less install has no proxy.
     "DATAPIPELINES_LAKE_READS_EGRESS_PROXY": "compose-internal service name 'egress-proxy:3128'",
@@ -540,6 +548,13 @@ for label, text in ((compose, t), (local_build, open(local_build).read())):
                         f"non-root user, which owns the volume's mountpoint (Dockerfile); root is never needed")
     renderer_checked += 1
 
+# 13. Locale must preserve empty values all the way to startup validation.
+locale_name = "DATAPIPELINES_ORG_LOCALE"
+locale_expression = "${DATAPIPELINES_ORG_LOCALE-en-US}"
+if passed.get(locale_name) != locale_expression or bound.get(locale_name) != "en-US":
+    failures.append(f"13 {locale_name} must use exactly {locale_expression} with application.yml default en-US "
+                    "so an explicit empty locale reaches startup validation")
+
 if failures:
     print(f"compose-env-audit: {len(failures)} failure(s)")
     for f in failures:
@@ -549,7 +564,7 @@ print(f"compose-env-audit: OK ({len(bound)} app env vars; {len(passed)} compose 
       f"+ {len(unset_unless_set)} posture keys passed only when set; {len(DECLARED_OVERRIDES)} "
       f"declared compose overrides; {len(FOREIGN_ALLOWLIST)} allowlisted foreign names; "
       f"{len(RENDERER_ENV)} renderer inputs anchored (check 11); renderer image = app image, non-root, "
-      f"in {renderer_checked} compose files (check 12); "
+      f"in {renderer_checked} compose files (check 12); unset-only locale default (check 13); "
       f"one authority each — {len(defaults_active)} active in "
       f"{defaults_env} ({len(DEFAULTS_ENV_OVERRIDES)} declared to differ from application.yml), "
       f"{len(secrets_active)} in {secrets_example}, {len(POSTURE_VARS)} owned by the posture "

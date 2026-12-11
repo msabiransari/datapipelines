@@ -57,7 +57,7 @@ A binding computes ONE parameter's value per run, on the run's **frozen referenc
 
 | Binding | Value each run gets |
 |---|---|
-| `{"source": "keyword", "name": "TODAY"}` | The schedule's timezone date on the run's reference time — the same derivation `$current_date` uses, on the frozen instant instead of the actual start |
+| `{"source": "keyword", "name": "TODAY"}` | The date of the frozen reference instant in the schedule's timezone |
 | `{"source": "keyword", "name": "YESTERDAY"}` | The calendar day before TODAY — a calendar day, never 24 hours, so DST's 25-hour fall-back day is one `YESTERDAY` like any other |
 | `{"source": "literal", "value": …}` | The value as given, checked by the binder like any literal |
 
@@ -70,6 +70,8 @@ The rules an operator can rely on:
 - **A bound run executes as the system identity exactly as a literal one** — resolution changes VALUES, never the principal (§6).
 
 Each run's detail shows `prepared.resolved_parameters` — the literal map the execution actually launched with, bindings already resolved to dates — beside the frozen `parameters` the schedule holds. A keyword binding is checked structurally at save (the keyword exists, the type fits) and resolved fresh at every run, so a schedule saved on Friday resolves each day's value when it fires.
+
+The execution's `current_date` uses its actual start time in the deployment's `org_timezone`. A delayed run or a schedule in a different time zone can therefore have a `TODAY` binding for a different date.
 
 ---
 

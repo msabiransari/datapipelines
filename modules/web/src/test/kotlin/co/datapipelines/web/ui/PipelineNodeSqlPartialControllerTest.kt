@@ -150,33 +150,37 @@ class PipelineNodeSqlPartialControllerTest {
         model.getAttribute("sampledParameters") shouldBe emptyList<String>()
     }
 
-    /**
-     * #1245 — the panel renders THIS deployment's org tier, through the real engine: a node reading an org key only this
-     * deployment defines shows the SQL a run here would send. A panel wired to the shipped defaults shows render-failed.
-     */
     @Test
     fun `the panel renders the deployment's own org keys`() {
-        val regional = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
         every { templates.lookupVersion(workspaceId, "test/trips_by_day.sql", 1) } returns
             version("test/trips_by_day.sql", 1)
-                .copy(body = "SELECT <#if org_region == \"EU\">'\${org_region}' AS r<#else>0 AS r</#if> WHERE d < :current_date")
-        val panel =
+                .copy(
+                    body =
+                        "SELECT <#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>NULL</#if> AS c, " +
+                            "CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date",
+                )
+
+        fun panel(org: OrgContext) =
             PipelineNodeSqlPartialController(
                 pipelines,
                 WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),
                 templates,
                 co.datapipelines.web.pipelineServiceOver(pipelines),
                 co.datapipelines.web.EVERYTHING_LENS,
-                regional,
+                org,
             )
 
-        listOf("""{"start_date":"2023-01-01"}""", null).forEach { parameters ->
-            val model = ExtendedModelMap()
+        val expected = listOf(configured to "CAST(:org_currency_code AS VARCHAR)", OrgContext.DEFAULTS to "NULL")
+        expected.forEach { (org, selected) ->
+            listOf("""{"start_date":"2023-01-01"}""", null).forEach { parameters ->
+                val model = ExtendedModelMap()
 
-            panel.nodeSql(pipelineId, "trips_by_day", parameters, null, model)
+                panel(org).nodeSql(pipelineId, "trips_by_day", parameters, null, model)
 
-            model.getAttribute("state") shouldBe "rendered"
-            model.getAttribute("sql") shouldBe "SELECT 'EU' AS r WHERE d < :current_date"
+                model.getAttribute("state") shouldBe "rendered"
+                model.getAttribute("sql") shouldBe "SELECT $selected AS c, CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date"
+            }
         }
     }
 

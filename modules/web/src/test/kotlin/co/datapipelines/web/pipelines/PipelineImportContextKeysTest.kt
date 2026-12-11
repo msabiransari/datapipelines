@@ -64,10 +64,10 @@ class PipelineImportContextKeysTest {
     private val workspaceId: UUID = UUID.randomUUID()
     private val actorId: UUID = UUID.randomUUID()
 
-    /** The SENDER's deployment: five shipped org keys plus one this organisation added. */
+    /** Standard organization keys plus one this deployment added. */
     private val sender = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
 
-    /** The RECEIVER's: the shipped five, and nothing else. */
+    /** The default deployment, with no optional currency code. */
     private val receiver = OrgContext.DEFAULTS
 
     init {
@@ -119,7 +119,22 @@ class PipelineImportContextKeysTest {
 
         failure.details["missing_context_keys"] shouldBe listOf("org_region", "org_zzz")
         @Suppress("UNCHECKED_CAST")
-        (failure.details["provided_context_keys"] as List<String>) shouldContainExactly OrgContext.KEYS
+        (failure.details["provided_context_keys"] as List<String>) shouldContainExactly OrgContext.DEFAULTS.keys.toList()
+    }
+
+    @Test
+    fun `import and promotion receive use the target's currency setting`() {
+        val uae = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        val hard = listOf(sql("test/report.sql", "SELECT <#if org_currency_code == \"AED\">1<#else>2</#if> AS n"))
+        val guarded = listOf(sql("test/report.sql", "SELECT <#if (org_currency_code!\"\") == \"AED\">1<#else>2</#if> AS n"))
+        val bound = listOf(sql("test/report.sql", "SELECT :org_currency_code AS currency_code, :org_locale AS locale"))
+
+        listOf(hard, bound).forEach { store ->
+            landsOn(uae, sqlBody(), store)
+            refusedKeys(receiver, sqlBody(), store) shouldBe listOf("org_currency_code")
+        }
+        landsOn(uae, sqlBody(), guarded)
+        landsOn(receiver, sqlBody(), guarded)
     }
 
     // ------------------------------------------- #1245: every route in, on both import doors, over the real engine

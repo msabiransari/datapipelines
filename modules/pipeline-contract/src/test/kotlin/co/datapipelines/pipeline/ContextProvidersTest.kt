@@ -108,6 +108,23 @@ class ContextProvidersTest {
     }
 
     @Test
+    fun `recognized locale and currency names keep an ordered writer's type`() {
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+
+        listOf(OrgContext.LOCALE, OrgContext.CURRENCY_CODE).forEach { key ->
+            listOf(calculatorWriter(key), scriptWriter(key)).forEach { writer ->
+                Reader.entries.forEach { reader ->
+                    withClue("$reader reading $key from ${writer.type}") {
+                        codes(reader, LogicalType.INTEGER, key, configured, writer = writer, ordered = true).shouldBeEmpty()
+                        codes(reader, LogicalType.STRING, key, configured, writer = writer, ordered = true) shouldContainExactly
+                            listOf(reader.mismatch)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a writer the reader does not depend on is refused, though the deployment defines the key`() {
         // The refusal the org key could hide: the value is always present, so the run would read the deployment's value or
         // the writer's depending on which node the scheduler happened to finish first.
@@ -272,11 +289,11 @@ class ContextProvidersTest {
         return Fixtures.calculatorNode(id = READER, kind = kind, inputs = inputs, contextKey = "read_back", dependsOn = dependsOn)
     }
 
-    private fun calculatorWriter(): Node =
+    private fun calculatorWriter(key: String = KEY): Node =
         Fixtures.calculatorNode(
             id = WRITER,
             inputs = mapOf("date" to Fixtures.ref("current_date"), "fiscal_start" to Fixtures.literal("01-01")),
-            contextKey = KEY,
+            contextKey = key,
         )
 
     private fun scriptWriter(key: String = KEY): Node = script(WRITER, SCRIPT_WRITER, emptyMap(), key, emptyList())

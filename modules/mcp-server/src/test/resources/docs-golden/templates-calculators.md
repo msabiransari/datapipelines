@@ -71,14 +71,16 @@ Four rules, and the third is the one that bites:
 | `org_fiscal_start_date` | STRING | `MM-DD` — when the fiscal year starts |
 | `org_week_start` | STRING | `monday` or `sunday` |
 | `org_timezone` | STRING | IANA zone id |
+| `org_locale` | STRING | Canonical deployment locale, always available |
+| `org_currency_code` | STRING | ISO 4217 currency code, available when configured |
 | `current_date` | DATE | Today, in `org_timezone`, fixed at execution start |
 | `current_timestamp` | TIMESTAMP | The execution's start instant |
 | `execution_id` | STRING | This execution's id |
 
-The `org_*` keys belong to the deployment you are on. Read the ones it defines from
-`calculators_list` (`context_keys.org`): a save refuses any other, and a pipeline that reads one
-is refused where it is imported or promoted if that deployment does not define it
-(`pipeline.import.context_key_missing`).
+Read the deployment's available organization keys from `calculators_list` (`context_keys.org`).
+If an organization key is unavailable on the import or promotion target, a pipeline that needs
+it without a declared parameter or node output of that name can fail with
+`pipeline.import.context_key_missing`.
 
 Precedence, lowest first — **org config < platform < declared `parameters` < execute-time
 inputs < calculator outputs**. Declaring a parameter named `org_timezone` overrides the

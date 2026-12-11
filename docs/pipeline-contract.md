@@ -771,7 +771,7 @@ them spell a key the same way. Lowest precedence first:
 
 | # | Tier | Keys | Who sets it |
 |---|---|---|---|
-| 1 | **org config** | `org_currency_name`, `org_currency_symbol`, `org_fiscal_start_date`, `org_week_start`, `org_timezone` — every key THIS deployment defines, which `calculators_list` names ([MCP Server §6.2.23](mcp-server.md#6223-calculators_list)); the yml path minus the `datapipelines.org.` prefix, dots and dashes as `_`. All typed `STRING`; `org_fiscal_start_date` is an `MM-DD` string the calculator kinds parse | the deployment's `application.yml` (Configuration §3.21) |
+| 1 | **org config** | `org_currency_name`, `org_currency_symbol`, `org_fiscal_start_date` (`MM-DD`), `org_week_start`, `org_timezone`, `org_locale` (canonical tag), and `org_currency_code` when configured. All are typed `STRING`. See the actual keys in [`calculators_list`](mcp-server.md#6223-calculators_list). | the deployment's `application.yml` (Configuration §3.21) |
 | 2 | **platform** | `current_date` (`DATE`, evaluated in `org_timezone`), `current_timestamp` (`TIMESTAMP`), `execution_id` (`STRING`) | the executor, at execution start |
 | 3 | **declared `parameters`** | whatever §6.2 declares, after defaulting | the pipeline body — declaring a key an org or platform value also provides IS the override, and it is visible in the body |
 | 4 | **execute-time inputs** | declared parameters (§6.3), and every key a `CALCULATOR` or value-mode `SCRIPT` node writes as an implicit **optional** input (§4.10, §4.12 — supplied → the node is skipped; unsupplied → the node runs; a multi-output calculator's keys are all-or-nothing) | the caller's `parameters` object |
@@ -786,7 +786,9 @@ save with `pipeline.validation.script_object_key_bound` (R4, §4.12). A calculat
 value for a *different* key — but a key the caller supplied skips its node (§4.10), so the two
 never contest the same key in one run. Org and platform keys are deployment constants, so the
 save-time dry render knows them: a template binding `:org_currency_symbol` validates without the
-pipeline declaring anything. None of them is a secret.
+pipeline declaring anything. A bind to `:org_currency_code` needs a configured currency code
+or a higher-precedence provider. These settings are deployment-local, so imports and promotion
+receive validate the target's own availability.
 
 **One order, on every reader (#1245).** A save resolves a reference to a key the way the run does: a
 node that writes it, then a declared parameter, then a platform key, then an org key this deployment
