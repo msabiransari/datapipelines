@@ -59,16 +59,46 @@ class MetadataTargetInventoryTest {
             listOf(
                 "event=datasource.metadata_target_conflict name=old-copy reason=target code=$CODE",
                 "event=datasource.metadata_target_conflict name=app-login reason=login code=$CODE",
-                "event=datasource.metadata_target_conflicts total=2 logged=2",
+                "event=datasource.metadata_target_conflicts total=2",
             )
     }
 
     @Test
-    fun `a long list is cut, and says so`() {
-        val said = report((1..250).map { MetadataTargetConflict("d$it", MetadataTargetReason.TARGET) })
+    fun `every refused datasource in a large list is reported once, with the total at the end`() {
+        val conflicts = (1..250).map { MetadataTargetConflict("d$it", MetadataTargetReason.TARGET) }
+        val said = report(conflicts)
 
-        said.size shouldBe 101
-        said.last() shouldBe "event=datasource.metadata_target_conflicts total=250 logged=100"
+        said.size shouldBe 251
+        val itemLines = said.dropLast(1)
+        itemLines.size shouldBe 250
+        itemLines[100] shouldBe "event=datasource.metadata_target_conflict name=d101 reason=target code=$CODE"
+        itemLines[249] shouldBe "event=datasource.metadata_target_conflict name=d250 reason=target code=$CODE"
+        (1..250).forEach { i ->
+            val expected = "event=datasource.metadata_target_conflict name=d$i reason=target code=$CODE"
+            itemLines.count { it == expected } shouldBe 1
+        }
+        said.last() shouldBe "event=datasource.metadata_target_conflicts total=250"
+    }
+
+    @Test
+    fun `a name that needs escaping or cutting is escaped and cut, and an already-escaped name stays intact`() {
+        val overlong = "x".repeat(200)
+        val said =
+            report(
+                listOf(
+                    MetadataTargetConflict("bad\nname=forged", MetadataTargetReason.TARGET),
+                    MetadataTargetConflict(overlong, MetadataTargetReason.LOGIN),
+                    MetadataTargetConflict("already\\u000aescaped", MetadataTargetReason.TARGET),
+                ),
+            )
+
+        said shouldBe
+            listOf(
+                "event=datasource.metadata_target_conflict name=bad\\u000aname\\u003dforged reason=target code=$CODE",
+                "event=datasource.metadata_target_conflict name=${"x".repeat(128)} reason=login code=$CODE",
+                "event=datasource.metadata_target_conflict name=already\\u000aescaped reason=target code=$CODE",
+                "event=datasource.metadata_target_conflicts total=3",
+            )
     }
 
     private companion object {

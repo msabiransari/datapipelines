@@ -22,21 +22,29 @@ class MetadataTargetInventory(
 
     override fun afterSingletonsInstantiated() {
         val conflicts = registry.metadataTargetConflicts()
-        conflicts.take(MAX_LOGGED).forEach { conflict ->
+        conflicts.forEach { conflict ->
             log.warn(
                 "event=datasource.metadata_target_conflict name={} reason={} code={}",
-                conflict.name,
+                safeDiagnosticName(conflict.name),
                 conflict.reason.wire,
                 DatasourceErrorCodes.METADATA_TARGET_FORBIDDEN,
             )
         }
         if (conflicts.isNotEmpty()) {
-            log.warn("event=datasource.metadata_target_conflicts total={} logged={}", conflicts.size, minOf(conflicts.size, MAX_LOGGED))
+            log.warn("event=datasource.metadata_target_conflicts total={}", conflicts.size)
         }
     }
 
     private companion object {
-        /** A bound on the log, not on the rule: the total is always reported and every conflict is refused. */
-        const val MAX_LOGGED = 100
+        const val MAX_DIAGNOSTIC_CHARS = 128
+        val ALREADY_SAFE = Regex("^(?:[A-Za-z0-9_.-]|\\\\u[0-9a-f]{4}){0,$MAX_DIAGNOSTIC_CHARS}$")
+        val UNSAFE_IN_DIAGNOSTICS = Regex("[^A-Za-z0-9_.-]")
+
+        fun safeDiagnosticName(name: String): String =
+            if (ALREADY_SAFE.matches(name)) {
+                name
+            } else {
+                name.take(MAX_DIAGNOSTIC_CHARS).replace(UNSAFE_IN_DIAGNOSTICS) { "\\u%04x".format(it.value.single().code) }
+            }
     }
 }

@@ -106,6 +106,7 @@ class MetadataTargetUpgradeE2eTest {
     fun `start-up names each datasource it will refuse, once, and says nothing else about it`() {
         inventoryIn(bootLog) shouldContainExactlyInAnyOrder listOf("name=$OLD_TARGET reason=target", "name=$OLD_LOGIN reason=login")
         bootLog shouldContain "event=datasource.metadata_target_conflicts total=2"
+        bootLog shouldNotContain "event=datasource.metadata_target_conflicts total=2 logged="
         saysNothingSecret(bootLog)
     }
 

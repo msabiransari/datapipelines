@@ -68,12 +68,98 @@ provision_metadata() {
   provision_owner "$PGDATABASE" "$SPRING_FLYWAY_USER"
 }
 
-provision_sample() {
-  for key in SAMPLE_PG_PROVISION_USER SAMPLE_PG_PROVISION_PASSWORD SAMPLE_PG_DB SAMPLE_DB_USER; do need "$key"; done
+validate_sample_inputs() {
+  for key in SPRING_DATASOURCE_USERNAME SPRING_FLYWAY_USER SAMPLE_PG_PROVISION_USER SAMPLE_PG_PROVISION_PASSWORD SAMPLE_PG_DB SAMPLE_DB_USER; do
+    need "$key"
+  done
   case "$SAMPLE_PG_PROVISION_USER" in
-    "${SPRING_DATASOURCE_USERNAME:-}" | "${SPRING_FLYWAY_USER:-}")
-      die "SAMPLE_PG_PROVISION_USER is one of the metadata database's own logins — the sample loader needs its own" ;;
+    "$SPRING_DATASOURCE_USERNAME" | "$SPRING_FLYWAY_USER" | "$PGUSER")
+      die "SAMPLE_PG_PROVISION_USER is a protected metadata or administrator login — the sample loader needs its own" ;;
   esac
+  case "$SAMPLE_DB_USER" in
+    "$SPRING_DATASOURCE_USERNAME" | "$SPRING_FLYWAY_USER" | "$PGUSER")
+      die "SAMPLE_DB_USER is a protected metadata or administrator login — the sample reader needs its own" ;;
+  esac
+  [ "$SAMPLE_PG_PROVISION_USER" != "$SAMPLE_DB_USER" ] ||
+    die "SAMPLE_PG_PROVISION_USER and SAMPLE_DB_USER are the same login — they must be two"
+  [ "$SAMPLE_PG_DB" != "$PGDATABASE" ] ||
+    die "SAMPLE_PG_DB is the metadata database (PGDATABASE) — the sample data needs a database of its own"
+
+  # Read-only catalog check before the first CREATE/ALTER/GRANT: rejects protected identities,
+  # transitive role memberships, elevated reader attributes and a metadata-owned target database.
+  DP_LOADER="$SAMPLE_PG_PROVISION_USER" DP_READER="$SAMPLE_DB_USER" \
+  DP_RUNTIME="$SPRING_DATASOURCE_USERNAME" DP_MIGRATOR="$SPRING_FLYWAY_USER" \
+  DP_SAMPLE_DB="$SAMPLE_PG_DB" run "$PGDATABASE" <<'SQL'
+\getenv dp_loader DP_LOADER
+\getenv dp_reader DP_READER
+\getenv dp_runtime DP_RUNTIME
+\getenv dp_migrator DP_MIGRATOR
+\getenv dp_sample_db DP_SAMPLE_DB
+SELECT set_config('dp.loader', :'dp_loader', false),
+       set_config('dp.reader', :'dp_reader', false),
+       set_config('dp.runtime', :'dp_runtime', false),
+       set_config('dp.migrator', :'dp_migrator', false),
+       set_config('dp.sample_db', :'dp_sample_db', false) \g /dev/null
+DO $sample_check$
+DECLARE
+    loader    constant text := current_setting('dp.loader');
+    reader    constant text := current_setting('dp.reader');
+    runtime   constant text := current_setting('dp.runtime');
+    migrator  constant text := current_setting('dp.migrator');
+    sample_db constant text := current_setting('dp.sample_db');
+    existing  pg_catalog.pg_roles%ROWTYPE;
+    db_owner  text;
+BEGIN
+    IF loader IN (runtime, migrator, current_user, session_user) THEN
+        RAISE EXCEPTION 'SAMPLE_PG_PROVISION_USER is a protected metadata or administrator login';
+    END IF;
+    IF reader IN (runtime, migrator, current_user, session_user) THEN
+        RAISE EXCEPTION 'SAMPLE_DB_USER is a protected metadata or administrator login';
+    END IF;
+    IF loader = reader THEN
+        RAISE EXCEPTION 'SAMPLE_PG_PROVISION_USER and SAMPLE_DB_USER must be different logins';
+    END IF;
+    IF sample_db = current_database() THEN
+        RAISE EXCEPTION 'SAMPLE_PG_DB is the metadata database';
+    END IF;
+
+    SELECT pg_catalog.pg_get_userbyid(d.datdba) INTO db_owner
+      FROM pg_catalog.pg_database d
+     WHERE d.datname = sample_db;
+    IF FOUND AND db_owner IN (runtime, migrator) THEN
+        RAISE EXCEPTION 'SAMPLE_PG_DB is owned by a metadata login and cannot be handed to the sample loader';
+    END IF;
+
+    SELECT * INTO existing FROM pg_catalog.pg_roles WHERE rolname = loader;
+    IF FOUND AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles p
+         WHERE p.rolname IN (runtime, migrator, current_user, session_user)
+           AND pg_catalog.pg_has_role(existing.oid, p.oid, 'MEMBER')
+    ) THEN
+        RAISE EXCEPTION 'SAMPLE_PG_PROVISION_USER is a member of a protected metadata or administrator login';
+    END IF;
+
+    SELECT * INTO existing FROM pg_catalog.pg_roles WHERE rolname = reader;
+    IF FOUND THEN
+        IF existing.rolsuper OR existing.rolcreatedb OR existing.rolcreaterole
+           OR existing.rolreplication OR existing.rolbypassrls THEN
+            RAISE EXCEPTION 'SAMPLE_DB_USER holds an elevated role attribute and cannot be granted to the sample loader';
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles p
+             WHERE p.rolname IN (runtime, migrator, current_user, session_user)
+               AND pg_catalog.pg_has_role(existing.oid, p.oid, 'MEMBER')
+        ) THEN
+            RAISE EXCEPTION 'SAMPLE_DB_USER is a member of a protected metadata or administrator login';
+        END IF;
+    END IF;
+END
+$sample_check$;
+SQL
+}
+
+provision_sample() {
+  validate_sample_inputs
   provision_login "$SAMPLE_PG_PROVISION_USER" "$SAMPLE_PG_PROVISION_PASSWORD" loader
 
   # An installation that loaded the sample before the split loaded it as the administrator. Its database and its

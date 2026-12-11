@@ -5,6 +5,7 @@ import co.datapipelines.SharedPostgres
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import org.flywaydb.core.Flyway
@@ -23,8 +24,9 @@ import java.sql.SQLException
 
 /**
  * V70 and the two logins, as PostgreSQL enforces them (#1236, metadata-db.md §7.9): what the runtime login may do, what
- * it is refused, what a third login is refused, what later migrations get, and that an installation which already held
- * data ends in exactly the state a fresh one does.
+ * it is refused, what a third login is refused, what later migrations get, and that upgraded installations — including
+ * one carrying pre-existing global and per-schema default privileges on the migration login — end in exactly the state
+ * a fresh one does.
  *
  * "Refused" always means SQLSTATE 42501 on that login's own connection, never an inference from a grant.
  */
@@ -32,25 +34,54 @@ import java.sql.SQLException
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class MetadataPrivilegeSplitIntegrationTest {
     private val postgres get() = SharedPostgres.postgres
-    private lateinit var fresh: String
-    private lateinit var upgraded: String
+    private lateinit var fresh: Installation
+    private lateinit var upgraded: Installation
+    private lateinit var upgradedWithDefaults: Installation
+    private val allInstallations get() = listOf(fresh, upgraded, upgradedWithDefaults)
+
+    private data class Installation(
+        val label: String,
+        val dbName: String,
+        val url: String,
+    )
 
     @BeforeAll
-    fun bothInstallations() {
-        fresh = SharedPostgres.scratchDatabase("metadata_split_fresh")
-        MetadataLogins.provision(fresh, postgres.username, postgres.password)
-        migrate(fresh, MetadataLogins.MIGRATOR)
+    fun prepareInstallations() {
+        val freshDb = "metadata_split_fresh"
+        fresh = Installation("fresh", freshDb, SharedPostgres.scratchDatabase(freshDb))
+        MetadataLogins.provision(fresh.url, postgres.username, postgres.password)
+        migrate(fresh.url, MetadataLogins.MIGRATOR)
 
-        upgraded = SharedPostgres.scratchDatabase("metadata_split_upgraded")
-        migrate(upgraded, postgres.username, "69")
-        administrator(upgraded).execute(
+        val upgradedDb = "metadata_split_upgraded"
+        upgraded = Installation("upgraded", upgradedDb, SharedPostgres.scratchDatabase(upgradedDb))
+        migrate(upgraded.url, postgres.username, "69")
+        administrator(upgraded.url).execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$LEGACY_ID', 'legacy', 'Before the split')",
         )
-        MetadataLogins.provision(upgraded, postgres.username, postgres.password)
-        migrate(upgraded, MetadataLogins.MIGRATOR)
+        MetadataLogins.provision(upgraded.url, postgres.username, postgres.password)
+        migrate(upgraded.url, MetadataLogins.MIGRATOR)
 
-        administrator(fresh).execute("DROP ROLE IF EXISTS $OUTSIDER")
-        administrator(fresh).execute("CREATE ROLE $OUTSIDER LOGIN PASSWORD '${postgres.password}'")
+        val defaultsDb = "metadata_split_upgraded_defaults"
+        upgradedWithDefaults = Installation("upgraded_defaults", defaultsDb, SharedPostgres.scratchDatabase(defaultsDb))
+        migrate(upgradedWithDefaults.url, postgres.username, "69")
+        administrator(upgradedWithDefaults.url).execute(
+            "INSERT INTO workspaces (id, name, display_name) VALUES ('$LEGACY_ID', 'legacy', 'Before the split')",
+        )
+        MetadataLogins.provision(upgradedWithDefaults.url, postgres.username, postgres.password)
+        seedInheritedDefaults(upgradedWithDefaults.url)
+        migrate(upgradedWithDefaults.url, MetadataLogins.MIGRATOR)
+
+        administrator(fresh.url).execute("DROP ROLE IF EXISTS $OUTSIDER")
+        administrator(fresh.url).execute("CREATE ROLE $OUTSIDER LOGIN PASSWORD '${postgres.password}'")
+    }
+
+    private fun seedInheritedDefaults(url: String) {
+        val admin = administrator(url)
+        val targets = "PUBLIC, ${MetadataLogins.RUNTIME}"
+        admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} GRANT ALL ON TABLES TO $targets")
+        admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} GRANT ALL ON SEQUENCES TO $targets")
+        admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public GRANT ALL ON TABLES TO $targets")
+        admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public GRANT ALL ON SEQUENCES TO $targets")
     }
 
     // ------------------------------------------------------------------ the state the migrations leave
@@ -58,7 +89,7 @@ class MetadataPrivilegeSplitIntegrationTest {
     @Test
     @Order(1)
     fun `every object belongs to the migration login, and the runtime login holds rows and nothing else`() {
-        val inventory = inventory(fresh)
+        val inventory = inventory(fresh.url)
         // The published inventory: what an operator can compare an installation with.
         println("metadata privilege inventory, ${inventory.size} objects:\n" + inventory.joinToString("\n"))
 
@@ -84,43 +115,75 @@ class MetadataPrivilegeSplitIntegrationTest {
     @Test
     @Order(1)
     fun `neither login is in any role or holds any ability beyond logging in`() {
-        val administrator = administrator(fresh)
-        listOf(MetadataLogins.RUNTIME, MetadataLogins.MIGRATOR).forEach { login ->
-            withClue(login) {
-                administrator.queryForList(
-                    "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = ?::regrole",
-                    String::class.java,
-                    login,
-                ) shouldBe emptyList()
+        allInstallations.forEach { installation ->
+            val administrator = administrator(installation.url)
+            listOf(MetadataLogins.RUNTIME, MetadataLogins.MIGRATOR).forEach { login ->
+                withClue("${installation.label}:$login") {
+                    administrator.queryForList(
+                        "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = ?::regrole",
+                        String::class.java,
+                        login,
+                    ) shouldBe emptyList()
+                    administrator.queryForObject(
+                        "SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) " +
+                            "FROM pg_roles WHERE rolname = ?",
+                        Boolean::class.java,
+                        login,
+                    ) shouldBe true
+                }
+            }
+            withClue(installation.label) {
                 administrator.queryForObject(
-                    "SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) " +
-                        "FROM pg_roles WHERE rolname = ?",
-                    Boolean::class.java,
-                    login,
-                ) shouldBe true
+                    "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()",
+                    String::class.java,
+                ) shouldBe MetadataLogins.MIGRATOR
             }
         }
-        administrator.queryForObject(
-            "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()",
-            String::class.java,
-        ) shouldBe MetadataLogins.MIGRATOR
     }
 
     @Test
     @Order(1)
-    fun `an installation that already held data ends exactly where a fresh one does, data and all`() {
-        inventory(upgraded) shouldBe inventory(fresh)
-        runtime(upgraded).queryForObject("SELECT display_name FROM workspaces WHERE id = '$LEGACY_ID'", String::class.java) shouldBe
-            "Before the split"
-        runtime(upgraded).update("UPDATE workspaces SET display_name = 'After it' WHERE id = '$LEGACY_ID'") shouldBe 1
+    fun `upgraded installations match fresh in object inventory, default privileges and surviving data`() {
+        val freshInventory = inventory(fresh.url)
+        val freshDefaults = defaultPrivileges(fresh.url)
+        allInstallations.forEach { installation ->
+            val defaults = defaultPrivileges(installation.url)
+            println("pg_default_acl (${installation.label}):\n" + defaults.joinToString("\n"))
+            withClue("${installation.label} pg_default_acl") {
+                defaults shouldBe freshDefaults
+                // Global routine default must exist (overriding PostgreSQL's built-in PUBLIC EXECUTE) and exclude PUBLIC.
+                defaults shouldContain "<global> routine grantee=${MetadataLogins.MIGRATOR} privs=EXECUTE"
+                val nonOwner = defaults.filterNot { it.contains(" grantee=${MetadataLogins.MIGRATOR} ") }
+                nonOwner shouldContainExactly
+                    listOf(
+                        "customer_auth sequence grantee=${MetadataLogins.RUNTIME} privs=SELECT,USAGE",
+                        "customer_auth table grantee=${MetadataLogins.RUNTIME} privs=DELETE,INSERT,SELECT,UPDATE",
+                        "public sequence grantee=${MetadataLogins.RUNTIME} privs=SELECT,USAGE",
+                        "public table grantee=${MetadataLogins.RUNTIME} privs=DELETE,INSERT,SELECT,UPDATE",
+                    )
+            }
+        }
+
+        listOf(upgraded, upgradedWithDefaults).forEach { installation ->
+            withClue(installation.label) {
+                inventory(installation.url) shouldBe freshInventory
+                runtime(installation.url).queryForObject(
+                    "SELECT display_name FROM workspaces WHERE id = '$LEGACY_ID'",
+                    String::class.java,
+                ) shouldBe "Before the split"
+                runtime(installation.url).update(
+                    "UPDATE workspaces SET display_name = 'After it' WHERE id = '$LEGACY_ID'",
+                ) shouldBe 1
+            }
+        }
     }
 
     @Test
     @Order(1)
     fun `provisioning again changes nothing`() {
-        val before = inventory(fresh)
-        MetadataLogins.provision(fresh, postgres.username, postgres.password)
-        inventory(fresh) shouldBe before
+        val before = inventory(fresh.url)
+        MetadataLogins.provision(fresh.url, postgres.username, postgres.password)
+        inventory(fresh.url) shouldBe before
     }
 
     // ------------------------------------------------------------------ the runtime login
@@ -128,18 +191,25 @@ class MetadataPrivilegeSplitIntegrationTest {
     @Test
     @Order(2)
     fun `the runtime login reads and writes rows, and draws from a sequence`() {
-        val runtime = runtime(fresh)
-        runtime.queryForObject("SELECT current_user", String::class.java) shouldBe MetadataLogins.RUNTIME
+        allInstallations.forEach { installation ->
+            withClue(installation.label) {
+                val runtime = runtime(installation.url)
+                runtime.queryForObject("SELECT current_user", String::class.java) shouldBe MetadataLogins.RUNTIME
 
-        runtime.update("INSERT INTO workspaces (id, name, display_name) VALUES ('$LEGACY_ID', 'dml', 'One')") shouldBe 1
-        runtime.update("UPDATE workspaces SET display_name = 'Two' WHERE id = '$LEGACY_ID'") shouldBe 1
-        runtime.queryForObject("SELECT display_name FROM workspaces WHERE id = '$LEGACY_ID'", String::class.java) shouldBe "Two"
-        runtime.update("DELETE FROM workspaces WHERE id = '$LEGACY_ID'") shouldBe 1
+                runtime.update("INSERT INTO workspaces (id, name, display_name) VALUES ('$DML_ID', 'dml', 'One')") shouldBe 1
+                runtime.update("UPDATE workspaces SET display_name = 'Two' WHERE id = '$DML_ID'") shouldBe 1
+                runtime.queryForObject("SELECT display_name FROM workspaces WHERE id = '$DML_ID'", String::class.java) shouldBe "Two"
+                runtime.update("DELETE FROM workspaces WHERE id = '$DML_ID'") shouldBe 1
 
-        val sequences =
-            administrator(fresh).queryForList("SELECT format('%I.%I', schemaname, sequencename) FROM pg_sequences", String::class.java)
-        sequences.size shouldBeGreaterThan 0
-        sequences.forEach { runtime.queryForObject("SELECT nextval('$it')", Long::class.java) }
+                val sequences =
+                    administrator(installation.url).queryForList(
+                        "SELECT format('%I.%I', schemaname, sequencename) FROM pg_sequences",
+                        String::class.java,
+                    )
+                sequences.size shouldBeGreaterThan 0
+                sequences.forEach { runtime.queryForObject("SELECT nextval('$it')", Long::class.java) }
+            }
+        }
     }
 
     @ValueSource(
@@ -154,7 +224,7 @@ class MetadataPrivilegeSplitIntegrationTest {
             "ALTER TABLE users ADD COLUMN planted INT",
             "ALTER TABLE users DISABLE TRIGGER ALL",
             "ALTER TABLE users OWNER TO CURRENT_USER",
-            "ALTER DATABASE metadata_split_fresh OWNER TO CURRENT_USER",
+            "ALTER DATABASE __DB__ OWNER TO CURRENT_USER",
             "ALTER SCHEMA customer_auth RENAME TO planted",
             "ALTER DEFAULT PRIVILEGES FOR ROLE dp_migrator GRANT ALL ON TABLES TO PUBLIC",
             "DROP TABLE users CASCADE",
@@ -174,19 +244,24 @@ class MetadataPrivilegeSplitIntegrationTest {
     )
     @ParameterizedTest
     @Order(2)
-    fun `the runtime login is refused`(statement: String) {
-        val before = inventory(fresh)
-        refusedTo(MetadataLogins.RUNTIME, statement)
-        inventory(fresh) shouldBe before
+    fun `the runtime login is refused`(statementTemplate: String) {
+        allInstallations.forEach { installation ->
+            val statement = statementTemplate.replace("__DB__", installation.dbName)
+            val before = inventory(installation.url)
+            refusedTo(installation, MetadataLogins.RUNTIME, statement)
+            withClue(installation.label) { inventory(installation.url) shouldBe before }
+        }
     }
 
     @Test
     @Order(2)
     fun `a grant the runtime login attempts grants nothing`() {
         // PostgreSQL answers a GRANT without the right to make it with a WARNING, so only its effect can be judged.
-        val before = inventory(fresh)
-        runCatching { runtime(fresh).execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO PUBLIC") }
-        inventory(fresh) shouldBe before
+        allInstallations.forEach { installation ->
+            val before = inventory(installation.url)
+            runCatching { runtime(installation.url).execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO PUBLIC") }
+            withClue(installation.label) { inventory(installation.url) shouldBe before }
+        }
     }
 
     // ------------------------------------------------------------------ everyone else
@@ -204,7 +279,9 @@ class MetadataPrivilegeSplitIntegrationTest {
     @ParameterizedTest
     @Order(2)
     fun `a third login, with only what PUBLIC has, is refused`(statement: String) {
-        refusedTo(OUTSIDER, statement)
+        allInstallations.forEach { installation ->
+            refusedTo(installation, OUTSIDER, statement)
+        }
     }
 
     // ------------------------------------------------------------------ what comes later
@@ -212,42 +289,108 @@ class MetadataPrivilegeSplitIntegrationTest {
     @Test
     @Order(3)
     fun `what a later migration creates or alters is the application's to use and nobody else's`() {
-        val migrator = JdbcTemplate(login(fresh, MetadataLogins.MIGRATOR))
-        listOf("public", "customer_auth").forEach { schema ->
-            migrator.execute("CREATE TABLE $schema.later (id BIGSERIAL PRIMARY KEY, name TEXT)")
-            migrator.execute("CREATE SEQUENCE $schema.later_numbers")
+        allInstallations.forEach { installation ->
+            val migrator = JdbcTemplate(login(installation.url, MetadataLogins.MIGRATOR))
+            listOf("public", "customer_auth").forEach { schema ->
+                migrator.execute("CREATE TABLE $schema.later (id BIGSERIAL PRIMARY KEY, name TEXT)")
+                migrator.execute("CREATE SEQUENCE $schema.later_numbers")
 
-            val runtime = runtime(fresh)
-            runtime.update("INSERT INTO $schema.later (name) VALUES ('a')") shouldBe 1
-            runtime.update("UPDATE $schema.later SET name = 'b'") shouldBe 1
-            runtime.queryForObject("SELECT nextval('$schema.later_numbers')", Long::class.java) shouldBe 1L
-            refusedTo(MetadataLogins.RUNTIME, "TRUNCATE $schema.later")
-            refusedTo(MetadataLogins.RUNTIME, "DROP TABLE $schema.later")
-            refusedTo(OUTSIDER, "SELECT * FROM $schema.later")
+                withClue("${installation.label}:$schema.later relacl") {
+                    relationAcl(installation.url, schema, "later") shouldBe
+                        "table $schema.later owner=${MetadataLogins.MIGRATOR} runtime=DELETE,INSERT,SELECT,UPDATE public=-"
+                }
+                withClue("${installation.label}:$schema.later_numbers relacl") {
+                    relationAcl(installation.url, schema, "later_numbers") shouldBe
+                        "sequence $schema.later_numbers owner=${MetadataLogins.MIGRATOR} runtime=SELECT,USAGE public=-"
+                }
 
-            // And a migration after that one can change it, with the rows the application wrote in it.
-            migrator.execute("ALTER TABLE $schema.later ADD COLUMN added INT NOT NULL DEFAULT 7")
-            runtime.queryForObject("SELECT added FROM $schema.later WHERE name = 'b'", Int::class.java) shouldBe 7
-            runtime.update("DELETE FROM $schema.later") shouldBe 1
+                val runtime = runtime(installation.url)
+                runtime.update("INSERT INTO $schema.later (name) VALUES ('a')") shouldBe 1
+                runtime.update("UPDATE $schema.later SET name = 'b'") shouldBe 1
+                runtime.queryForObject("SELECT nextval('$schema.later_numbers')", Long::class.java) shouldBe 1L
+                refusedTo(installation, MetadataLogins.RUNTIME, "TRUNCATE $schema.later")
+                refusedTo(installation, MetadataLogins.RUNTIME, "DROP TABLE $schema.later")
+                refusedTo(installation, OUTSIDER, "SELECT * FROM $schema.later")
+
+                // And a migration after that one can change it, with the rows the application wrote in it.
+                migrator.execute("ALTER TABLE $schema.later ADD COLUMN added INT NOT NULL DEFAULT 7")
+                runtime.queryForObject("SELECT added FROM $schema.later WHERE name = 'b'", Int::class.java) shouldBe 7
+                runtime.update("DELETE FROM $schema.later") shouldBe 1
+            }
+
+            migrator.execute("ALTER TABLE workspaces ADD COLUMN later_column INT")
+            runtime(installation.url).update("UPDATE workspaces SET later_column = 1") shouldBeGreaterThan 0
+            migrator.execute("CREATE FUNCTION public.later_function() RETURNS INT LANGUAGE sql AS 'SELECT 1'")
+            refusedTo(installation, MetadataLogins.RUNTIME, "SELECT public.later_function()")
         }
-
-        migrator.execute("ALTER TABLE workspaces ADD COLUMN later_column INT")
-        runtime(fresh).update("UPDATE workspaces SET later_column = 1") shouldBeGreaterThan 0
-        migrator.execute("CREATE FUNCTION public.later_function() RETURNS INT LANGUAGE sql AS 'SELECT 1'")
-        refusedTo(MetadataLogins.RUNTIME, "SELECT public.later_function()")
     }
 
     // ------------------------------------------------------------------ helpers
 
     private fun refusedTo(
+        installation: Installation,
         login: String,
         statement: String,
     ) {
-        val refusal = shouldThrow<DataAccessException> { JdbcTemplate(login(fresh, login)).execute(statement) }
-        withClue("$login: $statement -> ${refusal.mostSpecificCause.message}") {
+        val refusal = shouldThrow<DataAccessException> { JdbcTemplate(login(installation.url, login)).execute(statement) }
+        withClue("${installation.label} $login: $statement -> ${refusal.mostSpecificCause.message}") {
             (refusal.mostSpecificCause as SQLException).sqlState shouldBe INSUFFICIENT_PRIVILEGE
         }
     }
+
+    /** Direct read of `pg_default_acl` for the migration login, expanded with `aclexplode`. */
+    private fun defaultPrivileges(url: String): List<String> =
+        administrator(url).queryForList(
+            """
+            SELECT entry FROM (
+                SELECT coalesce(n.nspname, '<global>') || ' ' ||
+                       CASE d.defaclobjtype
+                           WHEN 'r' THEN 'table'
+                           WHEN 'S' THEN 'sequence'
+                           WHEN 'f' THEN 'routine'
+                           WHEN 'T' THEN 'type'
+                           WHEN 'n' THEN 'schema'
+                           ELSE d.defaclobjtype::text
+                       END || ' grantee=' ||
+                       CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END ||
+                       ' privs=' || string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C") AS entry
+                  FROM pg_catalog.pg_default_acl d
+                  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+                  JOIN LATERAL aclexplode(d.defaclacl) a ON true
+                 WHERE d.defaclrole = '${MetadataLogins.MIGRATOR}'::regrole
+                 GROUP BY n.nspname, d.defaclobjtype, a.grantee
+            ) AS defaults
+            ORDER BY entry COLLATE "C"
+            """.trimIndent(),
+            String::class.java,
+        )
+
+    /** Direct read of one relation's `relacl`, expanded with `aclexplode`. */
+    private fun relationAcl(
+        url: String,
+        schema: String,
+        name: String,
+    ): String =
+        administrator(url).queryForObject(
+            """
+            SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END || ' ' ||
+                   n.nspname || '.' || c.relname || ' owner=' || pg_get_userbyid(c.relowner) ||
+                   ' runtime=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
+                                             FILTER (WHERE a.grantee = '${MetadataLogins.RUNTIME}'::regrole), '-') ||
+                   ' public=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
+                                            FILTER (WHERE a.grantee = 0), '-')
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              LEFT JOIN LATERAL aclexplode(
+                  coalesce(c.relacl, acldefault(CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::"char", c.relowner))
+              ) a ON true
+             WHERE n.nspname = ? AND c.relname = ?
+             GROUP BY c.relkind, n.nspname, c.relname, c.relowner
+            """.trimIndent(),
+            String::class.java,
+            schema,
+            name,
+        )!!
 
     /** Every schema, table and sequence of the installation: who owns it, and what the runtime login and PUBLIC hold on it. */
     private fun inventory(url: String): List<String> =
@@ -302,5 +445,6 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val OUTSIDER = "split_outsider"
         const val INSUFFICIENT_PRIVILEGE = "42501"
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
+        const val DML_ID = "5b117000-0000-0000-0000-000000000002"
     }
 }

@@ -81,8 +81,14 @@ $split$;
 REVOKE ALL ON SCHEMA public, customer_auth FROM PUBLIC, "${runtimeRole}";
 GRANT USAGE ON SCHEMA public, customer_auth TO "${runtimeRole}";
 
--- What the login running this script creates from now on. The routine default is revoked without a schema because
--- PostgreSQL's built-in EXECUTE-to-PUBLIC is a global default, which a per-schema revoke does not reach.
-ALTER DEFAULT PRIVILEGES REVOKE ALL ON ROUTINES FROM PUBLIC;
+-- What the login running this script creates from now on. PostgreSQL adds global defaults (no schema) and
+-- per-schema defaults together, so inherited grants for PUBLIC or the runtime login are cleared in both places
+-- before adding the restricted runtime defaults.
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM PUBLIC, "${runtimeRole}";
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON SEQUENCES FROM PUBLIC, "${runtimeRole}";
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON ROUTINES FROM PUBLIC, "${runtimeRole}";
+ALTER DEFAULT PRIVILEGES IN SCHEMA public, customer_auth REVOKE ALL ON TABLES FROM PUBLIC, "${runtimeRole}";
+ALTER DEFAULT PRIVILEGES IN SCHEMA public, customer_auth REVOKE ALL ON SEQUENCES FROM PUBLIC, "${runtimeRole}";
+ALTER DEFAULT PRIVILEGES IN SCHEMA public, customer_auth REVOKE ALL ON ROUTINES FROM PUBLIC, "${runtimeRole}";
 ALTER DEFAULT PRIVILEGES IN SCHEMA public, customer_auth GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "${runtimeRole}";
 ALTER DEFAULT PRIVILEGES IN SCHEMA public, customer_auth GRANT USAGE, SELECT ON SEQUENCES TO "${runtimeRole}";

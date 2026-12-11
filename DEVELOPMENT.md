@@ -176,7 +176,19 @@ DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD=dev-admin
 DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL=dev@example.com
 ```
 
-`deploy/env/defaults.env` already points `SPRING_DATASOURCE_URL` and `DATAPIPELINES_REDIS_*` at the infrastructure §2 started, so `deploy/secrets.env` only carries what must not be tracked — the four passwords that stack uses, the app's own secrets, and this box's `DATAPIPELINES_AUTH_BASE_URL`. `deploy/env/defaults.env` is the full reference for everything else: every `DATAPIPELINES_*` variable this build binds, with the value it ships, and `deploy/secrets.env.example` names every one of them again, commented, so you can see what you may override without leaving the file you are editing.
+**Only for `./app.sh --start --demo nyc`** — fill four more lines in `deploy/secrets.env` (hex, not base64, a different one for each: `openssl rand -hex 24`, as `deploy/secrets.env.example` says):
+
+```bash
+# Only for `./app.sh --start --demo nyc` — a different hex secret for each: openssl rand -hex 24.
+SAMPLE_PG_PASSWORD=<paste>
+SAMPLE_MYSQL_PASSWORD=<paste>
+SAMPLE_MYSQL_ROOT_PASSWORD=<paste>
+SAMPLE_PG_PROVISION_PASSWORD=<paste>
+```
+
+The sample loader's login name (`SAMPLE_PG_PROVISION_USER`, default `dp_sample_loader`) and the sample reader's login name (`SAMPLE_DB_USER`, default `dp_demo_ro`) come from `deploy/env/defaults.env`; uncomment and override either in `deploy/secrets.env` under the same name, as `deploy/secrets.env.example` lists them (see [Deployment §4.1.1](docs/deployment.md#411-the-metadata-databases-logins) for the loader's role rules).
+
+`deploy/env/defaults.env` already points `SPRING_DATASOURCE_URL` and `DATAPIPELINES_REDIS_*` at the infrastructure §2 started, so `deploy/secrets.env` only carries what must not be tracked — the four passwords that stack uses (plus the four sample passwords above when running `--demo nyc`), the app's own secrets, and this box's `DATAPIPELINES_AUTH_BASE_URL`. `deploy/env/defaults.env` is the full reference for everything else: every `DATAPIPELINES_*` variable this build binds, with the value it ships, and `deploy/secrets.env.example` names every one of them again, commented, so you can see what you may override without leaving the file you are editing.
 
 **OIDC secrets** are optional while local login is enabled (§3). For Google — the only provider the stock `application.yml` ships — add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `deploy/secrets.env`. For Microsoft, uncomment the provider block (§3.2) first; for any other provider, mount your own yml with `SPRING_CONFIG_ADDITIONAL_LOCATION` ([Environments §3](docs/environments.md#3-the-variable-contract)).
 
@@ -840,6 +852,12 @@ the other nine. The state is made honestly (nothing is illustrated); against a `
 stack it is four steps:
 
 ```bash
+# Load the env files (same idiom as §6) so SAMPLE_PG_PROVISION_USER and SAMPLE_PG_PROVISION_PASSWORD are set.
+set -a
+. deploy/env/defaults.env
+. deploy/secrets.env
+set +a
+
 # 1. a login that works, so the datasource passes save-time validation — made by the login that
 #    owns the sample database (deploy/secrets.env), not by the app's, which may not create one
 docker exec -e PGPASSWORD="$SAMPLE_PG_PROVISION_PASSWORD" <project>-postgres-1 \

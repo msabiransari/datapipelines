@@ -3088,7 +3088,7 @@ Creating the logins and handing the database over is a provisioning step that co
 - creates the empty schema `customer_auth`;
 - on every table and sequence already in the two schemas, takes away what `PUBLIC` and the runtime login hold and grants the runtime login the row above. `flyway_schema_history` gets no grant at all;
 - takes `CREATE` and `TEMPORARY` on the database, all rights on both schemas and `EXECUTE` on their routines from `PUBLIC`;
-- sets the migration login's **default privileges**, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own.
+- clears the migration login's **default privileges** for `PUBLIC` and the runtime login on tables, sequences and routines — globally (with no schema) and in both `public` and `customer_auth`, because PostgreSQL adds global and per-schema defaults together — and then grants the runtime login `SELECT`, `INSERT`, `UPDATE`, `DELETE` on future tables and `USAGE`, `SELECT` on future sequences in each of the two schemas, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own and inherits nothing from before the split.
 
 Objects an extension created belong to the extension and are left alone. `TRUNCATE` is withheld because it fires no row trigger, so it would pass under the lake's revision log ([§4.43](#443-iceberg_tables)).
 
@@ -3280,7 +3280,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, default privileges and `PUBLIC` revocations that leave the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks, how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
+| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks, how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |
