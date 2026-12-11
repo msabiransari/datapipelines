@@ -1,9 +1,9 @@
 # Type System Specification
 
-**Status:** v1.5 (frozen contract — additive-only changes after this point)
+**Status:** v1.6 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** none (foundational spec — other specs depend on this)
-**Last updated:** 2026-11-03
+**Last updated:** 2026-12-11
 
 ---
 
@@ -761,6 +761,43 @@ These are explicitly **out of scope for v1** but tracked for future versions. Li
 
 ---
 
+## 13. Presentation
+
+How a value *looks* is not how it travels. The wire encoding of [§3.5](#35-egress-serialization-rules-normative) is the same in every deployment and for every client. A **display** is text for a person, in the deployment's locale, made from a wire value and never read back: nothing stores it, returns it from an API or parses it. The `locale` module writes it (`SitePresentation`; [module-structure.md §5.25](module-structure.md#525-locale)), for a surface that renders pages. No such surface ships yet.
+
+**A display preset is not a type.** It is a named choice of display for one type. A field keeps its logical type, its wire encoding and its schema whichever preset it carries. The names are frozen the way type names are: a name is never changed, and never comes to mean a different display.
+
+| Preset | Types | Displays |
+|---|---|---|
+| `identifier` | `INTEGER`, `BIGINTEGER` | The canonical digits, ungrouped. An identifier with leading zeros is a `STRING`. |
+| `date-medium` | `DATE` | The locale's medium date. The ordinary display of the type. |
+| `time-medium` | `TIME` | The locale's medium time. The ordinary display of the type. |
+| `datetime-medium` | `TIMESTAMP` | The locale's medium date and time, in the deployment's time zone. The ordinary display of the type. |
+
+**Every type has one ordinary display**, used when a field names no preset:
+
+| Type | Display | Canonical value it reads |
+|---|---|---|
+| a null, of any type | The locale's text for an empty value. A null in a field its shape requires is refused. | `null` |
+| `BOOLEAN` | The locale's words for true and false. | boolean |
+| `INTEGER`, `BIGINTEGER` | Grouped digits. | number within int32; string of plain digits |
+| `DECIMAL` with a scale, `BIGDECIMAL` | Grouped, with the declared scale. An unsized `BIGDECIMAL` shows each value's own. | number; plain decimal string |
+| `DECIMAL` without a scale | Grouped, with the digits the number has on the wire. | number |
+| `STRING` | Itself. | string |
+| `DATE`, `TIME` | Medium, on its own day and at its own hour: no zone applies. | string, §3.5 form |
+| `TIMESTAMP` | Medium, moved into the deployment's time zone. | string, §3.5 form |
+| `BINARY` | None: a `BINARY` field is refused. | — |
+
+A value in any other form is refused, not repaired: a `BIG` string with an exponent, a leading `+`, a leading zero or a space; a time without its six fraction digits.
+
+**Money** is a display of a number, like a preset. A field says whether its amounts are in the deployment's own currency, in one fixed currency, or in the currency a sibling `STRING` field names in each row. An amount is in whole major units: an `INTEGER`, a `BIGINTEGER`, a `BIGDECIMAL`, or a `DECIMAL` **with** a scale. A `DECIMAL` without one is an approximation and cannot be money. A currency code is three capital ASCII letters, of a currency with a defined minor unit. The deployment's own currency shows its local symbol; every other shows its code.
+
+**Fraction digits.** A field may set its own display scale. Otherwise an amount shows its currency's minor units, and a decimal shows its scale as above. Rounding is half-even and happens only in the display: the value keeps every digit.
+
+**The limit.** A display has at most 1,024 digits, written out plainly. The zero before a decimal point and padded zeros count; a sign, a separator and a currency do not. A longer number is refused before it is expanded.
+
+---
+
 ## Appendix A: Change Log
 
 | Date | Version | Author | Change |
@@ -771,3 +808,4 @@ These are explicitly **out of scope for v1** but tracked for future versions. Li
 | 2026-09-08 | v1.3 | defect 100 (unsized-numeric truncation) | An exact numeric whose driver reports `precision ≤ 0` now maps to `BIGDECIMAL` with **both precision and scale omitted** — the driver reports scale 0 for *unknown*, and declaring `scale: 0` asserted "integer", so H2 staged the column as `DECIMAL(100000, 0)` and truncated every fraction on insert (measured: `SUM(fare)` over `NUMERIC(10,2)` values 5.09 + 10.99 returned `16`). §4's unbounded row and bullets, §5.1's unsized row, §7.1's scale description and BIGDECIMAL `allOf` (now scoped to declared precision), §7.2's example and §7.3's scale rule aligned. §5.2's unsized-`NUMBER` row joins the same encoding: measured on ojdbc, a bare `NUMBER` reports scale `−127` (scale-unspecified, not a binary float) and typmod-less Oracle expressions report `0` — the old `BIGDECIMAL(38, 0)` had the same truncation; the 38-digit figure is a storage maximum, not a declared bound. §6: exact-unsized storage becomes `DECFLOAT(100000)` (exact, arbitrary-scale; reads back as `NUMERIC` at the ceiling, so the round-trip rule recovers the unsized encoding); §5.5 gains the `DECFLOAT` ingress row. Live impact: `nyc/mobility`'s `borough_od_matrix`, `airport_access_by_borough` and `weather_sensitivity_by_borough` returned whole-dollar totals until this fix, and `mobility_briefing` inherited the truncation by composing `borough_od_matrix`; all four baselines were re-recorded with the cents. |
 | 2026-09-26 | v1.4 | 194a (#194) parameter engine lane A | §11.1: `ParameterCoercion` and `ParameterWireEncoder` moved here from `pipeline-contract` (strict — nothing trimmed), and the shared `ParameterValueValidator` with its declaration model and the §6.4 widening rule (`TypeWidening`) joins them; the paragraph under §11.1 says why they live in this module. Non-normative; no type, mapping or wire rule changed. |
 | 2026-11-03 | v1.5 | 795 (#795) dp-lake P1 DuckDB staging | New **§6a DuckDB Staging Type Mapping**: the canonical → DuckDB table for `settings.tempdb.engine: DUCKDB` — `BIGINTEGER` as int64 `BIGINT` (not `HUGEINT`, which §5.6 reads back as `BIGDECIMAL(38, 0)`), approximate `DECIMAL` as `DOUBLE`, `BINARY` as `BLOB`, `TIMESTAMP` as `TIMESTAMP WITH TIME ZONE`; DuckDB's 38-digit ceiling refuses a wider declared precision **and** an exact-unsized `BIGDECIMAL` with `pipeline.staging.precision_overflow` (owner ruling 2026-11-03 — the author CASTs; DuckDB has no exact unbounded decimal), and a value wider than its column is `value_overflow`, checked before binding. §4's staging-ceiling pointer names §6a. §11.1 lists `DuckDbEgressMapper` and `StagingEngine` (moved here from `staging`/`pipeline-contract`); §11.2 states egress dispatch is by staging engine. Additive: no ingress mapping, wire rule or H2 row changed. |
+| 2026-12-11 | v1.6 | 1248 (#1248, DP Locale typed presentation) | New **§13 Presentation**: the display presets and the ordinary display of each type, told apart from the wire types. No type, mapping or wire rule changed. |
