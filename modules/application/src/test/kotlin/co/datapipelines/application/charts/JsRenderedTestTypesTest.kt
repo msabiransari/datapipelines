@@ -255,6 +255,24 @@ class JsRenderedTestTypesTest {
         compared shouldBeGreaterThanOrEqual IDENTITY_FLOOR
     }
 
+    /**
+     * One fixture at one height per evaluation (35 frames): each stays well inside the product's 10 s budget
+     * while six run at once. A whole fixture (175 frames) ran past it under full-gate load (2026-12-11).
+     */
+    private fun sweepBatches(heights: List<Int>): List<SweepBatch> =
+        pictures.keys
+            .groupBy { it.substringBefore('/') }
+            .flatMap { (name, fixtures) ->
+                fixtures
+                    .map { fixture ->
+                        mapOf(
+                            "fixture" to fixture,
+                            "base" to emitted("$fixture/960x540.input.json"),
+                            "expect" to expectedMarks(name, fixture.substringAfter('/')),
+                        )
+                    }.flatMap { item -> heights.map { height -> SweepBatch(name, listOf(item), height) } }
+            }
+
     @Test
     fun `(ii) every test-type fixture at the sweep's 35 widths and 5 heights meets I1 to I5 in the sandbox`() {
         val sweepText = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/sweep.json")
@@ -266,22 +284,8 @@ class JsRenderedTestTypesTest {
         // The Node sweep's lists (invariants.test.mjs, types.test.mjs through geometry.mjs), as emit.mjs wrote them.
         widths shouldBe (240..1600 step 40).toList()
         heights shouldBe listOf(100, 140, 200, 240, 480)
-        // One fixture at one height per evaluation (35 frames): each stays well inside the product's 10 s
-        // budget while six run at once. A whole fixture (175 frames) ran past it under full-gate load.
         val slowestSweepNanos = AtomicLong(0)
-        val batches =
-            pictures.keys
-                .groupBy { it.substringBefore('/') }
-                .flatMap { (name, fixtures) ->
-                    fixtures
-                        .map { fixture ->
-                            mapOf(
-                                "fixture" to fixture,
-                                "base" to emitted("$fixture/960x540.input.json"),
-                                "expect" to expectedMarks(name, fixture.substringAfter('/')),
-                            )
-                        }.flatMap { item -> heights.map { height -> SweepBatch(name, listOf(item), height) } }
-                }
+        val batches = sweepBatches(heights)
         val outcomes =
             mapBounded(batches) { batch ->
                 val started = System.nanoTime()
@@ -310,10 +314,11 @@ class JsRenderedTestTypesTest {
             for (i in seen.indices) seen[i] += counts[i]
             violations += batchViolations
         }
+        val slowestMillis = TimeUnit.NANOSECONDS.toMillis(slowestSweepNanos.get())
         println(
             "JsRenderedTestTypesTest sweep: ${pictures.size} fixtures x ${widths.size * heights.size} frames = ${seen[0]} pictures " +
                 "(${seen[1]} rendered), ${seen[2]} texts, ${seen[3]} marks; slowest of ${batches.size} evaluations " +
-                "${TimeUnit.NANOSECONDS.toMillis(slowestSweepNanos.get())} ms of the ${JsRenderedSandbox.LIMITS.wallClock.toMillis()} ms budget",
+                "$slowestMillis ms of the ${JsRenderedSandbox.LIMITS.wallClock.toMillis()} ms budget",
         )
         violations.take(12) shouldBe emptyList()
         seen[0] shouldBe pictures.size * widths.size * heights.size
