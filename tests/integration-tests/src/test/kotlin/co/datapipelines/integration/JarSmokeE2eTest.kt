@@ -703,8 +703,6 @@ class JarSmokeE2eTest {
             // nothing here reads the management port — health goes through the app port.
             "MANAGEMENT_SERVER_PORT" to "0",
             "SPRING_DATASOURCE_URL" to postgres.jdbcUrl,
-            "SPRING_DATASOURCE_USERNAME" to postgres.username,
-            "SPRING_DATASOURCE_PASSWORD" to postgres.password,
             "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
             "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
             "DATAPIPELINES_JWT_SECRET" to jwtSecret,
@@ -714,7 +712,7 @@ class JarSmokeE2eTest {
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "smoke",
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "smoke",
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to "http://127.0.0.1:${oidcStub!!.address.port}",
-        )
+        ) + MetadataLogins.environment(postgres)
 
     /** One launch site's own temp directory, below this test JVM's (DEVELOPMENT.md §9.7, #998). */
     private fun childTempDirectory(name: String): Path = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir"), name))

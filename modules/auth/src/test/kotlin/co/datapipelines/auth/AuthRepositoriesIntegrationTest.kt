@@ -44,7 +44,7 @@ class AuthRepositoriesIntegrationTest {
         audit = AuditLogger(jdbc, ObjectMapper())
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace ApiKeyRepository pins is re-seeded after every truncate.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             // Both workspaces a booted deployment have their way back: `default` (V4's

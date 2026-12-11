@@ -880,6 +880,12 @@ object PipelineErrorCodes {
          * the fix is the caller's; the field names the key.
          */
         const val PROPERTY_EMPTY = "datasource.validation.property_empty"
+
+        /**
+         * §13.8 (#1236) — the datasource reaches the application's own metadata database, or signs in as one of its
+         * logins. 400 at save and at use: the fix is a separate database and a separate login.
+         */
+        const val METADATA_TARGET_FORBIDDEN = "datasource.validation.metadata_target_forbidden"
         const val QUERY_TIMEOUT_INVALID = "datasource.validation.query_timeout_invalid"
         const val DUPLICATE_NAME = "datasource.validation.duplicate_name"
 

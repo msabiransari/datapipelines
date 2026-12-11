@@ -96,7 +96,7 @@ class LakeTablePreflightTest {
      */
     private fun registryWithNoTables(): Pair<DefaultDatasourceRegistry, UUID> {
         val jdbc = JdbcTemplate(SharedPostgres.pooledDataSource())
-        jdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner =
             checkNotNull(
                 jdbc.queryForObject(

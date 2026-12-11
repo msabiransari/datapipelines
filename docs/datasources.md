@@ -629,6 +629,27 @@ The flag is a first-class writable field since the workspaces surfaces slice. Wh
 - **Cost.** Measured on a 10 kB statement: ~17 µs when the text never spells the SQL-text function word (a literal pre-filter skips the pattern), ~290 µs in the worst ordinary case (the word in every one of 1,000 column names).
 - **Residuals.** `ResultSet.getStatement()` returns the driver's statement, and `DatabaseMetaData` runs the driver's own SQL — both reachable from DP code only, never from author text.
 
+### 5.9 The metadata database is never a datasource
+
+A SQL datasource may never reach the application's own database, and may never sign in as one of its logins (#1236). The metadata database holds every user, key hash, sealed credential and session; a pipeline that could read it would be a way around every permission in the product.
+
+**What is refused.** Two independent rules, on `POSTGRES` datasources (the metadata database speaks nothing else):
+
+| Reason | The datasource |
+|---|---|
+| `target` | reaches the host, port **and** database of `spring.datasource.url`, whoever it signs in as; or names a place nobody can check (a `service` definition, a URL the driver cannot read) |
+| `login` | signs in as `spring.datasource.username` or `spring.flyway.user`, whatever database it names |
+
+A **different database on the same server, under its own login, is an ordinary datasource** and is admitted.
+
+**What is compared** is where the connection would really go, not the URL's text. The driver's own reading of the URL, its properties and the pool's login is asked for, so a property or URL argument that redirects the host, port, database or user redirects the answer too; a URL with no host is this machine; a URL with no database means the one named after the login; every host of a multi-host list counts. Host names are compared after folding case, a trailing dot, an IP address's spellings and the loopback ones. No name is resolved, so a second DNS name or address for the same server has to be listed in `datapipelines.datasources.metadata-host-aliases` ([Configuration §3.26](configuration.md#326-datasource-pools)). The database's own privileges ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)) hold either way.
+
+**When.** At save (§9, before the §5.4 test pool build) and again before every physical connection: a pool build (§5.2), a connection test (§8.1), and the bootstrap credential check (§8A.3 rule 3). The second check matters because a row can be older than the rule, or written straight into the table.
+
+**What the caller sees.** `datasource.validation.metadata_target_forbidden`, and no connection is opened. At save it is a validation error on `jdbc_url` (`target`) or `username` (`login`). At a test it is HTTP 400 rather than a failed `TestResult`: the answer is not "could not connect". A pipeline run carries the same code in its error, never `pipeline.execution.datasource_unreachable`.
+
+**Upgrading with such a datasource.** Startup reads the saved registrations once, connects to none of them, and logs one WARN for each it will refuse, `event=datasource.metadata_target_conflict` with the datasource's name and the reason and nothing else. The application starts, every other datasource works, and the refused one stays unusable until an administrator points it at another database or deletes it. A **new** bootstrap entry (§8A) that breaks the rule refuses startup, like any other invalid entry.
+
 ---
 
 ## 6. Datasource Registry
@@ -646,9 +667,10 @@ interface DatasourceRegistry {
     fun save(datasource: Datasource, actor: UUID): Datasource   // create or update; validates first (§5.4, §9). actor: created_by (Metadata DB §4.10) + the §7.4 audit actor
     fun delete(name: String): DeleteResult         // soft delete; fails if in use
     fun poolFor(datasource: Datasource): ConnectionPool   // lazy, thread-safe (§5.2)
-    fun testConnection(name: String): TestResult?  // null = no such datasource (caller maps to 404); §8.1's "HTTP 200 always" applies only when it exists — records the outcome on the row (§8.1B)
+    fun testConnection(name: String): TestResult?  // null = no such datasource (caller maps to 404); records the outcome on the row (§8.1B). Throws MetadataTargetForbiddenException, with nothing opened or recorded, for a §5.9 refusal
     fun validate(datasource: Datasource): ValidationResult
     fun resyncBootstrapCredential(name: String, fileCredential: String): CredentialResync  // §8A.3 rule 3; defaults to NOT_APPLICABLE
+    fun metadataTargetConflicts(): List<MetadataTargetConflict>  // §5.9's start-up inventory: saved rows that will be refused; opens none of them
 }
 ```
 
@@ -689,7 +711,8 @@ data class ParameterSetDatasourceReference(
 
 /** Which branch of §8A.3 rule 3 ran for one bootstrap entry. */
 enum class CredentialResync {
-    NO_LIVE_ROW, CREDENTIAL_MATCHES, STORED_WORKS, RESYNCED, BOTH_FAILED, STORED_UNREADABLE, NOT_APPLICABLE
+    NO_LIVE_ROW, CREDENTIAL_MATCHES, STORED_WORKS, RESYNCED, BOTH_FAILED, STORED_UNREADABLE, MANAGED_ROW,
+    METADATA_TARGET_FORBIDDEN, NOT_APPLICABLE
 }
 
 /** The stored outcome of the last connection test (§8.1B) — the persisted twin of TestResult. */
@@ -1074,7 +1097,7 @@ Or on failure:
 }
 ```
 
-Note: connection test failure is **not** an HTTP error. The caller asked "can I connect?" and got an honest answer. HTTP 200 always (provided the datasource exists). The `data` object is the wire form of `TestResult` (§6.1).
+Note: connection test failure is **not** an HTTP error. The caller asked "can I connect?" and got an honest answer. HTTP 200 always, provided the datasource exists and may be connected to at all: a datasource that reaches the metadata database is refused with `400 datasource.validation.metadata_target_forbidden` and nothing is tried (§5.9). The `data` object is the wire form of `TestResult` (§6.1). The datasources screen and the MCP tool `datasources_test` report the same code.
 
 ### 8.1B The last test's outcome is stored, and listed
 
@@ -1250,6 +1273,9 @@ actor is resolved, before the server accepts traffic. `created_by` is that actor
   | stored fails, the FILE's authenticates | **the credential alone is updated** — not the name, the display name, the URL, the properties, the readonly flag or the binding — the pool is evicted, and a WARN names the datasource |
   | neither authenticates | the row is left alone and an ERROR names the datasource and the environment variable an operator would change |
   | the stored ciphertext cannot be DECRYPTED | the row is left alone and an ERROR names the encryption key. A credential that could not be READ is not one that failed a LOGIN, and overwriting it would paper over a key problem every other datasource shares |
+
+  A row §5.9 refuses (it reaches the metadata database) is never reconciled: the check comes before
+  the credentials are compared, nothing is probed, the stored credential stays, and startup goes on.
 
   A **soft-deleted** row is never reconciled: rule 1 promises a deleted datasource never
   resurrects, and writing its credential back would be a resurrection in all but the flag.
@@ -1662,6 +1688,7 @@ Every rule below runs on **create and update**, before the row is written (§2 p
 | `datasource.validation.password_missing` | The credential SECRET is required on create, for every `credential.kind` but `none` — and on an UPDATE that changes the kind, since keeping the stored secret would relabel it (§3.4). The code keeps its pre-087 spelling — the catalog ([Pipeline Contract §13.8](pipeline-contract.md#138-datasource)) is the authority for concrete codes and this rule did not gain one; its meaning is widened, not moved. |
 | `datasource.validation.properties_invalid` | The **test pool build** (§5.4) succeeded: `properties.hikari.*` names/values are accepted by `HikariConfig`, `properties.jdbc.*` is a flat string map, no server-managed key (`jdbcUrl`, `username`, `password`, `driverClassName`, `dataSourceClassName`, `poolName`, `exceptionOverrideClassName`, …) is present under `hikari`, no refused key (§5.6) or server-managed/credential key is present under `jdbc`, and `properties` contains no namespace other than `hikari` / `jdbc`; and `introspection_include_schemas`, when present, lists exact schema names over the legal-identifier alphabet of the supported dialects — letters, digits, `_`, `$`, `#`, lowercase (entries outside the alphabet are rejected; §3.3). Also the §3.4 credential-shape rules: `credential.kind` is one this dialect's driver accepts, `username` is present exactly when the kind allows it, and `secret` is absent for `kind: none`; and a payload carrying both `credential` and the legacy `username`/`password` pair. The offending field and the underlying Hikari/driver message are returned in `details`. |
 | `datasource.validation.query_timeout_invalid` | `query_timeout_seconds`, when present, is an integer ≥ 1 |
+| `datasource.validation.metadata_target_forbidden` | The datasource does not reach the application's own metadata database and does not sign in as one of its logins (§5.9, #1236) |
 | `datasource.validation.duplicate_name` | Create with a name that already exists. `name` is the PRIMARY KEY ([Metadata DB §4.10](metadata-db.md#410-datasources)), so uniqueness is GLOBAL including soft-deleted rows — a deleted datasource's name is not reusable until hard-deleted (corrected 2026-08-08: pipelines reference datasources by name, so silent reuse would repoint history; consistent with pipeline `duplicate_name`). No reactivate-on-recreate path in v1. |
 | `datasource.driver_not_loaded` | The JDBC driver class for `dialect` is on the classpath (§10.3) |
 
@@ -1892,6 +1919,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.87 | 1236 (#1236) | New **§5.9**: a datasource never reaches the metadata database or signs in as one of its logins; `datasource.validation.metadata_target_forbidden` at save (§9) and before every connection. **§8.1:** that refusal is a 400, not a failed `TestResult`. **§6.1:** `metadataTargetConflicts`. **§8A.3 rule 3:** a refused row is never reconciled. |
 | 2026-12-09 | v2.86 | #1133 | §6.2 includes dashboard lookups in the any-version delete guard and visible refusal details. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
 | 2026-12-06 | v2.84 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |

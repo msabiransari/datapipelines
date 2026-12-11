@@ -35,7 +35,7 @@ class TemplateImportBodyFixtureIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'default') ON CONFLICT DO NOTHING",
         )

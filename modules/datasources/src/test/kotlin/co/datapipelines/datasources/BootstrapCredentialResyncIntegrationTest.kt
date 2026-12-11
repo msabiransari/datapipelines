@@ -70,13 +70,13 @@ class BootstrapCredentialResyncIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         actor = insertActor()
         repository = DatasourceRepository(jdbc)
         // The sample database's login, reset per test to the ORIGINAL password. Created once
         // and ALTERed thereafter: a DROP would fail on the database-level GRANT that depends
         // on it, and the role's identity is not what any of these tests is varying.
-        jdbc.jdbcTemplate.execute(
+        SharedPostgres.ownerJdbc.execute(
             """
             DO ${'$'}${'$'} BEGIN
                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$ROLE') THEN
@@ -85,8 +85,8 @@ class BootstrapCredentialResyncIntegrationTest {
             END ${'$'}${'$'}
             """.trimIndent(),
         )
-        jdbc.jdbcTemplate.execute("ALTER ROLE $ROLE LOGIN PASSWORD '$ORIGINAL_PASSWORD'")
-        jdbc.jdbcTemplate.execute("GRANT CONNECT ON DATABASE ${postgres.databaseName} TO $ROLE")
+        SharedPostgres.ownerJdbc.execute("ALTER ROLE $ROLE LOGIN PASSWORD '$ORIGINAL_PASSWORD'")
+        SharedPostgres.ownerJdbc.execute("GRANT CONNECT ON DATABASE ${postgres.databaseName} TO $ROLE")
     }
 
     // ------------------------------------------------------------- the incident, reproduced
@@ -173,7 +173,7 @@ class BootstrapCredentialResyncIntegrationTest {
     fun `an OPERATOR-edited WORKING credential is left byte-untouched even when the file differs`() {
         register(ORIGINAL_PASSWORD)
         // The operator rotates the role AND the stored credential — through the UI, not the file.
-        jdbc.jdbcTemplate.execute("ALTER ROLE $ROLE PASSWORD '$OPERATOR_PASSWORD'")
+        SharedPostgres.ownerJdbc.execute("ALTER ROLE $ROLE PASSWORD '$OPERATOR_PASSWORD'")
         DefaultDatasourceRegistry(repository, encryptor).save(entity(OPERATOR_PASSWORD), actor)
         val beforeBoot = preV9Snapshot()
 
@@ -203,7 +203,7 @@ class BootstrapCredentialResyncIntegrationTest {
     @Test
     fun `when NEITHER credential authenticates the row is untouched and the ERROR names the env key`() {
         register(ORIGINAL_PASSWORD)
-        jdbc.jdbcTemplate.execute("ALTER ROLE $ROLE PASSWORD 'something-nobody-has'")
+        SharedPostgres.ownerJdbc.execute("ALTER ROLE $ROLE PASSWORD 'something-nobody-has'")
         val beforeBoot = preV9Snapshot()
 
         val (summary, lines) = capturingLogs { registrar().register(bootstrapFile(ROTATED_PASSWORD), actor) }
@@ -419,7 +419,7 @@ class BootstrapCredentialResyncIntegrationTest {
 
     /** The out-of-band change: the sample loader gives the role the NEW password; the row is not told. */
     private fun rotateRolePasswordOutOfBand() {
-        jdbc.jdbcTemplate.execute("ALTER ROLE $ROLE PASSWORD '$ROTATED_PASSWORD'")
+        SharedPostgres.ownerJdbc.execute("ALTER ROLE $ROLE PASSWORD '$ROTATED_PASSWORD'")
     }
 
     /** An execution-shaped connect: build the pool from the stored row and lease a connection. */

@@ -40,7 +40,7 @@ class DatasourceIdentityIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = DatasourceRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, workspaces, users CASCADE")
         owner =
             checkNotNull(
                 jdbc.queryForObject(

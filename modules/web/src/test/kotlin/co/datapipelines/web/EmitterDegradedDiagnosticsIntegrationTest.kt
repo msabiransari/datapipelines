@@ -208,7 +208,7 @@ class EmitterDegradedDiagnosticsIntegrationTest {
             // The cleaning rule (SharedPostgres KDoc): restore what other suites seed. The
             // truncate removes the shared `default` workspace row the fixtures expect — it is
             // re-seeded idempotently before this suite hands the database back.
-            JdbcTemplate(pool).execute("TRUNCATE pipeline_executions, pipeline_versions, pipelines, users, workspaces CASCADE")
+            SharedPostgres.ownerJdbc.execute("TRUNCATE pipeline_executions, pipeline_versions, pipelines, users, workspaces CASCADE")
             JdbcTemplate(pool).execute("DELETE FROM execution_events")
             JdbcTemplate(pool).execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES" +

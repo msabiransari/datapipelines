@@ -36,8 +36,11 @@ class E2eCleanSeedRestorationTest : EntryAssuranceE2eBase() {
     @Test
     fun `a seed reset restores the built-in lake profiles exactly as a fresh migration writes them`() {
         val fresh = SharedE2e.scratchDatabase("e2eclean_profiles")
+        MetadataLogins.provision(fresh.jdbcUrl, fresh.username, fresh.password)
         DriverManager.getConnection(fresh.jdbcUrl, fresh.username, fresh.password).use { connection ->
-            connection.createStatement().use { statement -> migrationFiles().forEach { statement.execute(it.readText()) } }
+            connection.createStatement().use { statement ->
+                migrationFiles().forEach { statement.execute(MetadataLogins.migration(it.readText())) }
+            }
         }
         val migrated =
             DriverManager.getConnection(fresh.jdbcUrl, fresh.username, fresh.password).use { connection ->

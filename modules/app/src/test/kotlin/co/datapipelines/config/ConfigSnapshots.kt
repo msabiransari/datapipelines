@@ -27,8 +27,12 @@ internal object ConfigSnapshots {
     fun valid() =
         ConfigSnapshot(
             datasourceUrl = "jdbc:postgresql://db.internal:5432/datapipelines",
-            datasourceUsername = "datapipelines",
+            datasourceUsername = "dp_runtime",
             datasourcePassword = "s3cret",
+            flywayUser = "dp_migrator",
+            flywayPassword = "0wner",
+            flywayPlaceholders = mapOf("runtimeRole" to "dp_runtime"),
+            metadataHostAliases = "",
             redisHost = "redis.internal",
             redisPassword = "redis-secret",
             jwtSecret = secret(32),

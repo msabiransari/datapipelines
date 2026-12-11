@@ -53,7 +53,7 @@ class TemplateUndeclaredLoadingCheckTest {
     @BeforeEach
     fun setUp() {
         // The CASCADE reaches workspaces (workspace_id) and templates (created_by), so every case starts bare.
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, users, workspaces CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users, workspaces CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$workspace', 'boot-check', 'boot-check') ON CONFLICT DO NOTHING",
         )

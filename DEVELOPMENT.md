@@ -29,8 +29,8 @@ cd datapipelines
 
 ## 2. Start Local Infrastructure
 
-Do §4 first if you have no `deploy/secrets.env` yet — this stack takes its two passwords
-from it, so that the app and the database it talks to read ONE value each:
+Do §4 first if you have no `deploy/secrets.env` yet — this stack takes its passwords from
+it, so that the app and the infrastructure it talks to read ONE value for each:
 
 ```bash
 docker compose -f deploy/compose.laptop-infra.yml \
@@ -38,15 +38,36 @@ docker compose -f deploy/compose.laptop-infra.yml \
 ```
 
 This starts:
-- **Postgres 16** on `localhost:5434` (DB: `datapipelines`, user: `datapipelines`, password: your `SPRING_DATASOURCE_PASSWORD`)
+- **Postgres 16** on `localhost:5434`, database `datapipelines`, with three logins ([Deployment §4.1.1](docs/deployment.md#411-the-metadata-databases-logins)):
+  - the database's administrator: `POSTGRES_USER` (`datapipelines`) and `POSTGRES_PASSWORD`. Yours, for `psql`; the app never signs in as it
+  - the app's: `SPRING_DATASOURCE_USERNAME` (`dp_runtime`) and `SPRING_DATASOURCE_PASSWORD`. It reads and writes rows and owns nothing
+  - the migrations': `SPRING_FLYWAY_USER` (`dp_migrator`) and `SPRING_FLYWAY_PASSWORD`. It owns the schema
 - **Redis 7** on `localhost:6381` (password: your `DATAPIPELINES_REDIS_PASSWORD`)
 
-Without the env files both fall back to the fixed public dev value `datapipelines`, which
-is what a pre-2026-09-06 checkout used. **If you already have a `dp-postgres-dev-data`
-volume** it still holds the password it was initialised with, because Postgres reads
-`POSTGRES_PASSWORD` only on first init: either put `SPRING_DATASOURCE_PASSWORD=datapipelines`
-in your `deploy/secrets.env`, or reset the dev database with
-`docker compose -f deploy/compose.laptop-infra.yml down -v`.
+Its `postgres-roles` service sets the last two up and exits; it runs on every `up` and changes
+nothing the second time. Without the env files every password falls back to the fixed public
+dev value `datapipelines`, which is what a pre-2026-09-06 checkout used.
+
+**If you already have a `dp-postgres-dev-data` volume** from before the app had logins of its
+own, keep it: your data stays, and one step hands the database over to the new logins.
+
+1. In `deploy/secrets.env`, set `POSTGRES_PASSWORD` to the password the volume was created
+   with. Postgres reads that variable on first init only, so it is not a new one: it is what
+   `SPRING_DATASOURCE_PASSWORD` has been until now, or `datapipelines` if you never set one.
+   Then give `SPRING_DATASOURCE_PASSWORD` and `SPRING_FLYWAY_PASSWORD` a new value each
+   (`openssl rand -base64 24`), and delete any `SPRING_DATASOURCE_USERNAME` line.
+2. Start the stack, and run the provisioning step where you can read what it says. It is safe
+   to repeat:
+   ```bash
+   docker compose -f deploy/compose.laptop-infra.yml \
+     --env-file deploy/env/defaults.env --env-file deploy/secrets.env up -d
+   docker compose -f deploy/compose.laptop-infra.yml \
+     --env-file deploy/env/defaults.env --env-file deploy/secrets.env run --rm postgres-roles
+   ```
+3. Start the app (§6). Its migrations do the rest.
+
+Starting over instead is a separate choice, and never needed for this: `docker compose -f
+deploy/compose.laptop-infra.yml down -v` **deletes the dev database** and everything in it.
 
 The host ports are deliberately NOT the defaults (5432/6379) — those collide with
 other local stacks on most developer machines. They are declared in
@@ -130,7 +151,7 @@ cp deploy/secrets.env.example deploy/secrets.env
 chmod 600 deploy/secrets.env
 ```
 
-The scaffold fills everything below in for you. By hand, four lines matter and the rest of
+The scaffold fills everything below in for you. By hand, nine lines matter and the rest of
 the template is optional:
 
 ```bash
@@ -140,15 +161,22 @@ DATAPIPELINES_JWT_SECRET=<paste output of: openssl rand -base64 32>
 # MUST decode to exactly 32 bytes.
 DATAPIPELINES_DB_ENCRYPTION_KEY=<paste output of: openssl rand -base64 32>
 
+# The infrastructure of §2: the app's database login, its migrations', the database's own
+# administrator, and Redis. A different one for each: openssl rand -base64 24.
+SPRING_DATASOURCE_PASSWORD=<paste>
+SPRING_FLYWAY_PASSWORD=<paste>
+POSTGRES_PASSWORD=<paste; for a volume you already have, see §2>
+DATAPIPELINES_REDIS_PASSWORD=<paste>
+
 # Local password login (auth §5A) — the zero-setup path, no OIDC client needed.
 # The seed is the FIRST ADMIN's one-time credential; you set a new password on
-# first sign-in. Delete these two lines to go OIDC-only.
+# first sign-in. Delete these three lines to go OIDC-only.
 DATAPIPELINES_AUTH_LOCAL_ENABLED=true
 DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD=dev-admin
 DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL=dev@example.com
 ```
 
-`deploy/env/defaults.env` already points `SPRING_DATASOURCE_URL` and `DATAPIPELINES_REDIS_*` at the infrastructure §2 started, so `deploy/secrets.env` only carries what must not be tracked — the two passwords that stack uses, the app's own secrets, and this box's `DATAPIPELINES_AUTH_BASE_URL`. `deploy/env/defaults.env` is the full reference for everything else: every `DATAPIPELINES_*` variable this build binds, with the value it ships, and `deploy/secrets.env.example` names every one of them again, commented, so you can see what you may override without leaving the file you are editing.
+`deploy/env/defaults.env` already points `SPRING_DATASOURCE_URL` and `DATAPIPELINES_REDIS_*` at the infrastructure §2 started, so `deploy/secrets.env` only carries what must not be tracked — the four passwords that stack uses, the app's own secrets, and this box's `DATAPIPELINES_AUTH_BASE_URL`. `deploy/env/defaults.env` is the full reference for everything else: every `DATAPIPELINES_*` variable this build binds, with the value it ships, and `deploy/secrets.env.example` names every one of them again, commented, so you can see what you may override without leaving the file you are editing.
 
 **OIDC secrets** are optional while local login is enabled (§3). For Google — the only provider the stock `application.yml` ships — add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `deploy/secrets.env`. For Microsoft, uncomment the provider block (§3.2) first; for any other provider, mount your own yml with `SPRING_CONFIG_ADDITIONAL_LOCATION` ([Environments §3](docs/environments.md#3-the-variable-contract)).
 
@@ -812,9 +840,10 @@ the other nine. The state is made honestly (nothing is illustrated); against a `
 stack it is four steps:
 
 ```bash
-# 1. a login that works, so the datasource passes save-time validation
-docker exec -e PGPASSWORD="$SPRING_DATASOURCE_PASSWORD" <project>-postgres-1 \
-  psql -U datapipelines -d dp_sample_trips -c "
+# 1. a login that works, so the datasource passes save-time validation — made by the login that
+#    owns the sample database (deploy/secrets.env), not by the app's, which may not create one
+docker exec -e PGPASSWORD="$SAMPLE_PG_PROVISION_PASSWORD" <project>-postgres-1 \
+  psql -h 127.0.0.1 -U "$SAMPLE_PG_PROVISION_USER" -d dp_sample_trips -c "
     CREATE ROLE demo_probe_ro LOGIN PASSWORD 'probe-initial-secret';
     GRANT CONNECT ON DATABASE dp_sample_trips TO demo_probe_ro;
     GRANT USAGE ON SCHEMA public TO demo_probe_ro;
@@ -2561,10 +2590,21 @@ Another process is using port 8080. Either kill it or change the app port:
 
 ### "Flyway migration failed"
 
-The metadata DB has a dirty migration state. Drop and recreate:
+First look at what the log says, because two different failures end here.
+
+**"Invalid configuration — startup refused", or "Metadata database logins refused before any
+migration ran".** Nothing was migrated and nothing was lost: the app stopped before touching the
+database, because a login it needs is missing, wrong or not set up yet. The message names it. Fix
+the credentials in `deploy/secrets.env` (§4) and run the provisioning step (§2), then start again.
+The same goes for `password authentication failed`: the credentials are wrong, the data is fine.
+
+**"Migration of schema … failed", "Detected failed migration", a checksum mismatch.** This one is
+a dirty migration state, usually from switching between branches. On a throwaway dev database,
+and only there, start over. **This deletes the dev database and everything in it:**
 ```bash
 docker compose -f deploy/compose.laptop-infra.yml down -v
-docker compose -f deploy/compose.laptop-infra.yml up -d
+docker compose -f deploy/compose.laptop-infra.yml \
+  --env-file deploy/env/defaults.env --env-file deploy/secrets.env up -d
 ```
 
 ### "OIDC login redirect_uri mismatch"

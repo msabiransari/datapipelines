@@ -1,5 +1,6 @@
 package co.datapipelines.web.incoming
 
+import co.datapipelines.web.SharedPostgres
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -40,7 +41,7 @@ class CompleteAnswerSeed(
 ) {
     /** Empties the metadata (every family cascades from `users`) and seeds the fixed user and workspace. */
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
                 " VALUES (:id, 'seed@example.com', 'T', 'google', 'seed')",

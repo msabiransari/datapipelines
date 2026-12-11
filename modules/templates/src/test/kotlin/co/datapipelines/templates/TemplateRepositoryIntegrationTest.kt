@@ -69,7 +69,7 @@ class TemplateRepositoryIntegrationTest {
         repository = TemplateRepository(jdbc)
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace the repository pins is re-seeded after every truncate.
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",

@@ -44,7 +44,7 @@ class StaleSweepCommitEvidenceIntegrationTest {
     @BeforeEach
     fun setUp() {
         executions = ExecutionRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default')",
         )

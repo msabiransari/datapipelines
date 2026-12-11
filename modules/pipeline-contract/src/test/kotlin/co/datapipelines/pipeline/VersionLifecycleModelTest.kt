@@ -99,7 +99,7 @@ class VersionLifecycleModelTest {
     @BeforeEach
     fun setUp() {
         repository = PipelineRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",

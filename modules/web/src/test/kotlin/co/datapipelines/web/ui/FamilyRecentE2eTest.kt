@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.RecentSource
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationRepository
+import co.datapipelines.web.MetadataLogins
 import co.datapipelines.web.SharedPostgres
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -304,7 +305,7 @@ class FamilyRecentE2eTest {
             HikariDataSource(
                 HikariConfig().apply {
                     jdbcUrl = SharedPostgres.postgres.jdbcUrl
-                    username = SharedPostgres.postgres.username
+                    username = MetadataLogins.RUNTIME
                     password = SharedPostgres.postgres.password
                     maximumPoolSize = 2
                 },

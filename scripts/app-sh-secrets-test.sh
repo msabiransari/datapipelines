@@ -91,6 +91,7 @@ fi
 #     server key is how a deployment refuses inbound promotion.)
 for key in DATAPIPELINES_JWT_SECRET DATAPIPELINES_DB_ENCRYPTION_KEY SPRING_DATASOURCE_PASSWORD \
            DATAPIPELINES_REDIS_PASSWORD DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD \
+           SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD SAMPLE_PG_PROVISION_PASSWORD \
            SAMPLE_PG_PASSWORD SAMPLE_MYSQL_PASSWORD SAMPLE_MYSQL_ROOT_PASSWORD; do
   value=$(grep -E "^$key=" "$tmp/deploy/secrets.env" | head -1 | cut -d= -f2-)
   [ -n "$value" ] || fail "the scaffold left $key empty — a deployment cannot boot without it"
@@ -141,6 +142,31 @@ print(",".join(f"{k}={env[k]!r}" for k in ("DATAPIPELINES_AUTH_COOKIE_SECURE",
 [ -z "$posture_keys" ] || fail "compose gives the container $posture_keys even though no file sets
   it — the profile's posture default is then dead. deploy/compose.yml must pass those two
   in the valueless form (\`      DATAPIPELINES_AUTH_COOKIE_SECURE:\`, nothing after the colon)."
+
+# 2c. #1236, at the far end: the application container gets its two database logins and NO administrator's
+#     credential, under any name; the database and the provisioning step get theirs; and all the passwords differ.
+logins=$(printf '%s' "$rendered" | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+app, pg, roles = (services[n]["environment"] for n in ("datapipelines", "postgres", "postgres-roles"))
+admin = pg["POSTGRES_PASSWORD"]
+bad = []
+if app.get("SPRING_DATASOURCE_USERNAME") != "dp_runtime" or app.get("SPRING_FLYWAY_USER") != "dp_migrator":
+    bad.append("the container does not run as dp_runtime with dp_migrator for its migrations")
+if admin in app.values() or "POSTGRES_USER" in app or "PGPASSWORD" in app:
+    bad.append("the administrator credential reaches the application container")
+if any("PROVISION" in name for name in app):
+    bad.append("the sample loader credential reaches the application container")
+if (roles["PGUSER"], roles["PGPASSWORD"]) != (pg["POSTGRES_USER"], admin):
+    bad.append("the provisioning step does not sign in as the administrator the database is created with")
+if len({admin, app["SPRING_DATASOURCE_PASSWORD"], app["SPRING_FLYWAY_PASSWORD"]}) != 3:
+    bad.append("two of the three database logins share a password")
+for key in ("SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD", "SPRING_FLYWAY_USER", "SPRING_FLYWAY_PASSWORD"):
+    if roles.get(key) != app.get(key):
+        bad.append(f"the provisioning step and the application disagree on {key}")
+print("; ".join(bad))
+')
+[ -z "$logins" ] || fail "the metadata database logins (#1236): $logins"
 
 # 3. Falsification: doctor the file and the comparison must go red. A guard that cannot
 #    fail is not a guard, and this one compares two reads that could both come from one place.

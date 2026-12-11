@@ -1,5 +1,6 @@
 package co.datapipelines.application.dependencies
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.MetadataSnapshot
@@ -40,7 +41,7 @@ class NonArtifactSeed(
     private val schedules = ScheduleRepository(jdbc, SchedulerAutoConfiguration.JSON)
 
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         jdbc.update(

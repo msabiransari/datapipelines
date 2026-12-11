@@ -55,10 +55,10 @@ class LocalAuthServiceTest {
         audit = AuditLogger(jdbc, ObjectMapper())
         hasher = CountingHasher()
         service = LocalAuthService(users, hasher, properties, audit)
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
     }
 
     // -------------------------------------------------- enumeration resistance (§5A.5)

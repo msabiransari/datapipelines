@@ -332,8 +332,6 @@ class EntryInventoryE2eTest : EntryAssuranceE2eBase() {
                         "SERVER_PORT" to appPort.toString(),
                         "MANAGEMENT_SERVER_PORT" to managementPort.toString(),
                         "SPRING_DATASOURCE_URL" to SharedE2e.postgres.jdbcUrl,
-                        "SPRING_DATASOURCE_USERNAME" to SharedE2e.postgres.username,
-                        "SPRING_DATASOURCE_PASSWORD" to SharedE2e.postgres.password,
                         "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
                         "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
                         "DATAPIPELINES_JWT_SECRET" to EntryAssuranceE2eBase.jwtSecret,
@@ -343,7 +341,7 @@ class EntryInventoryE2eTest : EntryAssuranceE2eBase() {
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "inventory",
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "inventory",
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to EntryAssuranceE2eBase.oidc.issuer,
-                    ),
+                    ) + MetadataLogins.environment(SharedE2e.postgres),
                 )
                 val app = PackagedApp(builder.start(), log, appPort, managementPort)
                 app.awaitHealthy()

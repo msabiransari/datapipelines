@@ -151,6 +151,12 @@ object DatasourceErrorCodes {
      */
     const val LEASE_IN_TRANSACTION = "datasource.lease_in_transaction"
 
+    /**
+     * #1236 — the datasource reaches the application's own metadata database, or signs in as one of its logins
+     * ([MetadataTargetPolicy]). 400 at every surface, at save and at use: the fix is a separate database and login.
+     */
+    const val METADATA_TARGET_FORBIDDEN = "datasource.validation.metadata_target_forbidden"
+
     /** A lake-table operation was attempted on a datasource whose dialect is not `LAKE` (089 §A). */
     const val LAKE_DIALECT_REQUIRED = "datasource.validation.lake_dialect_required"
 

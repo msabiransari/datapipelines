@@ -284,7 +284,7 @@ if wants postgres && require_client postgres psql; then
   [ "$FAMILY" = nyc ] || die "family 'trade' has no Postgres artifact — a trade loader must not ask for --engines postgres"
   step "postgres"
   : "${PGHOST:?PGHOST must name the Postgres host}"
-  : "${PGUSER:?PGUSER must name a superuser able to CREATE DATABASE and CREATE ROLE}"
+  : "${PGUSER:?PGUSER must name a login able to CREATE DATABASE and CREATE ROLE}"
   : "${SAMPLE_PG_PASSWORD:?SAMPLE_PG_PASSWORD must be set — it is the password of the demo login}"
   SAMPLE_PG_DB="${SAMPLE_PG_DB:-dp_sample_trips}"
   require_sql_identifier SAMPLE_PG_DB "$SAMPLE_PG_DB"

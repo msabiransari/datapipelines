@@ -45,7 +45,7 @@ internal object SchedulerTestDb {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = postgres.jdbcUrl
-                username = postgres.username
+                username = MetadataLogins.RUNTIME
                 password = postgres.password
                 maximumPoolSize = POOL_SIZE
             },
@@ -56,7 +56,7 @@ internal object SchedulerTestDb {
 
     /** Empties every table the scheduler writes and reseeds the workspace and the users. */
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE schedule_run_events, schedule_runs, schedules, scheduled_tasks CASCADE")
+        ownerJdbc.execute("TRUNCATE schedule_run_events, schedule_runs, schedules, scheduled_tasks CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name, is_personal, created_by) VALUES " +
                 "('$WORKSPACE', 'default', 'Default', FALSE, NULL), ('$OTHER_WORKSPACE', 'other', 'Other', FALSE, NULL) " +
@@ -73,6 +73,14 @@ internal object SchedulerTestDb {
         )
     }
 
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): `TRUNCATE`, DDL and
+     * the trigger switches a fixture needs. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
+    }
+
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
         DriverManager.getConnection(urlFor(container, "postgres"), container.username, container.password).use { connection ->
@@ -85,8 +93,9 @@ internal object SchedulerTestDb {
                 statement.execute("""CREATE DATABASE "$DATABASE" OWNER "${container.username}"""")
             }
         }
-        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, container.username, container.password))
-        migrations().forEach { jdbc.execute(it.readText()) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        migrations().forEach { jdbc.execute(MetadataLogins.migration(it.readText())) }
     }
 
     /** The shipped migrations, version order — derived, never pinned (the modules' `ShippedMigrations`). */

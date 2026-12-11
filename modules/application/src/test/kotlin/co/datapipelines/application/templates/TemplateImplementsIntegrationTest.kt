@@ -99,7 +99,7 @@ class TemplateImplementsIntegrationTest {
     @BeforeEach
     fun seed() {
         // Clean what we touch; the CASCADE reaches templates, versions, citations and facts.
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default'), " +
                 "('$OTHER', 'other', 'Other') ON CONFLICT (id) DO NOTHING",

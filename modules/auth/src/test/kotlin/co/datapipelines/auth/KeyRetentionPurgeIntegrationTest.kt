@@ -43,7 +43,7 @@ class KeyRetentionPurgeIntegrationTest {
     fun setUp() {
         // The cleaning rule: this suite truncates the one root it seeds (users) and re-seeds
         // the workspace the key rows pin.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +

@@ -44,7 +44,7 @@ class PublishedMutationReservationIntegrationTest {
     @BeforeEach
     fun seed() {
         // The CASCADE from `users` reaches workspaces, api_keys, pipelines and (through them) the reservations.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         otherWorkspaceId = UUID.randomUUID()

@@ -64,7 +64,7 @@ class LookupBundleIntegrationTest {
     @BeforeEach
     fun setUp() {
         tried = null
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
         listOf(SOURCE to "default", TARGET to "other").forEach { (id, name) ->
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",

@@ -14,7 +14,8 @@
 # Secrets are EXTERNAL — never committed; deploy/secrets.env is git-ignored and
 # app.sh scaffolds it. Generate them by hand with:
 #   openssl rand -base64 32  # DATAPIPELINES_JWT_SECRET, DATAPIPELINES_DB_ENCRYPTION_KEY
-#   openssl rand -base64 24  # SPRING_DATASOURCE_PASSWORD, DATAPIPELINES_REDIS_PASSWORD
+#   openssl rand -base64 24  # POSTGRES_PASSWORD, SPRING_DATASOURCE_PASSWORD, SPRING_FLYWAY_PASSWORD,
+#                            # DATAPIPELINES_REDIS_PASSWORD
 #
 # The app image is built via `./gradlew bootJar` and containerised via
 # the Dockerfile at the repo root (deployment.md §6.1).
@@ -77,12 +78,19 @@ services:
       # The container port never moves.
       - "${APP_HOST_PORT:-8080}:8080"
     environment:
-      # The metadata DB lives on this compose network; only the PASSWORD comes from
-      # deploy/secrets.env, under the SAME name the app binds — a bare `java -jar`
-      # reads that file and the variable means the same thing there (environments.md).
+      # The metadata DB lives on this compose network, so its URL is this file's. Its two
+      # logins and their passwords come from the env files, under the SAME names the app
+      # binds — a bare `java -jar` reads those files and each means the same thing there
+      # (environments.md).
+      #
+      # TWO logins (#1236): the application signs in as the first, which owns nothing; its
+      # start-up migrations sign in as the second, which owns the schema. The cluster's own
+      # bootstrap login is neither, and is not passed to this container.
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/datapipelines
-      SPRING_DATASOURCE_USERNAME: datapipelines
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-dp_runtime}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: ${SPRING_FLYWAY_USER:-dp_migrator}
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD:-}
 
       # Redis on the compose network: the host is the SERVICE name, deliberately not
       # the application.yml default (loopback) — see the compose-env-audit allowlist.
@@ -219,6 +227,7 @@ services:
       # 186 — empty = refused for everyone (datasources §9). The demo families need the
       # read-only sample volume, and app.sh --demo exports exactly that root.
       DATAPIPELINES_DATASOURCES_FILE_ROOTS: ${DATAPIPELINES_DATASOURCES_FILE_ROOTS:-}
+      DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES: ${DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES:-}
       DATAPIPELINES_PIPELINES_MAX_COMPOSITION_DEPTH: ${DATAPIPELINES_PIPELINES_MAX_COMPOSITION_DEPTH:-5}
       DATAPIPELINES_STAGING_H2_MODE: ${DATAPIPELINES_STAGING_H2_MODE:-PostgreSQL}
       DATAPIPELINES_STAGING_H2_MAX_MEMORY_MB: ${DATAPIPELINES_STAGING_H2_MAX_MEMORY_MB:-1024}
@@ -506,6 +515,9 @@ services:
       # so it is an empty, unread mount.
       - sample-data:/srv/sample:ro
     depends_on:
+      # #1236: the two logins exist and own what they should before the app connects as either.
+      postgres-roles:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -553,20 +565,44 @@ services:
           memory: 1G
     environment:
       POSTGRES_DB: datapipelines
-      POSTGRES_USER: datapipelines
-      # ONE name for the metadata DB password: the app's own SPRING_DATASOURCE_PASSWORD.
-      # Compose starts this database, so it is the same secret on both sides — a second
-      # spelling (the old METADATA_DB_PASSWORD) meant deploy/secrets.env could not be
-      # sourced verbatim by a bare jar, which is the whole point of the env-file contract.
-      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      # The cluster's BOOTSTRAP login: a superuser, used by the provisioning step below and by
+      # an administrator's own psql, and by nothing else. PostgreSQL reads both variables only
+      # when it initialises an empty volume, so on an existing one they must be what it was
+      # initialised with (deployment.md §8.3).
+      POSTGRES_USER: ${POSTGRES_USER:-datapipelines}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U datapipelines -d datapipelines"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d datapipelines"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
+
+  # #1236 — the metadata database's two logins (deployment.md §4.1.1), made or brought up to
+  # date before every application start. It runs on a fresh volume and on one that predates the
+  # split alike, changes nothing the second time, and never drops or rewrites data. By hand:
+  #   docker compose … run --rm postgres-roles
+  # It is the only service besides `postgres` given the bootstrap credential.
+  postgres-roles:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/postgres-roles/provision-roles.sh"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: datapipelines
+      PGUSER: ${POSTGRES_USER:-datapipelines}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-dp_runtime}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: ${SPRING_FLYWAY_USER:-dp_migrator}
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD:-}
+    volumes:
+      - ./postgres:/opt/postgres-roles:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   redis:
     image: redis:7-alpine
@@ -651,6 +687,33 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # #1236 — the login the Postgres half of the load runs as. It may create databases and
+  # roles, and has no way into the metadata database. Runs after postgres-roles so the two
+  # never edit the role catalog at once.
+  sample-data-roles:
+    profiles: [demo-nyc]
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/postgres-roles/provision-roles.sh"]
+    command: ["sample"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: datapipelines
+      PGUSER: ${POSTGRES_USER:-datapipelines}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      # Named so the step can refuse a loader login that is one of them.
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-dp_runtime}
+      SPRING_FLYWAY_USER: ${SPRING_FLYWAY_USER:-dp_migrator}
+      SAMPLE_PG_PROVISION_USER: ${SAMPLE_PG_PROVISION_USER:-dp_sample_loader}
+      SAMPLE_PG_PROVISION_PASSWORD: ${SAMPLE_PG_PROVISION_PASSWORD:-}
+      SAMPLE_PG_DB: dp_sample_trips
+      SAMPLE_DB_USER: ${SAMPLE_DB_USER:-dp_demo_ro}
+    volumes:
+      - ./postgres:/opt/postgres-roles:ro
+    depends_on:
+      postgres-roles:
+        condition: service_completed_successfully
+    restart: "no"
+
   # Stage 1 of the load: downloads and checksum-verifies EVERY artifact, then
   # restores Postgres and places the SQLite database, examples.json and the
   # bootstrap datasources file on the shared volume.
@@ -666,13 +729,14 @@ services:
     entrypoint: ["/bin/sh", "/opt/sample-data/load.sh"]
     command: ["${SAMPLE_BASE_URL:-}", "${SAMPLE_VERSION:-v6}", "--engines", "postgres,sqlite", "--family", "nyc"]
     environment:
-      # The metadata-DB superuser: the loader creates the dp_sample_trips
-      # database and the SELECT-only demo role, so it needs more than the demo
-      # login has. PGDATABASE is the database it connects to in order to do that.
+      # The sample loader's OWN login (#1236, sample-data-roles above): the loader
+      # creates the dp_sample_trips database and the SELECT-only demo role, so it
+      # needs more than the demo login has — and nothing of the metadata database's.
+      # PGDATABASE is the database it connects to in order to do that.
       PGHOST: postgres
-      PGUSER: datapipelines
-      PGPASSWORD: ${SPRING_DATASOURCE_PASSWORD}
-      PGDATABASE: datapipelines
+      PGUSER: ${SAMPLE_PG_PROVISION_USER:-dp_sample_loader}
+      PGPASSWORD: ${SAMPLE_PG_PROVISION_PASSWORD:-}
+      PGDATABASE: postgres
       SAMPLE_DB_USER: ${SAMPLE_DB_USER:-dp_demo_ro}
       SAMPLE_PG_PASSWORD: ${SAMPLE_PG_PASSWORD}
       SAMPLE_DIR: /srv/sample
@@ -680,8 +744,8 @@ services:
       - ./sample-data:/opt/sample-data:ro
       - sample-data:/srv/sample
     depends_on:
-      postgres:
-        condition: service_healthy
+      sample-data-roles:
+        condition: service_completed_successfully
     restart: "no"
 
   # Stage 2: the MySQL half. Re-verifies the artifacts it uses off the shared

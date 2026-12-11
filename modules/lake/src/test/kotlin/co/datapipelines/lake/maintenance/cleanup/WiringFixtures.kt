@@ -91,7 +91,7 @@ internal fun CleanupHarness.throughScheduler(
     table: MaintenanceTable,
     worker: MaintenanceWorker,
 ): Boolean {
-    LakeTestDb.jdbc.execute("TRUNCATE scheduled_tasks")
+    LakeTestDb.ownerJdbc.execute("TRUNCATE scheduled_tasks")
     val clock = SettableClock().also { it.set(Instant.now()) }
     val scheduler =
         TestHelper

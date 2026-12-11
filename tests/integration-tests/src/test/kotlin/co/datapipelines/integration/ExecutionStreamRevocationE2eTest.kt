@@ -294,7 +294,7 @@ class ExecutionStreamRevocationE2eTest {
             .body(
                 """
                 {"name": "$DATASOURCE", "display_name": "SSE230 source", "dialect": "POSTGRES",
-                 "jdbc_url": "${SharedE2e.postgres.jdbcUrl.substringBefore("?")}",
+                 "jdbc_url": "${MetadataLogins.businessDatabase(SharedE2e.postgres)}",
                  "username": "${SharedE2e.postgres.username}", "password": "${SharedE2e.postgres.password}",
                  "workspace": "$WS_NAME"}
                 """.trimIndent(),

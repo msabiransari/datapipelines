@@ -28,6 +28,8 @@ This spec defines the **complete physical schema** for the app's own metadata Po
 - **String columns** are `TEXT` (Postgres `TEXT` has no length limit; `VARCHAR(n)` is only for enforcing max length, which we don't need for most columns).
 - **Boolean columns** default to `FALSE` unless noted.
 - **Soft deletes** use `is_deleted BOOLEAN DEFAULT FALSE`. Queries filter `WHERE is_deleted = FALSE`.
+- **Schemas.** Every table below is in `public`. `customer_auth` (V70, #1236) is empty: it is the home of the customer sign-in tables later migrations add.
+- **Ownership.** The migration login owns the database and everything in both schemas; the application runs as another login, which may read and write rows and nothing else ([§7.9](#79-the-privilege-split-v70-1236)).
 - **Encryption** uses `BYTEA` for ciphertext (AES-256-GCM, see [Datasources spec](datasources.md#7-credential-storage)).
 - **Naming**: `snake_case` for all identifiers. Table names are plural (`users`, `pipelines`). Column names are singular (`email`, `created_at`).
 - **Foreign keys** use `ON DELETE CASCADE` for child tables that don't make sense without their parent (e.g., `pipeline_versions` without `pipelines`). Use `ON DELETE RESTRICT` (default) for reference columns (e.g., `owner_id` in `pipelines` — don't delete a user who owns pipelines).
@@ -3070,6 +3072,42 @@ COMMIT;
 
 A pre-V69 binary does not ignore bindings whose key belongs to another workspace (§4.14); run the §4.14 preflight before rolling back.
 
+### 7.9 The privilege split (V70, #1236)
+
+Two logins use this database. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
+
+| Login | Key | Signs in | May |
+|---|---|---|---|
+| **runtime** (`dp_runtime`) | `spring.datasource.username` | the application's one pool | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tables; `USAGE`, `SELECT` on sequences; `USAGE` on the two schemas. It owns nothing |
+| **migration** (`dp_migrator`) | `spring.flyway.user` | startup migrations only | everything, because it owns the database, `public`, `customer_auth` and every object in them. It is not a superuser and cannot create roles |
+
+Creating the logins and handing the database over is a provisioning step that comes before the application ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)); a migration cannot do it, because an owner that may create roles is not a restricted owner.
+
+**What V70 does,** as the migration login:
+
+- creates the empty schema `customer_auth`;
+- on every table and sequence already in the two schemas, takes away what `PUBLIC` and the runtime login hold and grants the runtime login the row above. `flyway_schema_history` gets no grant at all;
+- takes `CREATE` and `TEMPORARY` on the database, all rights on both schemas and `EXECUTE` on their routines from `PUBLIC`;
+- sets the migration login's **default privileges**, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own.
+
+Objects an extension created belong to the extension and are left alone. `TRUNCATE` is withheld because it fires no row trigger, so it would pass under the lake's revision log ([§4.43](#443-iceberg_tables)).
+
+**Writing a later migration.** Create the table; the grants come by themselves. If the application should **not** be able to write it, add an explicit `REVOKE` after the `CREATE`: that is the one thing the defaults cannot guess. Never name `dp_runtime`; the login is `"${runtimeRole}"`, filled in from `spring.datasource.username`.
+
+**What the application checks before any migration runs.** A wrong installation is refused with Flyway's history unchanged. First the settings (`ConfigValidator`, [Configuration §7](configuration.md#7-config-validation)): both logins and passwords present, two different logins, plain identifiers. Then the database itself, asked as the migration login (`MetadataLoginGuard`):
+
+- the runtime login exists and may log in, and is not a superuser and cannot create databases or roles, replicate or bypass row security;
+- it is in no role, at any depth, that can do those things, that is one of PostgreSQL's own `pg_…` roles, that is the migration login, or over which it has `ADMIN`;
+- neither it nor a role it is in owns the database or anything in it;
+- neither holds `CREATE`, `TEMPORARY`, `TRUNCATE`, `REFERENCES`, `TRIGGER` or a grant it could pass on, or may write the migration history;
+- the migration login owns the database, both schemas and every object in them. PostgreSQL only warns when someone who is not the owner grants, so without this check an unprovisioned installation would migrate and then fail on its first query;
+- the application's pool really signs in as the runtime login.
+
+**Rolling back.** There is no down migration and no barrier. Which of the two you need depends on why you are going back:
+
+- **The binary only.** An older binary ignores V70 and needs a login that may do everything, since it migrates and serves as one. Stop every instance, set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` to the database's administrator (what the installation ran as before the upgrade), and start the older binary. Nothing in the database changes. To come forward again, put the two keys back and start the new binary; the provisioning step runs first and takes back whatever the older one created.
+- **The database too.** Restore the backup taken before the upgrade, as a whole: the database, the older binary and the credentials it ran with, together ([Deployment §8.4](deployment.md#84-rollback)). Never edit `flyway_schema_history` or drop `customer_auth` to imitate a restore: once later migrations have put sign-in records there, that loses them.
+
 ---
 
 ## 8. Operational Jobs
@@ -3242,6 +3280,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, default privileges and `PUBLIC` revocations that leave the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks, how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |

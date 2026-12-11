@@ -76,8 +76,8 @@ class EndpointPersistenceIntegrationTest {
     fun seed() {
         // Clean what we touch (DEVELOPMENT.md §9.1). The CASCADE from `users` reaches
         // workspaces, pipelines, api_keys, published_endpoints, bindings and the audit rows.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log CASCADE")
 
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()

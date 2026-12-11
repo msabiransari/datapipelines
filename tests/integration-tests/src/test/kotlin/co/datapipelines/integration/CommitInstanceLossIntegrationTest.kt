@@ -445,8 +445,6 @@ class CommitInstanceLossIntegrationTest {
                     "SERVER_PORT" to port.toString(),
                     "MANAGEMENT_SERVER_PORT" to "0",
                     "SPRING_DATASOURCE_URL" to withApplicationName(postgres.jdbcUrl),
-                    "SPRING_DATASOURCE_USERNAME" to postgres.username,
-                    "SPRING_DATASOURCE_PASSWORD" to postgres.password,
                     "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
                     "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
                     "DATAPIPELINES_JWT_SECRET" to JWT_SECRET,
@@ -457,7 +455,7 @@ class CommitInstanceLossIntegrationTest {
                     "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "loss",
                     "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "loss",
                     "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to oidc.issuer,
-                )
+                ) + MetadataLogins.environment(postgres)
 
             private fun jarFile(): File {
                 val override = System.getProperty("jarSmoke.jar")

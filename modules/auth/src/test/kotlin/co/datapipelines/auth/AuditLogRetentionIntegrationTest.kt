@@ -55,7 +55,7 @@ class AuditLogRetentionIntegrationTest {
     @BeforeEach
     fun clean() {
         // The cleaning rule (SharedPostgres): this suite truncates the one table it seeds.
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
     }
 
     @Test

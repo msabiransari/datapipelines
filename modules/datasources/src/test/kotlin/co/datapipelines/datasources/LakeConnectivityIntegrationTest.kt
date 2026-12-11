@@ -108,7 +108,7 @@ class LakeConnectivityIntegrationTest {
      */
     private fun registryWithTables(vararg tables: LakeRegisteredTable): Pair<DefaultDatasourceRegistry, UUID> {
         val template = JdbcTemplate(SharedPostgres.pooledDataSource())
-        template.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner =
             checkNotNull(
                 template.queryForObject(

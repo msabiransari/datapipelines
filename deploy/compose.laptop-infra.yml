@@ -3,21 +3,24 @@
 #   docker compose -f deploy/compose.laptop-infra.yml \
 #     --env-file deploy/env/defaults.env --env-file deploy/secrets.env up -d
 #   docker compose -f deploy/compose.laptop-infra.yml ps
-#   docker compose -f deploy/compose.laptop-infra.yml down -v    # reset a dirty Flyway state
+#   docker compose -f deploy/compose.laptop-infra.yml down -v    # DELETES the dev database and everything in it
 #
-# THE SAME TWO ENV FILES AS EVERYTHING ELSE (081). Both credentials below come from the
-# variables the APP binds — `SPRING_DATASOURCE_PASSWORD` and `DATAPIPELINES_REDIS_PASSWORD`
-# — so the laptop's infrastructure and the jar that talks to it read ONE value each, out
-# of deploy/secrets.env. Before 081 this file hard-coded `datapipelines` and no Redis
-# password at all, and a third (now deleted) env file had to be loaded AFTER the secrets to undo
-# them; that inversion is what the owner's "only one env with defaults + secrets" ruling
-# removed. Each keeps its historical value as the interpolation default, so a bare
-# `up -d` with no env files still starts the stack a pre-081 checkout started.
+# THE SAME TWO ENV FILES AS EVERYTHING ELSE (081): each credential below is read from
+# deploy/secrets.env, under the one name everything else reads it by, so the laptop's
+# infrastructure and the jar that talks to it cannot disagree about a value:
 #
-# AN EXISTING dp-postgres-dev-data VOLUME still holds the password it was initialised
-# with (`datapipelines`): Postgres reads POSTGRES_PASSWORD only on first init. Either put
-# `SPRING_DATASOURCE_PASSWORD=datapipelines` in your deploy/secrets.env, or reset the dev
-# database with `docker compose -f deploy/compose.laptop-infra.yml down -v`.
+#   POSTGRES_PASSWORD           the database's own administrator (POSTGRES_USER, `datapipelines`)
+#   SPRING_DATASOURCE_PASSWORD  the login the app runs as (`dp_runtime`)
+#   SPRING_FLYWAY_PASSWORD      the login the app's migrations run as (`dp_migrator`)
+#   DATAPIPELINES_REDIS_PASSWORD
+#
+# Each has a fixed dev value as its interpolation default, so a bare `up -d` with no env
+# files still starts. The administrator's is for this file only; the app never uses it.
+#
+# AN EXISTING dp-postgres-dev-data VOLUME keeps the administrator password it was created
+# with: PostgreSQL reads POSTGRES_PASSWORD on first init only. Set POSTGRES_PASSWORD to that
+# value and the data stays; `postgres-roles` below then sets the two app logins up on it.
+# DEVELOPMENT.md §2 has the steps.
 #
 # Dev only: no TLS, loopback binds, and a database whose data you can throw away.
 # The production shape is deployment.md Appendix A — do not copy this file there.
@@ -31,7 +34,8 @@
 # host (2026-09-04 rename).
 #
 # A SECOND COPY of this infra on one machine (a lane rehearsing the bare-jar path)
-# needs three things overridden, because none of them can be derived from the project
+# needs three things overridden — postgres-roles publishes no port and mounts no volume of
+# its own, so it needs none — because none of them can be derived from the project
 # name without renaming what the developer already has: the two host ports and the data
 # volume. Each has the historical value as its default, so a plain `up -d` is unchanged:
 #
@@ -48,10 +52,10 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: datapipelines
-      POSTGRES_USER: datapipelines
-      # ONE name for the metadata DB password, the app's own (deploy/compose.yml does the
-      # same). The historical fixed dev value is the default so a bare `up -d` is unchanged.
-      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-datapipelines}
+      # The database's administrator, which the app does not sign in as (#1236). The
+      # historical fixed dev value is the default so a bare `up -d` still starts.
+      POSTGRES_USER: ${POSTGRES_USER:-datapipelines}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datapipelines}
     ports:
       # Loopback-only bind (2026-08-07 security review MEDIUM-4). A bare
       # "5434:5432" publishes the container on 0.0.0.0 — on any laptop sharing a
@@ -65,11 +69,34 @@ services:
     volumes:
       - postgres-dev-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U datapipelines -d datapipelines"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d datapipelines"]
       interval: 5s
       timeout: 5s
       retries: 10
     restart: unless-stopped
+
+  # #1236 — the two logins the app uses, made or brought up to date on every `up`, on a fresh
+  # volume and on one from before the split alike. It changes nothing the second time and never
+  # drops data. deploy/compose.yml's service of the same name explains each line. By hand:
+  #   docker compose -f deploy/compose.laptop-infra.yml … run --rm postgres-roles
+  postgres-roles:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/postgres-roles/provision-roles.sh"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: datapipelines
+      PGUSER: ${POSTGRES_USER:-datapipelines}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-datapipelines}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-dp_runtime}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-datapipelines}
+      SPRING_FLYWAY_USER: ${SPRING_FLYWAY_USER:-dp_migrator}
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD:-datapipelines}
+    volumes:
+      - ./postgres:/opt/postgres-roles:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   redis:
     image: redis:7-alpine

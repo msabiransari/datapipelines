@@ -88,7 +88,7 @@ class PipelineRepositoryIntegrationTest {
         // pipeline_versions cascades from pipelines; users is the FK parent of both.
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace the repository pins is re-seeded after every truncate.
-        jdbc.jdbcTemplate.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",

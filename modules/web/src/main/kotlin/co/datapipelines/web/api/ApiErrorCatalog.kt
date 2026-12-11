@@ -527,6 +527,9 @@ object ApiErrorCatalog {
                 "The dependencies couldn't be read right now. Try again in a few seconds.",
             PipelineErrorCodes.Dependencies.RESPONSE_TOO_LARGE to
                 "This object has too many dependencies to show at once. Quote the correlation id when reporting this.",
+            // #1236 — the family line says "check the details"; these are refused however they are spelled.
+            PipelineErrorCodes.Datasource.METADATA_TARGET_FORBIDDEN to
+                "This connection points at the application's own database. Use a separate database and login for your data.",
             PipelineErrorCodes.Datasource.DUPLICATE_NAME to
                 "A connection with that name already exists. Pick a different name.",
             PipelineErrorCodes.Datasource.NOT_FOUND to

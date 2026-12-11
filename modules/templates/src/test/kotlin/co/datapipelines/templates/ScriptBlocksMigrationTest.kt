@@ -64,7 +64,7 @@ class ScriptBlocksMigrationTest {
         // `template_implements` (7e). None of them touches a template hash, so the pre-V33
         // rows' hash-compat verdict is unchanged by construction.
         ShippedMigrations.migrations(dir).filter { it.first > 33 }.forEach { pair ->
-            jdbc.jdbcTemplate.execute(pair.second.readText())
+            jdbc.jdbcTemplate.execute(MetadataLogins.migration(pair.second.readText()))
         }
     }
 

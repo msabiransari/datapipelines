@@ -69,7 +69,7 @@ internal object SharedPostgres {
      * declared its own container.
      */
     fun dataSource(): DriverManagerDataSource =
-        DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password).apply {
+        DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password).apply {
             setDriverClassName(postgres.driverClassName)
         }
 
@@ -104,7 +104,7 @@ internal object SharedPostgres {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = postgres.jdbcUrl
-                username = postgres.username
+                username = MetadataLogins.RUNTIME
                 password = postgres.password
                 driverClassName = postgres.driverClassName
                 maximumPoolSize = POOL_SIZE
@@ -139,6 +139,14 @@ internal object SharedPostgres {
         val password: String,
     )
 
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): `TRUNCATE`, DDL and
+     * the trigger switches a fixture needs. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
+    }
+
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
         // Drop every database this container may still hold (its own first-boot default
@@ -160,11 +168,9 @@ internal object SharedPostgres {
         withAdminConnection(container) { statement ->
             statement.execute("""CREATE DATABASE "$DATABASE" OWNER "$USER"""")
         }
-        val jdbc =
-            JdbcTemplate(
-                DriverManagerDataSource(container.jdbcUrl, container.username, container.password),
-            )
-        ShippedMigrations.paths().forEach { path -> jdbc.execute(TemplateFixtures.repoFile(path).readText()) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        ShippedMigrations.paths().forEach { path -> jdbc.execute(MetadataLogins.migration(TemplateFixtures.repoFile(path).readText())) }
     }
 
     /** Opens the maintenance database (`postgres`) on [container] as its superuser. */

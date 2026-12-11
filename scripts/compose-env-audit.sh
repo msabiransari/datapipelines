@@ -189,6 +189,8 @@ FOREIGN_ALLOWLIST: dict[str, str] = {
     "SPRING_DATASOURCE_URL": "Spring metadata JDBC URL on the compose network (deployment.md §5.1)",
     "SPRING_DATASOURCE_USERNAME": "Spring metadata JDBC username (deployment.md §5.1)",
     "SPRING_DATASOURCE_PASSWORD": "Spring metadata JDBC password from secrets.env (deployment.md §5.1)",
+    "SPRING_FLYWAY_USER": "Login the start-up migrations run as (deployment.md §4.1.1)",
+    "SPRING_FLYWAY_PASSWORD": "That login's password from secrets.env (deployment.md §4.1.1)",
     "GOOGLE_CLIENT_ID": "Google login provider client ID read by application.yml (auth.md §5.1)",
     "GOOGLE_CLIENT_SECRET": "Google login provider client secret read by application.yml (auth.md §5.1)",
     "GITHUB_CLIENT_ID": "GitHub login provider client ID read by application.yml (auth.md §5.1)",
@@ -438,13 +440,14 @@ for name, value in sorted(defaults_active.items()):
         failures.append(f"6 {secrets_example} shows `# {name}={secrets_named[name]}` but "
                         f"{defaults_env} sets {value!r} — the commented mirror has drifted")
 
-# The sample-data pins and the two metadata-DB settings are not DATAPIPELINES_*
+# The sample-data pins and the metadata-DB settings are not DATAPIPELINES_*
 # variables, so nothing above reaches them; they are named here because
 # scripts/sample-data/check-published.sh, scripts/sample-data-lake/check-published.sh
 # (the lake pair, 089 §E) and both compose files read them out of defaults.env by name.
 for name in ("SAMPLE_BASE_URL", "SAMPLE_VERSION", "SAMPLE_TRADE_BASE_URL",
              "SAMPLE_TRADE_VERSION", "SAMPLE_LAKE_BASE_URL", "SAMPLE_LAKE_VERSION",
              "SAMPLE_DB_USER",
+             "SAMPLE_PG_PROVISION_USER", "POSTGRES_USER", "SPRING_FLYWAY_USER",
              "SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME"):
     if name not in defaults_active:
         failures.append(f"5 {defaults_env} is missing {name} — check-published.sh and the "

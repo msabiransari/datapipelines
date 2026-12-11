@@ -41,7 +41,7 @@ class PlanGateIntegrationTest {
     @BeforeEach
     fun clean() {
         h.reset()
-        LakeTestDb.jdbc.execute("TRUNCATE scheduled_tasks")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE scheduled_tasks")
     }
 
     @AfterEach

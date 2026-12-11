@@ -31,7 +31,7 @@ class LakeProfileProtectionIntegrationTest {
     @AfterEach
     fun restore() {
         h.jdbc.update("UPDATE lake_control SET mode = 'normal', protection_interval = INTERVAL '7 days' WHERE id = 1")
-        h.jdbc.execute("TRUNCATE lake_tables_managed, lake_namespaces CASCADE")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE lake_tables_managed, lake_namespaces CASCADE")
         h.jdbc.update("DELETE FROM lake_profiles WHERE name = ?", PROFILE)
     }
 

@@ -41,7 +41,8 @@ internal class PausedCatalogServer : AutoCloseable {
     init {
         postgres.start()
         jdbc = JdbcTemplate(DriverManagerDataSource(url("sslmode=disable"), postgres.username, password))
-        LakeTestDb.migrations().forEach { jdbc.execute(it.readText()) }
+        MetadataLogins.provision(postgres.jdbcUrl, postgres.username, password)
+        LakeTestDb.migrations().forEach { jdbc.execute(MetadataLogins.migration(it.readText())) }
         leases = LakeLeases(jdbc, holderInstance = "lake-878")
     }
 

@@ -21,6 +21,9 @@ import java.sql.SQLException
  * `HikariPool.PoolInitializationException` at first lease on a down database, a missing driver
  * class, a property a driver rejects at parse time.
  *
+ * One RuntimeException passes through untranslated: [MetadataTargetForbiddenException] (#1236), a refusal this
+ * application made before connecting. Calling it unreachable would send an operator to a healthy database.
+ *
  * Both catches stop at the lease-and-connection boundary: a RuntimeException thrown by the
  * caller's own work is a defect in the caller, and masking it as "the caller's database is
  * unreachable" would hide it. Post-lease, the SQLException catch narrows to the CONNECTION
@@ -46,6 +49,9 @@ internal object ConnectionLease {
         val connection =
             try {
                 registry.poolFor(datasource).leaseConnection()
+            } catch (e: MetadataTargetForbiddenException) {
+                // #1236: the policy's refusal, not the database's silence — no connection was attempted.
+                throw e
             } catch (e: SQLException) {
                 unreachable(datasourceName, e)
             } catch (e: RuntimeException) {

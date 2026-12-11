@@ -45,7 +45,7 @@ internal object ParametersTestDb {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = postgres.jdbcUrl
-                username = postgres.username
+                username = MetadataLogins.RUNTIME
                 password = postgres.password
                 maximumPoolSize = POOL_SIZE
             },
@@ -63,7 +63,7 @@ internal object ParametersTestDb {
     val password: String get() = postgres.password
 
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE parameter_set_versions, parameter_sets, template_versions, templates CASCADE")
+        ownerJdbc.execute("TRUNCATE parameter_set_versions, parameter_sets, template_versions, templates CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name, is_personal, created_by) VALUES " +
                 "('$WORKSPACE', 'params', 'Params', FALSE, NULL), ('$OTHER_WORKSPACE', 'params-other', 'Other', FALSE, NULL) " +
@@ -75,6 +75,14 @@ internal object ParametersTestDb {
                 "('$OTHER_AUTHOR', 'other@parameters.test', 'Other', 'local', 'other@parameters.test', 'human') " +
                 "ON CONFLICT (id) DO NOTHING",
         )
+    }
+
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): `TRUNCATE`, DDL and
+     * the trigger switches a fixture needs. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
     }
 
     private fun boot(container: PostgreSQLContainer<*>) {
@@ -89,8 +97,9 @@ internal object ParametersTestDb {
                 statement.execute("""CREATE DATABASE "$DATABASE" OWNER "${container.username}"""")
             }
         }
-        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, container.username, container.password))
-        migrations().forEach { jdbc.execute(it.readText()) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        migrations().forEach { jdbc.execute(MetadataLogins.migration(it.readText())) }
     }
 
     /** The shipped migrations in version order — derived, never pinned (the modules' `ShippedMigrations`). */

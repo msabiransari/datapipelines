@@ -116,6 +116,13 @@ enum class CredentialResync {
     MANAGED_ROW,
 
     /**
+     * #1236 — the row reaches the metadata database or uses one of its logins ([MetadataTargetPolicy]), so nothing
+     * may connect to it, a credential probe included. Neither credential is compared and the row is left
+     * byte-untouched; the start-up inventory ([DatasourceRegistry.metadataTargetConflicts]) is where it is reported.
+     */
+    METADATA_TARGET_FORBIDDEN,
+
+    /**
      * The stored credential does not authenticate and the FILE's does — `credential_encrypted`
      * is replaced and nothing else is. The desync the 2026-09-02 incident was made of.
      */

@@ -52,7 +52,7 @@ class DatasourceGrantRepositoryIntegrationTest {
     fun setUp() {
         repository = DatasourceGrantRepository(jdbc)
         datasources = DatasourceRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasource_workspaces, datasources, workspaces, users CASCADE")
         actor = insertUser("granter@example.com", "sub-granter")
         alpha = insertWorkspace("alpha")
         beta = insertWorkspace("beta")

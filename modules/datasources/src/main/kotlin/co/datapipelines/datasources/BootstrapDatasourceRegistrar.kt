@@ -268,12 +268,15 @@ class BootstrapDatasourceRegistrar(
                 )
             }
 
+            CredentialResync.METADATA_TARGET_FORBIDDEN,
             CredentialResync.STORED_WORKS,
             CredentialResync.CREDENTIAL_MATCHES,
             CredentialResync.NO_LIVE_ROW,
             CredentialResync.NOT_APPLICABLE,
             -> {
-                // Deliberately silent. STORED_WORKS is rule 1 doing its job, CREDENTIAL_MATCHES
+                // Deliberately silent. METADATA_TARGET_FORBIDDEN is reported once, by the start-up inventory
+                // (#1236) — a second line here would say the same thing about the same row. STORED_WORKS is rule 1
+                // doing its job, CREDENTIAL_MATCHES
                 // is the ordinary boot, NO_LIVE_ROW is a soft-deleted row staying deleted, and
                 // NOT_APPLICABLE is a registry with no ciphertext — none of them is news, and
                 // the bootstrap_skipped line above already said the row was kept.

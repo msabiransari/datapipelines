@@ -42,10 +42,9 @@ class ManagedLakeTableRepositoryIntegrationTest {
     fun clean() {
         // iceberg_tables and lake_table_revisions are not truncated by CASCADE from users; the fence trigger fires
         // on row-level DELETE only, so TRUNCATE clears the catalog without a lease.
-        jdbc.update(
+        SharedPostgres.ownerJdbc.execute(
             "TRUNCATE iceberg_tables, lake_table_revisions, lake_leases, lake_tables_managed, lake_namespaces, " +
                 "lake_tables, datasources, users CASCADE",
-            emptyMap<String, Any>(),
         )
         jdbc.update(DEFAULT_PROFILE, emptyMap<String, Any>())
         userId = UUID.randomUUID()
