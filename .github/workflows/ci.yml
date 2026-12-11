@@ -339,6 +339,8 @@ jobs:
       # task's results (`breachSuite` too) and the breach report dag-executor.md pastes (#290).
       # The browser suite's XML is no longer here (#669): each `browser` leg uploads its own
       # `browser-reports-<i>`, and the recount reads them together (DEVELOPMENT.md §9.4).
+      # The web JS files' TAP traces too (#1230): a killed file's partial TAP shows the last case
+      # it reported before the kill; it does not show whether the next one was advancing.
       - name: keep the coverage and test-result reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -350,6 +352,7 @@ jobs:
             modules/*/build/test-results/*/*.xml
             modules/*/build/hs_err/*.log
             modules/scripting/build/reports/jsonata-breach.md
+            modules/web/build/editor-js-test/*.tap
           retention-days: 7
           if-no-files-found: warn
       - name: docs audit (the served manual exported first — 242a)
