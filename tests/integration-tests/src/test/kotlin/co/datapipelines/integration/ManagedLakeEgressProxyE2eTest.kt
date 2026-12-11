@@ -43,8 +43,6 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
@@ -74,6 +72,7 @@ import kotlin.io.path.relativeTo
  *   the `Connection.close()` thread
  *   blocked behind it is gone with it.
  * - **D.2** the control: the same read with no proxy is NOT ended within 2 × max-age (bounded, then released).
+ *   Before arming trickle, a direct multi-MB read also confirms no request carries the proxy's mark at the store.
  * - **D.5** the allowlist: the declaration route answers with the cap, and a host outside the store's domains is
  *   refused 403 in both request forms (CONNECT and absolute-form GET) on the real Envoy.
  */
@@ -139,10 +138,11 @@ class ManagedLakeEgressProxyE2eTest {
     }
 
     /**
-     * D.3 — measured, not assumed (#845 handback): this httpfs closes a query's proxy connections when the query ends,
-     * and a query is bounded below the max-age (`LakeRules`: max-age ≥ ceiling + 30), so a healthy read never meets
-     * a cut keep-alive. What the proxy must not do is break a healthy multi-MB read, or leave a connection past its
-     * age: the read goes THROUGH the proxy (sampled sockets, non-vacuity), returns the right answer, nothing is left
+     * D.3 — measured, not assumed: `duckdb_jdbc` 2.0.1 leaves proxy connections open after a query (9 established
+     * after the first read) and the proxy retires them past max-age + drain (0 after the wait); a query is bounded
+     * below the max-age (`LakeRules`: max-age ≥ ceiling + 30), so a healthy read does not outlive a connection's
+     * age. What the proxy must not do is break a healthy multi-MB read, or leave a connection past its age: the read
+     * goes THROUGH the proxy (the store's record carries the proxy's mark), returns the right answer, nothing is left
      * connected to the proxy past max-age + drain, and the same read then succeeds again.
      */
     @Test
@@ -151,24 +151,36 @@ class ManagedLakeEgressProxyE2eTest {
         val context = checkNotNull(greenContext) { "D4's green boot did not run" }
         val expected = expectedBig()
         leaseManaged(context).use { lease ->
-            val first = sampled { readBig(lease) }
+            val first = storeSaw(greenTrickle) { readBig(lease) }
             val right = establishedTo(envoyPort)
             println(
-                "EGRESS_E2E D3 first result=${first.result} ms=${first.millis} proxy_connections_during_max=${first.maxConnections} " +
-                    "proxy_connections_after=$right",
+                "EGRESS_E2E D3 first result=${first.result} ms=${first.millis} " +
+                    "store_requests_via_proxy=${first.viaProxy} store_gets_via_proxy=${first.getsViaProxy} " +
+                    "store_requests_direct=${first.direct} proxy_connections_after=$right",
             )
             first.result shouldBe expected
-            withClue("non-vacuity: the multi-MB read went through the proxy") { first.maxConnections.toLong() shouldBeGreaterThan 0L }
+            withClue("non-vacuity: the object's bytes were fetched through the proxy") {
+                first.getsViaProxy.toLong() shouldBeGreaterThan 0L
+            }
+            withClue("no request of the read reached the store without the proxy's mark") {
+                first.direct shouldBe 0
+            }
             val wait = MAX_AGE_SECONDS + ENVOY_DRAIN_SECONDS + SLACK_SECONDS
             Thread.sleep(Duration.ofSeconds(wait).toMillis())
             val after = establishedTo(envoyPort)
             println("EGRESS_E2E D3 after ${wait}s proxy_connections=$after")
             withClue("no connection to the proxy outlives max-age + drain") { after shouldBe 0 }
-            val second = sampled { readBig(lease) }
+            val second = storeSaw(greenTrickle) { readBig(lease) }
             println(
-                "EGRESS_E2E D3 second result=${second.result} ms=${second.millis} proxy_connections_during_max=${second.maxConnections}",
+                "EGRESS_E2E D3 second result=${second.result} ms=${second.millis} " +
+                    "store_requests_via_proxy=${second.viaProxy} store_gets_via_proxy=${second.getsViaProxy} " +
+                    "store_requests_direct=${second.direct}",
             )
             second.result shouldBe expected
+            withClue("after the cut, the read reached the store again, and only through the proxy") {
+                second.viaProxy.toLong() shouldBeGreaterThan 0L
+                second.direct shouldBe 0
+            }
         }
     }
 
@@ -204,6 +216,7 @@ class ManagedLakeEgressProxyE2eTest {
                     .filter { it.startsWith("event=lake.egress_proxy_absent") }
                     .also { it.forEach(::println) }
                     .size shouldBe 1
+                directControl(context, trickle)
                 val outcome = trickle(context, trickle, observeSeconds = CONTROL_FACTOR * MAX_AGE_SECONDS)
                 withClue("D.2: with no proxy the reader is still reading after ${CONTROL_FACTOR * MAX_AGE_SECONDS} s") {
                     outcome.readerEndedAfterMs shouldBe null
@@ -396,34 +409,50 @@ class ManagedLakeEgressProxyE2eTest {
             }
         }
 
-    private data class Sampled<T>(
+    private fun directControl(
+        context: ConfigurableApplicationContext,
+        store: ReaderTrickleProxy,
+    ) {
+        val control = leaseManaged(context).use { lease -> storeSaw(store) { readBig(lease) } }
+        println(
+            "EGRESS_E2E D2 control result=${control.result} ms=${control.millis} " +
+                "store_requests_via_proxy=${control.viaProxy} store_requests_direct=${control.direct}",
+        )
+        control.result shouldBe expectedBig()
+        withClue("control: no request of a read with no proxy carries the proxy's mark") {
+            control.viaProxy shouldBe 0
+        }
+        withClue("control non-vacuity: the read with no proxy reached this store") {
+            control.direct.toLong() shouldBeGreaterThan 0L
+        }
+    }
+
+    private data class StoreSaw<T>(
         val result: T,
         val millis: Long,
-        val maxConnections: Int,
+        val viaProxy: Int,
+        val getsViaProxy: Int,
+        val direct: Int,
     )
 
-    /** Runs [block], sampling this namespace's ESTABLISHED connections to the proxy every [SAMPLE_MILLIS] meanwhile. */
-    private fun <T> sampled(block: () -> T): Sampled<T> {
-        val max = AtomicInteger()
-        val running = AtomicBoolean(true)
-        val sampler =
-            Thread({
-                while (running.get()) {
-                    max.accumulateAndGet(establishedTo(envoyPort), ::maxOf)
-                    Thread.sleep(SAMPLE_MILLIS)
-                }
-            }, "egress-socket-sampler").apply {
-                isDaemon = true
-                start()
-            }
+    /** Runs [block] on this thread and classifies the [BIG_KEY] requests [store] recorded during it. */
+    private fun <T> storeSaw(
+        store: ReaderTrickleProxy,
+        block: () -> T,
+    ): StoreSaw<T> {
+        val before = store.requests.size
         val started = System.nanoTime()
-        try {
-            val result = block()
-            return Sampled(result, millisSince(started), max.get())
-        } finally {
-            running.set(false)
-            sampler.join(CLEANUP_JOIN_MS)
-        }
+        val result = block()
+        val millis = millisSince(started)
+        val seen = store.requests.drop(before).filter { BIG_KEY in it.target }
+        val viaProxy = seen.filter { PROXY_MARK in it.headerNames }
+        return StoreSaw(
+            result = result,
+            millis = millis,
+            viaProxy = viaProxy.size,
+            getsViaProxy = viaProxy.count { it.method == "GET" },
+            direct = seen.size - viaProxy.size,
+        )
     }
 
     /** The Iceberg fixture's `sales.trips`, defined in the catalog the managed generation reads, active. */
@@ -509,7 +538,14 @@ class ManagedLakeEgressProxyE2eTest {
         private const val CLOSE_THREAD_PREFIX = "dp-pool-interrupt-"
         private const val PRODUCT_LOGGERS = "co.datapipelines"
         private const val WATCH_MILLIS = 100L
-        private const val SAMPLE_MILLIS = 2L
+
+        /**
+         * Header the shipped Envoy's connection manager stamps on every request it forwards; DuckDB sends none.
+         * Measured 2026-12-11 on the shipped image and rendered config with `duckdb_jdbc` 2.0.1.0: 12 of 12
+         * requests through the proxy carried it, 0 of 12 without. D2's control re-measures the "without" side on
+         * every run, and a renderer change that turns request-id generation off makes D3 red on purpose.
+         */
+        private const val PROXY_MARK = "x-request-id"
         private const val CLEANUP_JOIN_MS = 30_000L
         private const val MESSAGE_CHARS = 200
         private const val NANOS_PER_MILLI = 1_000_000L

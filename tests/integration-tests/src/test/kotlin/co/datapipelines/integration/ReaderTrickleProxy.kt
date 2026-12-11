@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
  * S3 pass-through until armed; once armed, Parquet column-chunk GETs (`Range` >= 64 KiB or full GET) receive
  * a 4 KiB/s trickle response (`206 Partial Content` matching the exact byte span, or `200 OK` of 10,000,000 bytes).
  * Every pass-through leg forces `Connection: close` so neither `httpfs`'s connection cache nor Envoy can reuse a
- * pass-through socket for a later column-chunk Parquet GET.
+ * pass-through socket for a later column-chunk Parquet GET. Every request head is recorded before it is answered.
  */
 internal class ReaderTrickleProxy(
     private val host: String,
@@ -32,10 +32,12 @@ internal class ReaderTrickleProxy(
 ) : AutoCloseable {
     private val server = ServerSocket(0, BACKLOG, InetAddress.getLoopbackAddress())
     private val sockets = CopyOnWriteArrayList<Socket>()
+    private val seenRequests = CopyOnWriteArrayList<SeenRequest>()
     private val armed = AtomicBoolean(false)
     val arrived = CountDownLatch(1)
     val bytes = AtomicLong()
     val endpoint: String get() = "http://127.0.0.1:${server.localPort}"
+    val requests: List<SeenRequest> get() = seenRequests.toList()
 
     init {
         daemon { accept() }
@@ -63,6 +65,7 @@ internal class ReaderTrickleProxy(
     private fun serve(client: Socket) {
         try {
             val request = parseRequest(readHeader(client.getInputStream()))
+            seenRequests += SeenRequest(request.method, request.target, request.headers.keys.toSet())
             val plan = tricklePlan(request)
             if (plan != null) {
                 writeTrickle(client, plan)
@@ -270,6 +273,13 @@ internal class ReaderTrickleProxy(
     private fun daemon(body: () -> Unit) {
         Thread(body, "reader-trickle-proxy").apply { isDaemon = true }.start()
     }
+
+    /** One request head as this store read it: header names lower-cased, never a header value. */
+    data class SeenRequest(
+        val method: String,
+        val target: String,
+        val headerNames: Set<String>,
+    )
 
     private data class ParsedRequest(
         val method: String,
