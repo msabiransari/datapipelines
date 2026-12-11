@@ -4,6 +4,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
 import software.amazon.awssdk.core.sync.RequestBody
@@ -26,7 +27,10 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Unit tests for [ReaderTrickleProxy]: pass-through `Connection: close`, footer pass-through, and RFC-9110 `206`/`200` framing. */
+/**
+ * Unit tests for [ReaderTrickleProxy]: pass-through `Connection: close`, footer pass-through, request-head
+ * recording, and RFC-9110 `206`/`200` framing.
+ */
 class ReaderTrickleProxyTest {
     @Test
     fun `an upstream closing its response closes the downstream response too`() {
@@ -79,6 +83,31 @@ class ReaderTrickleProxyTest {
             served.get(WAIT_SECONDS, TimeUnit.SECONDS)
             requestsServedByUpstream.get() shouldBe 1
             proxy.arrived.count shouldBe 1L
+        }
+    }
+
+    @Test
+    fun `every request head is recorded with lower-cased header names and without header values`() {
+        withKeepAliveUpstream { proxy, requestsServedByUpstream, served ->
+            proxy.requests shouldBe emptyList()
+            val req =
+                "GET /data/part.parquet HTTP/1.1\r\n" +
+                    "Host: localhost\r\n" +
+                    "X-Request-Id: abc\r\n" +
+                    "Authorization: secret-value\r\n\r\n"
+            val resp = sendExpectingEof(proxy, req)
+            resp.head shouldStartWith "HTTP/1.1 200 OK"
+            served.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            requestsServedByUpstream.get() shouldBe 1
+            proxy.requests shouldBe
+                listOf(
+                    ReaderTrickleProxy.SeenRequest(
+                        method = "GET",
+                        target = "/data/part.parquet",
+                        headerNames = setOf("host", "x-request-id", "authorization"),
+                    ),
+                )
+            proxy.requests.toString() shouldNotContain "secret-value"
         }
     }
 
