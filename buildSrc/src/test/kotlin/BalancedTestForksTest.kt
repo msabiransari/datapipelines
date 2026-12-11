@@ -11,7 +11,13 @@ class BalancedTestForksTest {
     private fun dealt(
         order: List<String>,
         forks: Int,
-    ): List<List<String>> = order.withIndex().groupBy({ it.index % forks }, { it.value }).toSortedMap().values.toList()
+    ): List<List<String>> =
+        order
+            .withIndex()
+            .groupBy({ it.index % forks }, { it.value })
+            .toSortedMap()
+            .values
+            .toList()
 
     @Test
     fun `every class is dealt exactly once at every fork count, whatever the seconds say`() {

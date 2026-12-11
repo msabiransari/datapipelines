@@ -94,7 +94,11 @@ fun Project.balanceTestForks(forks: Int) {
     if (forks <= 1) return
     val sources = layout.projectDirectory.dir("src/test/kotlin").asFile
     val secondsFile = layout.projectDirectory.file(BalancedTestForks.SECONDS_FILE).asFile
-    val compiled = the<SourceSetContainer>().named("test").get().output.classesDirs
+    val compiled =
+        the<SourceSetContainer>()
+            .named("test")
+            .get()
+            .output.classesDirs
     val scanRoot = layout.buildDirectory.dir("balanced-test-classes")
     val stage =
         tasks.register("stageBalancedTestClasses") {
@@ -107,8 +111,7 @@ fun Project.balanceTestForks(forks: Int) {
             inputs.property("forks", forks)
             outputs.dir(scanRoot)
             doLast {
-                val lost = BalancedTestForks.unscannableSources(sources)
-                if (lost.isNotEmpty()) throw GradleException("$path: these tests would not run:\n  ${lost.joinToString("\n  ")}")
+                requireScannable(path, sources)
                 val named = BrowserShards.testClassNames(sources)
                 val out = scanRoot.get().asFile
                 if (out.exists() && !out.deleteRecursively()) throw GradleException("Could not clear $out")
@@ -128,4 +131,13 @@ fun Project.balanceTestForks(forks: Int) {
         dependsOn(stage)
         testClassesDirs = files((0 until count).map { position -> scanRoot.map { it.dir("%04d".format(position)) } }).builtBy(stage)
     }
+}
+
+/** Refuses a test the per-class scan would never see (a test class in a file not named after it, a nested class). */
+private fun requireScannable(
+    path: String,
+    sources: File,
+) {
+    val lost = BalancedTestForks.unscannableSources(sources)
+    if (lost.isNotEmpty()) throw GradleException("$path: these tests would not run:\n  ${lost.joinToString("\n  ")}")
 }
