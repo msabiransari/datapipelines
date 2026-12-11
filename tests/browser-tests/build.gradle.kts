@@ -176,73 +176,9 @@ if (browserShard != null) {
         }
     }
     tasks.named("test") { finalizedBy(shardGuard) }
-} else if (browserForkCount > 1) {
-    // Multi-fork workstation runs: Gradle's DefaultTestScanner + MaxNParallelTestDefinitionProcessor
-    // deals scanned .class files round-robin (`pos++ % maxParallelForks`) in filesystem directory-hash
-    // order, which clustered multiple 90-130 s suites onto one fork while another fork went idle 380 s
-    // early. Stage one slot directory per concrete `*Test.class` in BrowserShards' drift-free LPT
-    // round-robin order while keeping the full test runtimeClasspath untouched.
-    val discoveredClasses = BrowserShards.testClassNames(browserTestSources)
-    if (discoveredClasses.isNotEmpty() && BrowserShards.unshardableSources(browserTestSources).isEmpty()) {
-        val rawTestClasses = sourceSets.named("test").get().output.classesDirs
-        val balancedRoot = layout.buildDirectory.dir("balanced-browser-classes")
-        val stageBalancedBrowserClasses =
-            tasks.register("stageBalancedBrowserClasses") {
-                group = "verification"
-                description = "Stages top-level browser *Test.class files in drift-free LPT fork order."
-                dependsOn("testClasses")
-                inputs.files(rawTestClasses).withPathSensitivity(PathSensitivity.RELATIVE)
-                inputs.dir(browserTestSources).withPathSensitivity(PathSensitivity.RELATIVE)
-                inputs.property("forks", browserForkCount)
-                outputs.dir(balancedRoot)
-                val sourceRoot = browserTestSources
-                val forks = browserForkCount
-                doLast {
-                    val ordered = BrowserShards.lptRoundRobinOrder(sourceRoot, BrowserShards.testClassNames(sourceRoot), forks)
-                    val anonymousInnerClass = Regex(""".*\$\d+\.class""")
-                    val compiledDiscoverableTests =
-                        rawTestClasses.files
-                            .filter { it.isDirectory }
-                            .flatMap { dir ->
-                                dir
-                                    .walkTopDown()
-                                    .filter { f ->
-                                        f.isFile && f.name.endsWith("Test.class") && !anonymousInnerClass.matches(f.name)
-                                    }.map { f -> f.relativeTo(dir).invariantSeparatorsPath.removeSuffix(".class").replace('/', '.') }
-                                    .toList()
-                            }.toSet()
-                    val unplaced = (compiledDiscoverableTests - ordered.toSet()).sorted()
-                    if (unplaced.isNotEmpty()) {
-                        throw GradleException(
-                            "stageBalancedBrowserClasses found compiled *Test.class files absent from BrowserShards: $unplaced",
-                        )
-                    }
-                    val outRoot = balancedRoot.get().asFile
-                    if (outRoot.exists() && !outRoot.deleteRecursively()) {
-                        throw GradleException("Could not clear $outRoot")
-                    }
-                    ordered.forEachIndexed { idx, fqn ->
-                        val relPath = fqn.replace('.', '/') + ".class"
-                        val classFile =
-                            rawTestClasses.files
-                                .map { it.resolve(relPath) }
-                                .firstOrNull { it.isFile }
-                                ?: throw GradleException("Missing compiled browser test class $relPath in ${rawTestClasses.files}")
-                        val dest = outRoot.resolve("slot-%04d/$relPath".format(idx))
-                        dest.parentFile.mkdirs()
-                        classFile.copyTo(dest, overwrite = true)
-                    }
-                }
-            }
-        val slotDirectories =
-            (0 until discoveredClasses.size).map { idx ->
-                balancedRoot.map { it.dir("slot-%04d".format(idx)) }
-            }
-        tasks.named<Test>("test") {
-            dependsOn(stageBalancedBrowserClasses)
-            testClassesDirs = files(slotDirectories).builtBy(stageBalancedBrowserClasses)
-        }
-    }
+} else {
+    // One process per fork, and Gradle never rebalances them (BalancedTestForks).
+    balanceTestForks(browserForkCount)
 }
 
 // #669: the partition's CI-covered guard, in `check` (so the gate job's build, Gate A and a local

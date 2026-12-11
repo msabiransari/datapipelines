@@ -1421,6 +1421,13 @@ UI assertions lose their race. One gate step stands outside these knobs entirely
 | `dp.test.heap` | 1g | the ordinary test JVM's `-Xmx`. Integration tests use 6g. `:modules:web:test` defaults to 1536m and honors a command-line `-Pdp.test.heap`. Pregate passes `-Pdp.test.heap=2g` because one JVM runs a touched module's whole suite (#1058) | RAM, only when the JVM actually needs it |
 | `versionLifecycle.sequences` | 2000 (no property passed) | sizes `VersionLifecycleModelTest`'s random sweep; the pregate passes `-PversionLifecycle.sequences=200`, cutting that case from ~100 s to ~10 s | fewer random sequences in that pregate — only Gate A/CI run 2000 and are the bank |
 
+With more than one fork, both e2e suites also share their classes out by measured time
+(`balanceTestForks`, `buildSrc/src/main/kotlin/BalancedTestForks.kt`): Gradle deals classes to the
+forks in turn and never rebalances, so without it a few forks keep the long classes and the rest sit
+idle. The times are each module's `test-class-seconds.txt`. They are hints: a new class weighs the
+median and an old file costs minutes, never a test. After a green full gate,
+`scripts/test-class-seconds.py` rewrites both files.
+
 Both e2e suites pin their test-class order to alphabetical
 (`junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$ClassName`, the default
 their build files set; any `-Pjunit.jupiter.testclass.order.default=…` you pass still wins — the

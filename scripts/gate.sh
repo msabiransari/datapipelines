@@ -183,6 +183,11 @@ fi
 # of the module stay in `build` on their own.
 GATE_BUILD_BROWSER_ARGS=(-x :tests:browser-tests:test -x :tests:browser-tests:verifyTestsExecuted :tests:browser-tests:testClasses)
 
+# The security-assurance task is never up to date, and Kover's verification pulls it into every
+# `build`. Its four classes already run in the clean build's integration suite, and the stage below
+# runs them again alone; two more runs inside the two builds proved nothing new.
+GATE_BUILD_ARGS=("${GATE_BUILD_BROWSER_ARGS[@]}" -x :tests:integration-tests:securityAssuranceTest)
+
 run_stage() { # run_stage <out_rc_var> <allow_relay_reuse:0|1> <logfile> <args...>
   local out_var="$1" allow_relay="$2" log="$3" rc=0 relay_flag; shift 3
   relay_flag="-Pdp.relay.allowUpToDate=false"
@@ -197,6 +202,28 @@ run_stage() { # run_stage <out_rc_var> <allow_relay_reuse:0|1> <logfile> <args..
   # tells a test's own EOFException from a tooling crash.
   gate_after_invocation "$rc" "$log" "$ROOT/modules" "$ROOT/tests" "$ROOT/buildSrc" > /dev/null 2>&1 || true
   printf -v "$out_var" '%s' "$rc"
+}
+
+# run_stage with a script beside the Gradle invocation. Both run inside ONE owned stage: the
+# workstation ends a stage by killing whatever is still alive in it, so two stages cannot overlap.
+# Each side's exit is read from its own file; a side that left none did not finish.
+run_stage_beside() { # run_stage_beside <gradle_rc_var> <side_rc_var> <gradle log> <side log> <side script> <gradle args...>
+  local out_var="$1" side_var="$2" log="$3" side_log="$4" side="$5" rc=0 gradle_rc side_rc; shift 5
+  : > "$log.started"
+  rm -f "$log.rc" "$side_log.rc"
+  verification::run_stage bash -c '
+    log=$1 side_log=$2 side=$3; shift 3
+    "$side" --self-test > "$side_log" 2>&1 & side_pid=$!
+    rc=0; ./gradlew "$@" > "$log" 2>&1 || rc=$?; echo "$rc" > "$log.rc"
+    rc=0; wait "$side_pid" || rc=$?; echo "$rc" > "$side_log.rc"
+  ' run_stage_beside "$log" "$side_log" "$side" "$@" "${GATE_EXTRA_ARGS[@]}" -Pdp.relay.allowUpToDate=false --no-build-cache || rc=$?
+  verification::require_stage_owner "$rc" "$log"
+  gradle_rc="$(cat "$log.rc" 2>/dev/null)"; side_rc="$(cat "$side_log.rc" 2>/dev/null)"
+  # The stage's own failure (a worker it had to kill) is never hidden behind two zeros.
+  [ "$rc" -eq 0 ] || [ "${gradle_rc:-1}" -ne 0 ] || gradle_rc="$rc"
+  printf -v "$out_var" '%s' "${gradle_rc:-125}"
+  printf -v "$side_var" '%s' "${side_rc:-125}"
+  gate_after_invocation "${!out_var}" "$log" "$ROOT/modules" "$ROOT/tests" "$ROOT/buildSrc" > /dev/null 2>&1 || true
 }
 
 # A crash is not a test failure — gate_crashed() detects the signatures we
@@ -232,10 +259,10 @@ done
 
 for ((i=1; i<=CYCLES; i++)); do
   run_stage c 0 "$LOGDIR/cycle${i}-1-clean.log" clean
-  run_stage b 0 "$LOGDIR/cycle${i}-2-build.log" build "${GATE_BUILD_BROWSER_ARGS[@]}"
+  run_stage b 0 "$LOGDIR/cycle${i}-2-build.log" build "${GATE_BUILD_ARGS[@]}"
   relay_reuse=0
   [ "$c" -eq 0 ] && [ "$b" -eq 0 ] && relay_reuse=1
-  run_stage n "$relay_reuse" "$LOGDIR/cycle${i}-3-incremental.log" build "${GATE_BUILD_BROWSER_ARGS[@]}"
+  run_stage n "$relay_reuse" "$LOGDIR/cycle${i}-3-incremental.log" build "${GATE_BUILD_ARGS[@]}"
 
   status="PASS"
   for pair in "clean:$c:1-clean" "build:$b:2-build" "incremental:$n:3-incremental"; do
@@ -308,7 +335,10 @@ source "$ROOT/scripts/lib/scan-tools.sh"
 
 echo
 bnet="$(scan_tools_classify_network gate https://repo.maven.apache.org/maven2/)"
-run_stage btest 0 "$LOGDIR/buildsrc-test.log" :buildSrc:cleanTest :buildSrc:test :buildSrc:ktlintCheck :buildSrc:detekt --continue
+# The pregate self-test starts no JVM and shares no file with buildSrc, so it runs beside it;
+# its verdict is read in its own section below.
+run_stage_beside btest stest "$LOGDIR/buildsrc-test.log" "$LOGDIR/pregate-selftest.log" ./scripts/pregate.sh \
+  :buildSrc:cleanTest :buildSrc:test :buildSrc:ktlintCheck :buildSrc:detekt --continue
 bverdict="$(gate_classify_buildsrc "$btest" "$LOGDIR/buildsrc-test.log" "$ROOT/buildSrc/build/test-results/test" "$bnet")"
 if [ "$bverdict" = skip ] \
   && grep -qE 'KtLint found code style violations|Analysis failed with [0-9]+ weighted issues' "$LOGDIR/buildsrc-test.log"; then
@@ -340,9 +370,6 @@ esac
 # a recording Gradle stand-in and their own cache dir, so no JVM starts and the
 # gate's held slots are not contended. No crash class: a non-zero exit is a FAIL.
 echo
-stest=0
-verification::run_stage ./scripts/pregate.sh --self-test > "$LOGDIR/pregate-selftest.log" 2>&1 || stest=$?
-verification::require_stage_owner "$stest" "$LOGDIR/pregate-selftest.log"
 if [ "$stest" -eq 0 ]; then
   echo "  pregate self-test  PASS — slots, floor, planner and evidence guards (log: $LOGDIR/pregate-selftest.log)"
 else

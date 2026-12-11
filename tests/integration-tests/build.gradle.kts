@@ -72,6 +72,10 @@ tasks.withType<Test>().configureEach {
     systemProperty("spring.test.context.cache.maxSize", "1")
 }
 
+val e2eForks = providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+// Gradle deals classes to the forks in turn and never rebalances them (BalancedTestForks).
+balanceTestForks(e2eForks)
+
 // 025 B4: the jar smoke (JarSmokeE2eTest) boots the REAL bootJar — the packaged
 // classpath, not exploded classes. The task dependency guarantees the jar exists and is
 // current whenever the suite runs; the test itself fails with build instructions if the
@@ -103,8 +107,7 @@ tasks.named<Test>("test") {
     // Forks are containers AND contexts: each fork boots its own Postgres/Redis/MySQL set and
     // its own Spring contexts (SharedE2e is per JVM). Sized by dp.test.forks.e2e, not the
     // ordinary dp.test.forks — DEVELOPMENT.md §9.5 has the RAM arithmetic.
-    maxParallelForks =
-        project.providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    maxParallelForks = e2eForks
     // #934 recurred with a one-entry context cache. Recycle each test worker after 64 classes
     // to bound the number of suites sharing its heap, while preserving the staging budget.
     forkEvery = 64
