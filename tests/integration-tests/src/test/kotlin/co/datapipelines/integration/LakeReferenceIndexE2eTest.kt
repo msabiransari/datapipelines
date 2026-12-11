@@ -168,6 +168,41 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(2)
+    fun `a calculator shadowing org_locale releases and indexes its lake table from the writer sample`() {
+        val template = "lk$RUN/events_writer_shadow_org_locale.sql"
+        val name = "lk$RUN/lake/events_read_writer_shadow_org_locale"
+        // Multiplying by 2 in a guarded assignment directive verifies the INTEGER writer sample (1) beat the
+        // deployment's STRING org_locale ("ar-AE"), which would fail arithmetic rendering.
+        createTemplate(template, "<#assign _locale = (org_locale!0) * 2>SELECT id FROM lk.events WHERE id = :org_locale")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "org_locale"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-shadow release response: $body") { status shouldBe 200 }
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
+    @Order(2)
+    fun `a lake node reading a calculator-written key in a bare directive releases and scans partial`() {
+        val template = "lk$RUN/events_writer_directive.sql"
+        val name = "lk$RUN/lake/events_read_writer_directive"
+        // A bare directive read inside a called macro stays legal under 078 A1 while classifying as partial;
+        // without writer-key sampling it fails to render and records unscannable.
+        createTemplate(template, "<#macro read_quarter><#local q = run_fiscal_quarter></#macro><@read_quarter/>SELECT id FROM lk.events")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "run_fiscal_quarter"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-directive release response: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "partial"
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
     @Order(3)
     fun `a scanner that throws rolls the release back - the version stays DRAFT and no scan row exists`() {
         val (id, hash) = createPipeline(FAILING_PIPELINE, listOf("read_exact" to EXACT_TEMPLATE))
@@ -200,6 +235,18 @@ class LakeReferenceIndexE2eTest {
         val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload()))
         withClue("the idempotent re-import must answer 200: $body") { status shouldBe 200 }
         sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "partial"
+    }
+
+    @Test
+    @Order(4)
+    fun `importing the calculator-bind pipeline indexes its lake table`() {
+        val name = "lk$RUN/lake/events_read_writer_bind"
+        val id = pipelineId(name)
+        sourceJdbc.execute("DELETE FROM lake_reference_scans WHERE entity_id = '$id'")
+        val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload(name)))
+        withClue("the writer-bind import must answer 200: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "exact"
+        assertWriterTableIndexed(id)
     }
 
     @Test

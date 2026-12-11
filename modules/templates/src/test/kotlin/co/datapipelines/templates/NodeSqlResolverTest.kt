@@ -339,6 +339,132 @@ class NodeSqlResolverTest {
         thrown.code shouldBe co.datapipelines.pipeline.PipelineErrorCodes.Node.SQL_PARAMETER_MISSING
     }
 
+    // --------------------------------------------------------- writer-key sampling opt-in (#1256)
+
+    @Test
+    fun `opted in with no required parameters, writer keys render and bind samples while optional parameters stay null`() {
+        val real = WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000)
+        every { templates.lookupVersion(workspaceId, "test/fetch.sql", 1) } returns
+            version("test/fetch.sql").copy(
+                body = "<#assign q = run_fiscal_quarter><#assign s = script_out>SELECT :run_fiscal_quarter, :script_out, :opt_label",
+            )
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns writerDraftBody()
+
+        val outcome =
+            NodeSqlResolver(pipelines, templates, real, OrgContext.DEFAULTS)
+                .resolve(workspaceId, pipelineId, "fetch", null, null, ReadLens.Everything, ReadLens.Everything, sampleWriterKeys = true)
+                as NodeSqlResolution.Rendered
+
+        assertAll(
+            { outcome.bindValues shouldBe listOf(1, "sample", null) },
+            { outcome.contextValues["run_fiscal_quarter"] shouldBe 1 },
+            { outcome.contextValues["script_out"] shouldBe "sample" },
+            { outcome.contextValues.containsKey("opt_label") shouldBe true },
+            { outcome.contextValues["opt_label"] shouldBe null },
+            { outcome.sampledParameters shouldBe emptyList<String>() },
+        )
+    }
+
+    @Test
+    fun `opted in, a writer key named like an active org key binds the writer sample and never the org value`() {
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns "SELECT :org_locale, :org_currency_code"
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns
+            writerDraftBody(calculatorKey = OrgContext.LOCALE, scriptKey = OrgContext.CURRENCY_CODE)
+
+        val configured =
+            OrgContext.ofValues(
+                OrgContext.DEFAULTS.values + mapOf(OrgContext.LOCALE to "ar-AE", OrgContext.CURRENCY_CODE to "AED"),
+            )
+        val absent =
+            OrgContext.ofValues(
+                OrgContext.DEFAULTS.values + mapOf(OrgContext.LOCALE to "ar-AE"),
+            )
+
+        listOf(configured, absent).forEach { org ->
+            val outcome =
+                NodeSqlResolver(pipelines, templates, engines, org)
+                    .resolve(
+                        workspaceId,
+                        pipelineId,
+                        "fetch",
+                        null,
+                        null,
+                        ReadLens.Everything,
+                        ReadLens.Everything,
+                        sampleWriterKeys = true,
+                    ) as NodeSqlResolution.Rendered
+
+            assertAll(
+                { outcome.bindValues shouldBe listOf(1, "sample") },
+                { outcome.contextValues[OrgContext.LOCALE] shouldBe 1 },
+                { outcome.contextValues[OrgContext.CURRENCY_CODE] shouldBe "sample" },
+                { outcome.sampledParameters shouldBe emptyList<String>() },
+            )
+        }
+    }
+
+    @Test
+    fun `opted in, a supplied writer key value wins over its sample`() {
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns "SELECT :run_fiscal_quarter, :script_out"
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns writerDraftBody()
+
+        val outcome =
+            resolver.resolve(
+                workspaceId,
+                pipelineId,
+                "fetch",
+                null,
+                mapOf(
+                    "run_fiscal_quarter" to mapper.readTree("4"),
+                    "script_out" to mapper.readTree("\"override\""),
+                ),
+                ReadLens.Everything,
+                ReadLens.Everything,
+                sampleWriterKeys = true,
+            ) as NodeSqlResolution.Rendered
+
+        outcome.bindValues shouldBe listOf(4, "override")
+        outcome.sampledParameters shouldBe emptyList<String>()
+    }
+
+    @Test
+    fun `without opt-in, an unsupplied calculator or script key still fails sql_parameter_missing`() {
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns "SELECT :run_fiscal_quarter, :script_out"
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns writerDraftBody()
+
+        val thrown =
+            shouldThrow<DatapipelinesException> {
+                resolver.resolve(workspaceId, pipelineId, "fetch", null, null, ReadLens.Everything, ReadLens.Everything)
+            }
+
+        thrown.code shouldBe co.datapipelines.pipeline.PipelineErrorCodes.Node.SQL_PARAMETER_MISSING
+    }
+
+    private fun writerDraftBody(
+        calculatorKey: String = "run_fiscal_quarter",
+        scriptKey: String = "script_out",
+    ): String =
+        """
+        {
+          "schema_version": 1,
+          "name": "fixture_writers",
+          "display_name": "Fixture Writers",
+          "description": "",
+          "settings": {"tempdb": {"engine": "H2"}},
+          "parameters": {
+            "opt_label": {"type": "STRING", "required": false}
+          },
+          "nodes": [
+            {"id": "quarter", "type": "CALCULATOR", "kind": "fiscal_quarter", "context_key": "$calculatorKey",
+             "inputs": {"date": "2026-12-11", "fiscal_start": "09-15"}, "depends_on": []},
+            {"id": "transform", "type": "SCRIPT", "template": {"id": "test/tx.jsonata", "version": 1},
+             "context_key": "$scriptKey", "depends_on": []},
+            {"id": "fetch", "type": "DQL", "source": "sample-trips",
+             "template": {"id": "test/fetch.sql", "version": 1}, "depends_on": ["quarter", "transform"]}
+          ]
+        }
+        """.trimIndent()
+
     /** A resolver of a deployment that defines one org key beyond the shipped ones, in a zone a day ahead of UTC's evening. */
     private fun regional(
         clock: Clock = Clock.systemUTC(),
