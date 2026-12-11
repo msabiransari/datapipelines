@@ -792,7 +792,7 @@ A value in any other form is refused, not repaired: a `BIG` string with an expon
 
 **Money** is a display of a number, like a preset. A field says whether its amounts are in the deployment's own currency, in one fixed currency, or in the currency a sibling `STRING` field names in each row. An amount is in whole major units: an `INTEGER`, a `BIGINTEGER`, a `BIGDECIMAL`, or a `DECIMAL` **with** a scale. A `DECIMAL` without one is an approximation and cannot be money. A currency code is three capital ASCII letters, of a currency with a defined minor unit. The deployment's own currency shows its local symbol; every other shows its code.
 
-**Fraction digits.** A field may set its own display scale. Otherwise an amount shows its currency's minor units, and a decimal shows its scale as above. Rounding is half-even and happens only in the display: the value keeps every digit.
+**Fraction digits.** A field may set its own display scale. Otherwise an amount shows its currency's minor units, and a decimal shows its scale as above. Rounding is half-even and happens only in the display: the value keeps every digit. A negative number that rounds to zero shows no sign.
 
 **The limit.** A display has at most 1,024 digits, written out plainly. The zero before a decimal point and padded zeros count; a sign, a separator and a currency do not. A longer number is refused before it is expanded.
 

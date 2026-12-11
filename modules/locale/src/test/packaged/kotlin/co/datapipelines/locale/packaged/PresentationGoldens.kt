@@ -56,8 +56,8 @@ internal data class Golden(
 
 /**
  * What every type displays in both languages. Each expected text is written out by hand from the output of the
- * pinned runtime, reviewed on Temurin 21.0.12.1+1 with the JDK's default locale data (CLDR 42): no formatter
- * makes its own expectation. A change of runtime that changes one of them is a change of the product's display.
+ * pinned runtime, reviewed on Temurin 21.0.12.1+1 with the JDK's default locale data: no formatter makes its
+ * own expectation. A change of runtime that changes one of them is a change of the product's display.
  *
  * The English site is in New York and its own currency is USD; the Arabic one is in Dubai and its own is AED.
  * Invisible characters are escaped: U+200E and U+200F are the direction marks, U+00A0 the no-break space, and
