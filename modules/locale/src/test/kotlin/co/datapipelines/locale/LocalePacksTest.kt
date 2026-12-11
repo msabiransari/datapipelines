@@ -61,6 +61,14 @@ class LocalePacksTest {
         }.problems shouldContainExactly listOf("fr-FR: is a supported tag without a direction and a plural rule")
     }
 
+    @Test
+    fun `an already-parsed catalog meets the same contract`() {
+        val manifest = listOf(ManifestEntry("fixture.rows", MessageKind.PLURAL, emptySet(), "fixture"))
+        val messages = mapOf("fixture.rows" to ParsedMessage.Branches(mapOf("one" to "{count}")))
+        shouldThrow<LocalePackException> { LocalePacks.catalog(ParsedCatalog(PresentationPack.EN_US, manifest, messages)) }
+            .problems shouldContainExactly listOf("en-US.json: key 'fixture.rows' is missing the plural category 'other'")
+    }
+
     @Nested
     inner class Json {
         @Test
