@@ -3,6 +3,7 @@ package co.datapipelines.executor
 import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.Parameter
+import co.datapipelines.pipeline.ParameterBinder
 import co.datapipelines.typesystem.LogicalType
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
@@ -133,6 +134,30 @@ class RunContextTierTest {
 
         context.containsKey(OrgContext.WEEK_START) shouldBe true
         context[OrgContext.WEEK_START] shouldBe null
+    }
+
+    /**
+     * #1245 — the save-time tiers and the run's are ONE merge: what a preview, a dry render or a lake scan resolves for a
+     * deployment ([ContextKeys.deploymentValues] under the bound values) is what the run puts in its Context, for a key
+     * only this deployment defines and for a parameter of any type that shadows one.
+     */
+    @Test
+    fun `the deployment values under the bound ones are exactly the run's Context`() {
+        val regional = OrgContext.ofValues(org.values + ("org_region" to "EU"))
+        listOf(
+            emptyMap(),
+            mapOf("org_region" to Parameter(LogicalType.INTEGER, default = JsonNodeFactory.instance.numberNode(7))),
+            mapOf("org_region" to Parameter(LogicalType.STRING, default = text("US"))),
+        ).forEach { parameters ->
+            val previewed =
+                ContextKeys.deploymentValues(regional, executionId = executionId, startedAt = startedAt) +
+                    ParameterBinder(parameters).bindOrThrow(emptyMap()).asMap()
+
+            withClue("declaring ${parameters.mapValues { it.value.type }}") {
+                create(org = regional, parameters = parameters).snapshot() shouldBe previewed
+            }
+        }
+        create(org = regional)["org_region"] shouldBe "EU"
     }
 
     private fun create(

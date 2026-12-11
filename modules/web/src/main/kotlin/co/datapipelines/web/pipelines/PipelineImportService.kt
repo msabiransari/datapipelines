@@ -4,7 +4,9 @@ import co.datapipelines.executor.MAX_RECORDED_COLUMN_NAME_LENGTH
 import co.datapipelines.executor.MAX_RECORDED_SCHEMA_COLUMNS
 import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.DryRenderOutcome
 import co.datapipelines.pipeline.NewPipeline
+import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineDeserializer
@@ -17,13 +19,17 @@ import co.datapipelines.pipeline.PipelineValidator
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.pipeline.TemplateDryRenderer
+import co.datapipelines.pipeline.TemplateLookup
+import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.pipeline.referencedContextKeys
 import co.datapipelines.pipeline.release.GuardedTransaction
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.pipeline.release.ReleasedVersion
 import co.datapipelines.pipeline.release.ReleasedVersionObserver
+import co.datapipelines.pipeline.sampleContext
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
@@ -639,27 +645,11 @@ class PipelineImportService(
     ) {
         val provided =
             orgContext.keys + ContextKeys.PLATFORM + pipeline.parameters.keys +
-                // Every key a CALCULATOR node writes (121: a multi-output node's whole set) —
-                // the one derivation, so import and save-time validation cannot disagree about
-                // which keys the body itself provides.
-                pipeline.calculatorOutputs().keys
-        val referenced =
-            pipeline.nodes.flatMap { node ->
-                val fromInputs =
-                    node.inputs
-                        .orEmpty()
-                        .values
-                        .flatMap { value -> if (value.isArray) value.toList() else listOf(value) }
-                        .mapNotNull { it.takeIf(JsonNode::isTextual)?.asText() }
-                        .filter { it.startsWith("$") }
-                        .map { it.substring(1) }
-                val fromSql =
-                    templates
-                        ?.takeIf { node.template.id.isNotBlank() }
-                        ?.boundParameters(workspaceId, node.template)
-                        .orEmpty()
-                fromInputs + fromSql
-            }
+                // Every key a node of the body writes (121: a multi-output node's whole set; #1245: a SCRIPT's too) — the
+                // one derivation, so import and save-time validation cannot disagree about what the body itself provides.
+                // Whether the reader is ORDERED after the writer is the validator's verdict (400), never this one's.
+                pipeline.calculatorOutputs().keys + pipeline.scriptOutputKeys()
+        val referenced = pipeline.referencedContextKeys() + sqlContextKeys(pipeline, workspaceId, provided)
         val missing = referenced.filter { it.startsWith(ORG_PREFIX) && it !in provided }.distinct().sorted()
         if (missing.isEmpty()) return
         throw ApiException(
@@ -669,6 +659,31 @@ class PipelineImportService(
                 "or import a body that does not read them.",
             mapOf("missing_context_keys" to missing, "provided_context_keys" to provided.filter { it.startsWith(ORG_PREFIX) }),
         )
+    }
+
+    /**
+     * #1245 — the Context keys the body's SQL reads: every `:name` in each node's pinned import closure, plus the bare
+     * `org_*` names a FreeMarker directive reads that nothing in [provided] supplies. The directives are settled by the
+     * save's own dry render rather than by reading the text, so a guarded read (`<#if (org_region!"") == "EU">`) that
+     * renders without the key needs nothing. Any other render outcome is the validator's to report, with its own code.
+     */
+    private fun sqlContextKeys(
+        pipeline: Pipeline,
+        workspaceId: UUID,
+        provided: Set<String>,
+    ): Set<String> {
+        val renderer = templates ?: return emptySet()
+        val bound = renderer.boundParametersInClosure(workspaceId, pipeline.nodes.map { it.template }.filter { it.id.isNotBlank() })
+        val sample = pipeline.sampleContext(orgContext)
+        val directives =
+            pipeline.nodes
+                .filterNot { it.type in NON_SQL_NODES || it.template.id.isBlank() }
+                .map { it.template }
+                .distinct()
+                .filter { (renderer.lookup(workspaceId, it) as? TemplateLookup.Found)?.type == TemplateType.SQL }
+                .mapNotNull { (renderer.dryRender(workspaceId, it, sample) as? DryRenderOutcome.UndeclaredVariable)?.variable }
+                .filter { ORG_KEY.matches(it) && it !in provided }
+        return LinkedHashSet(bound + directives)
     }
 
     /**
@@ -718,6 +733,12 @@ class PipelineImportService(
     private companion object {
         /** §0.2 tier 1's key prefix — the one tier that legitimately differs between deployments. */
         const val ORG_PREFIX = "org_"
+
+        /** A bare org key, whole: the one shape of an undeclared directive variable that names a deployment's own gap. */
+        val ORG_KEY = Regex("org_[a-z0-9_]*")
+
+        /** The node types whose `template` (if any) is not a SQL statement this deployment would render. */
+        val NON_SQL_NODES = setOf(NodeType.CALCULATOR, NodeType.PIPELINE, NodeType.SCRIPT)
 
         val MAPPER = PipelineJson.objectMapper()
 

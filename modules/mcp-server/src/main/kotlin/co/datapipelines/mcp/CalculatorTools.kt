@@ -11,16 +11,19 @@ import co.datapipelines.typesystem.DatapipelinesException
 import io.modelcontextprotocol.spec.McpSchema
 
 /**
- * `calculators_list` (mcp-server.md §6.2.23). Permission: `calculator.read` — the catalog is a
+ * `calculators_list` (mcp-server.md §6.2.23). Permission: `calculator.read`. The KINDS are a
  * property of the BUILD, not of any workspace's data: the same kinds, in the same order, for every
- * caller.
+ * caller. The `context_keys.org` names are THIS deployment's (#1245) — [org]'s keys, the ones a
+ * save here accepts — and the same for every caller of it.
  *
  * The one tool an agent must call before it can author a `CALCULATOR` node, because a `kind` and
  * its input names are the two things it cannot guess. Returning the typed schemas — not just the
  * names — is what lets an agent get a node right on the first attempt instead of discovering the
  * input list one 400 at a time.
  */
-class CalculatorsListTool : McpTool {
+class CalculatorsListTool(
+    private val org: OrgContext,
+) : McpTool {
     override val definition: McpSchema.Tool =
         McpTools.tool(
             name = "calculators_list",
@@ -33,7 +36,8 @@ class CalculatorsListTool : McpTool {
                     "guessable — and match the question's words against `phrases` before you pick a kind: a " +
                     "relative time phrase ('last quarter', 'month to date') is resolved by that lookup, never " +
                     "by interpreting it yourself. Also returns the Context keys every pipeline can reference " +
-                    "without declaring anything: the deployment's org_* values and the platform keys " +
+                    "without declaring anything: the org_* keys THIS deployment defines " +
+                    "(`context_keys.org`; another deployment may define others) and the platform keys " +
                     "current_date, current_timestamp and execution_id. Read-only.",
             schema =
                 """
@@ -52,7 +56,7 @@ class CalculatorsListTool : McpTool {
         mapOf(
             "kinds" to CalculatorRegistry.KINDS.map(CalculatorPayload::of),
             "count" to CalculatorRegistry.KINDS.size,
-            "context_keys" to CalculatorPayload.contextKeys(),
+            "context_keys" to CalculatorPayload.contextKeys(org),
             "docs" to "docs/calculators.md",
         )
 }
@@ -156,13 +160,14 @@ internal object CalculatorPayload {
      * The keys a pipeline may reference with no declaration of its own — org config and the
      * platform tier (pipeline-contract §7.2 tiers 1-2).
      *
-     * Deliberately the SHIPPED key names rather than this deployment's values: the tool is a
-     * catalog, values belong to an execution, and an agent authoring a body needs to know that
-     * `$org_fiscal_start_date` resolves — not what it currently resolves to.
+     * The org NAMES this deployment defines ([OrgContext.keys]), never every name the build
+     * recognizes: an agent told of a key this deployment lacks authors a body its save refuses.
+     * Names and not values: values belong to an execution, and an agent authoring a body needs to
+     * know that `$org_fiscal_start_date` resolves — not what it currently resolves to.
      */
-    fun contextKeys(): Map<String, Any?> =
+    fun contextKeys(org: OrgContext): Map<String, Any?> =
         mapOf(
-            "org" to OrgContext.KEYS,
+            "org" to org.keys.toList(),
             "platform" to ContextKeys.PLATFORM_TYPES.map { (name, type) -> mapOf("name" to name, "type" to type.wire) },
         )
 }

@@ -1,5 +1,6 @@
 package co.datapipelines.templates
 
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -16,7 +17,10 @@ import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.UUID
 
 /**
@@ -30,7 +34,7 @@ class NodeSqlResolverTest {
     private val templates = mockk<TemplateRepository>()
     private val engines = mockk<WorkspaceTemplateEngines>()
     private val engine = mockk<TemplateEngine>()
-    private val resolver = NodeSqlResolver(pipelines, templates, engines)
+    private val resolver = NodeSqlResolver(pipelines, templates, engines, OrgContext.DEFAULTS)
     private val mapper = ObjectMapper()
 
     private val workspaceId = UUID.randomUUID()
@@ -267,6 +271,92 @@ class NodeSqlResolverTest {
                 ReadLens.Everything,
             ) as NodeSqlResolution.RenderFailed
         failed.message shouldContain "undefined variable"
+    }
+
+    // ------------------------------------------------------------------ the deployment's values (#1245)
+
+    @Test
+    fun `an org key and a platform key bind with no declaration, from the deployment's own zone and one clock reading`() {
+        // 23:30 UTC on the 14th is already the 15th in Auckland: a date taken from the host's clock or from UTC is wrong here.
+        val clock = Clock.fixed(Instant.parse("2026-08-14T23:30:00Z"), ZoneOffset.UTC)
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns
+            "SELECT * FROM t WHERE r = :org_region AND d = :current_date AND at <= :current_timestamp AND s >= :start_date"
+        val aucklandDay = LocalDate.parse("2026-08-15")
+
+        listOf(mapOf("start_date" to mapper.readTree("\"2026-09-01\"")), null).forEach { inputs ->
+            val outcome = regional(clock = clock).rendered(inputs)
+
+            outcome.bindValues.take(3) shouldBe listOf("EU", aucklandDay, clock.instant())
+            outcome.sampledParameters shouldBe if (inputs == null) listOf("start_date") else emptyList()
+        }
+    }
+
+    @Test
+    fun `a directive reads the same values the binds do`() {
+        val real = WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000)
+        every { templates.lookupVersion(workspaceId, "test/fetch.sql", 1) } returns
+            version("test/fetch.sql").copy(body = "<#if org_region == \"EU\">SELECT :org_region<#else>SELECT 0</#if>")
+
+        val outcome = regional(engines = real).rendered(null)
+
+        outcome.sql shouldBe "SELECT :org_region"
+        outcome.bindValues shouldBe listOf("EU")
+        // The deployment without the key cannot render it, and says so rather than answering another deployment's value.
+        NodeSqlResolver(pipelines, templates, real, OrgContext.DEFAULTS)
+            .resolve(workspaceId, pipelineId, "fetch", null, null, ReadLens.Everything, ReadLens.Everything)::class shouldBe
+            NodeSqlResolution.RenderFailed::class
+    }
+
+    @Test
+    fun `a declared parameter shadows the org key - supplied, defaulted or sampled`() {
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns "SELECT :org_region"
+        declare("\"org_region\": {\"type\": \"INTEGER\", \"required\": false, \"default\": 7}")
+
+        regional().rendered(mapOf("start_date" to mapper.readTree("\"2026-09-01\""))).bindValues shouldBe listOf(7)
+        regional()
+            .rendered(mapOf("start_date" to mapper.readTree("\"2026-09-01\""), "org_region" to mapper.readTree("9")))
+            .bindValues shouldBe listOf(9)
+        // start_date unsupplied: the sample context, where the declared default still beats the deployment's value.
+        regional().rendered(null).bindValues shouldBe listOf(7)
+    }
+
+    @Test
+    fun `a key a node of the pipeline writes is never answered with the deployment's value`() {
+        // The run reads the writer's value there; a single-node preview has not run it, so the key stays missing.
+        every { engine.render(TemplateRef("test/fetch.sql", 1), any(), any()) } returns "SELECT :org_region"
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns
+            draftBody.replace(
+                "\"nodes\": [",
+                "\"nodes\": [{\"id\": \"w\", \"type\": \"CALCULATOR\", \"kind\": \"if_null\", \"context_key\": \"org_region\"," +
+                    " \"inputs\": {\"value\": \"a\", \"default\": \"b\"}, \"depends_on\": []},",
+            )
+
+        val thrown =
+            shouldThrow<DatapipelinesException> {
+                regional().rendered(mapOf("start_date" to mapper.readTree("\"2026-09-01\"")))
+            }
+
+        thrown.code shouldBe co.datapipelines.pipeline.PipelineErrorCodes.Node.SQL_PARAMETER_MISSING
+    }
+
+    /** A resolver of a deployment that defines one org key beyond the shipped ones, in a zone a day ahead of UTC's evening. */
+    private fun regional(
+        clock: Clock = Clock.systemUTC(),
+        engines: WorkspaceTemplateEngines = this.engines,
+    ) = NodeSqlResolver(
+        pipelines,
+        templates,
+        engines,
+        OrgContext.ofValues(OrgContext.DEFAULTS.values + mapOf("org_region" to "EU", OrgContext.TIMEZONE to "Pacific/Auckland")),
+        clock,
+    )
+
+    private fun NodeSqlResolver.rendered(inputs: Map<String, com.fasterxml.jackson.databind.JsonNode>?) =
+        resolve(workspaceId, pipelineId, "fetch", null, inputs, ReadLens.Everything, ReadLens.Everything) as NodeSqlResolution.Rendered
+
+    private fun declare(parameter: String) {
+        every { pipelines.findVersionBody(workspaceId, pipelineId, 2) } returns
+            draftBody.replace("\"parameters\": {", "\"parameters\": {$parameter,")
     }
 
     private fun version(id: String) =

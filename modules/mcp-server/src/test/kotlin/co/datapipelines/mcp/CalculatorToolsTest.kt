@@ -1,5 +1,11 @@
 package co.datapipelines.mcp
 
+import co.datapipelines.auth.ApiKeyKind
+import co.datapipelines.auth.AuditEventSink
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.KeyRole
+import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.calculators.CalculatorExample
 import co.datapipelines.calculators.CalculatorInput
 import co.datapipelines.calculators.CalculatorKind
@@ -11,8 +17,10 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
 
 /**
@@ -24,7 +32,7 @@ import org.junit.jupiter.api.Test
  * without declaring anything. Each of those is asserted below, on a real kind.
  */
 class CalculatorToolsTest {
-    private val list = CalculatorsListTool()
+    private val list = CalculatorsListTool(OrgContext.DEFAULTS)
     private val get = CalculatorsGetTool()
     private val ctx = McpFixtures.ctx()
 
@@ -57,6 +65,58 @@ class CalculatorToolsTest {
         platform.map { it["name"] } shouldContainExactly ContextKeys.PLATFORM
         platform.first { it["name"] == ContextKeys.CURRENT_DATE }["type"] shouldBe "DATE"
     }
+
+    /**
+     * #1245 — the reply names what THIS deployment's save accepts: one org key more, or one fewer, than the build
+     * recognizes. Through the tool of the shipped list, so the bean's own wiring of the org tier is what is read.
+     */
+    @Test
+    fun `list names the org keys of this deployment, not the ones the build recognizes`() {
+        val more = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+        val fewer = OrgContext.ofValues(OrgContext.DEFAULTS.values - OrgContext.WEEK_START)
+
+        orgKeysListedOn(more) shouldBe OrgContext.KEYS + "org_region"
+        orgKeysListedOn(fewer) shouldBe OrgContext.KEYS - OrgContext.WEEK_START
+        orgKeysListedOn(OrgContext.DEFAULTS) shouldBe OrgContext.KEYS
+    }
+
+    /** auth.md §7.6, spelled out: every member role and member key role reads the deployment's names; a machine key none. */
+    @Test
+    fun `every caller the row admits reads the same deployment's keys, and a machine key is refused`() {
+        val org = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+        val dispatcher = McpToolDispatcher(listOf(CalculatorsListTool(org)), mockk<AuditEventSink>(relaxed = true))
+        val members =
+            WorkspaceRole.entries.map { McpFixtures.principal(workspace = WorkspaceContext(McpFixtures.WORKSPACE_ID, "acme", it)) }
+        val memberKeys =
+            listOf(KeyRole.AUTHOR, KeyRole.PROMOTER, KeyRole.WORKSPACE_ADMIN).map { McpFixtures.principal().copy(keyRole = it) }
+        val machineKeys =
+            listOf(KeyRole.API_CALLER, KeyRole.PROMOTION_RECEIVER, KeyRole.DASHBOARD_VIEWER)
+                .map { McpFixtures.principal().copy(keyKind = ApiKeyKind.ENDPOINT, keyRole = it) }
+
+        fun reply(principal: AuthenticatedPrincipal) =
+            dispatcher.call(McpFixtures.request("calculators_list"), McpToolContext(principal, McpFixtures.CORRELATION_ID))
+
+        (members + memberKeys).forEach { principal ->
+            withClue("${principal.workspace?.role} / ${principal.keyRole}") {
+                val listed = McpFixtures.payloadOf(reply(principal))["context_keys"]["org"].map { it.asText() }
+                listed shouldBe OrgContext.KEYS + "org_region"
+            }
+        }
+        machineKeys.forEach { principal ->
+            withClue("${principal.keyRole}") {
+                val refused = reply(principal)
+                refused.isError() shouldBe true
+                McpFixtures.payloadOf(refused)["error"]["code"].asText() shouldBe PipelineErrorCodes.Auth.ROLE_REQUIRED
+            }
+        }
+    }
+
+    private fun orgKeysListedOn(org: OrgContext): Any? =
+        realShippedTools(org)
+            .single { it.name == "calculators_list" }
+            .call(McpArguments(emptyMap()), ctx)
+            .asMap()["context_keys"]
+            .asMap()["org"]
 
     @Test
     fun `a kind's entry carries everything needed to author the node`() {

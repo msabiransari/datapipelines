@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.107 (frozen contract — additive-only changes after this point)
+**Status:** v1.108 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-10
 
 ---
 
@@ -1152,7 +1152,7 @@ The catalog of calculator kinds a `CALCULATOR` node can evaluate ([Calculators �
 ```json
 {
   "name": "calculators_list",
-  "description": "The catalog of calculator kinds a CALCULATOR node can evaluate: every kind with its typed inputs (name, type, required, whether it takes a JSON array, and its default when optional), its output type (or, for a multi-output kind, the named `outputs` set a node maps through `context_keys`), one worked example, and `phrases` — the everyday phrases the kind answers. Call this before authoring a CALCULATOR node — the kind names and input names are not guessable — and match the question's words against `phrases` before you pick a kind: a relative time phrase ('last quarter', 'month to date') is resolved by that lookup, never by interpreting it yourself. Also returns the Context keys every pipeline can reference without declaring anything: the deployment's org_* values and the platform keys current_date, current_timestamp and execution_id. Read-only.",
+  "description": "The catalog of calculator kinds a CALCULATOR node can evaluate: every kind with its typed inputs (name, type, required, whether it takes a JSON array, and its default when optional), its output type (or, for a multi-output kind, the named `outputs` set a node maps through `context_keys`), one worked example, and `phrases` — the everyday phrases the kind answers. Call this before authoring a CALCULATOR node — the kind names and input names are not guessable — and match the question's words against `phrases` before you pick a kind: a relative time phrase ('last quarter', 'month to date') is resolved by that lookup, never by interpreting it yourself. Also returns the Context keys every pipeline can reference without declaring anything: the org_* keys THIS deployment defines (`context_keys.org`; another deployment may define others) and the platform keys current_date, current_timestamp and execution_id. Read-only.",
   "inputSchema": {
     "type": "object",
     "properties": {},
@@ -1161,9 +1161,9 @@ The catalog of calculator kinds a `CALCULATOR` node can evaluate ([Calculators �
 }
 ```
 
-**Permission:** `calculator.read` — and read in the strongest sense the surface has: the answer is a property of the BUILD, identical for every caller, every key and every workspace. No workspace scoping applies because there is no workspace data in it.
+**Permission:** `calculator.read` — and read in the strongest sense the surface has: the kinds are a property of the BUILD and `context_keys.org` of the DEPLOYMENT (#1245), so the answer is identical for every caller, every key and every workspace. No workspace scoping applies because there is no workspace data in it.
 
-**Response:** `kinds` (each with `kind`, `display_name`, `description`, `phrases`, `inputs`, `output`, `example`), `count`, `context_keys` (`org` names and `platform` name/type pairs), and `docs` pointing at the catalog page. A **single-output** kind carries `output` (the wire type, or `"ANY"`) and no `outputs` key at all; a **multi-output** kind (121) carries `"output": null` and `outputs` — the named set `[{name, type, description}]` a node maps through `context_keys` ([Pipeline Contract §4.10](pipeline-contract.md#410-json-structure-calculator-node)), every name mapped or the save is refused. `phrases` lists the everyday phrases the kind answers — match the question's words against them before picking a kind (the same lookup the skill's calculator rule teaches). An input carries `list: true` only when it takes a JSON array, and `default` only when it is optional — the absent keys carry the same information as `false`/`null` would, without spending an agent's context window on eighty of them.
+**Response:** `kinds` (each with `kind`, `display_name`, `description`, `phrases`, `inputs`, `output`, `example`), `count`, `context_keys` (`org` — the names this deployment defines, the only ones its saves accept — and `platform` name/type pairs), and `docs` pointing at the catalog page. A **single-output** kind carries `output` (the wire type, or `"ANY"`) and no `outputs` key at all; a **multi-output** kind (121) carries `"output": null` and `outputs` — the named set `[{name, type, description}]` a node maps through `context_keys` ([Pipeline Contract §4.10](pipeline-contract.md#410-json-structure-calculator-node)), every name mapped or the save is refused. `phrases` lists the everyday phrases the kind answers — match the question's words against them before picking a kind (the same lookup the skill's calculator rule teaches). An input carries `list: true` only when it takes a JSON array, and `default` only when it is optional — the absent keys carry the same information as `false`/`null` would, without spending an agent's context window on eighty of them.
 
 #### 6.2.24 `calculators_get`
 
@@ -3315,6 +3315,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v1.108 | #1245 | §6.2.23: `calculators_list` answers `context_keys.org` with the org keys of the answering deployment, where it listed every name the build recognizes. §6.2.20: `pipelines_execute_node` renders and binds with the deployment's org and platform values. No argument, reply field or permission changed. |
 | 2026-12-09 | v1.107 | #1134 | §6.2.63 and §6.2.64 add dashboard end-user search and test runs. The catalog has 63 tools. |
 | 2026-12-09 | v1.106 | #1133 | The dashboard create and update tool schemas describe the closed `end_user_lookup` object. The served dashboard references describe the ordered lookup and member sender rules. |
 | 2026-12-06 | v1.105 | 1135 r5 (#1135, H2 pickers never read the end user) | `parameter_sets_create` and `parameter_sets_update` refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource (`parameter.validation.end_user_unsupported`, pipeline-contract §13.20); `dashboards_validate` reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). The served manual: `parameters`, `dashboards-end-user` and `dashboards-errors` say so. No tool, permission or field. |

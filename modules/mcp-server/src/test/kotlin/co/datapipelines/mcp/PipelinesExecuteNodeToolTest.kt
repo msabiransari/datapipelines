@@ -336,6 +336,68 @@ class PipelinesExecuteNodeToolTest {
         verify(exactly = 1) { runner.select(readonly, any(), any(), any()) }
     }
 
+    /**
+     * #1245 — the tool of the list the SERVER ships, over a real resolver, engine, runner and H2: a node reading an org
+     * key this deployment defines runs with the deployment's own value, in the directive and in the bind. A resolver
+     * wired to the shipped defaults cannot render this template at all.
+     */
+    @Test
+    fun `the shipped tool resolves the deployment's own org keys`() {
+        val template = TemplateRef("test/fetch.sql", 1)
+        val pipelines = mockk<co.datapipelines.pipeline.PipelineRepository>()
+        val templates = mockk<co.datapipelines.templates.TemplateRepository>()
+        val registry = mockk<DatasourceRegistry>()
+        every { pipelines.findDraftDetail(McpFixtures.WORKSPACE_ID, pipelineId) } returns null
+        every { pipelines.findCurrentVersionDetail(McpFixtures.WORKSPACE_ID, pipelineId) } returns
+            draft.copy(status = PipelineVersionStatus.RELEASED)
+        every { pipelines.findVersionBody(McpFixtures.WORKSPACE_ID, pipelineId, 2) } returns
+            """
+            {"schema_version": 1, "name": "test/regional", "display_name": "Regional", "description": "",
+             "settings": {"tempdb": {"engine": "H2"}}, "parameters": {},
+             "nodes": [{"id": "fetch", "type": "DQL", "source": "sample-trips",
+                        "template": {"id": "test/fetch.sql", "version": 1}, "depends_on": []}]}
+            """.trimIndent()
+        every { templates.lookupVersion(McpFixtures.WORKSPACE_ID, template.id, template.version) } returns
+            co.datapipelines.templates.TemplateVersion(
+                id = template.id,
+                version = template.version,
+                dialect = Dialect.H2,
+                isLibrary = false,
+                imports = emptyList(),
+                body = "SELECT <#if org_region == \"EU\">CAST(:org_region AS VARCHAR)<#else>'elsewhere'</#if> AS \"region\"",
+                createdAt = Instant.parse("2026-08-01T00:00:00Z"),
+                createdBy = McpFixtures.USER,
+            )
+        val h2 = datasource.copy(dialect = Dialect.H2, jdbcUrl = "jdbc:h2:mem:")
+        every { registry.getVisible("sample-trips", McpFixtures.WORKSPACE_ID) } returns h2
+        every { registry.poolFor(h2) } returns
+            object : co.datapipelines.datasources.pooling.ConnectionPool {
+                override val name = h2.name
+
+                override fun leaseConnection() = java.sql.DriverManager.getConnection(h2.jdbcUrl)
+
+                override fun close() = Unit
+            }
+        val shipped =
+            realShippedTools(
+                org = co.datapipelines.pipeline.OrgContext.ofValues(
+                    co.datapipelines.pipeline.OrgContext.DEFAULTS.values + ("org_region" to "EU"),
+                ),
+                pipelines = pipelines,
+                templates = templates,
+                templateEngines = co.datapipelines.templates.WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),
+                datasources = registry,
+            ).single { it.name == "pipelines_execute_node" }
+
+        val payload =
+            payloadOf(shipped.call(McpArguments(mapOf("pipeline_id" to pipelineId.toString(), "node_id" to "fetch")), ctx))
+
+        assertAll(
+            { payload["sql"] shouldBe "SELECT CAST(:org_region AS VARCHAR) AS \"region\"" },
+            { payload["rows"] shouldBe listOf(mapOf("region" to "EU")) },
+        )
+    }
+
     @Test
     fun `an unknown pipeline maps to the execution not-found code`() {
         every { resolver.resolve(McpFixtures.WORKSPACE_ID, pipelineId, "fetch", null, null, any(), any()) } throws

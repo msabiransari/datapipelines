@@ -22,11 +22,15 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.junit.jupiter.SpringExtension
@@ -79,6 +83,7 @@ import java.util.concurrent.atomic.AtomicBoolean
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 )
+@Import(LakeReferenceIndexE2eTest.RegionalOrg::class)
 @Suppress("LargeClass") // one two-deployment walk over one fixture; a split would boot both servers per piece
 class LakeReferenceIndexE2eTest {
     @LocalServerPort
@@ -129,6 +134,32 @@ class LakeReferenceIndexE2eTest {
         resolved.size shouldBeGreaterThanOrEqual 1
         resolved.map { Triple(it["node_id"], it["ns"], it["table_name"]) } shouldBe
             listOf(Triple("read_branch", "lk", "events"), Triple("read_exact", "lk", "events"))
+    }
+
+    /**
+     * #1245 — the scan renders with THIS deployment's org tier: a lake node whose table is chosen by an org key only this
+     * deployment defines ([RegionalOrg]), and which binds it and a platform key, indexes the table a run here reads. A
+     * scanner wired to the shipped keys cannot render the node and indexes nothing.
+     */
+    @Test
+    @Order(2)
+    fun `a lake node reading the deployment's own org key indexes the table a run here reads`() {
+        createTemplate(
+            REGIONAL_TEMPLATE,
+            "SELECT id FROM <#if org_region == \"EU\">lk.events<#else>lk.retired</#if> " +
+                "WHERE CAST(:org_region AS VARCHAR) = 'EU' AND CAST(:current_date AS DATE) IS NOT NULL",
+        )
+        val (id, hash) = createPipeline(REGIONAL_PIPELINE, listOf("read_regional" to REGIONAL_TEMPLATE))
+        releaseTemplate(REGIONAL_TEMPLATE)
+        val (released, body) = release(id, hash)
+
+        withClue("the release must index and land: $body") { released shouldBe 200 }
+        withClue(sourceJdbc.rows("SELECT status, reasons_json::text AS reasons FROM lake_reference_scans WHERE entity_id = '$id'")) {
+            sourceJdbc.rows(
+                "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                    "WHERE entity_id = '$id' AND resolved",
+            ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "events"))
+        }
     }
 
     @Test
@@ -904,6 +935,34 @@ class LakeReferenceIndexE2eTest {
             )
         }
 
+    /**
+     * #1245 — the SOURCE deployment's org tier with one key the shipped block does not have, put on the container's own
+     * `orgContext` bean. By name and reflection: this module sees only `app`, never the domain's types. Imported
+     * explicitly (a nested `@TestConfiguration` beside `classes = …` is not picked up, `PermissionSeamE2eTest`).
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    @Suppress("UtilityClassWithPublicConstructor") // Spring instantiates a configuration class
+    class RegionalOrg {
+        companion object {
+            @Bean
+            @JvmStatic
+            fun regionalOrgContext(): BeanPostProcessor =
+                object : BeanPostProcessor {
+                    override fun postProcessAfterInitialization(
+                        bean: Any,
+                        beanName: String,
+                    ): Any {
+                        if (beanName != "orgContext") return bean
+                        val values = bean.javaClass.getMethod("getValues").invoke(bean) as Map<*, *>
+                        val companion = bean.javaClass.getField("Companion").get(null)
+                        return companion.javaClass
+                            .getMethod("ofValues", Map::class.java)
+                            .invoke(companion, values + ("org_region" to "EU"))
+                    }
+                }
+        }
+    }
+
     companion object {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
         private val RUN: String = UUID.randomUUID().toString().substring(0, 8)
@@ -922,6 +981,8 @@ class LakeReferenceIndexE2eTest {
         private val BRANCHING_TEMPLATE = "lk$RUN/events_branching.sql"
         private val PIPELINE = "lk$RUN/lake/events_read"
         private val FAILING_PIPELINE = "lk$RUN/lake/events_read_failing"
+        private val REGIONAL_TEMPLATE = "lk$RUN/events_regional.sql"
+        private val REGIONAL_PIPELINE = "lk$RUN/lake/events_read_regional"
         private val FILE_DATASOURCE = "lk790_$RUN"
 
         /** #792 — #791's cases 9 and 10, each set up once per run (by tag). */

@@ -1591,7 +1591,8 @@ On boot, a backfill scans each released version that has no row, or a row from a
 
 - **A site** is a pipeline node whose `source` is a LAKE datasource, or a parameter-set
   selector whose `source.datasource` is LAKE. Each one is rendered the way the editor renders
-  it: the §12.6 sample values, and for a selector the org tier plus a type sample per parent.
+  it: the §12.6 sample values over the deployment's org and platform values, and for a selector the
+  same values plus a type sample per parent.
   The rendered SQL is then handed to the engine's OWN parser (`json_serialize_sql`, on a
   parse-only in-memory connection with `enable_external_access = false`). Regex never decides
   what a table is: the parser sees CTE names, quoted identifiers, comments and table functions
