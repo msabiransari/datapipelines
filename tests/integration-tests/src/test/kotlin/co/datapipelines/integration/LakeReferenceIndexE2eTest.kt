@@ -153,6 +153,56 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(2)
+    fun `a lake node binding a key an upstream calculator writes releases and indexes its table`() {
+        val template = "lk$RUN/events_writer_bind.sql"
+        val name = "lk$RUN/lake/events_read_writer_bind"
+        createTemplate(template, "SELECT id FROM lk.events WHERE id = :run_fiscal_quarter")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "run_fiscal_quarter"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("release response: $body") { status shouldBe 200 }
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
+    @Order(2)
+    fun `a calculator shadowing org_locale releases and indexes its lake table from the writer sample`() {
+        val template = "lk$RUN/events_writer_shadow_org_locale.sql"
+        val name = "lk$RUN/lake/events_read_writer_shadow_org_locale"
+        // Multiplying by 2 in a guarded assignment directive verifies the INTEGER writer sample (1) beat the
+        // deployment's STRING org_locale ("ar-AE"), which would fail arithmetic rendering.
+        createTemplate(template, "<#assign _locale = (org_locale!0) * 2>SELECT id FROM lk.events WHERE id = :org_locale")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "org_locale"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-shadow release response: $body") { status shouldBe 200 }
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
+    @Order(2)
+    fun `a lake node reading a calculator-written key in a bare directive releases and scans partial`() {
+        val template = "lk$RUN/events_writer_directive.sql"
+        val name = "lk$RUN/lake/events_read_writer_directive"
+        // A bare directive read inside a called macro stays legal under 078 A1 while classifying as partial;
+        // without writer-key sampling it fails to render and records unscannable.
+        createTemplate(template, "<#macro read_quarter><#local q = run_fiscal_quarter></#macro><@read_quarter/>SELECT id FROM lk.events")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "run_fiscal_quarter"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-directive release response: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "partial"
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
     @Order(3)
     fun `a scanner that throws rolls the release back - the version stays DRAFT and no scan row exists`() {
         val (id, hash) = createPipeline(FAILING_PIPELINE, listOf("read_exact" to EXACT_TEMPLATE))
@@ -185,6 +235,22 @@ class LakeReferenceIndexE2eTest {
         val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload()))
         withClue("the idempotent re-import must answer 200: $body") { status shouldBe 200 }
         sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "partial"
+    }
+
+    @Test
+    @Order(4)
+    fun `importing the calculator-bind pipeline indexes its lake table`() {
+        val name = "lk$RUN/lake/events_read_writer_bind"
+        val id = pipelineId(name)
+        sourceJdbc.execute("DELETE FROM lake_reference_scans WHERE entity_id = '$id'")
+        val payload = pipelinePayload(name)
+        // GET /export uses PipelineResponses.full, which merges DerivedInputs into parameters (#1261); strip derived
+        // entries so the portable body matches the stored version's body_hash on re-import.
+        (payload.get("parameters") as? ObjectNode)?.remove("run_fiscal_quarter")
+        val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(payload))
+        withClue("the writer-bind import must answer 200: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "exact"
+        assertWriterTableIndexed(id)
     }
 
     @Test
@@ -830,14 +896,16 @@ class LakeReferenceIndexE2eTest {
         nodes: List<Pair<String, String>>,
         source: String = DATASOURCE,
         extraNodes: List<Map<String, Any?>> = emptyList(),
-    ): Pair<String, String> {
+    ): Pair<String, String> = createPipeline(pipelineDocument(name, nodes, source, extraNodes))
+
+    private fun createPipeline(document: ObjectNode): Pair<String, String> {
         val (status, created) =
             rest(
                 "POST",
                 "/api/v1/pipelines",
-                mapper.writeValueAsString(pipelineDocument(name, nodes, source, extraNodes)),
+                mapper.writeValueAsString(document),
             )
-        withClue("pipeline $name must create: $created") { status shouldBe 201 }
+        withClue("pipeline ${document.path("name").asText()} must create: $created") { status shouldBe 201 }
         val data = created.path("data")
         return data.path("id").asText() to data.path("draft").path("body_hash").asText()
     }
@@ -871,6 +939,37 @@ class LakeReferenceIndexE2eTest {
         }
         extraNodes.forEach { array.add(mapper.valueToTree<JsonNode>(it)) }
         return document
+    }
+
+    private fun writerPipelineDocument(
+        name: String,
+        template: String,
+        contextKey: String,
+    ): ObjectNode {
+        val calculator =
+            mapOf(
+                "id" to "quarter",
+                "description" to "Calculate the fiscal quarter of a fixed date",
+                "type" to "CALCULATOR",
+                "kind" to "fiscal_quarter",
+                "inputs" to mapOf("date" to "2026-12-11", "fiscal_start" to "09-15"),
+                "context_key" to contextKey,
+                "depends_on" to emptyList<String>(),
+            )
+        val document = pipelineDocument(name, listOf("read_events" to template), DATASOURCE, extraNodes = listOf(calculator))
+        document
+            .path("nodes")
+            .first()
+            .withArrayProperty("depends_on")
+            .add("quarter")
+        return document
+    }
+
+    private fun assertWriterTableIndexed(id: String) {
+        sourceJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_events", "ns" to "lk", "table_name" to "events"))
     }
 
     /** Releases the DRAFT template [id] v1 through its own route, at its stored hash (the legacy cascade flag is gone, #876 r3). */

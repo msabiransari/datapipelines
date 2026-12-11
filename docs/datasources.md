@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.86 (frozen contract — additive-only changes after this point)
+**Status:** v2.87 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-11
 
 ---
 
@@ -1592,7 +1592,9 @@ On boot, a backfill scans each released version that has no row, or a row from a
 - **A site** is a pipeline node whose `source` is a LAKE datasource, or a parameter-set
   selector whose `source.datasource` is LAKE. Each one is rendered the way the editor renders
   it: the §12.6 sample values over the deployment's org and platform values, and for a selector the
-  same values plus a type sample per parent.
+  same values plus a type sample per parent. A key another node of the pipeline writes is rendered
+  from its §12.6 sample (never the deployment's value), so such a node is indexed and never blocks
+  the release.
   The rendered SQL is then handed to the engine's OWN parser (`json_serialize_sql`, on a
   parse-only in-memory connection with `enable_external_access = false`). Regex never decides
   what a table is: the parser sees CTE names, quoted identifiers, comments and table functions
@@ -1893,6 +1895,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.87 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |
 | 2026-12-09 | v2.86 | #1133 | §6.2 includes dashboard lookups in the any-version delete guard and visible refusal details. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
 | 2026-12-06 | v2.84 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |

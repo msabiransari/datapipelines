@@ -154,6 +154,11 @@ class NodeSqlResolver(
      * @param templateLens the caller's template lens (178b): the pinned template version is
      *   read through `TemplateService` with it before anything renders, so a hidden or DRAFT
      *   template version is the same `TemplateMissing` an unknown one is.
+     * @param sampleWriterKeys when true (the lake reference scanner, #1256), every key a node of
+     *   the pipeline writes (CALCULATOR `context_key`, value-mode SCRIPT `context_key`) that is
+     *   not supplied takes its §12.6 sample from [ParameterBinder.sampleContext] on the `Bound`
+     *   path — over the deployment values (never the deployment's value) and under supplied inputs.
+     *   Default false keeps single-node preview and `pipelines_execute_node` unchanged.
      * @throws NoSuchElementException unknown pipeline or version — the caller's surface maps
      *   it (404 in REST, the not-found code in MCP).
      */
@@ -166,6 +171,7 @@ class NodeSqlResolver(
         parameterInputs: Map<String, JsonNode>?,
         pipelineLens: ReadLens,
         templateLens: ReadLens,
+        sampleWriterKeys: Boolean = false,
     ): NodeSqlResolution {
         val detail = resolveVersionDetail(workspaceId, pipelineId, requestedVersion, pipelineLens)
         val body =
@@ -190,13 +196,32 @@ class NodeSqlResolver(
         val binder = ParameterBinder(pipeline.parameters, pipeline.calculatorOutputs(), scriptKeys = pipeline.scriptOutputKeys())
         return when (val binding = binder.bind(parameterInputs ?: emptyMap())) {
             is ParameterBindingResult.Bound -> {
-                render(workspaceId, templateLens, detail, node, deployment + binding.context.asMap(), sampled = emptyList())
+                val context = boundContext(pipeline, deployment, binder, binding.context.asMap(), sampleWriterKeys)
+                render(workspaceId, templateLens, detail, node, context, sampled = emptyList())
             }
 
             is ParameterBindingResult.Rejected -> {
                 rejected(workspaceId, templateLens, detail, node, deployment, binder, binding.failures)
             }
         }
+    }
+
+    /**
+     * Context for the `Bound` path: when [sampleWriterKeys] is enabled (#1256), unsupplied keys written by CALCULATOR
+     * or value-mode SCRIPT nodes take their §12.6 sample from [binder] over [deployment] and under [bound] so supplied
+     * inputs still win and optional declared parameters with no default remain null.
+     */
+    private fun boundContext(
+        pipeline: Pipeline,
+        deployment: Map<String, Any?>,
+        binder: ParameterBinder,
+        bound: Map<String, Any?>,
+        sampleWriterKeys: Boolean,
+    ): Map<String, Any?> {
+        if (!sampleWriterKeys) return deployment + bound
+        val writerKeys = pipeline.calculatorOutputs().keys + pipeline.scriptOutputKeys()
+        val writerSamples = binder.sampleContext().filterKeys { it in writerKeys }
+        return deployment + writerSamples + bound
     }
 
     /**
