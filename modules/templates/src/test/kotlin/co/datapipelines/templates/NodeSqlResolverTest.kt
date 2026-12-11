@@ -457,10 +457,10 @@ class NodeSqlResolverTest {
           "nodes": [
             {"id": "quarter", "type": "CALCULATOR", "kind": "fiscal_quarter", "context_key": "$calculatorKey",
              "inputs": {"date": "2026-12-11", "fiscal_start": "09-15"}, "depends_on": []},
-            {"id": "transform", "type": "SCRIPT", "template": {"id": "test/tx.jsonata", "version": 1},
+            {"id": "script", "type": "SCRIPT", "template": {"id": "test/tx.jsonata", "version": 1},
              "context_key": "$scriptKey", "depends_on": []},
             {"id": "fetch", "type": "DQL", "source": "sample-trips",
-             "template": {"id": "test/fetch.sql", "version": 1}, "depends_on": ["quarter", "transform"]}
+             "template": {"id": "test/fetch.sql", "version": 1}, "depends_on": ["quarter", "script"]}
           ]
         }
         """.trimIndent()
