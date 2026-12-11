@@ -780,7 +780,7 @@ How a value *looks* is not how it travels. The wire encoding of [§3.5](#35-egre
 |---|---|---|
 | a null, of any type | The locale's text for an empty value. A null in a field its shape requires is refused. | `null` |
 | `BOOLEAN` | The locale's words for true and false. | boolean |
-| `INTEGER`, `BIGINTEGER` | Grouped digits. | number within int32; string of plain digits |
+| `INTEGER`, `BIGINTEGER` | Grouped digits. | number within int32; string of plain digits within int64 |
 | `DECIMAL` with a scale, `BIGDECIMAL` | Grouped, with the declared scale. An unsized `BIGDECIMAL` shows each value's own. | number; plain decimal string |
 | `DECIMAL` without a scale | Grouped, with the digits the number has on the wire. | number |
 | `STRING` | Itself. | string |
@@ -788,7 +788,7 @@ How a value *looks* is not how it travels. The wire encoding of [§3.5](#35-egre
 | `TIMESTAMP` | Medium, moved into the deployment's time zone. | string, §3.5 form |
 | `BINARY` | None: a `BINARY` field is refused. | — |
 
-A value in any other form is refused, not repaired: a `BIG` string with an exponent, a leading `+`, a leading zero or a space; a time without its six fraction digits.
+A value in any other form is refused, not repaired: a `BIG` string with an exponent, a leading `+`, a leading zero, a space, or a zero with a minus sign; a `BIGINTEGER` outside int64; a year written with more digits than the wire writes; a time without its six fraction digits.
 
 **Money** is a display of a number, like a preset. A field says whether its amounts are in the deployment's own currency, in one fixed currency, or in the currency a sibling `STRING` field names in each row. An amount is in whole major units: an `INTEGER`, a `BIGINTEGER`, a `BIGDECIMAL`, or a `DECIMAL` **with** a scale. A `DECIMAL` without one is an approximation and cannot be money. A currency code is three capital ASCII letters, of a currency with a defined minor unit. The deployment's own currency shows its local symbol; every other shows its code.
 
