@@ -60,7 +60,8 @@ class WorkspaceCreateTransactionIntegrationTest {
     @BeforeAll
     fun start() {
         jdbc = NamedParameterJdbcTemplate(dataSource)
-        jdbc.jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS dp823_grant_marker (workspace_id UUID PRIMARY KEY)")
+        SharedPostgres.ownerJdbc.execute("CREATE TABLE IF NOT EXISTS dp823_grant_marker (workspace_id UUID PRIMARY KEY)")
+        SharedPostgres.ownerJdbc.execute("GRANT SELECT, INSERT, DELETE ON dp823_grant_marker TO ${MetadataLogins.RUNTIME}")
         val user = UserRepository(jdbc).insert(creatorEmail, "Root 823", null, "test", "sub-823-$suffix", isAdmin = true)
         creator =
             AuthenticatedPrincipal(
@@ -95,7 +96,7 @@ class WorkspaceCreateTransactionIntegrationTest {
         }
         jdbc.update("DELETE FROM audit_log WHERE user_id = :id", MapSqlParameterSource("id", creator.userId))
         jdbc.update("DELETE FROM users WHERE id = :id", MapSqlParameterSource("id", creator.userId))
-        jdbc.jdbcTemplate.execute("DROP TABLE IF EXISTS dp823_grant_marker")
+        SharedPostgres.ownerJdbc.execute("DROP TABLE IF EXISTS dp823_grant_marker")
     }
 
     /** The shipped service over the real repository and audit trail; only the port (and the ctor's unused collaborators) are doubles. */

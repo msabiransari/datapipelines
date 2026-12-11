@@ -44,7 +44,7 @@ import java.time.Duration
  */
 class IncomingParityIntegrationTest {
     private val dataSource = SharedPostgres.dataSource()
-    private val corpus = IncomingParityCorpus(dataSource)
+    private val corpus = IncomingParityCorpus(dataSource, SharedPostgres.ownerJdbc)
     private val oracle = IncomingParityOracle(NamedParameterJdbcTemplate(dataSource), corpus.workspaceId, corpus.userId)
 
     /** ONE DataSource: the ceiling checks that the transaction it bounds is bound to its own source. */

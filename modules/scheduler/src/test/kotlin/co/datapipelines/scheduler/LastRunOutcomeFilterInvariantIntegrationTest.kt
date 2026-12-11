@@ -89,8 +89,8 @@ class LastRunOutcomeFilterInvariantIntegrationTest {
                 },
             )
         }
-        SchedulerTestDb.jdbc.jdbcTemplate.execute("ANALYZE schedule_runs")
-        SchedulerTestDb.jdbc.jdbcTemplate.execute("ANALYZE schedules")
+        SchedulerTestDb.ownerJdbc.execute("ANALYZE schedule_runs")
+        SchedulerTestDb.ownerJdbc.execute("ANALYZE schedules")
         LastRunOutcome.entries.forEach { o ->
             val plan = planOf { repository -> repository.listLive(SchedulerTestDb.WORKSPACE, null, LIMIT, 0, outcome = o) }
             println("EXPLAIN listLive outcome=${o.wire}\n$plan")

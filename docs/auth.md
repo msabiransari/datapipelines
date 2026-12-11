@@ -1923,7 +1923,7 @@ Keys v2 (#233, A13–A19; the record §3 as amended): **a key is a robot member 
 
 An audit row keeps its identity only while it lives: the audit-log retention (§10.3) deletes rows past `datapipelines.audit.retention-days`, after which the next tick's purge may take a revoked key whose only references were those rows.
 
-The "nothing references" predicate is DERIVED from the live schema (`information_schema`, every FK referencing `users(id)`), so a migration that adds a new FK automatically blocks the purge — the purge never disables a constraint and never guesses. A test enumerates the FKs independently and asserts the purge respects exactly that list; `KeysV2MigrationTest` and the retention tests prove both directions.
+The "nothing references" predicate is DERIVED from the live schema (`pg_constraint`, every FK referencing `users(id)`; `information_schema` would show the application's own login nothing, because it owns nothing: [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)), so a migration that adds a new FK automatically blocks the purge — the purge never disables a constraint and never guesses. A test enumerates the FKs independently and asserts the purge respects exactly that list; `KeysV2MigrationTest` and the retention tests prove both directions.
 
 ---
 
@@ -2005,6 +2005,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v3.101 | 1236 (#1236) | **§11C:** the keys purge reads the foreign keys from `pg_constraint`, which the restricted runtime login can see in full. |
 | 2026-12-10 | v3.100 | #1136 | **Dashboard delegated runtime reads:** a key's refresh streams are counted by the end user each names and then by the key, in place of the per-user cap; a "View as" member's by the person and then by the member. The request rate stays the key's. §7.6 unchanged: no action, no permission. |
 | 2026-12-10 | v3.99 | #1134 | §7.6 names both dashboard test tools on the existing View as permission. §8.6.1 updates the `mcpTransport` servlet row to `DashboardMcpServlet` (wrapping `HttpServletStatelessServerTransport` for async dashboard tool lifecycle). §10.1 records named MCP test starts. |
 | 2026-12-09 | v3.98 | #1133 | **§7.6 and §10.1:** Author and administrator access to View as, lookup and refresh-start audit events. |

@@ -531,7 +531,7 @@ class ConversionRollbackBoundaryE2eTest {
 
     /** Counts every version write of [api] on a sequence: the count survives the rollback of the write it counts. */
     private fun countingApiWrites(api: UUID) {
-        sql("CREATE SEQUENCE $API_WRITES")
+        sql("CREATE SEQUENCE $API_WRITES; GRANT USAGE ON SEQUENCE $API_WRITES TO PUBLIC")
         sql(
             "CREATE FUNCTION rb_count_api() RETURNS trigger LANGUAGE plpgsql AS " +
                 "'BEGIN IF NEW.endpoint_id = ''$api''::uuid THEN PERFORM nextval(''$API_WRITES''); END IF; RETURN NEW; END'",
@@ -544,7 +544,7 @@ class ConversionRollbackBoundaryE2eTest {
         schedule: UUID,
         times: Int,
     ) {
-        sql("CREATE SEQUENCE $SKIPS")
+        sql("CREATE SEQUENCE $SKIPS; GRANT USAGE ON SEQUENCE $SKIPS TO PUBLIC")
         sql(
             "CREATE FUNCTION rb_skip_schedule() RETURNS trigger LANGUAGE plpgsql AS " +
                 "'BEGIN IF NEW.id = ''$schedule''::uuid AND NEW.payload_schema_version = 2 THEN " +

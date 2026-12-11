@@ -101,7 +101,7 @@ class EmitterDegradedDiagnosticsIntegrationTest {
         // The store-side read fault: the column the read SELECTs is GONE (schema drift) — a
         // genuine read failure through the real repository, not a stubbed double. The terminal
         // UPDATE names no started_at, so only the duration read fails.
-        rig.jdbc.jdbcTemplate.execute("ALTER TABLE pipeline_executions RENAME COLUMN started_at TO started_at_d5")
+        SharedPostgres.ownerJdbc.execute("ALTER TABLE pipeline_executions RENAME COLUMN started_at TO started_at_d5")
         val emitted: List<ILoggingEvent>
         try {
             emitted =
@@ -113,7 +113,7 @@ class EmitterDegradedDiagnosticsIntegrationTest {
                     }
                 }
         } finally {
-            rig.jdbc.jdbcTemplate.execute("ALTER TABLE pipeline_executions RENAME COLUMN started_at_d5 TO started_at")
+            SharedPostgres.ownerJdbc.execute("ALTER TABLE pipeline_executions RENAME COLUMN started_at_d5 TO started_at")
         }
 
         // §8.3's contract: every terminal row carries a duration. The read failed, so the

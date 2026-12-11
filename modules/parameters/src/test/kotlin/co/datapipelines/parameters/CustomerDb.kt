@@ -39,7 +39,7 @@ internal object CustomerDb {
 
     /** (Re)creates the `sel` schema and its rows — idempotent, every suite calls it. */
     fun seed() {
-        ParametersTestDb.jdbc.jdbcTemplate.execute(
+        ParametersTestDb.ownerJdbc.execute(
             """
             DROP SCHEMA IF EXISTS sel CASCADE;
             CREATE SCHEMA sel;

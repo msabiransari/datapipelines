@@ -137,7 +137,7 @@ class ScheduledJobsStatementBoundsTest {
     fun `every statement of the keys purge carries the retention bound - the FK read and both DELETEs`() {
         RetentionSchedulingConfiguration().keyRetentionPurge(jdbc).purgeOnce()
 
-        recording.timeoutOf("SELECT kcu.table_name") shouldBe RETENTION_BOUND
+        recording.timeoutOf("SELECT CAST(CAST(fk.conrelid") shouldBe RETENTION_BOUND
         recording.timeoutOf("DELETE FROM api_keys") shouldBe RETENTION_BOUND
         recording.timeoutOf("DELETE FROM users") shouldBe RETENTION_BOUND
         recording.everyTimeout() shouldBe setOf(RETENTION_BOUND)

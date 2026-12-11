@@ -43,7 +43,7 @@ class ReleasePreviewPrerequisiteIntegrationTest {
     /** ONE DataSource for the seed, the planning transaction and the ceiling: the ceiling's SET LOCAL binds to it. */
     private val dataSource = SharedPostgres.dataSource()
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val seed = ReleaseArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(dataSource)
     private val ceiling = PostgresStatementCeiling(dataSource)
     private var otherWorkspaceId: UUID = UUID.randomUUID()

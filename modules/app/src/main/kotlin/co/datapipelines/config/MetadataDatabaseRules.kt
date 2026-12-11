@@ -37,7 +37,7 @@ internal object MetadataDatabaseRules {
         if (!snapshot.flywayUrl.isNullOrBlank() && snapshot.flywayUrl != snapshot.datasourceUrl) {
             violations +=
                 "spring.flyway.url is set and is not spring.datasource.url; " +
-                    "§2 requires the migrations and the application to use one database."
+                "§2 requires the migrations and the application to use one database."
         }
     }
 
@@ -47,7 +47,9 @@ internal object MetadataDatabaseRules {
         violations: MutableList<String>,
     ) {
         val login = snapshot.datasourceUsername
-        if (!login.isNullOrBlank()) requireIdentifier(login, "spring.datasource.username", violations)
+        // A missing one is §2's to report, once.
+        if (login.isNullOrBlank()) return
+        requireIdentifier(login, "spring.datasource.username", violations)
         val disagreeing =
             snapshot.flywayPlaceholders
                 .filterKeys { it.equals(RUNTIME_ROLE_PLACEHOLDER, ignoreCase = true) }

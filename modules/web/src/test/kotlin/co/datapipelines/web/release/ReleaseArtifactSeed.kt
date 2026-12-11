@@ -1,6 +1,5 @@
 package co.datapipelines.web.release
 
-import co.datapipelines.web.SharedPostgres
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -25,6 +24,7 @@ import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationOccurrence
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.util.UUID
 
@@ -40,6 +40,8 @@ import java.util.UUID
  */
 class ReleaseArtifactSeed(
     private val jdbc: NamedParameterJdbcTemplate,
+    /** The database's owner, because the application's own login may not `TRUNCATE` (#1236). */
+    private val owner: JdbcTemplate,
 ) {
     var userId: UUID = UUID.randomUUID()
         private set
@@ -48,7 +50,7 @@ class ReleaseArtifactSeed(
 
     /** Empties the metadata (every family cascades from `users`) and seeds a fresh user and workspace. */
     fun reset() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         jdbc.update(

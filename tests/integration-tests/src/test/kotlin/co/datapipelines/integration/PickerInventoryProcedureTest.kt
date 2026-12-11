@@ -45,6 +45,7 @@ class PickerInventoryProcedureTest {
 
     @BeforeAll
     fun migrateAndSeed() {
+        listOf(db, clean, reentry).forEach { MetadataLogins.provision(it.jdbcUrl, it.username, it.password) }
         PickerInventoryHistory(db).apply {
             migrate()
             planted()

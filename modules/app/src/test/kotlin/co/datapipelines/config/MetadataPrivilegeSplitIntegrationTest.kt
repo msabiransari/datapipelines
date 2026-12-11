@@ -143,6 +143,7 @@ class MetadataPrivilegeSplitIntegrationTest {
     }
 
     @ParameterizedTest
+    @Order(2)
     @ValueSource(
         strings = [
             "CREATE TABLE public.planted (id INT)",
@@ -173,7 +174,6 @@ class MetadataPrivilegeSplitIntegrationTest {
             "GRANT dp_migrator TO dp_runtime",
         ],
     )
-    @Order(2)
     fun `the runtime login is refused`(statement: String) {
         val before = inventory(fresh)
         refusedTo(MetadataLogins.RUNTIME, statement)
@@ -192,6 +192,7 @@ class MetadataPrivilegeSplitIntegrationTest {
     // ------------------------------------------------------------------ everyone else
 
     @ParameterizedTest
+    @Order(2)
     @ValueSource(
         strings = [
             "SELECT * FROM public.users",
@@ -202,7 +203,6 @@ class MetadataPrivilegeSplitIntegrationTest {
             "SELECT nextval('public.audit_log_id_seq')",
         ],
     )
-    @Order(2)
     fun `a third login, with only what PUBLIC has, is refused`(statement: String) {
         refusedTo(OUTSIDER, statement)
     }

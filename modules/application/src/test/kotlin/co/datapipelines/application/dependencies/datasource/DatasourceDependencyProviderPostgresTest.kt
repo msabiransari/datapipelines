@@ -54,7 +54,7 @@ class DatasourceDependencyProviderPostgresTest {
     private val clock = HandClock()
     private var afterStatement: () -> Unit = {}
     private val statements = ObservedStatements(SharedPostgres.dataSource()) { afterStatement() }
-    private val seed = NonArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()))
+    private val seed = NonArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()), SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(statements.dataSource)
     private val ceiling = PostgresStatementCeiling(statements.dataSource)
     private val descriptor = DatasourceDependencyFamily.descriptor(DatasourceRepository(ceiling.jdbc), ceiling)

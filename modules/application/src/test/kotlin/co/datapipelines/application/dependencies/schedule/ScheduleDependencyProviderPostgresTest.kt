@@ -70,8 +70,8 @@ class ScheduleDependencyProviderPostgresTest {
     private var afterStatement: () -> Unit = {}
     private val statements = ObservedStatements(SharedPostgres.dataSource()) { afterStatement() }
     private val jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
-    private val artifacts = ReleaseArtifactSeed(jdbc)
-    private val seed = NonArtifactSeed(jdbc)
+    private val artifacts = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
+    private val seed = NonArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(statements.dataSource)
     private val ceiling = PostgresStatementCeiling(statements.dataSource)
     private val descriptor =

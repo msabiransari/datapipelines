@@ -68,10 +68,10 @@ import java.util.UUID
  */
 class ArtifactReleaseProvidersPostgresTest {
     private val statements = ObservedStatements(SharedPostgres.dataSource())
-    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()))
+    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()), SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(statements.dataSource)
     private val ceiling = PostgresStatementCeiling(statements.dataSource)
-    private val datasources = NonArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()))
+    private val datasources = NonArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()), SharedPostgres.ownerJdbc)
 
     /** The descriptors exactly as `ReleaseConfiguration`'s beans build them (web's parity and wiring tests read the beans). */
     private val descriptors =

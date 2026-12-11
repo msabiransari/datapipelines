@@ -13,7 +13,6 @@ internal class PickerInventoryHistory(
     private val database: SharedE2e.SharedPostgresRef,
 ) {
     fun migrate() {
-        MetadataLogins.provision(database.jdbcUrl, database.username, database.password)
         val flywayClass = Class.forName("org.flywaydb.core.Flyway")
         val configuration = flywayClass.getMethod("configure").invoke(null)
         val type = configuration.javaClass

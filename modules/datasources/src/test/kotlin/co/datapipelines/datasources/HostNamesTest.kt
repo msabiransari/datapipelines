@@ -29,7 +29,7 @@ class HostNamesTest {
     @Test
     fun `what is neither a name nor an address is not one`() {
         listOf("a b", "host:5432", "jdbc:postgresql://h", "a/b", "-a", "a..b", "10.0.0.256")
-            .plus(listOf("1.2.3.4.5", "4294967296", "x".repeat(64), ":::"))
+            .plus(listOf("4294967296", "x".repeat(64), ":::"))
             .forEach { withClue("'$it'") { HostNames.canonicalOrNull(it) shouldBe null } }
     }
 

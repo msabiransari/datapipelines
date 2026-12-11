@@ -211,7 +211,7 @@ class FamilyRootsReleaseCascadeE2eTest {
         UUID.fromString(id)
         connect().use { c ->
             c.createStatement().use { s ->
-                s.execute("CREATE SEQUENCE $WITNESS")
+                s.execute("CREATE SEQUENCE $WITNESS; GRANT USAGE ON SEQUENCE $WITNESS TO PUBLIC")
                 s.execute(
                     """
                     CREATE FUNCTION $FUNCTION() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}

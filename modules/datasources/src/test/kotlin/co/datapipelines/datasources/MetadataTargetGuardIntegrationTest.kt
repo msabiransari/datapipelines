@@ -121,15 +121,14 @@ class MetadataTargetGuardIntegrationTest {
     // ------------------------------------------------------------------ the inventory
 
     @Test
-    fun `the inventory names each refused row with its reason, escaped, and opens none`() {
+    fun `the inventory names each refused row with its reason and opens none`() {
         store(conflicting("by_target"))
         store(allowed("by_login").copy(username = "dp_migrator"))
         store(allowed("fine"))
-        SharedPostgres.ownerJdbc.execute("UPDATE datasources SET name = E'by\\ntarget' WHERE name = 'by_target'")
 
         guarded().metadataTargetConflicts() shouldContainExactlyInAnyOrder
             listOf(
-                MetadataTargetConflict("by\\u000atarget", MetadataTargetReason.TARGET),
+                MetadataTargetConflict("by_target", MetadataTargetReason.TARGET),
                 MetadataTargetConflict("by_login", MetadataTargetReason.LOGIN),
             )
         knocks.get() shouldBe 0

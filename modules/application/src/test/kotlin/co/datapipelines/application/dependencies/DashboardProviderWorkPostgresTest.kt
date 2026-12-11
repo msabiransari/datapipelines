@@ -49,7 +49,7 @@ import java.time.Instant
  */
 class DashboardProviderWorkPostgresTest {
     private val dataSource = SharedPostgres.dataSource()
-    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(dataSource))
+    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(dataSource), SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(dataSource)
     private val ceiling = PostgresStatementCeiling(dataSource)
 

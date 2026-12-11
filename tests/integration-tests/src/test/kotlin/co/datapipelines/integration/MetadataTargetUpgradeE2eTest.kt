@@ -5,6 +5,7 @@ import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
@@ -71,6 +72,11 @@ class MetadataTargetUpgradeE2eTest {
         MetadataLogins.provision(metadata.jdbcUrl, metadata.username, metadata.password)
         app = boot(manifest(BUSINESS to READER_PASSWORD, MOVED_MATCHING to READER_PASSWORD, MOVED_CHANGED to READER_PASSWORD))
         bootLog = output.all
+        // Bootstrap registers a datasource for the installation; a workspace sees it once it is granted.
+        sql(
+            metadata,
+            "INSERT INTO datasource_workspaces (datasource_name, workspace_id, granted_by) VALUES ('$BUSINESS', '$WORKSPACE', '$ADMIN')",
+        )
     }
 
     @AfterAll
@@ -192,18 +198,20 @@ class MetadataTargetUpgradeE2eTest {
         val credentials = listOf(MOVED_MATCHING, MOVED_CHANGED).associateWith(::credentialOf)
 
         app.close()
+        val before = output.all.length
         app = boot(manifest(BUSINESS to READER_PASSWORD, MOVED_MATCHING to READER_PASSWORD, MOVED_CHANGED to CHANGED_PASSWORD))
+        val log = output.all.drop(before)
 
         given().port(port()).get("/health").statusCode() shouldBe 200
         listOf(MOVED_MATCHING, MOVED_CHANGED).associateWith(::credentialOf) shouldBe credentials
-        inventoryIn(output.all) shouldContainExactlyInAnyOrder
+        inventoryIn(log) shouldContainExactlyInAnyOrder
             listOf(
                 "name=$OLD_TARGET reason=target",
                 "name=$OLD_LOGIN reason=login",
                 "name=$MOVED_MATCHING reason=target",
                 "name=$MOVED_CHANGED reason=target",
             )
-        saysNothingSecret(output.all)
+        saysNothingSecret(log)
         admin().post("/api/v1/datasources/$BUSINESS/test").jsonPath().getBoolean("data.connected") shouldBe true
     }
 
@@ -215,7 +223,7 @@ class MetadataTargetUpgradeE2eTest {
 
         val failure = shouldThrow<Exception> { boot(planted).close() }
 
-        generateSequence<Throwable>(failure) { it.cause }.joinToString { it.message.orEmpty() } shouldContain CODE
+        generateSequence<Throwable>(failure) { it.cause }.mapNotNull(::codeOf).toList() shouldContain CODE
         scalar("SELECT count(*)::text FROM datasources WHERE name = 'planted-entry'") shouldBe "0"
         listOf(READER_PASSWORD, CHANGED_PASSWORD).forEach { output.all shouldNotContain it }
     }
@@ -366,6 +374,12 @@ class MetadataTargetUpgradeE2eTest {
             .post("/api/v1/pipelines/${pipeline.jsonPath().getString("data.id")}/execute")
             .asString()
     }
+
+    /** The product code [failure] carries, read by name: its type is not on this module's compile classpath. */
+    private fun codeOf(failure: Throwable): Any? =
+        failure.javaClass.methods
+            .firstOrNull { it.name == "getCode" && it.parameterCount == 0 }
+            ?.invoke(failure)
 
     /** What the start-up inventory said, as `name=… reason=…`. */
     private fun inventoryIn(log: String): List<String> =

@@ -44,7 +44,7 @@ import java.time.Instant
  */
 class ShortPassParityPostgresTest {
     private val jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
-    private val seed = ReleaseArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
 
     /** The fixture, the statement it marks, and that statement's rows per call. */
     enum class Shape(
@@ -101,7 +101,7 @@ class ShortPassParityPostgresTest {
         when (shape) {
             Shape.PARAMETER_SET -> {
                 seed.template(SELECTOR, 1)
-                NonArtifactSeed(jdbc).apply {
+                NonArtifactSeed(jdbc, SharedPostgres.ownerJdbc).apply {
                     adopt(seed.userId, seed.workspaceId)
                     datasource("warehouse")
                 }
@@ -119,7 +119,7 @@ class ShortPassParityPostgresTest {
             Shape.DATASOURCE -> {
                 seed.template(SELECTOR, 1)
                 val names = List(WIDE) { "ds$it" }
-                NonArtifactSeed(jdbc).apply {
+                NonArtifactSeed(jdbc, SharedPostgres.ownerJdbc).apply {
                     adopt(seed.userId, seed.workspaceId)
                     names.forEach { datasource(it) }
                 }

@@ -343,7 +343,7 @@ class LakeApplyFaultIntegrationTest {
         DbFault.entries
             .map { it.table }
             .distinct()
-            .forEach { h.jdbc.execute("DROP TRIGGER IF EXISTS $TRIGGER ON $it") }
+            .forEach { LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS $TRIGGER ON $it") }
     }
 
     /**
@@ -364,11 +364,11 @@ class LakeApplyFaultIntegrationTest {
         ;
 
         fun install() {
-            LakeTestDb.jdbc.execute(
+            LakeTestDb.ownerJdbc.execute(
                 "CREATE OR REPLACE FUNCTION $TRIGGER() RETURNS trigger LANGUAGE plpgsql AS " +
                     "\$\$ BEGIN RAISE EXCEPTION '$FAULT'; END \$\$",
             )
-            LakeTestDb.jdbc.execute("CREATE TRIGGER $TRIGGER $timing ON $table FOR EACH ROW WHEN ($condition) EXECUTE FUNCTION $TRIGGER()")
+            LakeTestDb.ownerJdbc.execute("CREATE TRIGGER $TRIGGER $timing ON $table FOR EACH ROW WHEN ($condition) EXECUTE FUNCTION $TRIGGER()")
         }
     }
 

@@ -1,6 +1,7 @@
 package co.datapipelines.lake.delivery
 
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.MetadataLogins
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
 import io.kotest.matchers.shouldBe
@@ -24,6 +25,7 @@ class ReplicationStallSettlementIntegrationTest {
             .withCommand("postgres", "-c", "synchronous_commit=local")
             .use { pg ->
                 pg.start()
+                MetadataLogins.provision(pg.jdbcUrl, pg.username, pg.password)
                 val source = DriverManagerDataSource(pg.jdbcUrl, pg.username, pg.password)
                 source.connection.use { connection ->
                     val migrations =
@@ -38,7 +40,9 @@ class ReplicationStallSettlementIntegrationTest {
                                     .substringBefore("__")
                                     .toInt()
                             }
-                    connection.createStatement().use { statement -> migrations.forEach { statement.execute(it.readText()) } }
+                    connection.createStatement().use { statement ->
+                        migrations.forEach { statement.execute(MetadataLogins.migration(it.readText())) }
+                    }
                 }
                 val h = DeliverySettlementHarness(source, resetDatabase = {}, connect = source::getConnection)
                 h.reset()

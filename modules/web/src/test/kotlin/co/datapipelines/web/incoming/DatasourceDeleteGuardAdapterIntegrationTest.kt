@@ -44,7 +44,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 class DatasourceDeleteGuardAdapterIntegrationTest {
     private val dataSource = SharedPostgres.dataSource()
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val seed = CompleteAnswerSeed(jdbc)
+    private val seed = CompleteAnswerSeed(jdbc, SharedPostgres.ownerJdbc)
     private val registry =
         FamilyRegistry(listOf(DependencyGraphNonArtifactConfiguration().datasourceDependencyFamily(PostgresStatementCeiling(dataSource))))
     private val references =

@@ -256,6 +256,7 @@ class ManagedLakeReadsTrickleE2eTest {
             connection.createStatement().use { sql ->
                 sql.execute("CREATE TABLE IF NOT EXISTS test_reader_beats (generation uuid, at timestamptz, tx bigint)")
                 sql.execute("TRUNCATE test_reader_beats")
+                sql.execute("GRANT INSERT ON test_reader_beats TO PUBLIC")
                 sql.execute(
                     """
                     CREATE OR REPLACE FUNCTION test_reader_beat() RETURNS trigger LANGUAGE plpgsql AS $$
