@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
@@ -13,23 +14,33 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
+import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import software.amazon.awssdk.core.sync.RequestBody
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.sql.DriverManager
+import java.sql.ResultSet
+import java.sql.SQLException
 import java.time.Duration
+import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Function
 
 /**
@@ -56,6 +67,7 @@ import java.util.function.Function
  * sort columns on every new table.)
  */
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(ManagedLakeOrderedAppendE2eTest.PublicationFetchFixture::class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ManagedLakeOrderedAppendE2eTest {
@@ -120,6 +132,7 @@ class ManagedLakeOrderedAppendE2eTest {
         withClue("datasource creation code=${created.jsonPath().getString("error.code")}") { created.statusCode() shouldBe 201 }
         Reflect.createSortedTable(context, ADMIN, O11_TABLE, O11_FIELDS)
         Reflect.createSortedTable(context, ADMIN, O9_TABLE, O9_FIELDS)
+        Reflect.createSortedTable(context, ADMIN, FETCH_TABLE, O11_FIELDS)
         withClue("O9's reservation keys override the shared fixture's") {
             listOf("max-delivery-bytes", "staging-expansion-factor", "staging-memory-limit").map {
                 context.environment.getProperty("datapipelines.lake.admission.$it")
@@ -179,6 +192,122 @@ class ManagedLakeOrderedAppendE2eTest {
         withClue("the caller's code") { failed.path("error").path("code").asText() shouldBe SCRATCH_LIMIT_EXCEEDED }
         revisions(O9_TABLE) shouldBe revisions
         metadataLocation(O9_TABLE) shouldBe location
+    }
+
+    @Test
+    fun `a later driver fetch failure fails publication and preserves the visible snapshot`() {
+        val pipeline = createPipeline("SELECT id, k, label, payload FROM staged", FETCH_TABLE)
+        val baseline = putDelivery(O11_ROWS, label = MIXED_CASE_LABELS)
+        execute(pipeline, baseline) shouldContain "pipeline_completed"
+        state(baseline) shouldBe "PUBLISHED"
+        val oracle = IcebergOracle()
+        val before = oracle.visible(metadataLocation(FETCH_TABLE), FETCH_TABLE)
+        before.second.size shouldBe O11_ROWS.toInt()
+
+        val batch = putDelivery(O11_ROWS, label = MIXED_CASE_LABELS)
+        PublicationFetchFixture.arm()
+        val events = E2eSse.parseEvents(execute(pipeline, batch), json)
+        val failed = events.single { it.first == "node_failed" }.second
+        failed.path("node_id").asText() shouldBe "append"
+        failed.path("error").path("code").asText() shouldBe "lake.append.failed"
+        val (deliveryState, phase) = ledger(batch)
+        deliveryState shouldBe "FAILED"
+        phase shouldBe "publish"
+        PublicationFetchFixture.rowsRead() shouldBeGreaterThan 0
+        PublicationFetchFixture.fetchMessage().orEmpty() shouldContain "publication fixture fetch failed"
+        oracle.visible(metadataLocation(FETCH_TABLE), FETCH_TABLE) shouldBe before
+    }
+
+    /** Swaps only the ordered publication cursor for a real DuckDB stream that fails during fetch. */
+    class PublicationFetchFixture : BeanPostProcessor {
+        override fun postProcessAfterInitialization(bean: Any, beanName: String): Any =
+            if (beanName == "lakeAppendPort") {
+                proxyOf(type("co.datapipelines.pipeline.LakeAppendPort")) { method, args ->
+                    val result = invoke(method, bean, args)
+                    if (method.name == "prepare" && armed.compareAndSet(true, false)) {
+                        wrapPrepared(requireNotNull(result))
+                    } else {
+                        result
+                    }
+                }
+            } else {
+                bean
+            }
+
+        private fun wrapPrepared(prepared: Any): Any {
+            val reservation = prepared.javaClass.getMethod("getReservation").invoke(prepared)
+            val session = prepared.javaClass.getMethod("getSession").invoke(prepared)
+            val contract = type("co.datapipelines.pipeline.LakeAppendSession")
+            val replacement = proxyOf(contract) { method, args ->
+                if (method.name == "append") args[1] = wrapInput(requireNotNull(args[1]))
+                invoke(method, session, args)
+            }
+            return prepared.javaClass.getMethod("copy", AutoCloseable::class.java, contract).invoke(prepared, reservation, replacement)
+        }
+
+        private fun wrapInput(input: Any): Any =
+            proxyOf(type("co.datapipelines.pipeline.LakeAppendInput")) { method, args ->
+                if (method.name == "scan" && (args[0] as List<*>).isNotEmpty()) {
+                    @Suppress("UNCHECKED_CAST")
+                    fetch(args[1] as (ResultSet) -> Unit)
+                } else {
+                    invoke(method, input, args)
+                }
+            }
+
+        private fun fetch(consume: (ResultSet) -> Unit) {
+            val properties = Properties().apply { setProperty("jdbc_stream_results", "true") }
+            DriverManager.getConnection("jdbc:duckdb:", properties).use { connection ->
+                connection.createStatement().use { it.execute("SET max_streaming_buffer_size = '32KB'") }
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(FETCH_SQL).use { rows ->
+                        val counted = proxyOf(ResultSet::class.java) { method, args ->
+                            if (method.name == "next") next(rows) else invoke(method, rows, args)
+                        }
+                        consume(counted as ResultSet)
+                    }
+                }
+            }
+        }
+
+        private fun next(rows: ResultSet): Boolean =
+            try {
+                rows.next().also { if (it) read.incrementAndGet() }
+            } catch (e: SQLException) {
+                failure.set(e.message)
+                throw e
+            }
+
+        private fun proxyOf(contract: Class<*>, handler: (Method, Array<Any?>) -> Any?): Any =
+            Proxy.newProxyInstance(contract.classLoader, arrayOf(contract)) { _, method, args ->
+                handler(method, Array(args?.size ?: 0) { args?.get(it) })
+            }
+
+        private fun invoke(method: Method, target: Any, arguments: Array<Any?>): Any? =
+            try {
+                method.invoke(target, *arguments)
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+
+        companion object {
+            private val armed = AtomicBoolean()
+            private val read = AtomicLong()
+            private val failure = AtomicReference<String?>()
+            private const val FETCH_SQL =
+                "SELECT CASE WHEN i < 16000 THEN i ELSE error('publication fixture fetch failed') END AS id, " +
+                    "i::INTEGER AS k, 'value' AS label, 'payload' AS payload FROM range(20000) t(i)"
+
+            fun arm() {
+                read.set(0)
+                failure.set(null)
+                armed.set(true)
+            }
+
+            fun rowsRead(): Int = Math.toIntExact(read.get())
+
+            fun fetchMessage(): String? = failure.get()
+        }
     }
 
     private fun createPipeline(
@@ -364,16 +493,7 @@ class ManagedLakeOrderedAppendE2eTest {
             metadataLocation: String,
             tableName: String,
         ): Committed {
-            val ops =
-                Class
-                    .forName("org.apache.iceberg.StaticTableOperations")
-                    .getConstructor(String::class.java, type("org.apache.iceberg.io.FileIO"))
-                    .newInstance(metadataLocation, io)
-            val table =
-                Class
-                    .forName("org.apache.iceberg.BaseTable")
-                    .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
-                    .newInstance(ops, "$NAMESPACE.$tableName")
+            val table = loadTable(metadataLocation, tableName)
             val schema = call(TABLE, table, "schema")
             val order = call(TABLE, table, "sortOrder")
             val orderId = call("org.apache.iceberg.SortOrder", order, "orderId") as Int
@@ -401,6 +521,39 @@ class ManagedLakeOrderedAppendE2eTest {
                 }
             (tasks as AutoCloseable).close()
             return Committed(orderId, files)
+        }
+
+        private fun loadTable(metadataLocation: String, tableName: String): Any {
+            val ops =
+                Class
+                    .forName("org.apache.iceberg.StaticTableOperations")
+                    .getConstructor(String::class.java, type("org.apache.iceberg.io.FileIO"))
+                    .newInstance(metadataLocation, io)
+            return
+                Class
+                    .forName("org.apache.iceberg.BaseTable")
+                    .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
+                    .newInstance(ops, "$NAMESPACE.$tableName")
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun visible(metadataLocation: String, tableName: String): Pair<Long, List<List<Any?>>> {
+            val table = loadTable(metadataLocation, tableName)
+            val snapshot = call(TABLE, table, "currentSnapshot")
+            val id = call("org.apache.iceberg.Snapshot", snapshot, "snapshotId") as Long
+            val schema = call(TABLE, table, "schema")
+            val tasks = call("org.apache.iceberg.Scan", call(TABLE, table, "newScan"), "planFiles") as Iterable<Any?>
+            val get = type(RECORD).getMethod("getField", String::class.java)
+            val rows = try {
+                tasks.flatMap { task ->
+                    val file = call("org.apache.iceberg.ContentScanTask", task, "file")
+                    val location = call(CONTENT_FILE, file, "location") as String
+                    read(schema, location).map { row -> listOf("id", "k", "label", "payload").map { get.invoke(row, it) } }
+                }
+            } finally {
+                (tasks as AutoCloseable).close()
+            }
+            return id to rows.sortedBy { it.first() as Long }
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -497,6 +650,7 @@ class ManagedLakeOrderedAppendE2eTest {
         private const val O9_WIDTH = 240
         private const val O11_TABLE = "orders_o11"
         private const val O9_TABLE = "orders_o9"
+        private const val FETCH_TABLE = "orders_later_fetch"
 
         /** O11's table: sorted by `k`, then the string `label`, then `id`; every sort column optional. */
         private const val O11_FIELDS =

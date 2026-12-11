@@ -3,6 +3,7 @@ package co.datapipelines.staging
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlGate
+import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -22,7 +23,7 @@ import java.nio.file.Path
 import java.sql.SQLException
 
 /**
- * The TEMPORARY raw-text gate (owner ruling 2026-11-03; staging.md §8.5). Two halves: the text rules
+ * The raw-text gate (staging.md §8.5). Two halves: the text rules
  * on [DuckDbAuthorSqlGate.check] alone, and every author route of a real staging database reaching
  * the gate — `withConnection` statements, prepared statements and batches, `withQuery` and
  * `execute` — with DP's own staging path (`stageRows`) left ungated.
@@ -61,6 +62,39 @@ class DuckDbAuthorSqlGateTest {
                 "SELECT 1 /* truncate_duckdb_logs */",
             )
         forms.forEach { sql -> refusedText(sql).sqlState shouldBe DuckDbAuthorSqlGate.SQL_STATE }
+    }
+
+    @Test
+    fun `standing names are refused independently of case or SQL context`() {
+        val names = DuckDbAuthorSqlGate.STANDING_REFUSED_NAMES
+        names.size shouldBe names.toSet().size
+        (names.size >= 63) shouldBe true
+        names.forEach { name ->
+            val mixed = name.mapIndexed { index, letter -> if (index % 2 == 0) letter.uppercaseChar() else letter }.joinToString("")
+            listOf(name, name.uppercase(), mixed).forEach { spelling ->
+                listOf("SELECT '$spelling'", "SELECT 1 /* $spelling */", "SELECT 1 AS \"$spelling\"").forEach { sql ->
+                    withClue(sql) {
+                        val refusal = shouldThrow<DuckDbAuthorSqlRefusal> { DuckDbAuthorSqlGate.check(sql) }
+                        refusal.sqlState shouldBe "42501"
+                        refusal.message shouldBe "DuckDB capability `$name` is not offered to author SQL."
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the temporary names still carry the temporary message`() {
+        DuckDbAuthorSqlGate.REFUSED_NAMES.forEach { name ->
+            refusedText("SELECT '$name'").message shouldContain "temporary guard"
+        }
+    }
+
+    @Test
+    fun `pre-existing Iceberg capability names and ordinary cloud words pass`() {
+        val text = "SELECT 'iceberg_to_ducklake set_iceberg_table_properties set_iceberg_schema_properties " +
+            "remove_iceberg_table_properties remove_iceberg_schema_properties s3 bucket'"
+        shouldNotThrowAny { DuckDbAuthorSqlGate.check(text) }
     }
 
     @Test

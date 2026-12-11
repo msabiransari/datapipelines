@@ -5,9 +5,7 @@ import java.sql.SQLException
 /**
  * The raw-text gate every piece of author SQL passes on an in-process DuckDB engine before the
  * driver sees it: every leased connection of a `DUCKDB` or `LAKE` datasource (datasources.md §5.8)
- * and the DuckDB staging database's author leases (staging.md §8.5). **TEMPORARY** — an
- * accommodation of a defect in the pinned DuckDB (owner rulings 2026-11-03, lanes #795 and #816), to
- * be removed when the upstream fix ships.
+ * and the DuckDB staging database's author leases (staging.md §8.5).
  *
  * ## Why it lives in `typesystem`
  *
@@ -15,7 +13,10 @@ import java.sql.SQLException
  * one shared module: this one (the same reasoning as [co.datapipelines.typesystem.H2RestrictedSession]).
  * The code is pure JDK — `java.sql` and `kotlin.text` — no driver import.
  *
- * ## Why it exists
+ * ## Temporary refusals
+ *
+ * The temporary part accommodates a defect in the pinned DuckDB (owner rulings 2026-11-03,
+ * lanes #795 and #816) and is removed when the upstream fix ships.
  *
  * The locked configuration (`enable_external_access = false`, `lock_configuration = true`) refuses
  * every `SET` and every file access from an author connection, but on the pinned 1.5.6.0 (re-probed 2026-11-13) the
@@ -44,12 +45,18 @@ import java.sql.SQLException
  * code point up to U+2FFFF, whether it runs the call form, and requires the gate to refuse every
  * form it runs.
  *
- * Of the pinned driver's 943 functions, three execute SQL text — the two carriers and one of
+ * Of the pinned driver's 1,163 core functions, three execute SQL text — the two carriers and one of
  * [REFUSED_NAMES]; `DuckDbCarrierCatalogTest` pins that set and goes red if a driver bump adds
  * another.
  *
- * Known false positive, accepted by the ruling: a string or identifier that merely contains a
- * refused name (a column so named) is refused too.
+ * ## Standing refusals
+ *
+ * The owner ruling of 2026-12-11 denies author access to engine-wide activity, resource and
+ * grammar controls, cloud administration, sequence resets and new catalog maintenance operations. The catalog
+ * review test in datasources requires re-review whenever the driver or extensions add capabilities.
+ *
+ * Both parts inspect the whole text. A string, comment or identifier that merely contains a
+ * refused name is refused too.
  *
  * The refusal is a [DuckDbAuthorSqlRefusal]: an [SQLException] with SQLState `42501`, so it travels
  * every boundary a driver refusal travels and maps to `pipeline.node.query_execution_failed`
@@ -62,6 +69,87 @@ object DuckDbAuthorSqlGate {
     /** Refused anywhere in the text, case-insensitively. */
     val REFUSED_NAMES: List<String> =
         listOf("enable_logging", "disable_logging", "truncate_duckdb_logs", "json_execute_serialized_sql")
+
+    /** Standing function refusals, kept separate from settings for the catalog review. */
+    val STANDING_REFUSED_FUNCTIONS: List<String> =
+        listOf(
+            "__aws__cloudformation__stack__create",
+            "__aws__cloudformation__stack__destroy",
+            "__aws__cloudformation__stack__list",
+            "__aws__cloudformation__stack__resolve",
+            "__aws__cloudformation__stack__status",
+            "__aws__expired",
+            "__aws__s3__bucket__create",
+            "__aws__s3__bucket__destroy",
+            "__aws__s3__bucket__list",
+            "__aws__s3__bucket__status",
+            "__aws__s3tables__bucket__create",
+            "__aws__s3tables__bucket__destroy",
+            "__aws__s3tables__bucket__list",
+            "__aws__s3tables__bucket__resolve",
+            "__aws__s3tables__bucket__status",
+            "__aws__system_table__create",
+            "__aws__system_table__destroy",
+            "__aws__system_table__list",
+            "__aws__system_table__status",
+            "add_grammar_extension",
+            "aws_system_table",
+            "aws_system_table_families",
+            "aws_system_tables",
+            "cloudformation_create_stack",
+            "cloudformation_delete_stack",
+            "cloudformation_describe_stack",
+            "cloudformation_describe_stacks",
+            "cloudformation_list_stacks",
+            "create_external_resource",
+            "deregister_external_resource",
+            "destroy_external_resource",
+            "duckdb_aws_session_id",
+            "duckdb_eviction_queues",
+            "duckdb_extension_repositories",
+            "duckdb_external_resource_types",
+            "duckdb_external_resources",
+            "duckdb_grammar_extensions",
+            "duckdb_live_query_metrics",
+            "duckdb_triggers",
+            "iceberg_expire_snapshots",
+            "iceberg_rewrite_data_files",
+            "iceberg_rollback_to_snapshot",
+            "iceberg_scan_plan",
+            "iceberg_scan_tasks",
+            "iceberg_view_metadata",
+            "register_external_resource",
+            "register_external_resource_type",
+            "remove_grammar_extension",
+            "s3_bucket_metadata_configuration",
+            "s3_bucket_tags",
+            "s3_buckets",
+            "s3_create_bucket",
+            "s3_create_bucket_metadata_configuration",
+            "s3_delete_bucket",
+            "s3_delete_bucket_metadata_configuration",
+            "s3_get_bucket",
+            "s3_update_bucket",
+            "s3tables_create_table_bucket",
+            "s3tables_delete_table_bucket",
+            "s3tables_get_table_bucket",
+            "s3tables_namespaces",
+            "s3tables_table_bucket_tags",
+            "s3tables_table_buckets",
+            "s3tables_table_metadata_location",
+            "s3tables_tables",
+            "setval",
+        )
+
+    /** Standing setting refusals, also matched anywhere in the text, case-insensitively. */
+    val STANDING_REFUSED_NAMES: List<String> =
+        STANDING_REFUSED_FUNCTIONS +
+            listOf(
+                "active_grammar_extensions",
+                "aws_default_credentials",
+                "current_dialect",
+                "dialect_compatibility_mode",
+            )
 
     /**
      * One character that may separate a carrier's name from its argument list: ASCII whitespace,
@@ -86,9 +174,13 @@ object DuckDbAuthorSqlGate {
         // form never spells the carrier word cannot match it. Lower-casing first is safe in this
         // direction: it can only turn more text into the word, never less.
         if (CARRIER_WORD in lowered && CARRIER_CALL.containsMatchIn(lowered)) throw refusal("a call to `query` or `query_table`")
+        STANDING_REFUSED_NAMES.firstOrNull { it in lowered }?.let(::refuseStandingName)
     }
 
     private const val CARRIER_WORD = "query"
+
+    private fun refuseStandingName(name: String): Nothing =
+        throw DuckDbAuthorSqlRefusal("DuckDB capability `$name` is not offered to author SQL.")
 
     private fun refusal(what: String): DuckDbAuthorSqlRefusal =
         DuckDbAuthorSqlRefusal(

@@ -239,6 +239,12 @@ internal object DialectRefusalSets {
      *  - `extension_directory`, `extension_directories`, `secret_directory`, `home_directory`,
      *    `file_search_path`, `temp_directory` — any value re-points engine file I/O, the §5.6
      *    file-path category.
+     *  - `extension_repository_directory` — selects the on-disk trust store.
+     *  - `allow_extension_repositories` — controls whether the engine trusts custom repositories.
+     *  - `aws_default_credentials` — the lake adapter disables fallback to the host credential chain.
+     *  - `logging_sink` — can select file-backed logging.
+     *  - `extra_http_headers` — may carry authorization values in plaintext.
+     *  - `redact_http_logs` — disabling redaction can expose credentials in request logs.
      *  - `allowed_paths` — **adds** to the filesystem sandbox allowlist rather than narrowing it
      *    (proven: the probe's path is appended to the engine's list, not swapped for it).
      *
@@ -294,6 +300,12 @@ internal object DialectRefusalSets {
             "file_search_path",
             "temp_directory",
             "allowed_paths",
+            "extension_repository_directory",
+            "allow_extension_repositories",
+            "aws_default_credentials",
+            "logging_sink",
+            "extra_http_headers",
+            "redact_http_logs",
             // #845: the object-store egress path. The managed lake row's proxy is configuration's (its dialect key
             // `egress_proxy`); no caller points any DuckDB or LAKE engine's httpfs traffic elsewhere, or supplies proxy
             // credentials, through properties.jdbc.

@@ -128,6 +128,7 @@ class LakeDialectAdapterTest {
         // The randomized spill path is exercised through the real pool in LakeSpillIntegrationTest.
         lakeFixed.connectionInit(attachLake()).withoutGeneratedSpill() shouldContainExactly
             listOf(
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "ATTACH '${tempDir.resolve("one.db")}' AS \"a1\" (READ_ONLY)",
                 "ATTACH '${tempDir.resolve("two.db")}' AS \"a2\" (READ_ONLY)",
                 "SET memory_limit = '2048MB'",
@@ -151,6 +152,8 @@ class LakeDialectAdapterTest {
                 "LOAD httpfs",
                 "INSTALL aws",
                 "LOAD aws",
+                "SET GLOBAL aws_default_credentials = false",
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "CREATE OR REPLACE SECRET dp_lake (TYPE s3, PROVIDER credential_chain, REGION 'us-east-1')",
                 "SET memory_limit = '2048MB'",
                 "SET preserve_insertion_order = false",
@@ -179,6 +182,8 @@ class LakeDialectAdapterTest {
                 "LOAD httpfs",
                 "INSTALL aws",
                 "LOAD aws",
+                "SET GLOBAL aws_default_credentials = false",
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "SET memory_limit = '2048MB'",
                 "SET preserve_insertion_order = false",
                 "SET http_timeout = 10",
@@ -240,6 +245,8 @@ class LakeDialectAdapterTest {
                 "SET extension_directory = '/opt/duckdb/extensions'",
                 "LOAD httpfs",
                 "LOAD aws",
+                "SET GLOBAL aws_default_credentials = false",
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "CREATE OR REPLACE SECRET dp_lake (TYPE s3, PROVIDER credential_chain, REGION 'us-east-1')",
                 "SET memory_limit = '2048MB'",
                 "SET preserve_insertion_order = false",
@@ -305,6 +312,8 @@ class LakeDialectAdapterTest {
                 "SET extension_directory = '/opt/duckdb/extensions'",
                 "LOAD httpfs",
                 "LOAD aws",
+                "SET GLOBAL aws_default_credentials = false",
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "CREATE OR REPLACE SECRET dp_lake (TYPE s3, KEY_ID 'minioadmin', SECRET 'minio-secret', REGION 'us-east-1', " +
                     "ENDPOINT 'minio:9000', URL_STYLE 'path', USE_SSL false)",
                 "SET memory_limit = '512MB'",
@@ -368,10 +377,12 @@ class LakeDialectAdapterTest {
     }
 
     @Test
-    fun `a bundled local lake still emits no extension statements at all`() {
+    fun `a bundled local lake still emits no extension install or load statements`() {
         // The directory knob does not reopen what the catalog.kind conditional closes: a lake
         // over reachable paths needs no extensions, and SET extension_directory would be noise.
-        lakeBundled.connectionInit(lakeDatasource()).none { it.contains("extension") || it.startsWith("LOAD") } shouldBe true
+        lakeBundled.connectionInit(lakeDatasource()).none {
+            it.startsWith("SET extension_directory") || it.startsWith("INSTALL") || it.startsWith("LOAD")
+        } shouldBe true
     }
 
     @Test
@@ -570,6 +581,7 @@ class LakeDialectAdapterTest {
 
         init shouldContainExactly
             listOf(
+                "SET GLOBAL allow_extension_repositories = 'forbidden'",
                 "SET memory_limit = '512MB'",
                 "SET threads = 4",
                 "SET temp_directory = '${tempDir.absolutePath}/spill'",

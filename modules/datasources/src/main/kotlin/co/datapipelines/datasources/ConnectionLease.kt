@@ -166,16 +166,22 @@ internal fun SQLException.isConnectionFailure(): Boolean {
 }
 
 /** The connection-family test for ONE exception, without chain inspection. */
-private fun SQLException.directlyIsConnectionFailure(): Boolean =
-    sqlState?.take(2) in ConnectionLease.CONNECTION_FAILURE_SQLSTATE_CLASSES ||
-        sqlState in ConnectionLease.CONNECTION_FAILURE_SQLSTATES ||
-        this is java.sql.SQLTransientConnectionException ||
-        this is java.sql.SQLNonTransientConnectionException ||
-        this is java.sql.SQLRecoverableException ||
-        this is java.sql.SQLTimeoutException ||
-        isSqliteConnectionLoss() ||
-        isH2ConnectionLoss() ||
-        isDriverClosedConnectionMessage()
+private fun SQLException.directlyIsConnectionFailure(): Boolean {
+    // DuckDB JDBC 2.0.1.0 uses class 08 for its own closed-statement lifecycle error.
+    // The same connection can still prepare and run a different statement.
+    if (sqlState == "08003" && errorCode == DUCKDB_STATEMENT_CLOSED_CODE && message == "Statement was closed") return false
+    return sqlState?.take(2) in ConnectionLease.CONNECTION_FAILURE_SQLSTATE_CLASSES ||
+            sqlState in ConnectionLease.CONNECTION_FAILURE_SQLSTATES ||
+            this is java.sql.SQLTransientConnectionException ||
+            this is java.sql.SQLNonTransientConnectionException ||
+            this is java.sql.SQLRecoverableException ||
+            this is java.sql.SQLTimeoutException ||
+            isSqliteConnectionLoss() ||
+            isH2ConnectionLoss() ||
+            isDriverClosedConnectionMessage()
+}
+
+private const val DUCKDB_STATEMENT_CLOSED_CODE = 2402
 
 /**
  * The vendored sqlite-jdbc's `SQLiteException` extends plain `SQLException` with a **null

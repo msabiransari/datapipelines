@@ -109,6 +109,12 @@ class DialectRefusalSetsTest {
                 "file_search_path",
                 "temp_directory",
                 "allowed_paths",
+                "extension_repository_directory",
+                "allow_extension_repositories",
+                "aws_default_credentials",
+                "logging_sink",
+                "extra_http_headers",
+                "redact_http_logs",
                 // #845: the object-store egress path is configuration's (the managed row's `egress_proxy`).
                 "http_proxy",
                 "http_proxy_username",
@@ -125,6 +131,28 @@ class DialectRefusalSetsTest {
                 withClue("properties.jdbc.$key must be refused for $dialect") {
                     refusalErrorsForJdbcProperty(dialect, key).map { it.code } shouldContain
                         DatasourceErrorCodes.PROPERTIES_INVALID
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `1229 - extension trust credential and logging keys are refused through both carriers`() {
+        val keys = listOf(
+            "extension_repository_directory",
+            "allow_extension_repositories",
+            "aws_default_credentials",
+            "logging_sink",
+            "extra_http_headers",
+            "redact_http_logs",
+        )
+        listOf(Dialect.DUCKDB, Dialect.LAKE).forEach { dialect ->
+            val refusedKeys = DialectRefusalSets.forDialect(dialect)
+            keys.forEach { key ->
+                withClue("$key is refused for $dialect") {
+                    refusalErrorsForJdbcProperty(dialect, key).map { it.code } shouldContain DatasourceErrorCodes.PROPERTIES_INVALID
+                    val errors = JdbcUrlGuard.refusalErrors("jdbc:duckdb:db;$key=test", refusedKeys)
+                    errors?.code shouldBe DatasourceErrorCodes.JDBC_URL_MALFORMED
                 }
             }
         }

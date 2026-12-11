@@ -2082,10 +2082,14 @@ row and no text. Combined terms (`AND`) and alternatives (`OR`) retain every dec
 licence text.
 
 **Re-pinning a core or extension version refreshes the closure** in the same commit
-as the sums (docs/deployment.md §3.1). For each extension, at its footer commit, merge
-the extensions' `vcpkg.json` manifests the way DuckDB's main-extensions build does, at
-the vcpkg baseline and with the extension-ci-tools and per-extension overlay ports.
-Walk every port's `vcpkg.json` at its baseline or overlay commit. Evaluate `platform`
+as the sums (docs/deployment.md §3.1). Start from the build workflow for each
+published binary and its footer commit. DuckDB 2.0 builds extensions in different groups.
+For the bundled v2.0.1 set, Avro uses the core group, HTTPFS and Iceberg use
+the cloud group's manifests and overlays, and AWS uses its own distribution build.
+Record each group's input commits, vcpkg baseline, overlays and enabled features. The
+AWS checkout used as a group overlay can differ from the AWS binary's footer commit.
+Use that group's combined manifest to resolve every port's `vcpkg.json` at its baseline
+or overlay commit. Evaluate `platform`
 for `linux & x64` and `linux & arm64` separately and honour top-level
 `"default-features": false`. A port reached only through `"host": true` edges, and a
 `vcpkg-*` script port, is `build-only`: it is built for the host triplet and nothing
@@ -2094,6 +2098,8 @@ platforms' binaries. Add every DuckDB core `third_party` directory whose namespa
 symbols survive in both, and every library vendored inside a port that its symbols
 witness. Inlined header code is witnessed through its caller's symbol. A library the
 binaries witness that the closure lacks is a finding, as is a platform difference.
+Use the symbols and embedded version strings to resolve a version when the two targets
+differ. Check libraries built into the binary as well as ones named in the port closure.
 Before writing a row, read the port's upstream `LICENSE` at that version. Write the
 expression and source into both the TSV and `DuckDbExtensionLicenses.kt`, and vendor
 any new SPDX text from the allowlist's snapshot. A notice SPDX does not list is a

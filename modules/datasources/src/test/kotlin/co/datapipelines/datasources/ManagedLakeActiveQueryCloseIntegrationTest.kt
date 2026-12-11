@@ -33,6 +33,7 @@ import software.amazon.awssdk.services.s3.S3Configuration
 import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
@@ -404,23 +405,59 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
             },
         )
 
-    /**
-     * Returns the CPU nanoseconds the query's thread has burned once two reads [EXECUTING_CPU_GAP] apart show it
-     * rising by at least [EXECUTING_CPU_MIN] while the statement has not returned: the engine is executing on it,
-     * not waiting on the store. (The driver's own progress counter reads 0 here: the engine's progress tracking is
-     * off and the generation's §15a lock forbids switching it on, so the thread's CPU time is the observation.)
-     */
-    private fun awaitExecuting(run: RunningQuery): Long {
-        val threads = ManagementFactory.getThreadMXBean()
-        val until = System.nanoTime() + EXECUTING_BUDGET.toNanos()
-        while (System.nanoTime() < until) {
-            val before = threads.getThreadCpuTime(run.thread.threadId())
-            Thread.sleep(EXECUTING_CPU_GAP.toMillis())
-            val after = threads.getThreadCpuTime(run.thread.threadId())
-            withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
-            if (before >= 0 && after - before >= EXECUTING_CPU_MIN.toNanos()) return after
+    /** Observes an unfinished query consuming CPU on its JDBC caller or a native engine worker. */
+    private fun awaitExecuting(
+        run: RunningQuery,
+        budget: Duration = EXECUTING_BUDGET,
+    ): Long {
+        val tasks = Path.of("/proc/self/task")
+        fun nativeCpu(): Map<Path, Long> {
+            if (!Files.isDirectory(tasks)) return emptyMap()
+            return Files.list(tasks).use { entries ->
+                entries.toList().mapNotNull { task ->
+                    try {
+                        val nanos = Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
+                        task to nanos
+                    } catch (_: NoSuchFileException) {
+                        // A thread can exit between listing the task directory and reading its counters.
+                        null
+                    }
+                }.toMap()
+            }
         }
-        error("the query thread never burned $EXECUTING_CPU_MIN of CPU per $EXECUTING_CPU_GAP within $EXECUTING_BUDGET")
+
+        val threads = ManagementFactory.getThreadMXBean()
+        val caller = run.thread.threadId()
+        val minimum = EXECUTING_CPU_MIN.toNanos()
+        val until = System.nanoTime() + budget.toNanos()
+        while (System.nanoTime() < until) {
+            val callerBefore = threads.getThreadCpuTime(caller)
+            val nativeBefore = nativeCpu()
+            Thread.sleep(EXECUTING_CPU_GAP.toMillis())
+            val callerAfter = threads.getThreadCpuTime(caller)
+            withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
+            if (callerBefore >= 0 && callerAfter - callerBefore >= minimum) return callerAfter
+            nativeCpu().entries.firstOrNull { (task, after) ->
+                nativeBefore[task]?.let { before -> after - before >= minimum } == true
+            }?.let { return it.value }
+        }
+        error("the unfinished query did not consume the minimum CPU within the witness budget")
+    }
+
+    @Test
+    fun `the CPU witness times out while the watched statement has not started`() {
+        java.sql.DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.prepareStatement("SELECT 1").use { statement ->
+                val run = RunningQuery(statement)
+                val failure =
+                    org.junit.jupiter.api.assertTimeout(Duration.ofSeconds(4)) {
+                        org.junit.jupiter.api.assertThrows<IllegalStateException> {
+                            awaitExecuting(run, Duration.ofSeconds(2))
+                        }
+                    }
+                failure.message shouldBe "the unfinished query did not consume the minimum CPU within the witness budget"
+            }
+        }
     }
 
     /** The query on its own thread; [outcome] is `completed:<count>` or `failed:<class>: <message>`. */
@@ -498,9 +535,9 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         const val CURRENT = "$METADATA/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
 
         /**
-         * Calling-thread CPU witness across DuckDB 1.5 and 2.0: reads the managed `trips` view via a scalar count and
-         * scans `range(1000000000000)` on the calling Java thread, so nothing but the close can end it inside the
-         * bound (a 4-way cross-join moves onto worker threads on DuckDB 2.0, leaving the calling thread at 0 ms CPU).
+         * The scalar count reads the managed `trips` view before scanning a trillion-row range.
+         * DuckDB may run the scan on the calling thread or on a native worker. The scan outlasts
+         * the close assertion's bound on both drivers.
          */
         const val LONG_QUERY = "SELECT count(*) FROM range(1000000000000) r(i) WHERE i + (SELECT count(*) FROM trips) < 0"
 

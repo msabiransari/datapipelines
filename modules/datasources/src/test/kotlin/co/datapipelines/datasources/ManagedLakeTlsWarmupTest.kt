@@ -62,7 +62,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.sql.Connection
 import java.sql.DriverManager
@@ -370,6 +369,36 @@ class ManagedLakeTlsWarmupTest {
             )
         } finally {
             fx.setStoreMode("up")
+        }
+    }
+
+    @Test
+    fun `target driver direct and proxied trusted reads require the cold engine warmup`() {
+        val fixture = requireCluster()
+        fixture.setStoreMode("up")
+        val routes = listOf("direct" to null, "proxied" to TlsFixtureCluster.ENVOY_ADDRESS)
+        routes.forEach { (route, proxy) ->
+            val healthy = fixture.runColdClient("$route-healthy", proxy)
+            val omitted = fixture.runColdClient("$route-omitted", proxy)
+            println(
+                "TLS_WARMUP_PAIR route=$route driver=${omitted.driverVersion} core=${omitted.coreVersion} " +
+                    "warmup_ms=${healthy.warmupMs} omitted_ms=${omitted.warmupMs} " +
+                    "warmup_proxy=${healthy.warmupEnvoyDelta} omitted_proxy=${omitted.warmupEnvoyDelta} " +
+                    "warmup_read_proxy=${healthy.readEnvoyDelta} omitted_read_proxy=${omitted.readEnvoyDelta} " +
+                    "warmup_sockets=${healthy.warmupNonLoopbackSockets} omitted_sockets=${omitted.warmupNonLoopbackSockets} " +
+                    "trusted_error=${omitted.trustedError}",
+            )
+            assertAll(
+                { healthy.trustedValue shouldBe TlsFixtureCluster.KNOWN_MARKER },
+                { omitted.trustedValue shouldBe null },
+                { omitted.trustedError.shouldNotBeNull() shouldContain "Cannot read a CA certificate bundle" },
+                { omitted.warmupMs shouldBeLessThan STARTUP_BUDGET_MS },
+                { omitted.warmupEnvoyDelta shouldBe 0 },
+                { omitted.warmupStoreDelta shouldBe 0 },
+                { omitted.warmupNonLoopbackSockets.shouldBeEmpty() },
+                { omitted.localFileError.shouldNotBeNull() shouldContain LOCAL_FS_DISABLED_ERROR },
+                { omitted.lockConfigError.shouldNotBeNull() shouldContain CONFIG_LOCKED_ERROR },
+            )
         }
     }
 
@@ -698,6 +727,7 @@ private data class ColdClientResult(
     val readEnvoyDelta: Int,
     val sameGeneration: Boolean,
     val trustedValue: String?,
+    val trustedError: String?,
     val untrustedError: String?,
     val localFileError: String?,
     val lockConfigError: String?,
@@ -1147,7 +1177,7 @@ private class TlsFixtureCluster(
             val certsDir = Files.createDirectories(workDir.resolve("certs"))
             TlsCertGenerator.generateAll(certsDir, MINIO_ALIAS, RELAY_ALIAS, caBStorePass)
             caACertPath = certsDir.resolve("ca-a.crt")
-            extensionDir = TlsExtensionStage.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"))
+            extensionDir = VerifiedDuckDbExtensions.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"), listOf("httpfs", "aws"))
             cpMount = TlsExtensionStage.stageClasspath(workDir.resolve("cp"))
             startMinio(certsDir)
             seedKnownObject()
@@ -1348,6 +1378,7 @@ private class TlsFixtureCluster(
             readEnvoyDelta = readEnvoyDelta,
             sameGeneration = resultJson.path("sameGeneration").asBoolean(),
             trustedValue = resultJson.get("trustedValue")?.takeIf { !it.isNull }?.asText(),
+            trustedError = resultJson.get("trustedError")?.takeIf { !it.isNull }?.asText(),
             untrustedError = resultJson.get("untrustedError")?.takeIf { !it.isNull }?.asText(),
             localFileError = resultJson.get("localFileError")?.takeIf { !it.isNull }?.asText(),
             lockConfigError = resultJson.get("lockConfigError")?.takeIf { !it.isNull }?.asText(),
@@ -1958,29 +1989,10 @@ private object TlsCertGenerator {
 
 /** Stages SHA-256-verified DuckDB extensions and the test classpath for isolated container execution. */
 private object TlsExtensionStage {
-    private const val COPY_BUF_BYTES = 8_192
-
     data class ClasspathMount(
         val hostDir: Path,
         val containerClasspath: String,
     )
-
-    fun prepareVerifiedExtensions(
-        root: Path,
-        targetRoot: Path,
-    ): Path {
-        val coreVersion = queryDuckDbCoreVersion()
-        val platform = containerPlatform()
-        val manifest = parseExtensionManifest(root.resolve("deploy/duckdb-extensions.sha256"))
-        val needed = listOf("httpfs", "aws")
-        val targetDir = Files.createDirectories(targetRoot.resolve(coreVersion).resolve(platform))
-        val missing = copyOrFindMissing(needed, coreVersion, platform, manifest, targetDir)
-        if (missing.isNotEmpty()) {
-            bootstrapMissingExtensions(targetRoot, missing)
-        }
-        verifyDigests(needed, coreVersion, platform, manifest, targetDir)
-        return targetRoot
-    }
 
     fun stageClasspath(stageDir: Path): ClasspathMount {
         val jarsDir = Files.createDirectories(stageDir.resolve("jars"))
@@ -1997,59 +2009,6 @@ private object TlsExtensionStage {
         }
         containerEntries += "/app/cp/jars/*"
         return ClasspathMount(stageDir, containerEntries.joinToString(":"))
-    }
-
-    private fun copyOrFindMissing(
-        needed: List<String>,
-        coreVersion: String,
-        platform: String,
-        manifest: Map<String, String>,
-        targetDir: Path,
-    ): List<String> {
-        val candidates =
-            listOf(
-                Path.of("/opt/duckdb/extensions"),
-                Path.of(System.getProperty("user.home"), ".duckdb", "extensions"),
-            )
-        val missing = mutableListOf<String>()
-        for (ext in needed) {
-            val relKey = "$coreVersion/$platform/$ext.duckdb_extension"
-            val expectedSha = requireNotNull(manifest[relKey]) { "Missing $relKey in deploy/duckdb-extensions.sha256" }
-            val matched = candidates.map { it.resolve(relKey) }.firstOrNull { Files.isRegularFile(it) && sha256Hex(it) == expectedSha }
-            if (matched != null) {
-                Files.copy(matched, targetDir.resolve("$ext.duckdb_extension"))
-            } else {
-                missing += ext
-            }
-        }
-        return missing
-    }
-
-    private fun bootstrapMissingExtensions(
-        targetRoot: Path,
-        missing: List<String>,
-    ) {
-        DriverManager.getConnection("jdbc:duckdb:").use { duck ->
-            duck.createStatement().use { st ->
-                st.execute("SET extension_directory = '${targetRoot.toAbsolutePath()}'")
-                missing.forEach { ext -> st.execute("INSTALL $ext") }
-            }
-        }
-    }
-
-    private fun verifyDigests(
-        needed: List<String>,
-        coreVersion: String,
-        platform: String,
-        manifest: Map<String, String>,
-        targetDir: Path,
-    ) {
-        for (ext in needed) {
-            val relKey = "$coreVersion/$platform/$ext.duckdb_extension"
-            val expectedSha = manifest.getValue(relKey)
-            val actualSha = sha256Hex(targetDir.resolve("$ext.duckdb_extension"))
-            check(actualSha == expectedSha) { "Extension digest mismatch for $relKey: expected $expectedSha, got $actualSha" }
-        }
     }
 
     private fun copyDirectory(
@@ -2084,45 +2043,6 @@ private object TlsExtensionStage {
         } catch (_: IOException) {
             Files.copy(src, dst)
         }
-    }
-
-    private fun queryDuckDbCoreVersion(): String =
-        DriverManager.getConnection("jdbc:duckdb:").use { duck ->
-            duck.createStatement().use { st ->
-                st.executeQuery("PRAGMA version").use { rs ->
-                    rs.next()
-                    rs.getString(1)
-                }
-            }
-        }
-
-    private fun containerPlatform(): String =
-        when (System.getProperty("os.arch").lowercase()) {
-            "aarch64", "arm64" -> "linux_arm64"
-            else -> "linux_amd64"
-        }
-
-    private fun parseExtensionManifest(path: Path): Map<String, String> =
-        Files
-            .readAllLines(path)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .associate { line ->
-                val parts = line.split(Regex("\\s+"), limit = 2)
-                parts[1] to parts[0]
-            }
-
-    private fun sha256Hex(path: Path): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        Files.newInputStream(path).use { input ->
-            val buf = ByteArray(COPY_BUF_BYTES)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
 
@@ -2456,7 +2376,8 @@ internal object ManagedLakeTlsClientMain {
                 val sampler = startSocketSampler(sampling, nonLoopback)
                 val startNs = System.nanoTime()
                 try {
-                    initializer.initialize(conn)
+                    val initializationConnection = if (mode.endsWith("-omitted")) omitWarmup(conn) else conn
+                    initializer.initialize(initializationConnection)
                 } finally {
                     warmupMs = (System.nanoTime() - startNs) / 1_000_000L
                     sampling.set(false)
@@ -2482,6 +2403,18 @@ internal object ManagedLakeTlsClientMain {
         }
         coordDir.resolve("result.json").writeText(json.writeValueAsString(out))
     }
+
+    /** Suppress only the test's warm-up read while exercising the same setup and lockdown. */
+    private fun omitWarmup(connection: Connection): Connection =
+        object : Connection by connection {
+            override fun createStatement(): Statement {
+                val statement = connection.createStatement()
+                return object : Statement by statement {
+                    override fun execute(sql: String): Boolean =
+                        if (sql == ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL) false else statement.execute(sql)
+                }
+            }
+        }
 
     private fun recordWarmupMetrics(
         out: ObjectNode,
@@ -2511,7 +2444,12 @@ internal object ManagedLakeTlsClientMain {
         caBDirectUrl: String,
     ) {
         val readStartNs = System.nanoTime()
-        if (mode == "proxied-untrusted") {
+        if (mode.endsWith("-omitted")) {
+            val trusted = "SELECT marker FROM read_parquet('s3://$bucket/$knownKey')"
+            val read = runCatching { singleString(conn, trusted) }
+            out.put("trustedValue", read.getOrNull())
+            out.put("trustedError", read.exceptionOrNull()?.message)
+        } else if (mode == "proxied-untrusted") {
             out.putNull("trustedValue")
             out.put("untrustedError", queryError(conn, "SELECT marker FROM read_parquet('s3://$bucket/$knownKey')"))
         } else {

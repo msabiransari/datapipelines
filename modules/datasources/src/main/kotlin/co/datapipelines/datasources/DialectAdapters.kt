@@ -662,9 +662,9 @@ class LakeDialectAdapter(
         )
 
     /**
-     * §4.2A — the per-connection setup, generated from typed fields in a fixed order: extensions,
-     * then the credential secret, then the catalogs. Nothing here interpolates author SQL, and
-     * every value that reaches a string literal is single-quote-escaped.
+     * §4.2A — the setup applies [storageInit], then attaches catalogs and sets engine limits.
+     * Nothing here interpolates author SQL, and every value that reaches a string literal is
+     * single-quote-escaped. Managed generations apply their lockdown after this setup and the views.
      */
     override fun connectionInit(datasource: Datasource): List<String> =
         buildList {
@@ -674,11 +674,18 @@ class LakeDialectAdapter(
             addAll(limitStatements(datasource))
         }
 
-    /** Trusted staging needs storage access while retaining its own memory and execution limits. */
+    /**
+     * Load the declared extensions, turn off implicit host credentials after loading AWS, forbid
+     * new extension repositories engine-wide, then create the configured credential secret.
+     * Trusted staging uses the same storage setup with its own memory and execution limits.
+     */
     fun storageInit(datasource: Datasource): List<String> =
         buildList {
-            addAll(extensionStatements(datasource.properties.dialect))
-            secretStatement(datasource, datasource.properties.dialect)?.let { add(it) }
+            val properties = datasource.properties.dialect
+            addAll(extensionStatements(properties))
+            if (properties["catalog.kind"] != null) add("SET GLOBAL aws_default_credentials = false")
+            add("SET GLOBAL allow_extension_repositories = 'forbidden'")
+            secretStatement(datasource, properties)?.let { add(it) }
         }
 
     override fun validateDialectProperties(properties: Map<String, Any?>): ValidationResult {

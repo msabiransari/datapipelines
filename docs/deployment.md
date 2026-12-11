@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.86
+**Status:** v1.87
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-11
 
 ---
 
@@ -91,7 +91,10 @@ and detected statements described below. A bump follows these steps in order:
    in the allowlist. The notices build refuses an ARG that is not the catalog version's
    core, a reviewed core tag other than `v<ARG>`, and a `duckdb` or `duckdb/*` closure
    row naming another core (DEVELOPMENT.md's message list).
-6. **The guard's lists and inventory.** Run `DriverVersionSpecDriftTest` — it tracks all three driver rows (DuckDB, H2, SQLite), one procedure each. Its red list
+6. **The guard's lists and inventory.** On the new driver, run the table-function review in `DuckDbVersionTest`
+   with the four verified extensions. Classify each new table function before refreshing other
+   catalog expectations. Add a standing refusal for any new function whose access cannot be
+   established under the existing lease rules. Run `DriverVersionSpecDriftTest` — it tracks all three driver rows (DuckDB, H2, SQLite), one procedure each. Its red list
    contains detected, non-allowlisted literals that name an old version without dated
    provenance: move each to the new version, or re-word it when the old version was
    the point. Its re-probe list names detected provenance notes and source locations
@@ -1939,6 +1942,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.87 | 1229 (#1229) | **§3.1:** require the bundled table-function review before refreshing catalog expectations on a DuckDB upgrade. |
 | 2026-12-10 | v1.86 | 1229 (#1229) | **§3.1:** the image bundles the DuckDB extensions for core v2.0.1. **New §3.1.1 "Upgrading a deployment across DuckDB 2.0":** the saved SQL to compare first, which database files 1.5 can still open, and the rollback that keeps the writes made on 2.0. |
 | 2026-11-25 | v1.85 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution whose `--max-time 10` bound is curl's own (not an external `timeout`), so the status and MIME survive a stream still open at the ten-second mark, and which classifies a refusal, a transport failure, a missing status line, a zero-frame answer or an immediate burst that then closes as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-12-04 | v1.84 | promotion-tree-walk, APIs as rows | **§6.3A:** an API travels only to a level-2 target; a sender lists no API against a level-1 target. |

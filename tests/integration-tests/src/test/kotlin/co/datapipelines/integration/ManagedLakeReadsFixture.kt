@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.s3.S3Configuration
 import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
@@ -530,18 +531,40 @@ class ManagedLakeReadsFixture(
                 .invoke(pool) as Connection
         }
 
-        /** The CPU nanoseconds [run]'s thread burned once two reads apart show it rising: the engine is executing. */
+        /** Observes an unfinished query consuming CPU on its JDBC caller or a native engine worker. */
         internal fun awaitBurning(run: LongRead): Long {
+            val tasks = Path.of("/proc/self/task")
+            fun nativeCpu(): Map<Path, Long> {
+                if (!Files.isDirectory(tasks)) return emptyMap()
+                return Files.list(tasks).use { entries ->
+                    entries.toList().mapNotNull { task ->
+                        try {
+                            val nanos = Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
+                            task to nanos
+                        } catch (_: NoSuchFileException) {
+                            // A thread can exit between listing the task directory and reading its counters.
+                            null
+                        }
+                    }.toMap()
+                }
+            }
+
             val threads = ManagementFactory.getThreadMXBean()
+            val caller = run.thread.threadId()
+            val minimum = Duration.ofMillis(EXECUTING_CPU_MIN_MILLIS).toNanos()
             val until = System.nanoTime() + Duration.ofSeconds(EXECUTING_BUDGET_SECONDS).toNanos()
             while (System.nanoTime() < until) {
-                val before = threads.getThreadCpuTime(run.thread.threadId())
+                val callerBefore = threads.getThreadCpuTime(caller)
+                val nativeBefore = nativeCpu()
                 Thread.sleep(EXECUTING_GAP_MILLIS)
-                val after = threads.getThreadCpuTime(run.thread.threadId())
+                val callerAfter = threads.getThreadCpuTime(caller)
                 withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
-                if (before >= 0 && after - before >= Duration.ofMillis(EXECUTING_CPU_MIN_MILLIS).toNanos()) return after
+                if (callerBefore >= 0 && callerAfter - callerBefore >= minimum) return callerAfter
+                nativeCpu().entries.firstOrNull { (task, after) ->
+                    nativeBefore[task]?.let { before -> after - before >= minimum } == true
+                }?.let { return it.value }
             }
-            error("the query thread never burned CPU within $EXECUTING_BUDGET_SECONDS s")
+            error("the unfinished query did not consume the minimum CPU within the witness budget")
         }
 
         internal fun awaitUntil(

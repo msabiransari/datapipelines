@@ -1,6 +1,7 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.datasources.crypto.CredentialEncryptor
+import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ReapOutcome
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
@@ -18,7 +19,14 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.SQLException
 import java.util.UUID
 
 /**
@@ -118,6 +126,124 @@ class DatasourceRegistryIntegrationTest {
                 }
             }
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource("DUCKDB,true", "DUCKDB,false", "LAKE,true", "LAKE,false")
+    fun `a one slot DuckDB family pool cleans up early-close and failed streams`(
+        dialect: Dialect,
+        autoCommit: Boolean,
+        @TempDir scratch: Path,
+    ) {
+        val url = "jdbc:duckdb:${scratch.resolve("local.duckdb")}"
+        val external = scratch.resolve("external.duckdb")
+        DriverManager.getConnection(url).use { it.executeFixture("CREATE TABLE marker (id BIGINT PRIMARY KEY)") }
+        if (dialect == Dialect.LAKE) {
+            DriverManager.getConnection("jdbc:duckdb:$external").use {
+                it.executeFixture("CREATE TABLE external_marker AS SELECT 7 AS id")
+            }
+        }
+        val datasource = Datasource(
+            name = "streaming_test",
+            displayName = "Streaming test",
+            dialect = dialect,
+            jdbcUrl = url,
+            credentialKind = CredentialKind.NONE,
+            properties = DatasourceProperties(
+                hikari = if (autoCommit) mapOf("maximumPoolSize" to 1) else mapOf("maximumPoolSize" to 1, "autoCommit" to false),
+                jdbc = mapOf("jdbc_stream_results" to "true"),
+                dialect = if (dialect == Dialect.LAKE) mapOf("attach" to "attached=$external") else emptyMap(),
+            ),
+        )
+        val roots = DatasourceFileRoots(listOf(scratch))
+        val service = DefaultDatasourceRegistry(
+            DatasourceRepository(jdbc),
+            encryptor,
+            validator = DatasourceValidator(fileRoots = roots),
+            fileRoots = roots,
+        )
+        try {
+            service.validate(datasource).valid shouldBe true
+            val registered = service.save(datasource, owner)
+            val pool = service.poolFor(registered)
+            exerciseSuccessfulBorrow(pool, autoCommit)
+            exerciseFailedBorrow(pool, autoCommit)
+            assertNextBorrow(pool, dialect, autoCommit)
+        } finally {
+            service.shutdown()
+        }
+    }
+
+    private fun exerciseSuccessfulBorrow(pool: ConnectionPool, autoCommit: Boolean) {
+        pool.leaseConnection().use { connection ->
+            connection.autoCommit shouldBe autoCommit
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT range FROM range(4_000_000)").use { rows ->
+                    rows.next() shouldBe true
+                    rows.getLong(1) shouldBe 0L
+                }
+            }
+            if (autoCommit) {
+                connection.executeFixture("INSERT INTO marker VALUES (1)")
+            } else {
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("INSERT INTO marker SELECT range + 1 FROM range(10_000) RETURNING id").use { rows ->
+                        rows.next() shouldBe true
+                    }
+                }
+                connection.commit()
+            }
+        }
+    }
+
+    private fun exerciseFailedBorrow(pool: ConnectionPool, autoCommit: Boolean) {
+        pool.leaseConnection().use { connection ->
+            connection.autoCommit shouldBe autoCommit
+            connection.markerSummary() shouldBe expectedSummary(autoCommit)
+            if (!autoCommit) connection.executeFixture("INSERT INTO marker VALUES (-1)")
+            connection.createStatement().use { statement ->
+                val sql =
+                    "SELECT CASE WHEN range < 3_000_000 THEN range ELSE error('fixture fetch failed') END FROM range(4_000_000)"
+                statement.executeQuery(sql).use { rows ->
+                    rows.next() shouldBe true
+                    val e = shouldThrow<SQLException> { while (rows.next()) Unit }
+                    e.message shouldContain "fixture fetch failed"
+                }
+            }
+        }
+    }
+
+    private fun assertNextBorrow(pool: ConnectionPool, dialect: Dialect, autoCommit: Boolean) {
+        pool.leaseConnection().use { connection ->
+            connection.autoCommit shouldBe autoCommit
+            connection.markerSummary() shouldBe expectedSummary(autoCommit)
+            connection.executeFixture("INSERT INTO marker VALUES (20_000)")
+            if (!autoCommit) connection.commit()
+            if (dialect == Dialect.LAKE) {
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT id FROM attached.external_marker").use { rows ->
+                        rows.next() shouldBe true
+                        rows.getInt(1) shouldBe 7
+                    }
+                }
+                shouldThrow<SQLException> { connection.executeFixture("INSERT INTO attached.external_marker VALUES (8)") }
+                    .message shouldContain "read-only"
+            }
+        }
+    }
+
+    private fun expectedSummary(autoCommit: Boolean) = if (autoCommit) 1L to 1L else 10_000L to 50_005_000L
+
+    private fun Connection.markerSummary(): Pair<Long, Long> =
+        createStatement().use { statement ->
+            statement.executeQuery("SELECT count(*), sum(id) FROM marker").use { rows ->
+                rows.next() shouldBe true
+                rows.getLong(1) to rows.getLong(2)
+            }
+        }
+
+    private fun Connection.executeFixture(sql: String) {
+        createStatement().use { it.execute(sql) }
     }
 
     // ------------------ 158 (#129): the all-refused LAKE registry refuses the pool build
