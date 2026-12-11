@@ -53,8 +53,16 @@ class MessageCatalogTest {
 
         // The code points of the ASCII text 1,234,567, spelled out so that no formatter makes its own expectation.
         val grouped = intArrayOf(0x31, 0x2C, 0x32, 0x33, 0x34, 0x2C, 0x35, 0x36, 0x37).toList()
-        english.rows(1_234_567).codePoints().toArray().toList() shouldBe "other ".map { it.code } + grouped
-        arabic.rows(1_234_567).codePoints().toArray().toList() shouldBe "many ".map { it.code } + grouped
+        english
+            .rows(1_234_567)
+            .codePoints()
+            .toArray()
+            .toList() shouldBe "other ".map { it.code } + grouped
+        arabic
+            .rows(1_234_567)
+            .codePoints()
+            .toArray()
+            .toList() shouldBe "many ".map { it.code } + grouped
 
         Locale.getDefault() shouldBe before
     }

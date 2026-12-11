@@ -27,10 +27,16 @@ class PackagedCatalogTest {
     @Test
     fun `the loader and the three resources come out of the built archive`() {
         withClue("where the loader's class came from") {
-            real(MessageCatalogs::class.java.protectionDomain.codeSource.location.toURI()) shouldBe archive
+            real(
+                MessageCatalogs::class.java.protectionDomain.codeSource.location
+                    .toURI(),
+            ) shouldBe archive
         }
         for (name in FILES) {
-            val copies = MessageCatalogs::class.java.classLoader.getResources("$DIRECTORY/$name").toList()
+            val copies =
+                MessageCatalogs::class.java.classLoader
+                    .getResources("$DIRECTORY/$name")
+                    .toList()
             withClue("where $name came from: $copies") {
                 val connection = copies.single().openConnection().shouldBeInstanceOf<JarURLConnection>()
                 real(connection.jarFileURL.toURI()) shouldBe archive
