@@ -81,7 +81,8 @@ class ArtifactReleaseProvidersPostgresTest {
             ReleaseFamily.PARAMETER_SET to
                 ParameterSetReleaseProvider(ParameterSetRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
             ReleaseFamily.VISUALIZATION to VisualizationReleaseProvider(VisualizationRepository(ceiling.jdbc), ceiling).descriptor(),
-            ReleaseFamily.DASHBOARD to DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), ceiling).descriptor(),
+            ReleaseFamily.DASHBOARD to
+                DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
         )
 
     @BeforeEach

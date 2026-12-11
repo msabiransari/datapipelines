@@ -6,6 +6,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.ArtifactJson
 import co.datapipelines.visualization.ArtifactTransferService
 import co.datapipelines.visualization.DashboardErrorCodes
+import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.VisualizationErrorCodes
 import co.datapipelines.visualization.VisualizationKey
 import co.datapipelines.visualization.VisualizationReader
@@ -404,6 +405,15 @@ class ArtifactTransferConfigWiringTest {
         @Configuration
         @Suppress("unused")
         class RealCollaborators {
+            @Bean
+            fun dashboardLookupPreparation(): DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE
+
+            /** #1234 — the import's lookup trial; nothing here imports a lookup. */
+            @Bean
+            fun lookupTrial(): co.datapipelines.web.dashboards.LookupTrial =
+                co.datapipelines.web.dashboards
+                    .LookupTrial { _, _, _, _ -> error("no lookup is imported here") }
+
             /** #517 — the workspace writer guard the services now require; the graph, not the lock, is under test here. */
             @Bean
             fun releaseMutationGuard(): co.datapipelines.pipeline.release.ReleaseMutationGuard =

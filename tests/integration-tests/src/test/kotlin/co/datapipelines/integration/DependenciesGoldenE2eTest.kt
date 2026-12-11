@@ -79,6 +79,7 @@ class DependenciesGoldenE2eTest {
         val edges = trees.values.flatMap { it.path("edges").toList() }
         val nodes = trees.values.flatMap { it.path("nodes").toList() }
         edges.map { it.path("relationship").asText() }.toSet() shouldBe RELATIONSHIPS
+        assertLookupEdges(trees.getValue("tree-dashboard-end-user-lookup").path("edges").toList())
         edges.flatMap { it.path("constraints").toList() }.map(::constraintToken).toSet() shouldBe CONSTRAINTS
         nodes
             .mapNotNull { n ->
@@ -93,6 +94,21 @@ class DependenciesGoldenE2eTest {
             withClue(case) { data.path("acyclic").asText() shouldBe if (data.path("complete").asBoolean()) "true" else "null" }
         }
         trees.filterValues { !it.path("complete").asBoolean() }.keys shouldBe setOf("tree-pipeline-discarded")
+    }
+
+    private fun assertLookupEdges(edges: List<JsonNode>) {
+        val byKind = edges.associateBy { it.path("relationship").asText() }
+        val template = byKind.getValue("END_USER_LOOKUP_TEMPLATE")
+        template.path("source_path").asText() shouldBe "/end_user_lookup/template"
+        template.path("requested_selector").path("kind").asText() shouldBe "exact_version"
+        template.path("requested_selector").path("number").asInt() shouldBe 1
+        template.path("resolved_version").asInt() shouldBe 1
+        val datasource = byKind.getValue("END_USER_LOOKUP_DATASOURCE")
+        datasource.path("source_path").asText() shouldBe "/end_user_lookup/datasource"
+        datasource.path("requested_selector").path("kind").asText() shouldBe "entity"
+        val constraint = datasource.path("constraints").single()
+        constraint.path("kind").asText() shouldBe "datasource_dialect"
+        constraint.path("dialect").asText() shouldBe "H2"
     }
 
     /** #888: this deployment configures no promotion target, so every node of every answer carries `target: null`. */
@@ -212,6 +228,7 @@ class DependenciesGoldenE2eTest {
             block(schedules.getValue("blocked"))
             return mapOf(
                 "tree-dashboard" to tree("dashboard", board.name),
+                "tree-dashboard-end-user-lookup" to tree("dashboard", lookupBoard(set, query, chart)),
                 "tree-pipeline" to tree("pipeline", source.name),
                 "tree-pipeline-writer" to tree("pipeline", writer),
                 "tree-pipeline-discarded" to tree("pipeline", retired),
@@ -225,6 +242,25 @@ class DependenciesGoldenE2eTest {
                 "tree-datasource-writable" to "/api/v1/dependencies/datasource?name=$DATASOURCE",
                 "tree-datasource-readonly" to "/api/v1/dependencies/datasource?name=$READONLY_DATASOURCE",
             ) + schedules.map { (condition, id) -> "tree-schedule-$condition" to "/api/v1/dependencies/schedule?id=$id" }
+        }
+
+        private fun lookupBoard(
+            set: FamilyRootsFixture.Node,
+            query: FamilyRootsFixture.Node,
+            chart: FamilyRootsFixture.Node,
+        ): String {
+            val source =
+                fx.pipeline(
+                    "$PREFIX/identity-source",
+                    query,
+                    parameters = mapOf("end_user_id" to mapOf("type" to "STRING", "required" to true)),
+                )
+            val lookup =
+                fx.sqlTemplate(
+                    "$PREFIX/lookup.sql",
+                    """SELECT CAST(:search AS VARCHAR) AS "value", CAST('Label' AS VARCHAR) AS display_value ORDER BY "value"""",
+                )
+            return fx.dashboard("$PREFIX/identity-board", set, source, chart, lookup = lookup).name
         }
 
         /** Releases [pipeline] with a plan ticking its one DRAFT [template] (the legacy alias is refused since #876 round 3). */
@@ -473,6 +509,7 @@ class DependenciesGoldenE2eTest {
         val TREES =
             listOf(
                 "tree-dashboard",
+                "tree-dashboard-end-user-lookup",
                 "tree-pipeline",
                 "tree-pipeline-writer",
                 "tree-pipeline-discarded",
@@ -520,12 +557,12 @@ class DependenciesGoldenE2eTest {
         val LANE_CASES = setOf("constraint-parameter-names-unmet")
 
         /**
-         * A47's list: 3 acyclic + 9 operational + 12 relationships + 4 constraint tokens + 5 reasons + the MISSING twins,
+         * A47's list: 3 acyclic + 9 operational + 14 relationships + 4 constraint tokens + 5 reasons + the MISSING twins,
          * plus the payload budget's `wire_bytes` LIMIT 200 (#875 R1: §11.1's limit row names it beside the four walk limits),
          * plus the `parameter_names` constraint's `unmet_names` (#892, erratum (11)), plus the node's `target` marks
          * (#888, erratum (13): `tree-target-marks`, the web module's one tree whose nodes carry them).
          */
-        const val A47_FLOOR = 3 + 9 + 12 + 4 + 5 + 2 + 1 + 1 + 1
+        const val A47_FLOOR = 3 + 9 + 14 + 4 + 5 + 2 + 1 + 1 + 1
 
         val RELATIONSHIPS =
             setOf(
@@ -539,6 +576,8 @@ class DependenciesGoldenE2eTest {
                 "PARAMETER_SET",
                 "SOURCE_PIPELINE",
                 "VISUALIZATION",
+                "END_USER_LOOKUP_TEMPLATE",
+                "END_USER_LOOKUP_DATASOURCE",
                 "PIPELINE_PIN",
                 "EXECUTOR_TARGET",
             )

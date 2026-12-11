@@ -1,5 +1,6 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.pipeline.TemplateRef
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.annotation.JsonValue
@@ -50,6 +51,17 @@ data class DashboardBody(
     val layout: DashboardLayout,
     @field:JsonProperty("timeouts") @get:JsonProperty("timeouts") @param:JsonProperty("timeouts")
     val timeouts: DashboardTimeouts? = null,
+    /** The workspace query that lets a permitted member choose an end user. */
+    @field:JsonProperty("end_user_lookup") @get:JsonProperty("end_user_lookup") @param:JsonProperty("end_user_lookup")
+    val endUserLookup: EndUserLookup? = null,
+)
+
+/** The exact template pin and datasource for a dashboard's end-user search. */
+data class EndUserLookup(
+    @field:JsonProperty("template") @get:JsonProperty("template") @param:JsonProperty("template")
+    val template: TemplateRef,
+    @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+    val datasource: String,
 )
 
 /** One source: a pinned RELEASED pipeline version (D1) and how each of its parameters is bound. */

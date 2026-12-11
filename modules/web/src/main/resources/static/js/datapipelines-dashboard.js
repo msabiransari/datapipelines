@@ -793,13 +793,24 @@
    * ownership map and no DOM (record acceptance 1).
    */
   function DashboardInstance(initOptions, env) {
-    this._init = initOptions;
+    this._init = {
+      container: initOptions.container,
+      parametersContainer: initOptions.parametersContainer,
+      dashboard: initOptions.dashboard,
+      parameterSet: initOptions.parameterSet,
+    };
     this._env = env;
     this._seam = env.seam;
     this._disposed = false;
     this._bootstrapped = false;
     this._instanceId = env.uuid();
     this._adapter = initOptions.adapter;
+    this._adapterFactory = initOptions.adapterFactory;
+    this._mountRoots = null;
+    this._endUserId = initOptions.endUserId;
+    this._identityStopped = false;
+    this._settlePick = null;
+    this._requests = new Set();
     this._server = initOptions.server;
     this._fixtures = initOptions.server.fixtures || null;
     this._options = initOptions.options || {};
@@ -840,6 +851,7 @@
     // D9 — the stable `ready`: one deferred, created once, so the reference a caller takes
     // immediately after init is the promise the retry resolves and the disposal rejects.
     this._ready = null;
+    this._readyCompleted = false;
     this._readyResolve = null;
     this._readyReject = null;
     // D9 — whether the layout (step 2) is already mounted, so a recovery re-bootstrap never mounts it twice.
@@ -865,6 +877,7 @@
   };
 
   DashboardInstance.prototype._resolveReady = function () {
+    this._readyCompleted = true;
     if (this._readyResolve) this._readyResolve(undefined);
   };
 
@@ -993,9 +1006,10 @@
   };
 
   /** R1 — a new lifecycle epoch: every continuation of the previous one is obsolete from here. */
-  DashboardInstance.prototype._endEpoch = function () {
+  DashboardInstance.prototype._endEpoch = function (error) {
     this._epoch++;
     this._settleRecovery();
+    if (this._settlePick) this._settlePick(error);
   };
 
   /**
@@ -1015,7 +1029,8 @@
   DashboardInstance.prototype._suspendSession = function (error, kind) {
     if (this._disposed || this._suspended) return;
     this._suspended = true;
-    this._endEpoch();
+    this._endEpoch(error);
+    if (this._adapterFactory) this._retireMount(false);
     var streamIds = Object.keys(this._streams);
     for (var i = 0; i < streamIds.length; i++) this._streams[streamIds[i]].close();
     // D9 — every running refresh is dead: its stream is closed and its abort must never be sent.
@@ -1074,6 +1089,7 @@
     if (this._retrying) return this._retrying;
     this._suspended = false;
     this._recovering = true;
+    this._config = null;
     var cancel;
     var abandoned = new Promise(function (resolve) {
       cancel = resolve;
@@ -1118,6 +1134,13 @@
     }
     if (keepalive === true) init.keepalive = true;
     var kind = this._abortPathKind(path);
+    var request = null;
+    if (kind === "parameters" && this._endUserId !== undefined) headers["DP-End-User-Id"] = this._endUserId;
+    if (this._adapterFactory && kind !== "abort" && typeof AbortController === "function") {
+      request = new AbortController();
+      this._requests.add(request);
+      init.signal = request.signal;
+    }
     var started = this._env.now();
     var epoch = this._epoch;
     return Promise.resolve()
@@ -1136,7 +1159,10 @@
             cause: String(reason),
           });
         },
-      );
+      )
+      .finally(function () {
+        if (request) self._requests.delete(request);
+      });
   };
 
   /**
@@ -1159,8 +1185,9 @@
 
   /** The `kind` a request carries into the host's `requestHeaders` hook (D2). */
   DashboardInstance.prototype._abortPathKind = function (path) {
-    if (/\/abort$/.test(path)) return "abort";
-    if (/\/parameters$/.test(path)) return "parameters";
+    var route = path.split("?")[0];
+    if (/\/abort$/.test(route)) return "abort";
+    if (/\/parameters$/.test(route)) return "parameters";
     return "config";
   };
 
@@ -1168,6 +1195,9 @@
   DashboardInstance.prototype._consume = function (response, started, kind, epoch) {
     var self = this;
     return Promise.resolve(response.text()).then(function (text) {
+      if (self._adapterFactory && epoch !== self._epoch) {
+        throw self._fail("parameters.superseded", "the request belongs to a retired dashboard mount");
+      }
       var payload = null;
       if (text) {
         try {
@@ -1283,6 +1313,7 @@
     var self = this;
     var url = this._baseUrl() + this._streamPath();
     var headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
+    if (kind === "refresh" && this._endUserId !== undefined) headers["DP-End-User-Id"] = this._endUserId;
     var init = { method: "POST", headers: headers }; // the seam's send adds DP-CSRF-Token in session mode
     init.body = JSON.stringify(body);
     var closed = false;
@@ -1301,9 +1332,9 @@
 
     function fail(reason) {
       if (!closed) {
-        handlers.onFailure(
-          isDashboardError(reason) ? reason : self._fail("transport.network", "the stream failed", { retryable: true }),
-        );
+        var error = isDashboardError(reason) ? reason : self._fail("transport.network", "the stream failed", { retryable: true });
+        if (handlers.onStartFailure) handlers.onStartFailure(error);
+        handlers.onFailure(error);
       }
     }
 
@@ -1331,6 +1362,7 @@
           throw self._fail("transport.stream", "streaming is unavailable in this browser", { retryable: true });
         }
         var reader = response.body.getReader();
+        if (!closed && handlers.onStart) handlers.onStart();
         var decoder = new TextDecoder();
         function pump() {
           return reader.read().then(function (chunk) {
@@ -1361,6 +1393,7 @@
         if (closed) return;
         closed = true;
         handle.closed = true;
+        if (handle.watchdogTimer) self._env.clearTimeout(handle.watchdogTimer);
         if (controller) {
           try {
             controller.abort();
@@ -1416,6 +1449,7 @@
     if (kind === "refresh") {
       var refresh = this._refreshes[subject];
       if (!refresh || refresh.ended) return;
+      if (refresh.startFailed) refresh.startFailed(this._fail("transport.stalled", message, { retryable: true }));
       this._interrupt(subject, "transport.stalled", message, { retryable: true, recover: "retry" });
       this._callEvenDisposed(this._abortPath(subject), { instance_id: this._instanceId }, undefined, true).catch(function () {});
       return;
@@ -1488,7 +1522,7 @@
    * error — before anything executes (the initial actions are the last step). D9: a session that ends
    * during the barrier leaves `ready` PENDING (the retry completes it; disposal rejects it).
    */
-  DashboardInstance.prototype._bootstrap = function () {
+  DashboardInstance.prototype._bootstrap = function (pick) {
     var self = this;
     var steps = [];
     this._readySteps = steps;
@@ -1506,14 +1540,16 @@
         steps.push("adapter_validated");
 
         // Step 1 — the configuration; every occurrence's renderer is checked BEFORE any execution.
-        var config = await self._call(self._configPath());
+        var config = self._config || await self._call(self._configPath());
         // D9/R1 — a held config answer that resolves AFTER the session ended, the instance was
         // disposed, or a retry began a newer attempt is DISCARDED before it is stored: it never
         // replaces the current configuration and mounts nothing; ready stays as it is.
         if (!self._live(epoch)) return;
         self._config = config;
         steps.push("config_fetched");
+        if (self._identityStopped && (!config || config.requires_end_user_id !== false)) return;
         self._checkRenderers();
+        if (self._adapterFactory && !self._adapter) self._mountAdapter();
 
         // Step 2 — the layout, awaited (once: a recovery re-bootstrap must not mount it twice).
         if (!self._layoutMounted) {
@@ -1577,17 +1613,23 @@
         var initial = (self._config.actions || []).filter(function (action) {
           return action && action.initial === true;
         });
-        for (var i = 0; i < initial.length; i++) {
-          self._invokeAction(initial[i].name, { via: "initial" });
+        var starts = [];
+        for (var i = 0; i < initial.length && self._live(epoch); i++) {
+          starts.push(self._invokeAction(initial[i].name, { via: "initial" }, !!pick));
         }
         // D9 — a recovery of a button-only board (no initial action) still restarts exactly one
         // refresh, so the board a suspension interrupted is live again. An initial action already
         // did that job, so nothing extra fires when one exists.
-        if (self._recovering && initial.length === 0) {
-          self.refresh({ scope: "all", targets: [] }).catch(function () {});
+        if ((pick || self._recovering || self._endUserId !== undefined) && initial.length === 0 && self._live(epoch)) {
+          var start = self._refresh({ scope: "all", targets: [] }, !!pick);
+          if (pick) starts.push(start);
+          else start.catch(function () {});
         }
+        if (pick) await Promise.all(starts);
+        if (!self._live(epoch)) return;
         steps.push("initial_actions_invoked");
         self._resolveReady();
+        if (pick) pick();
       } catch (error) {
         if (self._disposed) return;
         // D9 — a session ended during bootstrap stays PENDING: no half-mounted board, but no
@@ -1596,6 +1638,16 @@
         // R1 — the failure of an OBSOLETE attempt (a newer one owns the instance) is not published
         // and disposes nothing.
         if (self._epoch !== epoch) return;
+        if (self._adapterFactory && self._readyCompleted) {
+          if (!isDashboardError(error)) error = self._fail("bootstrap.failed", "the dashboard could not be mounted");
+          self._endEpoch(error);
+          self._retireMount(true);
+          return;
+        }
+        if (self._adapterFactory && !isDashboardError(error)) {
+          error = self._fail("bootstrap.failed", "the dashboard could not be mounted");
+        }
+        if (pick) pick(error);
         // The bootstrap's failure is PUBLISHED (record §5.4: a blocking error stays discoverable, with
         // its recovery) and then disposes the instance: no half-mounted board. The host also reads the
         // rejection from `ready`; a retry is a NEW init on a clean container.
@@ -2183,7 +2235,7 @@
     var reason = this._gateRefusal();
     if (reason === this._gatePublished) return;
     this._gatePublished = reason;
-    if (typeof this._adapter.renderActionAvailability !== "function") return;
+    if (!this._adapter || typeof this._adapter.renderActionAvailability !== "function") return;
     try {
       this._adapter.renderActionAvailability({ available: reason === null, reason: reason });
     } catch (e) {
@@ -2206,6 +2258,10 @@
    * here and nowhere else.
    */
   DashboardInstance.prototype.refresh = function (options) {
+    return this._refresh(options, false);
+  };
+
+  DashboardInstance.prototype._refresh = function (options, waitForStart) {
     var self = this;
     try {
       this._requireActionGate();
@@ -2256,9 +2312,18 @@
     };
 
     this._renderOccurrenceStatuses(names, { state: "in-progress", stale: false, reason: null, refreshId: refreshId });
+    var started;
+    var startFailed;
+    var completion = waitForStart ? new Promise(function (resolve, reject) {
+      started = function () { resolve(refreshId); };
+      startFailed = reject;
+    }) : Promise.resolve(refreshId);
+    this._refreshes[refreshId].startFailed = startFailed;
     this._streams[refreshId] = this._openStream(
       body,
       {
+        onStart: started,
+        onStartFailure: startFailed,
         onFrame: function (event, payload) {
           self._touchStream(self._streams[refreshId], self._env.now());
           self._onFrame(event, payload);
@@ -2279,7 +2344,7 @@
       "refresh",
     );
     this._armWatchdog(this._streams[refreshId], "refresh", refreshId);
-    return Promise.resolve(refreshId);
+    return completion;
   };
 
   /** Ownership: the NEWEST refresh for an occurrence wins; the old owner keeps only its other targets. */
@@ -2487,14 +2552,14 @@
               name +
               " " +
               code +
-              " " +
-              String(error && error.message ? error.message : "renderer rejected without a message").slice(0, 300) +
-              " " +
-              String(error && error.stack ? error.stack : "")
-                .split("\n")
-                .slice(0, 4)
-                .map(function (line) { return line.slice(0, 300); })
-                .join("\n"),
+              (self._endUserId === undefined
+                ? " " + String(error && error.message ? error.message : "renderer rejected without a message").slice(0, 300) +
+                  " " + String(error && error.stack ? error.stack : "")
+                    .split("\n")
+                    .slice(0, 4)
+                    .map(function (line) { return line.slice(0, 300); })
+                    .join("\n")
+                : ""),
           });
         }
         self._renderOccurrenceStatus(name, {
@@ -2825,13 +2890,16 @@
       }
     }
     var self = this;
+    var epoch = this._epoch;
     return this._call(this._abortPath(refreshId), { instance_id: this._instanceId }).then(
       function () {
+        if (!self._live(epoch)) return { abort_requested: false };
         refresh.abortAcked = true;
         self._streamEvent({ scope: "dashboard", event: "abort_acked", refresh_id: refreshId, applied: true });
         return { abort_requested: true };
       },
       function (error) {
+        if (!self._live(epoch)) return { abort_requested: false };
         // Not recorded: the chips carry the honest reason and the intent may be asked again. A 404
         // (another person's or a finished refresh) publishes nothing — the finished-refresh idempotence;
         // any other failure is reported as the unconfirmed abort it is.
@@ -2870,11 +2938,14 @@
   /** The runtime wraps the adapter's registration: every callback carries the identity quartet. */
   DashboardInstance.prototype._wrapCallbacks = function () {
     var self = this;
+    var adapter = this._adapter;
+    var epoch = this._epoch;
     ["edit", "commit", "action"].forEach(function (kind) {
       var capitalized = kind.charAt(0).toUpperCase() + kind.slice(1);
-      var register = self._adapter["on" + capitalized];
-      register.call(self._adapter, function (payload) {
+      var register = adapter["on" + capitalized];
+      register.call(adapter, function (payload) {
         if (self._disposed) return; // disposal invalidates pending callbacks (record §5.3)
+        if (self._adapterFactory && !self._live(epoch)) return;
         if (kind === "action") {
           self._invokeAction(payload && payload.action, { via: "control" });
           return;
@@ -2886,8 +2957,11 @@
           refreshId: (payload && payload.refreshId) || null,
         };
         var listeners = self._callbacks[kind].slice();
-        for (var i = 0; i < listeners.length; i++) listeners[i](enriched, payload);
-        if (kind === "commit") self._onCommitted(enriched);
+        for (var i = 0; i < listeners.length; i++) {
+          if (self._adapterFactory && !self._live(epoch)) return;
+          listeners[i](enriched, payload);
+        }
+        if (kind === "commit" && (!self._adapterFactory || self._live(epoch))) self._onCommitted(enriched);
       });
     });
   };
@@ -2940,11 +3014,13 @@
   /** The parameter re-evaluation outside the caller's stack; errors reach the runtime-owned path. */
   DashboardInstance.prototype._safeEvaluate = function (actionName, intent, parameterName) {
     var self = this;
+    var epoch = this._epoch;
     var previous = this._snapshotSelections(this._parameters);
     (async function () {
       try {
         await self._evaluateParameters(intent || "parent_change");
       } catch (error) {
+        if (!self._live(epoch)) return;
         if (isDashboardError(error) && (error.code === "parameters.superseded" || error.code === "parameters.locked")) return;
         // D9 — a 401 here already published the session-ended notification; no second signal.
         if (self._suspended) return;
@@ -2965,6 +3041,7 @@
         });
         return;
       }
+      if (!self._live(epoch)) return;
       if (parameterName && !self._parametersOnly) {
         // Mark only after the accepted state has been applied. Re-resolved dependents can
         // invalidate other groups too; equal scalar/list values do not widen the scope.
@@ -2983,8 +3060,9 @@
   };
 
   /** Actions: the dashboard's own refresh actions (§3.2), fired through the gate. */
-  DashboardInstance.prototype._invokeAction = function (actionName, meta) {
+  DashboardInstance.prototype._invokeAction = function (actionName, meta, waitForStart) {
     var self = this;
+    var epoch = this._epoch;
     var action = null;
     (this._config.actions || []).forEach(function (candidate) {
       if (candidate && candidate.name === actionName) action = candidate;
@@ -3000,11 +3078,12 @@
       });
       return;
     }
-    (async function () {
+    return (async function () {
       try {
         var scope = action.scope === "targets" ? "targets" : "all";
-        await self.refresh({ scope: scope, targets: scope === "targets" ? action.targets || [] : [] });
+        await self._refresh({ scope: scope, targets: scope === "targets" ? action.targets || [] : [] }, waitForStart);
       } catch (error) {
+        if (!self._live(epoch)) return;
         self._publishNotification({
           scope: "actions",
           severity: "error",
@@ -3013,6 +3092,7 @@
           retryable: !!(error && error.retryable),
           recover: error && error.code === "actions.locked" ? null : "retry",
         });
+        if (waitForStart) throw error;
       }
     })();
   };
@@ -3074,6 +3154,7 @@
    */
   DashboardInstance.prototype._publishNotification = function (notification) {
     if (this._disposed) return;
+    var epoch = this._epoch;
     // D11 — a notification built from an error projects the DISPLAY text (relay: the person's text or
     // the fixed sentence, never the technical text; session: each path's text as before this lane —
     // `sessionMessage` when the caller gives one, else its fixed sentence) and keeps the person's text
@@ -3123,10 +3204,11 @@
       return; // deduplicated — the same outcome twice in a row is one message
     }
     try {
-      this._adapter.notify(enriched);
+      if (this._adapter) this._adapter.notify(enriched);
     } catch (e) {
       // A throwing notify must not strand the lock or its siblings (record §5.4).
     }
+    if (this._epoch !== epoch) return;
     // D16/C1 — `host.onNotification` and its second name `options.onNotification` are ONE hook,
     // called through the seam, which warns once per instance on a throw or a rejection.
     var options = this._options;
@@ -3137,6 +3219,7 @@
           }
         : null;
     if (this._seam) this._seam.notify(enriched, legacy);
+    if (this._epoch !== epoch) return;
     // #473 — the witness rides the SAME deduped, enriched record the other sinks get: failures,
     // connection losses, abort outcomes and recovery offers reach the dock exactly once. The
     // message is the runtime's own fixed sentence — never a raw error body.
@@ -3151,7 +3234,7 @@
       refresh_id: enriched.refreshId,
       applied: true,
     });
-    if (enriched.configurationStale) {
+    if (enriched.configurationStale && this._epoch === epoch) {
       // 409: the client reloads — nothing further happens on this instance.
       this._dispose("configuration_stale");
     }
@@ -3164,6 +3247,7 @@
       // D9 — an in-flight recovery (or a suspended instance) coalesces onto the one retry, so
       // overlapping calls never start two refreshes.
       if (this._suspended || this._retrying) return this._recoverSession();
+      if (this._adapterFactory && !this._adapter) return this._recoverSession();
       return this.refresh({ scope: "all", targets: [] });
     }
     if (intent === "reload") {
@@ -3261,6 +3345,12 @@
     // recovery settles now. The aborts posted below are issued in this epoch, so they are admitted.
     this._endEpoch();
     this._unregisterPagehide();
+    if (this._adapterFactory) {
+      this._setGate({ _disposed: true }, false);
+      this._retireMount(true);
+      this._endUserId = undefined;
+      this._config = null;
+    }
     var refreshIds = Object.keys(this._refreshes);
     for (var i = 0; i < refreshIds.length; i++) {
       var refresh = this._refreshes[refreshIds[i]];
@@ -3296,7 +3386,7 @@
       }
     }
     try {
-      this._adapter.dispose();
+      if (this._adapter) this._adapter.dispose();
     } catch (e) {
       /* isolated */
     }
@@ -3310,6 +3400,122 @@
     // reference never hangs. A settled `ready` (mounted) is untouched by the rejected call.
     if (this._readyReject) this._readyReject(this._fail("dashboard.disposed", "disposed during bootstrap"));
     else if (!this._ready) this._ready = Promise.reject(this._fail("dashboard.disposed", "disposed during bootstrap"));
+  };
+
+  /** Start one adapter generation with two independently detachable paint roots. */
+  DashboardInstance.prototype._mountAdapter = function () {
+    var host = this._init.container;
+    var filters = this._init.parametersContainer || host;
+    var doc = host.ownerDocument;
+    var roots = {
+      container: doc.createElement("div"),
+      parametersContainer: doc.createElement("div"),
+    };
+    this._mountRoots = roots;
+    try {
+      var factory = this._adapterFactory;
+      this._adapter = factory({ container: roots.container, parametersContainer: roots.parametersContainer });
+      validateAdapter(this._adapter);
+      filters.appendChild(roots.parametersContainer);
+      host.appendChild(roots.container);
+      this._wrapCallbacks();
+    } catch (error) {
+      this._retireMount(false);
+      throw this._fail("init.invalid", "adapterFactory could not supply a dashboard adapter");
+    }
+  };
+
+  /** Detach both roots before cancellation or teardown can reach a host callback. */
+  DashboardInstance.prototype._retireMount = function (abortRefreshes) {
+    var roots = this._mountRoots;
+    this._mountRoots = null;
+    if (roots) {
+      [roots.container, roots.parametersContainer].forEach(function (root) {
+        if (root.parentNode) root.parentNode.removeChild(root);
+      });
+    }
+    var adapter = this._adapter;
+    var occurrences = this._occurrences;
+    var streams = this._streams;
+    var refreshes = this._refreshes;
+    var requests = this._requests;
+    this._adapter = null;
+    this._occurrences = {};
+    this._refreshes = {};
+    this._streams = {};
+    this._notifications = {};
+    this._baseline = null;
+    this._requests = new Set();
+    this._layoutMounted = false;
+    this._gatePublished = undefined;
+    if (this._lock) {
+      this._lock.finished = true;
+      this._clearLockTimer(this._lock);
+    }
+    this._setGate({ _lock: null, _parameters: null, _bootstrapped: false }, false);
+    Object.values(streams).forEach(function (stream) { stream.close(); });
+    var retired = this._fail("parameters.superseded", "the refresh belongs to a retired dashboard mount");
+    Object.values(refreshes).forEach(function (refresh) {
+      if (refresh.startFailed) refresh.startFailed(retired);
+    });
+    requests.forEach(function (request) { request.abort(); });
+    if (abortRefreshes && !this._suspended) {
+      var self = this;
+      Object.values(refreshes).forEach(function (refresh) {
+        if (!refresh.ended && !refresh.abortRequested) {
+          self._callEvenDisposed(self._abortPath(refresh.id), { instance_id: self._instanceId }, undefined, true).catch(function () {});
+        }
+      });
+    }
+    Object.values(occurrences).forEach(function (occurrence) { disposeMount(occurrence.renderer); });
+    disposeMount(adapter);
+  };
+
+  function disposeMount(mount) {
+    try {
+      if (mount && typeof mount.dispose === "function") Promise.resolve(mount.dispose()).catch(function () {});
+    } catch (error) {
+      /* A teardown failure cannot retain a retired mount. */
+    }
+  }
+
+  function validateEndUserId(value) {
+    if (typeof value !== "string" || value.length < 1 || value.length > 256 || /[^\x21-\x7e]/.test(value)) {
+      throw DashboardError("init.invalid", "endUserId must be 1 to 256 visible ASCII characters");
+    }
+  }
+
+  /** Change the selected session identity. Stop clears synchronously and does not await a restart. */
+  DashboardInstance.prototype.setEndUserId = function (value) {
+    if (this._disposed) throw this._fail("dashboard.disposed", "the instance is disposed");
+    if (!this._adapterFactory) throw this._fail("init.invalid", "endUserId requires a session dashboard adapter factory");
+    if (value !== null) validateEndUserId(value);
+    if (this._suspended && value !== null) throw this._fail("session.ended", "the session ended; recover before sending");
+    var next = value === null ? undefined : value;
+    if (this._endUserId === next) return Promise.resolve(undefined);
+
+    this._endEpoch();
+    var epoch = this._epoch;
+    this._endUserId = next;
+    this._identityStopped = value === null;
+    if (value !== null) this._config = null;
+    this._retireMount(true);
+    if (!this._live(epoch)) return Promise.resolve(undefined);
+    if (value === null) {
+      this._bootstrap();
+      return Promise.resolve(undefined);
+    }
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      function settled(error) {
+        if (self._settlePick !== settled) return;
+        self._settlePick = null;
+        if (error) reject(error);
+        else resolve(undefined);
+      }
+      self._settlePick = settled;
+      self._bootstrap(settled);
+    });
   };
 
   DashboardInstance.prototype._closeStream = function (refreshId) {
@@ -3330,22 +3536,17 @@
     var mounts = visualizations.map(function (occurrence) {
       // D9 — idempotent: a recovery re-bootstrap mounts only the occurrences a prior run did not.
       if (self._occurrences[occurrence.name]) return Promise.resolve(undefined);
-      return Promise.resolve(
-        self._adapter.mountVisualization(occurrence, occurrence.renderer, {
+      return Promise.resolve().then(function () {
+        if (!self._live(epoch)) return undefined;
+        return self._adapter.mountVisualization(occurrence, occurrence.renderer, {
           number: self._seam.formatNumber,
           date: self._seam.formatDate,
-        }),
-      ).then(function (handle) {
+        });
+      }).then(function (handle) {
         // R1 — a handle that resolves after a suspension or the disposal belongs to an obsolete
         // attempt: it is RELEASED (its renderer disposed) and never installed; a recovery mounts its own.
         if (!self._live(epoch)) {
-          if (handle && typeof handle.dispose === "function") {
-            try {
-              handle.dispose();
-            } catch (e) {
-              /* isolated */
-            }
-          }
+          disposeMount(handle);
           return;
         }
         if (!handle || typeof handle.renderData !== "function") {
@@ -3408,7 +3609,23 @@
     if (isPlainObject(credentials) && typeof credentials.proxyBaseUrl !== "string") {
       throw DashboardError("init.invalid", "proxy credentials require proxyBaseUrl");
     }
-    validateAdapter(options.adapter);
+    var hasAdapter = options.adapter !== undefined;
+    var hasFactory = options.adapterFactory !== undefined;
+    if (hasAdapter === hasFactory) {
+      throw DashboardError("init.invalid", "init requires exactly one of adapter and adapterFactory");
+    }
+    if (hasFactory) {
+      var filters = options.parametersContainer === undefined ? options.container : options.parametersContainer;
+      if (fixtures !== undefined || credentials !== "session" || typeof options.adapterFactory !== "function" ||
+          !options.container.ownerDocument || typeof options.container.ownerDocument.createElement !== "function" ||
+          typeof options.container.appendChild !== "function" || !filters || typeof filters.appendChild !== "function") {
+        throw DashboardError("init.invalid", "adapterFactory requires a session dashboard and valid mount containers");
+      }
+    } else validateAdapter(options.adapter);
+    if (options.endUserId !== undefined) {
+      validateEndUserId(options.endUserId);
+      if (!hasFactory) throw DashboardError("init.invalid", "endUserId requires a session dashboard adapter factory");
+    }
     // Record 2026-11-14 §4.11: the chart kind draws with the client library's own engine; a host's chart library is
     // not an option any more, and a host that still passes one is told so rather than silently ignored.
     if (options.charts !== undefined) {
@@ -3438,8 +3655,16 @@
     };
 
     var instance = new DashboardInstance(options, env);
+    if (hasFactory) {
+      try {
+        instance._mountAdapter();
+      } catch (error) {
+        instance._unregisterPagehide();
+        throw error;
+      }
+    }
     options.container.setAttribute(MOUNTED_ATTRIBUTE, instance._instanceId);
-    instance._wrapCallbacks();
+    if (!hasFactory) instance._wrapCallbacks();
     instance._bootstrap();
     return instance;
   }
@@ -3464,6 +3689,9 @@
    */
   function initParameters(options) {
     if (!isPlainObject(options)) throw DashboardError("init.invalid", "initParameters requires an options object");
+    if (options.endUserId !== undefined || options.adapterFactory !== undefined) {
+      throw DashboardError("init.invalid", "identity and adapterFactory require a session dashboard");
+    }
     if (!isPlainObject(options.server)) throw DashboardError("init.invalid", "initParameters requires server");
     if (!isPlainObject(options.parameterSet) || typeof options.parameterSet.id !== "string" || options.parameterSet.id === "") {
       throw DashboardError("init.invalid", "initParameters requires parameterSet.id");

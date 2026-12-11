@@ -7,7 +7,6 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.VisualizationTestDb.AUTHOR
 import co.datapipelines.visualization.VisualizationTestDb.OTHER_WORKSPACE
 import co.datapipelines.visualization.VisualizationTestDb.WORKSPACE
-import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
@@ -30,12 +29,21 @@ class ArtifactTransferImportEndUserTest {
     @BeforeEach
     fun reset() {
         VisualizationTestDb.reset()
-        h = LifecycleHarness()
+        h =
+            LifecycleHarness(
+                lookupPreparation =
+                    DashboardLookupPreparation { workspace, lookup, _ ->
+                        // #1234: an import tries its lookup through the bundle it opened, never through the stored releases.
+                        require(workspace == WORKSPACE)
+                        require(lookup == LOOKUP)
+                        LookupPreparation.Ready { null }
+                    },
+            )
         transfer =
             ArtifactTransferService(
                 h.visualizations,
                 h.dashboards,
-                EmptyBundle,
+                FakeLookupBundle(),
                 VisualizationReader(),
                 DashboardReader(),
                 transactions = h.transactions,
@@ -90,6 +98,7 @@ class ArtifactTransferImportEndUserTest {
         val landed =
             h.dashboards.findServed(OTHER_WORKSPACE, ReadLens.Everything, imported.dashboard.detail.artifactId)
                 ?: error("the imported dashboard is not served in the other workspace")
+        landed.body.endUserLookup shouldBe LOOKUP
         h.dashboards.readsEndUser(OTHER_WORKSPACE, DashboardDocument(landed.record.name, landed.body)) shouldBe true
     }
 
@@ -97,7 +106,8 @@ class ArtifactTransferImportEndUserTest {
     private fun exported(): ObjectNode {
         val visualization = h.createVisualization()
         val releasedViz = h.visualizations.release(WORKSPACE, visualization.record.id, visualization.detail.bodyHash, AUTHOR)
-        val document = h.dashboardDocument(visualizationVersion = releasedViz.version.detail.version)
+        val base = h.dashboardDocument(visualizationVersion = releasedViz.version.detail.version)
+        val document = base.copy(body = base.body.copy(endUserLookup = LOOKUP))
         val dashboard = h.dashboards.create(WORKSPACE, document, AUTHOR, co.datapipelines.pipeline.WriteSurface.MCP)
         h.dashboards.release(WORKSPACE, dashboard.record.id, dashboard.detail.bodyHash, AUTHOR)
         return transfer.exportDashboard(WORKSPACE, dashboard.record.id)
@@ -132,17 +142,7 @@ class ArtifactTransferImportEndUserTest {
         workspace: UUID,
     ): Int = h.jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = :ws", mapOf("ws" to workspace), Int::class.java) ?: 0
 
-    /** A TemplateBundle that records and answers nothing; these cases carry no templates. */
-    private object EmptyBundle : TemplateBundle {
-        override fun export(
-            workspaceId: UUID,
-            pins: List<TemplateRef>,
-        ): List<JsonNode> = emptyList()
-
-        override fun import(
-            workspaceId: UUID,
-            templates: List<JsonNode>,
-            actor: UUID,
-        ) = Unit
+    private companion object {
+        val LOOKUP = EndUserLookup(TemplateRef("acme/people/search.sql", 1), "people")
     }
 }

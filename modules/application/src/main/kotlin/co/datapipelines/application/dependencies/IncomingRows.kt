@@ -20,7 +20,7 @@ import co.datapipelines.pipeline.inverse.InverseScope
 import java.util.UUID
 
 /**
- * The twelve inverse arms of record §14 by name (#877 §C) — what an adapter asks for, without naming a
+ * The inverse arms of record §14 by name (#877 §C) — what an adapter asks for, without naming a
  * `dependency-contract` type (the surfaces that hold an adapter, `mcp-server` among them, do not see that module).
  */
 enum class InverseArm(
@@ -31,6 +31,7 @@ enum class InverseArm(
     TEMPLATE_FROM_TEMPLATE(FamilyKey.TEMPLATE, FamilyKey.TEMPLATE),
     TEMPLATE_FROM_PARAMETER_SET(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET),
     TEMPLATE_FROM_VISUALIZATION(FamilyKey.TEMPLATE, FamilyKey.VISUALIZATION),
+    TEMPLATE_FROM_DASHBOARD(FamilyKey.TEMPLATE, FamilyKey.DASHBOARD),
     PIPELINE_FROM_PIPELINE(FamilyKey.PIPELINE, FamilyKey.PIPELINE),
     PIPELINE_FROM_DASHBOARD(FamilyKey.PIPELINE, FamilyKey.DASHBOARD),
     PIPELINE_FROM_API_ENDPOINT(FamilyKey.PIPELINE, FamilyKey.API_ENDPOINT),
@@ -39,6 +40,7 @@ enum class InverseArm(
     VISUALIZATION_FROM_DASHBOARD(FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD),
     DATASOURCE_FROM_PIPELINE(FamilyKey.DATASOURCE, FamilyKey.PIPELINE),
     DATASOURCE_FROM_PARAMETER_SET(FamilyKey.DATASOURCE, FamilyKey.PARAMETER_SET),
+    DATASOURCE_FROM_DASHBOARD(FamilyKey.DATASOURCE, FamilyKey.DASHBOARD),
 }
 
 /**

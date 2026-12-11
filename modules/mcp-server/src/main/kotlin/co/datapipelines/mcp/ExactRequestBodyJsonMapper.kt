@@ -194,7 +194,7 @@ internal class ExactRequestBodyJsonMapper(
         private const val REQUEST_BODY = "request_body"
 
         /** The arguments whose exact text this mapper keeps: the authored fixture carriers. */
-        private val FIXTURE_ARGUMENTS = setOf("input", "tests")
+        private val FIXTURE_ARGUMENTS = setOf("input", "tests", "selections")
         private val ARGUMENT_TARGETS = FIXTURE_ARGUMENTS + REQUEST_BODY
     }
 }

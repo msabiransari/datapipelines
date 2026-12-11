@@ -1,11 +1,15 @@
 package co.datapipelines.web.visualizations
 
+import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateJson
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.visualization.DashboardTemplates
+import co.datapipelines.visualization.IncomingTemplates
 import co.datapipelines.visualization.TemplateBundle
+import co.datapipelines.web.dashboards.LookupTrial
 import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -31,6 +35,7 @@ import java.util.UUID
 internal class TemplateBundleAdapter(
     private val templates: TemplateRepository,
     private val templateImport: TemplateImportService,
+    private val trial: LookupTrial,
 ) : TemplateBundle {
     /**
      * The pins are the artifact's PINNED dependencies and ride with it whatever the template lens says (#344, the
@@ -51,16 +56,37 @@ internal class TemplateBundleAdapter(
         return found.map(::payloadOf)
     }
 
+    @Suppress("ReturnCount") // a version that is absent and one that is not released end the walk alike
+    override fun exportReleased(
+        workspaceId: UUID,
+        root: TemplateRef,
+    ): List<JsonNode>? {
+        val queue = ArrayDeque(listOf(root))
+        val found = linkedMapOf<TemplateRef, Template>()
+        while (queue.isNotEmpty()) {
+            val ref = queue.removeFirst()
+            if (ref in found) continue
+            val version = templates.findVersion(workspaceId, ref.id, ref.version) ?: return null
+            if (version.status != PipelineVersionStatus.RELEASED) return null
+            found[ref] = version
+            version.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
+        }
+        return found.values.map(::payloadOf)
+    }
+
     override fun import(
         workspaceId: UUID,
         templates: List<JsonNode>,
         actor: UUID,
     ) {
         if (templates.isEmpty()) return
-        val root: ObjectNode = MAPPER.createObjectNode()
-        root.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(templates))
-        templateImport.import(MAPPER.writeValueAsString(root), workspaceId, actor)
+        templateImport.import(importBody(templates), workspaceId, actor)
     }
+
+    override fun open(
+        workspaceId: UUID,
+        templates: DashboardTemplates,
+    ): IncomingTemplates = LookupBundle(workspaceId, this.templates, templateImport, trial, templates)
 
     private fun visit(
         workspaceId: UUID,
@@ -106,7 +132,14 @@ internal class TemplateBundleAdapter(
         return node
     }
 
-    private companion object {
+    companion object {
         private val MAPPER = co.datapipelines.visualization.ArtifactJson.mapper
+
+        /** The body [TemplateImportService] reads [templates] from. */
+        fun importBody(templates: List<JsonNode>): String {
+            val root: ObjectNode = MAPPER.createObjectNode()
+            root.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(templates))
+            return MAPPER.writeValueAsString(root)
+        }
     }
 }

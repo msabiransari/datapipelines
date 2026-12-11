@@ -881,6 +881,19 @@ class DashboardRepository(
     fun findVisualizationPinOccurrences(request: InverseRequest): List<InverseRow> =
         inverse.arrayPin(request, ArtifactInverseQueries.VISUALIZATIONS, ArtifactInverseQueries.VISUALIZATION)
 
+    /** One bounded page of dashboard versions pinning an exact template, or any version of its entity. */
+    fun findLookupTemplateOccurrences(request: InverseRequest): List<InverseRow> =
+        inverse.objectPin(
+            request,
+            ArtifactInverseQueries.END_USER_LOOKUP_TEMPLATE,
+            ArtifactInverseQueries.END_USER_LOOKUP_TEMPLATE_PATH,
+            keyField = "id",
+        )
+
+    /** One bounded page of dashboard versions naming the datasource. */
+    fun findLookupDatasourceOccurrences(request: InverseRequest): List<InverseRow> =
+        inverse.namePin(request, ArtifactInverseQueries.END_USER_LOOKUP_DATASOURCE, ArtifactInverseQueries.END_USER_LOOKUP_DATASOURCE_PATH)
+
     /** #580 — the Dashboards overview's Recently updated list under the caller's workspace and version lens. */
     fun recent(
         workspaceId: UUID,

@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 
 /** Records every template import; nothing else. */
-private class RecordingTransferBundle : TemplateBundle {
+private class RecordingTransferBundle : LookupFreeBundle {
     val imported = mutableListOf<List<JsonNode>>()
 
     override fun export(

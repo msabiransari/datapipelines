@@ -976,6 +976,8 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
                 "A.1 the reference relay is clean at both terminal states",
                 "A.1b a relay that does not host the client's files",
                 "A.4 every rule turns red when its behavior is removed (the G2 ledger)",
+                "A.4 late-frame plant: small chunks on a non-stream file route " +
+                    "do not trip the answer timer, while stream chunks still delay",
                 "C2 a missing or doubled subcheck makes the run refuse to be complete",
                 "#1124 R7 the end user's id is MANUAL on every run: the tool neither sends nor judges it (T1-T4, E-2 to E-5)",
                 "C2 the matrix: every mandatory subcheck is owed its verdict and its pass",

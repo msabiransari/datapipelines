@@ -374,7 +374,7 @@ class DashboardFiltersBrowserTest : DashboardBrowserSuite() {
         val board = seedAcceptanceBoard(root)
         val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
         page.onRequest { request ->
-            if (request.method() == "POST" && request.url().endsWith("/runtime/visualizations")) {
+            if (request.method() == "POST" && request.url().substringBefore('?').endsWith("/runtime/visualizations")) {
                 request.postData()?.let(bodies::add)
             }
         }
@@ -549,7 +549,7 @@ class DashboardFiltersBrowserTest : DashboardBrowserSuite() {
         val board = seedAcceptanceBoard(root)
         val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
         page.onRequest { request ->
-            if (request.method() == "POST" && request.url().endsWith("/runtime/visualizations")) {
+            if (request.method() == "POST" && request.url().substringBefore('?').endsWith("/runtime/visualizations")) {
                 request.postData()?.let(bodies::add)
             }
         }

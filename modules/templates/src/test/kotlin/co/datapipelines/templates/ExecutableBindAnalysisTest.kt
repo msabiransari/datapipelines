@@ -4,8 +4,10 @@ import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.typesystem.Dialect
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
@@ -314,8 +316,16 @@ class ExecutableBindAnalysisTest {
         inFlight.lookup("acme/picker.sql", 1)?.body shouldBe "SELECT 1 AS value ORDER BY 1"
         renderer.session(workspace).bindReading(TemplateRef("acme/picker.sql", 1), name) shouldBe BindReading.BINDS
         TemplateEngine(registry, 50, 5_000, 1_000_000).use { engine ->
-            engine.renderFrom(inFlight, TemplateRef("acme/picker.sql", 1), emptyMap()) shouldBe "SELECT 1 AS value ORDER BY 1"
-            engine.render(TemplateRef("acme/picker.sql", 1), emptyMap()) shouldBe "SELECT 1 AS value WHERE p = :end_user_id ORDER BY 1"
+            val ref = TemplateRef("acme/picker.sql", 1)
+            val observed = mutableListOf<Pair<TemplateRef, String>>()
+            engine.renderFrom(inFlight, ref, emptyMap(), maxOutputChars = 100) { pin, hash ->
+                observed.add(pin to hash)
+            } shouldBe "SELECT 1 AS value ORDER BY 1"
+            observed.toSet() shouldBe setOf(ref to requireNotNull(inFlight.lookup(ref.id, ref.version)).bodyHash)
+            shouldThrow<TemplateRenderException> {
+                engine.renderFrom(inFlight, ref, emptyMap(), maxOutputChars = 8)
+            }.message shouldContain "8-character cap"
+            engine.render(ref, emptyMap()) shouldBe "SELECT 1 AS value WHERE p = :end_user_id ORDER BY 1"
         }
     }
 }

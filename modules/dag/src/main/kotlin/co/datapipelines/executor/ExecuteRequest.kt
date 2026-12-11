@@ -196,6 +196,12 @@ data class ExecuteRequest(
     val valueCapture: NodeValueCapture? = null,
     /** Relay identity actually supplied to this execution's inputs, including a resolved child input under another name. */
     val endUserIdentity: IdentityBind? = null,
+    /** The caller's captured template versions and eligibility checks, inherited by every composed execution. */
+    val templatePins: ExecutionTemplatePins? = null,
+    /** Checks a child version's exact loaded row before it can run. */
+    val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
+    /** Registers a physical worker for an authoring test. */
+    val physicalWorker: (() -> AutoCloseable)? = null,
 ) {
     /**
      * #1038: whether this execution reports a failure as a bounded code and metadata only ([BoundedFailure]):

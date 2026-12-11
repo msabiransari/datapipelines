@@ -3,12 +3,15 @@ package co.datapipelines.web.dashboards.runtime
 import co.datapipelines.application.dashboards.DashboardTransformer
 import co.datapipelines.application.dashboards.TransformOutcome
 import co.datapipelines.application.templates.TemplateEvaluateService
+import co.datapipelines.executor.ExecutionTemplatePins
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.ScriptContractView
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.templates.ScriptBlocks
+import co.datapipelines.templates.ScriptMode
 import co.datapipelines.templates.ScriptTestInput
 import co.datapipelines.templates.TemplateService
 import co.datapipelines.typesystem.DatapipelinesException
@@ -61,22 +64,45 @@ class WebDashboardTransformer(
             return TransformOutcome.Refused(DashboardErrorCodes.RUNTIME_DEPENDENCY_MISSING)
         }
         val mode = contracts.scriptContract(workspaceId, TemplateRef(template.name, template.version))?.mode
-        val input =
-            if (mode == ScriptContractView.Mode.ROW) {
-                ScriptTestInput(rows = tables.values.singleOrNull().orEmpty(), inputs = emptyMap())
-            } else {
-                ScriptTestInput(inputs = tables)
-            }
-        return try {
-            val evaluation = evaluate.evaluate(workspaceId, template.name, template.version, input, now)
+        return produce {
+            evaluate.evaluate(workspaceId, template.name, template.version, input(tables, mode == ScriptContractView.Mode.ROW), now)
+        }
+    }
 
+    /** Uses the same captured version for the input mode, contract, compilation and execution. */
+    fun captured(
+        pins: ExecutionTemplatePins,
+        deadlineNanos: Long,
+        worker: () -> AutoCloseable,
+    ): DashboardTransformer =
+        DashboardTransformer { _, template, tables, now ->
+            produce {
+                val ref = TemplateRef(template.name, template.version)
+                pins.check(ref)
+                val version = requireNotNull(pins.snapshot.lookup(ref.id, ref.version))
+                val mode = ScriptBlocks.readContract(version.contractJson)?.mode
+                evaluate.evaluateCaptured(version, input(tables, mode == ScriptMode.ROW), now, deadlineNanos, worker)
+            }
+        }
+
+    private fun input(
+        tables: Map<String, List<Map<String, Any?>>>,
+        rowMode: Boolean,
+    ): ScriptTestInput =
+        if (rowMode) {
+            ScriptTestInput(rows = tables.values.singleOrNull().orEmpty(), inputs = emptyMap())
+        } else {
+            ScriptTestInput(inputs = tables)
+        }
+
+    private fun produce(run: () -> TemplateEvaluateService.Evaluation): TransformOutcome =
+        try {
             @Suppress("UNCHECKED_CAST")
-            val rows = evaluation.output as? List<Map<String, Any?>>
+            val rows = run().output as? List<Map<String, Any?>>
             if (rows == null) TransformOutcome.Refused(SHAPE_REFUSED) else TransformOutcome.Rows(rows)
         } catch (e: DatapipelinesException) {
             TransformOutcome.Refused(e.code)
         }
-    }
 
     private companion object {
         const val SHAPE_REFUSED = PipelineErrorCodes.Script.ROW_SHAPE_MISMATCH

@@ -3,6 +3,7 @@ package co.datapipelines.application.templates
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.templates.ContractColumn
+import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.ScriptContract
 import co.datapipelines.templates.ScriptInput
 import co.datapipelines.templates.ScriptMode
@@ -11,6 +12,7 @@ import co.datapipelines.templates.ScriptTestInput
 import co.datapipelines.templates.ScriptTestRunner
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.TemplateVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.assertSoftly
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The ONE evaluation service (script-nodes §9.1) over a mocked repository and the REAL
@@ -166,6 +169,36 @@ class TemplateEvaluateServiceTest {
         failure.code shouldBe PipelineErrorCodes.Script.RESOURCE_LIMIT
         failure.details["kind"] shouldBe "OUTPUT"
         failure.details["console"] shouldBe listOf(mapOf("level" to "error", "text" to "before failure"))
+    }
+
+    @Test
+    fun `a captured script uses the captured contract and body while tracking the evaluator and its invariant`() {
+        val captured =
+            TemplateVersion(
+                id = stored.id,
+                version = stored.version,
+                engine = stored.engine,
+                type = stored.type,
+                isLibrary = false,
+                imports = emptyList(),
+                body = stored.body,
+                createdAt = stored.createdAt,
+                createdBy = stored.createdBy,
+                contractJson = ScriptBlocks.writeContract(stored.contract),
+                invariantsJson = ScriptBlocks.writeInvariants(stored.invariants),
+            )
+        val started = AtomicInteger()
+        val ended = AtomicInteger()
+        val input = ScriptTestInput(rows = listOf(mapOf("order_id" to 1, "amount_cents" to 1250)), inputs = emptyMap())
+        val result =
+            service().evaluateCaptured(captured, input, Instant.EPOCH, System.nanoTime() + Duration.ofSeconds(5).toNanos()) {
+                started.incrementAndGet()
+                AutoCloseable { ended.incrementAndGet() }
+            }
+        result.output shouldBe listOf(mapOf("order_id" to 1, "amount" to java.math.BigDecimal("12.50")))
+        result.invariants.single().passed shouldBe true
+        started.get() shouldBe 2
+        ended.get() shouldBe 2
     }
 
     @Test

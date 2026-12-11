@@ -7,6 +7,7 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplatePin
+import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateUsageService
 import co.datapipelines.templates.TemplateVersionDetail
@@ -35,14 +36,25 @@ class TemplatesPurgeDraftToolTest {
     private val visualizationPins = mockk<co.datapipelines.visualization.ArtifactDependents>()
 
     /** #877 §D — the importer arm's stored rows per target key, and the keys the tool asked it about. */
-    private val importRows = mutableMapOf<String, List<co.datapipelines.pipeline.inverse.InverseRow>>()
+    private val importRows = mutableMapOf<String, List<InverseRow>>()
     private val importerQuestions = mutableListOf<String>()
+    private val dashboardRows = mutableMapOf<String, List<InverseRow>>()
+    private val dashboardQuestions = mutableListOf<String>()
     private val usage =
         co.datapipelines.application.templates.TemplateUsage(
-            ScannedIncomingRows(pipelines, parameterPins, visualizationPins) { key ->
-                importerQuestions += key
-                importRows[key].orEmpty()
-            },
+            ScannedIncomingRows(
+                pipelines,
+                parameterPins,
+                visualizationPins,
+                importers = { key ->
+                    importerQuestions += key
+                    importRows[key].orEmpty()
+                },
+                dashboards = { key ->
+                    dashboardQuestions += key
+                    dashboardRows[key].orEmpty()
+                },
+            ),
             TemplateUsageService(templates, pipelines),
         )
 
@@ -414,12 +426,51 @@ class TemplatesPurgeDraftToolTest {
     }
 
     @Test
-    fun `an unpinned draft asks the importer arm once and is purged`() {
+    fun `an unpinned draft asks the importer and dashboard arms once and is purged`() {
         stubSoleDraft()
 
         tool.call(McpArguments(mapOf("id" to id)), ctx)
 
         importerQuestions shouldBe listOf(id)
+        dashboardQuestions shouldBe listOf(id)
         verify(exactly = 1) { templates.purgeDraft(McpFixtures.WORKSPACE_ID, id, "hash-1", true) }
+    }
+
+    @Test
+    fun `lookup pinners also guard the MCP entity purge and only admitted names appear`() {
+        val visible = "acme/boards/visible"
+        val hidden = "acme/boards/hidden"
+        val lens =
+            PromoterLens {
+                co.datapipelines.application.lens.LensedView(
+                    ReadLens.Everything,
+                    ReadLens.Everything,
+                    dashboards = ReadLens.Only(setOf(visible)),
+                )
+            }
+        val narrowed = TemplatesPurgeDraftTool(templates, usage, AuthoringGuard(true), lens, drafts)
+        stubSoleDraft()
+        dashboardRows[id] =
+            listOf(visible, hidden).map { name ->
+                InverseRow(
+                    java.util.UUID
+                        .randomUUID()
+                        .toString(),
+                    name,
+                    2,
+                    PipelineVersionStatus.DISCARDED,
+                    "end_user_lookup.template",
+                    1,
+                    null,
+                )
+            }
+
+        val refused = shouldThrow<DatapipelinesException> { narrowed.call(McpArguments(mapOf("id" to id)), ctx) }
+
+        refused.code shouldBe PipelineErrorCodes.Template.IN_USE
+        refused.details["referencing_dashboards"] shouldBe listOf(visible)
+        refused.details["pins_hidden"] shouldBe true
+        refused.message shouldNotContain hidden
+        verify(exactly = 0) { templates.purgeDraft(any(), any(), any(), any()) }
     }
 }

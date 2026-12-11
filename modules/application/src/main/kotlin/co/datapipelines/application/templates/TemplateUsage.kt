@@ -78,9 +78,12 @@ class TemplateUsage(
         val parameterSetReferences: List<ParameterSetPin>,
         /** #320 — the visualizations' working-version pins, visualization-lensed and RELEASED-only under a narrowing view. */
         val visualizationReferences: List<ArtifactPin>,
+        val dashboardReferences: List<ArtifactPin> = emptyList(),
     ) {
         /** Everything that pins it, set, pipeline or visualization — "is anything using this at all?". */
-        fun isEmpty(): Boolean = pipelineReferences.isEmpty() && parameterSetReferences.isEmpty() && visualizationReferences.isEmpty()
+        fun isEmpty(): Boolean =
+            pipelineReferences.isEmpty() && parameterSetReferences.isEmpty() &&
+                visualizationReferences.isEmpty() && dashboardReferences.isEmpty()
     }
 
     /**
@@ -93,8 +96,10 @@ class TemplateUsage(
         val visualizations: List<ArtifactPin>,
         /** #877 §D — the template versions whose `imports` pin it (the importer arm). */
         val templates: List<TemplateImportPin>,
+        val dashboards: List<ArtifactPin> = emptyList(),
     ) {
-        fun isEmpty(): Boolean = pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() && templates.isEmpty()
+        fun isEmpty(): Boolean =
+            pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() && templates.isEmpty() && dashboards.isEmpty()
     }
 
     /**
@@ -148,6 +153,7 @@ class TemplateUsage(
             pipelineReferences = pipelinesAnswer.references,
             parameterSetReferences = setPins,
             visualizationReferences = visualizationPins,
+            dashboardReferences = visibleDashboardPins(dashboardPins(workspaceId, id, version, InverseScope.WORKING), view),
         )
     }
 
@@ -166,6 +172,7 @@ class TemplateUsage(
             parameterSets = setPins(workspaceId, id, version, InverseScope.LIVE, ParameterSetTemplatePins.BY_NAME_NEWEST_THEN_PARAMETER),
             visualizations = visualizationPins(workspaceId, id, version, InverseScope.LIVE),
             templates = importedBy(workspaceId, id, version, InverseScope.LIVE),
+            dashboards = dashboardPins(workspaceId, id, version, InverseScope.LIVE),
         )
 
     /**
@@ -182,6 +189,7 @@ class TemplateUsage(
             parameterSets = anyVersionSetPins(workspaceId, id),
             visualizations = visualizationPins(workspaceId, id, null, InverseScope.ANY),
             templates = importedBy(workspaceId, id, null, InverseScope.ANY),
+            dashboards = dashboardPins(workspaceId, id, null, InverseScope.ANY),
         )
 
     /**
@@ -231,6 +239,19 @@ class TemplateUsage(
             .through(view.visualizations) { it.name }
             .filter { visible(view, it.status) }
 
+    fun dashboardsReferencedAnywhere(
+        workspaceId: UUID,
+        view: LensedView,
+        id: String,
+    ): List<ArtifactPin> = visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.ANY), view)
+
+    /** The dashboard rows the template workspace shows for every version of this template. */
+    fun workingDashboardPins(
+        workspaceId: UUID,
+        view: LensedView,
+        id: String,
+    ): List<ArtifactPin> = visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.WORKING), view)
+
     /**
      * The pipeline arm of question 2, under the same lens — [TemplateUsageService.referencedAnywhere]'s
      * lensed answer, re-exposed so a consumer asks THIS object one question and gets both
@@ -272,10 +293,27 @@ class TemplateUsage(
                 view.visualizations.admits(it.name) && visible(view, it.status)
             }
         val fromVisualizations = distinctByPinned(admittedVisualizations, ArtifactPin::pinnedVersion, ArtifactPin::artifactId)
-        return (fromPipelines.keys + fromSets.keys + fromVisualizations.keys).associateWith { version ->
-            (fromPipelines[version] ?: 0) + (fromSets[version] ?: 0) + (fromVisualizations[version] ?: 0)
+        val admittedDashboards = workingDashboardPins(workspaceId, view, id)
+        val fromDashboards = distinctByPinned(admittedDashboards, ArtifactPin::pinnedVersion, ArtifactPin::artifactId)
+        return (fromPipelines.keys + fromSets.keys + fromVisualizations.keys + fromDashboards.keys).associateWith { version ->
+            (fromPipelines[version] ?: 0) + (fromSets[version] ?: 0) + (fromVisualizations[version] ?: 0) + (fromDashboards[version] ?: 0)
         }
     }
+
+    private fun dashboardPins(
+        workspaceId: UUID,
+        id: String,
+        version: Int?,
+        scope: InverseScope,
+    ): List<ArtifactPin> = ArtifactDependents.pinsOf(incoming.rows(workspaceId, InverseArm.TEMPLATE_FROM_DASHBOARD, id, version, scope))
+
+    private fun visibleDashboardPins(
+        pins: List<ArtifactPin>,
+        view: LensedView,
+    ): List<ArtifactPin> =
+        pins.through(view.dashboards) { it.name }.filter {
+            visible(view, it.status) && (view.dashboards.isEverything || it.status == PipelineVersionStatus.RELEASED)
+        }
 
     /** Per stored version, the distinct visible pipelines among the working pins (the narrowed count, #340). */
     private fun workingPipelineCounts(

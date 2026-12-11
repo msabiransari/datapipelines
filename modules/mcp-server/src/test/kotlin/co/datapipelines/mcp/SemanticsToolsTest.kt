@@ -73,8 +73,8 @@ class SemanticsToolsTest {
             {
                 // 120 appended the two docs tools after these three, 140 the check run after
                 // those, #194 lane D the six parameter_sets_* tools, and #10 L1b the eleven visualization and
-                // dashboard tools, and #353 the two visualizations_test_* tools beside them — the tail is now twenty-five.
-                realShippedTools().map { it.name }.takeLast(25) shouldContainExactly
+                // dashboard tools, #353 the two visualization test tools and #1134 the two end-user tools.
+                realShippedTools().map { it.name }.takeLast(27) shouldContainExactly
                     listOf(
                         "semantics_record",
                         "semantics_list",
@@ -101,6 +101,8 @@ class SemanticsToolsTest {
                         "dashboards_update",
                         "dashboards_purge_draft",
                         "dashboards_validate",
+                        "dashboards_end_users_search",
+                        "dashboards_test_run",
                     )
             },
         )

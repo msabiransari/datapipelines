@@ -64,8 +64,8 @@ class DashboardsListTool(
  * through the caller's lens, one read per pin (bounded by the reader's 50 visualizations and the sources it declares),
  * a hidden or absent pin answering `status: null` alike. `last_refresh` is the CALLER's own latest refresh of the
  * dashboard (#10 L2) — `{refresh_id, dashboard_version, status, started_at, finished_at}` — or null when they have none;
- * it names nobody else's, whatever their role. No tool refreshes a dashboard: the runtime is a person's surface until
- * the `dashboard` key kind. Permission: `dashboard.read`.
+ * the history reader selects member-owned refreshes. A test run writes a key-owned row and returns its own refresh ID.
+ * Permission: `dashboard.read`.
  */
 class DashboardsGetTool(
     private val dashboards: DashboardService,
@@ -82,7 +82,7 @@ class DashboardsGetTool(
                     "body_hash for an update's expected_hash, current_version), plus dependencies — each pinned " +
                     "visualization's version status and each source pipeline version's status and read_only verdict " +
                     "as they are NOW (a status of null: absent, or not visible to this key) — and last_refresh, the " +
-                    "caller's own latest refresh of it (null when they have none). No tool refreshes a dashboard. A " +
+                    "latest member-owned refresh (null when there is none). A key-owned test run returns its own refresh_id. A " +
                     "dashboard of another workspace, or one the promoter lens hides, answers not-found.",
             schema = ArtifactTools.idSchema("dashboard", withHash = false),
         )
@@ -98,7 +98,7 @@ class DashboardsGetTool(
         return ArtifactTools.full(loaded, view.dashboards.isEverything) +
             mapOf(
                 "dependencies" to dependencies(workspaceId, loaded.body, view),
-                // The CALLER's own latest refresh (V43): never another person's, and null says "never refreshed".
+                // V43 stores a key-owned row under principal_key_id, outside this user-id lookup.
                 "last_refresh" to lastRefresh(workspaceId, loaded.record.id, ctx.principal.userId),
             )
     }
@@ -303,6 +303,21 @@ private const val DASHBOARD_DOCUMENT_PROPERTIES =
     "display_name": {"type": "string", "description": "Human label, 1-120 characters."},
     "description": {"type": "string", "description": "Optional; 2000 characters max."},
     "parameter_set": {"type": "object", "description": "Optional: {name, version} — the parameter set whose controls the dashboard shows."},
+    "end_user_lookup": {
+      "description": "Required for a reader. Pinned SQL binds :search and returns ordered text value and display_value.",
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "object",
+          "properties": {"id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
+          "required": ["id", "version"],
+          "additionalProperties": false
+        },
+        "datasource": {"type": "string"}
+      },
+      "required": ["template", "datasource"],
+      "additionalProperties": false
+    },
     "sources": {"type": "array", "items": {"type": "object"}, "description": "[{name, pipeline: {name, version}, parameters: {<pipeline parameter>: {parameter: <set parameter>} or {value: <literal>}}}] — each pinned version DRAFT or RELEASED and read-only during authoring; publication requires RELEASED; every required pipeline parameter bound."},
     "visualizations": {"type": "array", "items": {"type": "object"}, "description": "[{name, type: \"visualization\", visualization: {name, version}, inputs: {<visualization input>: {source: <source name>}}, timeout_seconds}] — at most 50; every named input of the pinned visualization mapped."},
     "groups": {"type": "array", "items": {"type": "object"}, "description": "Optional: [{name, type: \"group\", members: [<object or parameter names>]}]."},
@@ -350,6 +365,8 @@ internal fun dashboardTools(
     reader: DashboardReader,
     lens: PromoterLens,
     refreshes: DashboardRefreshHistory,
+    runtime: () -> DashboardMcpRuntime? = { null },
+    cancellations: DashboardTestCancellationRegistry = DashboardTestCancellationRegistry(),
 ): List<McpTool> =
     listOf(
         DashboardsListTool(dashboards, lens),
@@ -358,4 +375,6 @@ internal fun dashboardTools(
         DashboardsUpdateTool(dashboards, reader),
         DashboardsPurgeDraftTool(dashboards, lens),
         DashboardsValidateTool(dashboards, lens),
+        DashboardEndUsersSearchTool(runtime),
+        DashboardTestRunTool(runtime, cancellations),
     )

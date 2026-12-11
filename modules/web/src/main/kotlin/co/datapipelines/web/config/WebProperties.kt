@@ -24,11 +24,38 @@ data class SseProperties(
     val disconnectGraceSeconds: Long = 30,
     /** `max-streams-per-user` — concurrent SSE streams per user (§12.1). */
     val maxStreamsPerUser: Int = 50,
+    /**
+     * `max-streams-per-end-user` — concurrent dashboard refresh streams counted per (caller, end user) pair
+     * (#1136, rest-api §12.1). A stream is counted here when its request carried a well-formed end user's id
+     * from a caller that may send one. For a `dashboard` key this and [maxStreamsPerDashboardKey] replace
+     * [maxStreamsPerUser]; a "View as" member has this one AND [maxStreamsPerUser].
+     */
+    val maxStreamsPerEndUser: Int = 6,
+    /**
+     * `max-streams-per-dashboard-key` — concurrent dashboard refresh streams for one `dashboard` key as a
+     * whole, across every end user it names (#1136, rest-api §12.1).
+     */
+    val maxStreamsPerDashboardKey: Int = 500,
 ) {
     init {
         require(heartbeatIntervalSeconds > 0) { "datapipelines.sse.heartbeat-interval-seconds must be > 0" }
         require(disconnectGraceSeconds >= 0) { "datapipelines.sse.disconnect-grace-seconds must be >= 0" }
         require(maxStreamsPerUser > 0) { "datapipelines.sse.max-streams-per-user must be > 0" }
+        require(maxStreamsPerEndUser in MIN_STREAMS_PER_END_USER..MAX_STREAMS_PER_END_USER) {
+            "datapipelines.sse.max-streams-per-end-user must be in " +
+                "$MIN_STREAMS_PER_END_USER..$MAX_STREAMS_PER_END_USER; got $maxStreamsPerEndUser"
+        }
+        require(maxStreamsPerDashboardKey in MIN_STREAMS_PER_DASHBOARD_KEY..MAX_STREAMS_PER_DASHBOARD_KEY) {
+            "datapipelines.sse.max-streams-per-dashboard-key must be in " +
+                "$MIN_STREAMS_PER_DASHBOARD_KEY..$MAX_STREAMS_PER_DASHBOARD_KEY; got $maxStreamsPerDashboardKey"
+        }
+    }
+
+    private companion object {
+        const val MIN_STREAMS_PER_END_USER = 1
+        const val MAX_STREAMS_PER_END_USER = 1000
+        const val MIN_STREAMS_PER_DASHBOARD_KEY = 1
+        const val MAX_STREAMS_PER_DASHBOARD_KEY = 100_000
     }
 }
 

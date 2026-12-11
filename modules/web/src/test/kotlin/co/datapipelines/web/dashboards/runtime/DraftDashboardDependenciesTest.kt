@@ -75,10 +75,10 @@ class DraftDashboardDependenciesTest {
         return body
     }
 
-    private fun hashes(): List<String> {
+    private fun hashes(lookup: TemplateRef? = null): List<String> {
         every { repository.findByNameAnyStatus(workspace, "child") } returns child.record
         every { pipelines.findExecutable(workspace, ReadLens.Everything, child.record, 2) } returns child.executable
-        return graph.hashes(workspace, emptyMap(), null, mapOf("source" to root))
+        return graph.hashes(workspace, emptyMap(), null, mapOf("source" to root), lookup)
     }
 
     @Test
@@ -92,6 +92,19 @@ class DraftDashboardDependenciesTest {
                 every { bodyHash } returns "child-edited"
             }
         hashes() shouldContain "pipeline|child|2|child-edited"
+    }
+
+    @Test
+    fun `a lookup and nested pipeline share one exact library hash and an edit invalidates both`() {
+        template("people", listOf(TemplateImport("library", 2, "people_library")))
+        val lookup = TemplateRef("people", 2)
+        val original = hashes(lookup)
+        original shouldContain "template|people|2|people-first"
+        original.filter { it.startsWith("template|library|") } shouldBe listOf("template|library|2|library-first")
+        verify(exactly = 1) { templates.findVersion(workspace, ReadLens.Everything, "library", 2) }
+
+        every { library.bodyHash } returns "library-edited"
+        hashes(lookup) shouldBe original.map { if (it == "template|library|2|library-first") "template|library|2|library-edited" else it }
     }
 
     @Test

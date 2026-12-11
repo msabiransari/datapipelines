@@ -6,7 +6,6 @@ import co.datapipelines.calculators.CalculatorRegistry
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.IdentityBind
-import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.datasources.LakeBrokenTable
 import co.datapipelines.datasources.ReadOnlyConnectionMode
 import co.datapipelines.datasources.ResultRowReader
@@ -190,6 +189,12 @@ data class NodeExecutionContext(
     val valueCapture: NodeValueCapture? = null,
     /** Relay identity received by this execution, kept out of the SQL Context's public representation. */
     val endUserIdentity: IdentityBind? = null,
+    /** The caller's captured template versions and eligibility checks, inherited by every composed execution. */
+    val templatePins: ExecutionTemplatePins? = null,
+    /** Checks a child version's exact loaded row before it can run. */
+    val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
+    /** Registers a physical worker for an authoring test. */
+    val physicalWorker: (() -> AutoCloseable)? = null,
 )
 
 /**
@@ -397,7 +402,6 @@ class NodeRunner(
             ctx.operations.begin(node.id, kind, destination)
             when (node.source) {
                 is NodeSource.Tempdb -> {
-                    checkIdentityEngine(node, bound, ctx.tempdbDialect)
                     runOnTempdb(node, bound, ctx, startedAt)
                 }
 
@@ -451,15 +455,30 @@ class NodeRunner(
     private fun render(
         node: ExecutableNode,
         ctx: NodeExecutionContext,
-    ): String =
-        if (ctx.lakeLineage == null) {
-            templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars)
-        } else {
-            templateEngine
-                .render(node.template, ctx.values, ctx.renderBudgetChars) { ref, hash ->
-                    ctx.lakeLineage.templateUsed(co.datapipelines.pipeline.LakeArtifactReference(ref.id, ref.version, hash))
-                }.also { ctx.lakeLineage.nodeResolved(node.id) }
+    ): String {
+        val lineage = ctx.lakeLineage
+        val observer: (co.datapipelines.pipeline.TemplateRef, String) -> Unit = { ref, hash ->
+            lineage?.templateUsed(co.datapipelines.pipeline.LakeArtifactReference(ref.id, ref.version, hash))
         }
+        val captured = ctx.templatePins
+        val sql =
+            when {
+                captured != null -> {
+                    captured.check(node.template)
+                    templateEngine.renderFrom(captured.snapshot, node.template, ctx.values, ctx.renderBudgetChars, observer)
+                }
+
+                lineage == null -> {
+                    templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars)
+                }
+
+                else -> {
+                    templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars, observer)
+                }
+            }
+        lineage?.nodeResolved(node.id)
+        return sql
+    }
 
     // ---------------------------------------------------------------- tempdb
 
@@ -810,7 +829,6 @@ class NodeRunner(
         startedAt: Instant,
     ): NodeResult =
         try {
-            checkIdentityEngine(node, bound, datasource.dialect, datasource.jdbcUrl)
             runOnResolvedDatasource(node, datasource, bound, ctx, startedAt)
         } catch (e: CancellationException) {
             throw e
@@ -819,17 +837,6 @@ class NodeRunner(
         ) {
             throw decorateWithDialect(e, node, datasource.dialect)
         }
-
-    private fun checkIdentityEngine(
-        node: ExecutableNode,
-        bound: SqlBindTranslator.BoundSql,
-        dialect: Dialect,
-        jdbcUrl: String? = null,
-    ) {
-        if (SqlBindTranslator.bindsIdentity(bound.bindValues)) {
-            IdentityEnginePolicy.executionRefusal(dialect, jdbcUrl)?.let { throw asNodeFailure(it, NodePhase.EXECUTE, node.id) }
-        }
-    }
 
     private suspend fun runOnResolvedDatasource(
         node: ExecutableNode,

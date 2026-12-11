@@ -461,6 +461,30 @@ class RefreshEngineTest {
         }
 
     @Test
+    fun `an authoring run uses its entry deadline decision and publishes the status before its ledger finishes`() {
+        runTest {
+            val body = dashboard(listOf(source("s1")), listOf(occurrence("v", inputs = mapOf("main" to "s1"))))
+            scripts = { Script.After(2_000, Script.Rows(columns("x" to LogicalType.INTEGER), listOf(listOf(1)))) }
+            val reported = mutableListOf<RefreshStatus>()
+            val job =
+                RefreshFixtures.job(
+                    body,
+                    deadlineSeconds = 1,
+                    finishTest = { RefreshStatus.TIMED_OUT },
+                    testResult = {
+                        finishes.shouldBeEmpty()
+                        reported += it
+                    },
+                )
+            val result = engine().run(job, ports)
+            testScheduler.currentTime shouldBe 2_000L
+            result.targets.getValue("v").shouldBeInstanceOf<TargetOutcome.Ok>()
+            reported shouldContainExactly listOf(RefreshStatus.TIMED_OUT)
+            finishes.single().status shouldBe RefreshStatus.TIMED_OUT
+        }
+    }
+
+    @Test
     fun `the refresh's own deadline ends it TIMED_OUT - the row is closed and the running source is cancelled`() =
         runTest {
             val body = dashboard(listOf(source("s1")), listOf(occurrence("v", inputs = mapOf("main" to "s1"))))

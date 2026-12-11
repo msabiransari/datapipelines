@@ -55,8 +55,8 @@ class DatasourcesCreateRemovedTest {
             // 42 → 48 (#194 lane D's six parameter_sets_* tools), 48 → 59 (#10 L1b's five visualizations_* and six
             // dashboards_* tools), 59 → 61 (#353's visualizations_test_start / _submit). The site renders NAMES.size, so this
             // is also what the marketing page says.
-            { McpToolCatalog.NAMES.size shouldBe 61 },
-            { McpToolCatalog.ENTRIES.map { it.permission }.size shouldBe 61 },
+            { McpToolCatalog.NAMES.size shouldBe 63 },
+            { McpToolCatalog.ENTRIES.map { it.permission }.size shouldBe 63 },
         )
     }
 
@@ -184,7 +184,7 @@ class DatasourcesCreateRemovedTest {
                 .result() as McpSchema.ListToolsResult
 
         result.tools().map { it.name() } shouldNotContain TOOL
-        result.tools().size shouldBe 61
+        result.tools().size shouldBe 63
     }
 
     private val pipelines = mockk<PipelineRepository>()

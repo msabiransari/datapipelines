@@ -233,7 +233,10 @@ class PersistentChartNavigationBrowserTest : VisualizationBrowserSuite() {
         )
         page.evaluate("() => {window.__dpPage.instance.refresh({scope:'targets',targets:['slowchart']})}")
         page.waitForFunction("() => Object.values(window.__oldBoard._refreshes).some(refresh => !refresh.ended)")
-        page.waitForRequest({ it.url().contains("/refreshes/") && it.url().endsWith("/abort") }) {
+        page.waitForRequest({
+            val path = URI(it.url()).path
+            path.contains("/refreshes/") && path.endsWith("/abort")
+        }) {
             page.click(".app-nav-link[data-nav-section='/templates']")
         }
         // #579: the Templates item lands on the family overview — the newer page whose

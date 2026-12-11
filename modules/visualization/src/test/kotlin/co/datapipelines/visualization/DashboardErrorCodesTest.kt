@@ -20,6 +20,6 @@ class DashboardErrorCodesTest {
          * added. #523 retired their full-closure refusal. #786 added `metadata_unavailable` (503),
          * #1156 added the client-side `disposed` and #1124 added `end_user.refused` and `end_user.missing`.
          */
-        const val EXPECTED_DASHBOARD_CODES = 46
+        const val EXPECTED_DASHBOARD_CODES = 53
     }
 }

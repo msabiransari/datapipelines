@@ -118,12 +118,13 @@ function surgeryAll(name, pairs, source = PROXY_REF) {
 
 const PUMP_WRITE = "          if (res.write(chunk)) {";
 
-// Every chunk under 1 KiB (the API frames, the heartbeats) is held 160 ms before it is written
-// downstream: R14's frame-latency and headers-first windows are exceeded.
+// Every streaming chunk under 1 KiB (the SSE frames, the heartbeats) is held 160 ms before it is
+// written downstream: R14's frame-latency and headers-first windows are exceeded without letting
+// small TCP segments on non-stream routes (like S2's 3 MiB file) trip the 300 ms answer timer.
 const LATE = surgery(
   "late-frame",
   PUMP_WRITE,
-  "          if (chunk.length < 1024) await new Promise((r) => setTimeout(r, 160)); // PLANT: small chunks are held\n" + PUMP_WRITE,
+  "          if (stream && chunk.length < 1024) await new Promise((r) => setTimeout(r, 160)); // PLANT: small stream chunks are held\n" + PUMP_WRITE,
 );
 
 // C5: a hop-style cut of the heartbeat-only stream mid-window. In reality the relay is innocent
@@ -4173,6 +4174,112 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
     }),
   ];
   await pool(rounds, 8, { signal: t.signal });
+});
+
+// Regression: the LATE plant exists to delay streaming SSE frames/heartbeats (R14/R15/R10.idle-reset/
+// R17). Non-stream routes (like S2's 3 MiB /js/datapipelines.js file) carry a cumulative 300 ms
+// answer timer; holding < 1 KiB TCP segments on non-stream routes made two small segments exceed
+// 300 ms and truncate the file (FAIL S2.allowed-paths /js/datapipelines.js: 200).
+test("A.4 late-frame plant: small chunks on a non-stream file route do not trip the answer timer, while stream chunks still delay", { timeout: 30000 }, async () => {
+  await withSlots(1, async (lease) => {
+    const relayPort = RELAY_PORT_BASE + lease.seq;
+    const upstreamPort = EXTRA_PORT_BASE + lease.seq;
+    lease.ports.push(relayPort, upstreamPort);
+    await assertPortFree(relayPort, "late-frame relay");
+    await assertPortFree(upstreamPort, "late-frame stub upstream");
+
+    const fileChunks = [Buffer.alloc(400, 0x61), Buffer.alloc(400, 0x62), Buffer.alloc(400, 0x63)];
+    const expectedFile = Buffer.concat(fileChunks);
+    const streamPayload = Buffer.from("data: ok\n\n");
+
+    const upstream = http.createServer((req, res) => {
+      req.socket.setNoDelay(true);
+      if (req.url === "/js/datapipelines.js") {
+        res.writeHead(200, {
+          "content-type": "text/javascript",
+          "content-length": String(expectedFile.length),
+          etag: "stub-js-etag",
+          "cache-control": "no-cache",
+        });
+        res.flushHeaders();
+        (async () => {
+          for (let i = 0; i < fileChunks.length; i++) {
+            if (res.destroyed) return;
+            res.write(fileChunks[i]);
+            if (i + 1 < fileChunks.length) await delay(60);
+          }
+          if (!res.destroyed) res.end();
+        })();
+        return;
+      }
+      if (req.url === "/api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/visualizations") {
+        req.resume();
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.flushHeaders();
+        res.end(streamPayload);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(upstreamPort, "127.0.0.1", resolve);
+    });
+    try {
+      const log = path.join(TMP, "late-frame-scope-relay.log");
+      try { fs.unlinkSync(log); } catch { /* fresh */ }
+      const relay = await spawnRelay(LATE, fastEnv(relayPort, upstreamPort, { RELAY_ANSWER_MS: "300" }), log, "late-frame scope");
+      lease.children.push(relay.child);
+
+      // 1. Non-stream file route delivered in three 400-byte (< 1 KiB) chunks must arrive whole
+      //    without tripping the 300 ms non-stream answer timer.
+      const fileRes = await new Promise((resolve, reject) => {
+        const req = http.get({ host: "127.0.0.1", port: relayPort, path: "/js/datapipelines.js" }, (res) => {
+          const parts = [];
+          let ended = "unknown";
+          res.on("data", (d) => parts.push(d));
+          res.on("end", () => { ended = "end"; resolve({ status: res.statusCode, body: Buffer.concat(parts), ended }); });
+          res.on("error", (err) => resolve({ status: res.statusCode, body: Buffer.concat(parts), ended: `error:${err.message}` }));
+          res.on("aborted", () => resolve({ status: res.statusCode, body: Buffer.concat(parts), ended: "aborted" }));
+        });
+        req.on("error", reject);
+      });
+      assert.equal(fileRes.status, 200, `file route status (ended=${fileRes.ended})`);
+      assert.equal(fileRes.ended, "end", "file route must end cleanly, not be cut by the answer timer");
+      assert.equal(Buffer.compare(fileRes.body, expectedFile), 0, `file route body complete (${fileRes.body.length} of ${expectedFile.length} bytes)`);
+
+      // 2. Streaming route (< 1 KiB SSE frame) must still incur the 160 ms plant hold.
+      const streamRes = await new Promise((resolve, reject) => {
+        let tHeaders = null;
+        let tFirst = null;
+        const req = http.request({
+          host: "127.0.0.1",
+          port: relayPort,
+          method: "POST",
+          path: "/api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/visualizations",
+          headers: { "x-example-user": "person-1", "content-type": "application/json", "content-length": "2" },
+        }, (res) => {
+          tHeaders = performance.now();
+          const parts = [];
+          res.on("data", (d) => {
+            if (tFirst === null) tFirst = performance.now();
+            parts.push(d);
+          });
+          res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(parts), delayMs: tFirst === null ? null : tFirst - tHeaders }));
+          res.on("error", reject);
+        });
+        req.on("error", reject);
+        req.end("{}");
+      });
+      assert.equal(streamRes.status, 200);
+      assert.equal(Buffer.compare(streamRes.body, streamPayload), 0);
+      assert.ok(streamRes.delayMs !== null && streamRes.delayMs >= 140, `stream chunk must still be held ~160 ms (observed ${streamRes.delayMs} ms)`);
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((resolve) => upstream.close(() => resolve()));
+    }
+  });
 });
 
 // ------------------------------------------------------------------------------------------------ C2 the report's own integrity

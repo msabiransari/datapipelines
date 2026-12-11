@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 
 /** Records nothing useful here; the dashboard's bundle carries no templates in this fixture. */
-private object NoTemplates : TemplateBundle {
+private object NoTemplates : LookupFreeBundle {
     override fun export(
         workspaceId: UUID,
         pins: List<TemplateRef>,

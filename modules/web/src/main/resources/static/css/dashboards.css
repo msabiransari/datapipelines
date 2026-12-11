@@ -299,6 +299,39 @@ fieldset.dp-dashboard-parameter > .dp-dashboard-parameter-error {
   flex-direction: column;
 }
 
+.dp-board-view-as {
+  display: grid;
+  gap: var(--gap-sm);
+  margin-block-end: var(--gap-md);
+  max-inline-size: var(--app-board-filters-width);
+}
+
+.dp-board-view-as p {
+  margin: 0;
+}
+
+.dp-board-people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-block-size: 35vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-default);
+}
+
+.dp-board-people > li {
+  padding: var(--gap-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.dp-board-people > li:hover,
+.dp-board-people > li[aria-selected="true"] {
+  background: var(--surface-hover);
+}
+
 /* At 820 board-region px the panel becomes an off-canvas DRAWER: the same element moves,
    including when only the shell's column widths change. The number was derived as the old
    1100 viewport px boundary minus the then-default 232 px rail and two 24 px gutters. Since

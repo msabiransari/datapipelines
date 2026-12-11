@@ -29,6 +29,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardDocument
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.DashboardService
+import co.datapipelines.visualization.LookupPreparation
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationDocument
 import co.datapipelines.visualization.VisualizationRepository
@@ -496,13 +497,14 @@ class ParameterSetStepPort(
 
 /**
  * A chart's or a dashboard's step over [ArtifactStepImport]: the family's bind (the reader), the release rules' judge
- * and the family service's `validateForImport`, all inside the transaction (no customer datasource is opened).
+ * and the family service's `validateForImport`, all inside the transaction. No customer datasource is opened there: a
+ * dashboard's lookup is tried before it ([DashboardStepPort.precheck], #1234).
  */
 abstract class ArtifactStepPort<B : Any>(
     private val step: ArtifactStepImport<B>,
 ) : PromotionStepPort {
     @Suppress("UNCHECKED_CAST")
-    private fun StepItem.export() = read as ArtifactExport<B>
+    protected fun StepItem.export() = read as ArtifactExport<B>
 
     /** The family's one entry bind (the reader). */
     protected abstract fun bind(entry: PromotionStepShape.Entry): ArtifactExport<B>
@@ -513,11 +515,10 @@ abstract class ArtifactStepPort<B : Any>(
         body: B,
     ): List<ReleaseNodeIdentity>
 
-    /** The release rules' judge, then the family's import validation; answers the validated body. */
+    /** The release rules' judge, then the family's import validation of [item]; answers the validated body. */
     protected abstract fun validated(
         workspaceId: UUID,
-        name: String,
-        body: B,
+        item: StepItem,
     ): B
 
     protected abstract fun findVersionDetail(
@@ -585,7 +586,7 @@ abstract class ArtifactStepPort<B : Any>(
         actor: UUID,
     ) {
         val export = item.export()
-        val body = validated(workspaceId, export.name, export.body)
+        val body = validated(workspaceId, item)
         step.stepHash(body, item.bodyHash)
         step.landStep(workspaceId, export.id, item.version, body, export.releasedAt, actor)
     }
@@ -619,11 +620,11 @@ class VisualizationStepPort(
 
     override fun validated(
         workspaceId: UUID,
-        name: String,
-        body: VisualizationBody,
+        item: StepItem,
     ): VisualizationBody {
-        releaseRules.judgeVisualization(workspaceId, body)
-        return service.validateForImport(workspaceId, VisualizationDocument(name, body)).body
+        val export = item.export()
+        releaseRules.judgeVisualization(workspaceId, export.body)
+        return service.validateForImport(workspaceId, VisualizationDocument(export.name, export.body)).body
     }
 
     override fun findVersionDetail(
@@ -661,14 +662,23 @@ class DashboardStepPort(
         body: DashboardBody,
     ) = DashboardReleaseProvider.pinsOf(workspaceId, body).map { it.first }
 
+    /** #1234 — each absent release's lookup, tried against this deployment's datasource before the step's transaction. */
+    override fun precheck(
+        workspaceId: UUID,
+        absent: List<StepItem>,
+        actor: UUID,
+    ): List<StepItem> = absent.map { it.copy(prepared = service.prepareImportLookup(workspaceId, it.document())) }
+
     override fun validated(
         workspaceId: UUID,
-        name: String,
-        body: DashboardBody,
+        item: StepItem,
     ): DashboardBody {
-        releaseRules.judgeDashboard(workspaceId, body)
-        return service.validateForImport(workspaceId, DashboardDocument(name, body)).body
+        val document = item.document()
+        releaseRules.judgeDashboard(workspaceId, document.body)
+        return service.validateForImport(workspaceId, document, item.prepared as? LookupPreparation).body
     }
+
+    private fun StepItem.document() = DashboardDocument(export().name, export().body)
 
     override fun findVersionDetail(
         workspaceId: UUID,

@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.105 (frozen contract — additive-only changes after this point)
+**Status:** v1.107 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-09
 
 ---
 
@@ -167,7 +167,7 @@ For self-hosted, internal-users-only deployment, API keys are simpler and suffic
 
 - `instructions` (workspaces design §9) states the workspace context every agent reads first: content in other workspaces is absent (not hidden) — it resolves as not-found — and the key sees exactly the datasources granted to its workspace (D-R7). What follows is ranked for a client that truncates it (#241): where the manual lives, then the draft rule, the name grammar, "humans register datasources", the standing rule on who is asking and the three recoveries — all inside 1,843 characters, 10 % under the 2,048-character cap Claude Code applies by default. The full text is §15's Delivery 1 block and ships as `McpServerFactory.SERVER_INSTRUCTIONS`.
 
-- `tools.listChanged: false` — the tool surface is **static**: the same 61 tools (§6.1) for every caller, for the lifetime of the server. Advertising `true` would promise `notifications/tools/list_changed` messages the v1 server never sends. Dynamic per-pipeline tools (`pipeline_execute_{name}`, which would make the list genuinely mutable) are a v2 item — [ROADMAP §3.7](ROADMAP.md#37-mcp-server). When they land, this flips to `true` together with the notification implementation.
+- `tools.listChanged: false` — the tool surface is **static**: the same 63 tools (§6.1) for every caller, for the lifetime of the server. Advertising `true` would promise `notifications/tools/list_changed` messages the v1 server never sends. Dynamic per-pipeline tools (`pipeline_execute_{name}`, which would make the list genuinely mutable) are a v2 item — [ROADMAP §3.7](ROADMAP.md#37-mcp-server). When they land, this flips to `true` together with the notification implementation.
 - `resources.listChanged: false` — the *set of resource URIs* does change as pipelines and executions are created, but the v1 server sends no change notifications; clients re-fetch `resources/list` (§7.3) when they need a current view.
 - `resources.subscribe: false` — no live subscriptions in v1. Clients re-fetch resources as needed.
 - `prompts.listChanged: false` — the prompt surface (§8) is static in v1.
@@ -244,6 +244,8 @@ Tools are named `{domain}_{action}`:
 - `dashboards_update`
 - `dashboards_purge_draft`
 - `dashboards_validate`
+- `dashboards_end_users_search`
+- `dashboards_test_run`
 
 A future enhancement: dynamically-generated per-pipeline tools (e.g., `pipeline_execute_monthly_revenue_report`) for pipelines the user wants to expose as named tools to agents. Marked for v2 ([ROADMAP §3.7](ROADMAP.md#37-mcp-server)) — this is why `tools.listChanged` is `false` in v1 (§5.1).
 
@@ -963,12 +965,12 @@ Refusals, all before anything runs: an unknown node id → `pipeline.node.not_fo
 
 #### 6.2.21 `templates_used_by`
 
-Which pipelines pin a given template version — the reverse arrow of a node's `{id, version}` template pin (040).
+Find working-version references to a template version from pipelines, parameter sets, visualizations and dashboard lookups.
 
 ```json
 {
   "name": "templates_used_by",
-  "description": "Which pipelines, parameter sets AND visualizations pin a given template version in their working version (the draft when unreleased edits exist, else the latest released). Returns one reference per node — pipeline name and id, node id, and the pipeline version carrying the pin — plus the distinct pipeline count, and one row per pinning parameter set (#194: set name and id, the parameter, the set version carrying the pin), and one row per pinning visualization (#320: its `transform.template` pin — visualization name and id, the visualization version carrying the pin and its status). Use it before editing or retiring a template version to see who you would affect. It does not answer 'is it safe to delete' (that scan includes historical pipeline versions and lives in the delete refusal), and it never changes anything. A promoter's key sees only RELEASED templates newer than the promotion target's (the promoter lens); every other template resolves as not-found, and pinning pipelines, sets or visualizations it cannot see are left out of the answer.",
+  "description": "Which pipelines, parameter sets, visualizations and dashboards pin a given template version in their working version (the draft when unreleased edits exist, else the latest released). Returns one reference per node — pipeline name and id, node id, and the pipeline version carrying the pin — plus the distinct pipeline count, and one row per pinning parameter set (#194: set name and id, the parameter, the set version carrying the pin), and one row per pinning visualization (#320: its `transform.template` pin — visualization name and id, the visualization version carrying the pin and its status). Dashboard lookup pins add dashboard_references with name, id, version and status when any are visible. Use it before editing or retiring a template version to see who you would affect. It does not answer 'is it safe to delete' (that scan includes historical pipeline versions and lives in the delete refusal), and it never changes anything. A promoter's key sees only RELEASED templates newer than the promotion target's (the promoter lens); every other template resolves as not-found, and pinning pipelines, sets, visualizations or dashboards it cannot see are left out of the answer.",
   "inputSchema": {
     "type": "object",
     "required": ["id", "version"],
@@ -982,6 +984,8 @@ Which pipelines pin a given template version — the reverse arrow of a node's `
 ```
 
 Returns: `{"template": {"id", "version"}, "scan": "working_version", "pipeline_count", "references": [{"pipeline", "pipeline_id", "node_id", "pipeline_version", "pipeline_version_status"}], "parameter_set_references": [{"parameter_set", "parameter_set_id", "parameter", "set_version", "set_version_status"}], "visualization_references": [{"visualization", "visualization_id", "visualization_version", "visualization_version_status"}]}` — since #320 a visualization whose `transform.template` pins this version is a real reference too (working-version scan, under the caller's visualization lens: a hidden visualization is never named, and a narrowing view sees RELEASED rows only) — one row per pinning NODE (pipelines) and per pinning PARAMETER (sets), so a pipeline with two nodes on the same version appears twice and `pipeline_count` stays the honest distinct count. Since #194 lane D the answer covers PARAMETER SETS too (the record's §8.4): a set whose selector pins this template version is a real reference, listed with the set name, the parameter and the set version carrying the pin. The scan reads each pipeline's **working version** (draft-if-exists, versioning §7), so a draft that just adopted the pin is already counted — the "who do I notify" answer an author needs before editing a template ([Templates §5.4](templates.md#54-used-by-the-reverse-arrow-v19-040)). `version` is required and never clamped (the [D2 rule](templates.md#54-used-by-the-reverse-arrow-v19-040): the question is per version). The delete-safety question — who pins ANY version, in ANY pipeline version ever, and since lane D in any parameter-set version ever — is a different scan and surfaces as the `template.in_use` delete refusal on the REST surface, not here.
+
+When visible working dashboards pin this version in `end_user_lookup.template`, the response also includes `dashboard_references`, with `dashboard`, `dashboard_id`, `dashboard_version` and `dashboard_version_status` in each row.
 
 An unknown template id is the catalogued `template.not_found`; a known id with no such version is the same code with a `version` detail. **Permission:** `template.read` (040 D7) — reference structure a workspace reader may already see by reading the pipelines themselves; no customer row data.
 
@@ -1369,7 +1373,7 @@ Hard-delete a template that has NEVER been released — the one lifecycle verb a
 ```json
 {
   "name": "templates_purge_draft",
-  "description": "Hard-delete a template that has NEVER been released: the only version is a DRAFT, created by this key's user, and pinned by nothing — no pipeline version anywhere, draft or released, no parameter-set version either (#194), no visualization version (#320), and no template version that imports it (#877) may reference any version of it (the refusal names the pinning pipelines, sets, visualizations or importing templates your view admits; templates_used_by answers the working-version scan if you need to inspect them). The sole-draft purge takes the entity row with it. A template holding any RELEASED or discarded version, another user's draft, or a pinned draft is refused — humans release and humans discard releases; an agent's own draft that should not exist is what this verb removes. Mutating.",
+  "description": "Hard-delete a template that has NEVER been released: the only version is a DRAFT, created by this key's user, and pinned by nothing — no pipeline version anywhere, draft or released, no parameter-set version either (#194), no visualization version (#320), no template version that imports it (#877), and no dashboard lookup (#1133) may reference any version of it (the refusal names the pinning pipelines, sets, visualizations, importing templates or dashboards your view admits; templates_used_by answers the working-version scan if you need to inspect them). The sole-draft purge takes the entity row with it. A template holding any RELEASED or discarded version, another user's draft, or a pinned draft is refused — humans release and humans discard releases; an agent's own draft that should not exist is what this verb removes. Mutating.",
   "inputSchema": {
     "type": "object",
     "required": ["id"],
@@ -1384,6 +1388,8 @@ Hard-delete a template that has NEVER been released — the one lifecycle verb a
 Returns: `{"id", "purged": true}`.
 
 Admission is exact: the ONLY version is a DRAFT, created by THIS key's user (templates record a creator user, never a key — "this key created it" degrades to "this key's user"), and NOTHING pins any version of it in ANY pipeline version ever — the delete guard's every-version-ever scan, not the working-version scan `templates_used_by` (§6.2.21) answers. A pinned draft is refused with `template.in_use` and `details.pinned_by` naming the pipelines to change first (`details.referencing_parameter_sets` for the parameter sets, #194 lane D; `details.referencing_visualizations` for the visualizations, #320 — the third arm, over every stored visualization version ever, discarded included; `details.referencing_templates` for the templates whose `imports` pin it, #877 — the fourth arm, over every stored version of an importing template that still has a live version, a DRAFT importer included (an importer whose every version is DISCARDED pins nothing, the rule every reverse arm shares, and restoring it is refused `template.validation.import_not_found`): before it a library draft could be purged out from under a draft importer, a guard correction, not a dependency feature); the scans read the WHOLE workspace whatever the caller's view (#300 — a hidden pin still refuses), and the refusal ECHOES only the pins the caller's view admits: when others exist outside the view it carries `details.pins_hidden: true` and says so in words — never a name, and never a count, of what the view hides; a template holding any RELEASED or discarded version is `template.version.last_release`; another user's draft is `auth.role_required` with `details.reason: "not_creator"` (the one authorization refusal since #215, owner ruling 2026-09-24); an unknown id is `template.not_found`. The sole-draft purge takes the entity row with it, and a concurrent edit between the guard reads and the delete is `template.version.conflict` — never a silent delete of someone else's save.
+
+For stored dashboard lookup pins, the entity guard scans every version of a dashboard that retains a live version. The refusal adds `details.referencing_dashboards` for visible matches.
 
 **Permission:** `template.version.manage`.
 
@@ -2249,12 +2255,12 @@ Browse ONE level of the dashboard tree, the `visualizations_list` shape. A promo
 
 #### 6.2.56 `dashboards_get`
 
-Read one dashboard by id: the WORKING version's full document and lifecycle state, plus `dependencies` — each pinned visualization occurrence's version status and each source pipeline version's status and `read_only` verdict as they are NOW, each read through the caller's lens (a hidden or absent pin answers `status: null` alike; one read per pin, bounded by the reader's 50 visualizations) — and `last_refresh`, the CALLER's own latest refresh of the dashboard (#10 L2) — `{refresh_id, dashboard_version, status, started_at, finished_at}` — or `null` when they have none. It names nobody else's refresh, whatever their role, and carries no selection; an MCP key acts as its OWN identity (keys v2 A13) and a refresh belongs to a person's session until the `dashboard` key kind (L5), so through a key it is `null` today; no tool refreshes a dashboard (the runtime is a person's surface until the `dashboard` key kind, L5).
+Read one dashboard by id: the WORKING version's full document and lifecycle state, plus `dependencies` — each pinned visualization occurrence's version status and each source pipeline version's status and `read_only` verdict as they are NOW, each read through the caller's lens (a hidden or absent pin answers `status: null` alike; one read per pin, bounded by the reader's 50 visualizations) — and `last_refresh`, the latest refresh in the member-owner column for the authenticated principal, `{refresh_id, dashboard_version, status, started_at, finished_at}`, or `null` when that history is empty. `dashboards_test_run` stores its refresh under the key and returns the new `refresh_id` in its own result.
 
 ```json
 {
   "name": "dashboards_get",
-  "description": "Read one dashboard by ID: the WORKING version's full document and lifecycle state (version, status, body_hash for an update's expected_hash, current_version), plus dependencies — each pinned visualization's version status and each source pipeline version's status and read_only verdict as they are NOW (a status of null: absent, or not visible to this key) — and last_refresh, the caller's own latest refresh of it (null when they have none). No tool refreshes a dashboard. A dashboard of another workspace, or one the promoter lens hides, answers not-found.",
+  "description": "Read one dashboard by ID: the WORKING version's full document and lifecycle state (version, status, body_hash for an update's expected_hash, current_version), plus dependencies — each pinned visualization's version status and each source pipeline version's status and read_only verdict as they are NOW (a status of null: absent, or not visible to this key) — and last_refresh, the latest member-owned refresh (null when there is none). A key-owned test run returns its own refresh_id. A dashboard of another workspace, or one the promoter lens hides, answers not-found.",
   "inputSchema": {
     "type": "object",
     "required": [
@@ -2306,6 +2312,37 @@ Create a dashboard: version 1 lands as a DRAFT, validated in FULL against the pi
       "parameter_set": {
         "type": "object",
         "description": "Optional: {name, version} — the parameter set whose controls the dashboard shows."
+      },
+      "end_user_lookup": {
+        "description": "Required for a reader. Pinned SQL binds :search and returns ordered text value and display_value.",
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ],
+            "additionalProperties": false
+          },
+          "datasource": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "datasource"
+        ],
+        "additionalProperties": false
       },
       "sources": {
         "type": "array",
@@ -2416,6 +2453,37 @@ The hash-preconditioned draft write — `visualizations_update`'s twin.
       "parameter_set": {
         "type": "object",
         "description": "Optional: {name, version} — the parameter set whose controls the dashboard shows."
+      },
+      "end_user_lookup": {
+        "description": "Required for a reader. Pinned SQL binds :search and returns ordered text value and display_value.",
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ],
+            "additionalProperties": false
+          },
+          "datasource": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "datasource"
+        ],
+        "additionalProperties": false
       },
       "sources": {
         "type": "array",
@@ -2651,6 +2719,76 @@ Complete a session with per-case verdicts — the REST `POST /api/v1/visualizati
 ```
 
 **Permission:** `visualization.update`. **Mutating** — the run is completed. **Returns:** `{session_id, run_id, status, completed_at, mechanical, upload: {url, header, token, expires_at} | null}` — `mechanical` is the §11.3 report (`ok`, `failures` — the first 100 — and `failures_dropped`, the count beyond them). **Errors:** `visualization.validation.body_invalid` (`details.reason`: `unknown_case`, `duplicate_case`, `notes_too_long`, `verdict_invalid`, `environment_unknown`, `environment_field_invalid`, …, `details.path` names it), `visualization.test.session_not_found` (unknown, another key's, or a session of another visualization — never told apart), `visualization.test.session_expired` (`details.reason`: `not_running` — already submitted or swept, `content_moved_on`, `version_gone`).
+
+#### 6.2.63 `dashboards_end_users_search`
+
+```json
+{
+  "name": "dashboards_end_users_search",
+  "description": "Search the visible working version's end-user lookup. Returns up to 20 ordered choices and whether more matched.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["id", "search"],
+    "properties": {
+      "id": {"type": "string", "format": "uuid"},
+      "search": {"type": "string", "description": "Search text, 2 to 100 Unicode code points."}
+    },
+    "additionalProperties": false
+  }
+}
+```
+
+**Permission:** `dashboard.view_as`. **Read.** Resolves the visible working version. Search uses 2–100 Unicode
+code points, one bound query and at most 21 candidates. It validates every candidate, returns at most 20
+`end_users` with `value` and `display_value`, and sets `truncated` when there are more. Failures use the same
+seven `dashboard.end_user_lookup.*` codes as the dashboard search route. One audit records the outcome and count.
+
+#### 6.2.64 `dashboards_test_run`
+
+```json
+{
+  "name": "dashboards_test_run",
+  "description": "Test the visible working version of a dashboard, optionally as an end user. Returns validation failures or the states and counts of the pickers and cards, without their values or rows.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["id"],
+    "properties": {
+      "id": {"type": "string", "format": "uuid"},
+      "end_user_id": {"type": "string", "description": "The end user's opaque id, 1 to 256 visible ASCII characters."},
+      "selections": {"type": ["object", "null"]}
+    },
+    "additionalProperties": false
+  }
+}
+```
+
+**Permission:** `dashboard.view_as`. **Mutating.** The author or workspace-admin MCP key tests the entire
+visible working version. Provide `end_user_id` for a board that reads it. A plain board can run without it.
+`selections` follows the refresh selection object up to 65,536 stored bytes. The admitted run writes a key-owned
+refresh. A named start records the end user's id in the privileged `dashboard.view_as` audit.
+
+An invalid definition answers `{id,version,body_hash,valid:false,failures:[{path,code}]}`. A valid result answers
+`{id,version,body_hash,valid:true,refresh_id,state,cleanup,parameters,cards}`. A pre-admission outcome may have a
+null refresh ID. Parameters carry `name,state,option_count,selected_count,error`. Cards carry
+`id,state,row_count,execution_id,error`. Unavailable counts and IDs are null. Failed items include
+`error:{code,correlation_id}`. The test returns counts and codes. The authorized search returns lookup choices.
+
+Use a fresh UUID string as the JSON-RPC ID of each externally cancellable invocation, including retries. POST
+`notifications/cancelled` on a separate connection with that exact string in `params.requestId`. Every POST
+uses the usual credentials and request budget. An exhausted budget or unavailable limiter returns HTTP 429 with
+its normal envelope and retry headers. Retry after backoff while the same invocation is live. An admitted
+notification receives an empty HTTP 202. Only a matching live UUID under the same authenticated credential and
+workspace, with current `dashboard.view_as`, signals its worker. Other legal request IDs retain their deadline
+and connection-local cancellation. Duplicate active typed IDs in the same namespace receive JSON-RPC −32600.
+
+Route both POSTs to the same instance. An observed disconnect stops its attached call. The original deadline
+also covers silent connection loss or a notification reaching a different instance. The earlier of the
+executor and effective dashboard deadlines is measured from tool entry. An early cancellation answers
+`pipeline.execution.aborted` and an early expiry answers `pipeline.execution.timeout` until validation has
+a verdict. A stopped valid test preserves completed items and marks unfinished items `cancelled` or `timed_out`.
+Cleanup gets one `datapipelines.executor.cancel-grace-seconds` allowance. A worker still exiting holds its
+physical capacity and reports `cleanup: pending` on a valid summary. The instance gauge
+`datapipelines.dashboard.test.workers.residual` counts outstanding workers.
 
 ### 6.3 Tool result schema
 
@@ -3177,6 +3315,8 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-09 | v1.107 | #1134 | §6.2.63 and §6.2.64 add dashboard end-user search and test runs. The catalog has 63 tools. |
+| 2026-12-09 | v1.106 | #1133 | The dashboard create and update tool schemas describe the closed `end_user_lookup` object. The served dashboard references describe the ordered lookup and member sender rules. |
 | 2026-12-06 | v1.105 | 1135 r5 (#1135, H2 pickers never read the end user) | `parameter_sets_create` and `parameter_sets_update` refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource (`parameter.validation.end_user_unsupported`, pipeline-contract §13.20); `dashboards_validate` reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). The served manual: `parameters`, `dashboards-end-user` and `dashboards-errors` say so. No tool, permission or field. |
 | 2026-12-06 | v1.104 | 1135 (#1135, a picker that reads the end user) | `parameter_sets_evaluate` refuses a set whose pickers read the end user (`parameter.evaluate.end_user_required`, after the selections keys). The served manual: `parameters` gains "A picker that depends on the person", `dashboards-end-user` gains its pickers section, `dashboards-errors` gains the undecided 409 and the inline-errors table (every closed code the inline producers raise, each provoked or declared with its reason; one message for both 409 reasons); `parameters` shows a numeric and a UUID picker that compare the id in its canonical text form, and the bind-only rule over imported libraries. No tool, input or permission. |
 | 2026-12-04 | v1.103 | 1124 (#1124, the end user's id) | **§6.2.60** `dashboards_validate`'s answer gains `reads_end_user` (omitted when unknown). The served manual gains the `dashboards-end-user` reference (a dashboard that shows each person their own data: the reserved `end_user_id` parameter, the query that checks access, the two refusals, testing, what it does not hide); `dashboards-relay`'s R7 and algorithm set `DP-End-User-Id`; `dashboards-errors` gains the end user's rows; `dashboards`, `dashboards-embedding`, `dashboards-relay` and `pipelines` point to the new reference. No tool, input or permission. |
