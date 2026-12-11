@@ -8,6 +8,9 @@
 --
 -- Run as a database administrator, through provision-roles.sh, with one session setting:
 --   dp.owner     the login that is to own the database; login.sql has made it
+-- An administrator runs this in a database other logins can reach: nothing they left in it may stand in for a name below.
+SET search_path = pg_catalog, pg_temp;
+
 DO $ownership$
 DECLARE
     new_owner constant text := current_setting('dp.owner');

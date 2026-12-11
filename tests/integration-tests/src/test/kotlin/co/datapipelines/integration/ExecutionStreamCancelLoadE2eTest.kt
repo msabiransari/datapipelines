@@ -422,7 +422,8 @@ class ExecutionStreamCancelLoadE2eTest {
             .body(
                 """
                 {"name": "$DATASOURCE", "display_name": "SSE157 source", "dialect": "POSTGRES",
-                 "jdbc_url": "${MetadataLogins.businessDatabase(postgres)}", "username": "${postgres.username}", "password": "${postgres.password}"}
+                 "jdbc_url": "${MetadataLogins.businessDatabase(postgres)}",
+                 "username": "${postgres.username}", "password": "${postgres.password}"}
                 """.trimIndent(),
             ).`when`()
             .post("/api/v1/datasources")

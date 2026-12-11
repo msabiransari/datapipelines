@@ -44,7 +44,7 @@ class FlywayMigrationIntegrationTest {
     /**
      * The catalog as the login that OWNS it sees it: `information_schema` shows a login only what it may touch, and the
      * application may not even read the migration history (V70, #1236). What the application itself may do is
-     * [MetadataPrivilegeSplitIntegrationTest]'s subject.
+     * `MetadataPrivilegeSplitIntegrationTest`'s subject.
      */
     private val dataSource: DataSource by lazy {
         DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.MIGRATOR, postgres.password)

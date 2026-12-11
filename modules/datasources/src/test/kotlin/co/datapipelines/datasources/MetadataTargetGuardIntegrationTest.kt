@@ -143,7 +143,8 @@ class MetadataTargetGuardIntegrationTest {
         SharedPostgres.ownerJdbc.execute("DROP DATABASE IF EXISTS guard_business WITH (FORCE)")
         SharedPostgres.ownerJdbc.execute("CREATE DATABASE guard_business")
         val address = "jdbc:postgresql://${server.host}:${server.firstMappedPort}"
-        val registry = registry(MetadataTargetPolicy.of("$address/${server.databaseName}", setOf(MetadataLogins.RUNTIME, MetadataLogins.MIGRATOR)))
+        val logins = setOf(MetadataLogins.RUNTIME, MetadataLogins.MIGRATOR)
+        val registry = registry(MetadataTargetPolicy.of("$address/${server.databaseName}", logins))
         val business = allowed("business").copy(jdbcUrl = "$address/guard_business", username = server.username, secret = server.password)
 
         shouldThrow<DatasourceValidationException> { registry.save(business.copy(jdbcUrl = "$address/${server.databaseName}"), actor) }

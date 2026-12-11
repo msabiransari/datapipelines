@@ -13,7 +13,8 @@ class HostNamesTest {
 
     @Test
     fun `every spelling of this machine is one host`() {
-        listOf("", "localhost", "LOCALHOST.", "db.localhost", "127.0.0.1", "127.1", "127.255.0.9", "2130706433", "0.0.0.0", "::1", "[::1]", "::")
+        listOf("", "localhost", "LOCALHOST.", "db.localhost", "127.0.0.1")
+            .plus(listOf("127.1", "127.255.0.9", "2130706433", "0.0.0.0", "::1", "[::1]", "::"))
             .forEach { withClue("'$it'") { HostNames.canonicalOrNull(it) shouldBe HostNames.LOOPBACK } }
     }
 
@@ -27,7 +28,8 @@ class HostNamesTest {
 
     @Test
     fun `what is neither a name nor an address is not one`() {
-        listOf("a b", "host:5432", "jdbc:postgresql://h", "a/b", "-a", "a..b", "10.0.0.256", "1.2.3.4.5", "4294967296", "x".repeat(64), ":::")
+        listOf("a b", "host:5432", "jdbc:postgresql://h", "a/b", "-a", "a..b", "10.0.0.256")
+            .plus(listOf("1.2.3.4.5", "4294967296", "x".repeat(64), ":::"))
             .forEach { withClue("'$it'") { HostNames.canonicalOrNull(it) shouldBe null } }
     }
 

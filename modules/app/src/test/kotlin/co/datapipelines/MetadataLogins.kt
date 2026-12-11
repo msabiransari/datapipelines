@@ -22,6 +22,8 @@ internal object MetadataLogins {
         jdbcUrl: String,
         administrator: String,
         password: String,
+        runtime: String = RUNTIME,
+        migrator: String = MIGRATOR,
     ) = DriverManager.getConnection(jdbcUrl, administrator, password).use { connection ->
         connection.prepareStatement("SELECT set_config(?, ?, false)").use { setting ->
             fun set(
@@ -35,11 +37,11 @@ internal object MetadataLogins {
             connection.createStatement().use { statement ->
                 set("kind", "application")
                 set("password", password)
-                listOf(RUNTIME, MIGRATOR).forEach { login ->
+                listOf(runtime, migrator).forEach { login ->
                     set("login", login)
                     statement.execute(shipped("login.sql"))
                 }
-                set("owner", MIGRATOR)
+                set("owner", migrator)
                 statement.execute(shipped("ownership.sql"))
             }
         }

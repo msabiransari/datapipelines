@@ -776,7 +776,7 @@ class JarSmokeE2eTest {
                 s.execute(
                     "INSERT INTO datasources (name, display_name, dialect, jdbc_url, username, " +
                         "credential_encrypted, created_by, is_readonly) VALUES ('$SEEDED_DATASOURCE', " +
-                        "'Smoke DS', 'POSTGRES', '${postgres.jdbcUrl}', '${postgres.username}', " +
+                        "'Smoke DS', 'POSTGRES', '${MetadataLogins.businessDatabase(postgres)}', '${postgres.username}', " +
                         "'x'::bytea, '$USER', TRUE)",
                 )
                 // D-R7: visibility is the GRANT. Registering a datasource without one makes

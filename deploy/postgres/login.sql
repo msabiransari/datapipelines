@@ -6,6 +6,9 @@
 --   dp.password  its password
 --   dp.kind      'application'  nothing beyond logging in (the runtime login and the migration login)
 --                'loader'       may also create databases and roles (the sample-data loader)
+-- An administrator runs this in a database other logins can reach: nothing they left in it may stand in for a name below.
+SET search_path = pg_catalog, pg_temp;
+
 DO $login$
 DECLARE
     login     constant text := current_setting('dp.login');
@@ -39,6 +42,11 @@ BEGIN
     IF existing.rolcreaterole <> is_loader THEN
         changes := changes || CASE WHEN is_loader THEN ' CREATEROLE' ELSE ' NOCREATEROLE' END;
     END IF;
-    EXECUTE format('ALTER ROLE %I LOGIN%s PASSWORD %L', login, changes, secret);
+    BEGIN
+        EXECUTE format('ALTER ROLE %I LOGIN%s PASSWORD %L', login, changes, secret);
+    EXCEPTION WHEN OTHERS THEN
+        -- Never the original error: the server logs it with the statement that failed, and that one holds the password.
+        RAISE EXCEPTION 'login "%" could not be set up (SQLSTATE %)', login, SQLSTATE;
+    END;
 END
 $login$;

@@ -637,7 +637,7 @@ A SQL datasource may never reach the application's own database, and may never s
 
 | Reason | The datasource |
 |---|---|
-| `target` | reaches the host, port **and** database of `spring.datasource.url`, whoever it signs in as; or names a place nobody can check (a `service` definition, a URL the driver cannot read) |
+| `target` | reaches the host, port **and** database of `spring.datasource.url`, whoever it signs in as; or names a place nobody can check (a `service` definition, a URL the driver cannot read, a value holding a control character) |
 | `login` | signs in as `spring.datasource.username` or `spring.flyway.user`, whatever database it names |
 
 A **different database on the same server, under its own login, is an ordinary datasource** and is admitted.

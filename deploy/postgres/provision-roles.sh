@@ -25,7 +25,8 @@ need() { eval "value=\${$1:-}"; [ -n "$value" ] || die "$1 is not set — docs/d
 for key in PGHOST PGUSER PGPASSWORD PGDATABASE; do need "$key"; done
 
 # -X: no ~/.psqlrc. Quiet: a NOTICE is not news, and nothing here may print what it was given.
-run() { psql -X -q -v ON_ERROR_STOP=1 -d "$1"; }
+# The search path is the administrator's own safety: no object another login left in the database is found by name.
+run() { { echo 'SET search_path = pg_catalog, pg_temp;'; cat; } | psql -X -q -v ON_ERROR_STOP=1 -d "$1"; }
 
 # A container's healthcheck can pass on the temporary server PostgreSQL initialises itself with; wait for the real one.
 tries=0

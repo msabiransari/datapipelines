@@ -36,7 +36,8 @@ internal object MetadataDatabaseRules {
         }
         if (!snapshot.flywayUrl.isNullOrBlank() && snapshot.flywayUrl != snapshot.datasourceUrl) {
             violations +=
-                "spring.flyway.url is set and is not spring.datasource.url; §2 requires the migrations and the application to use one database."
+                "spring.flyway.url is set and is not spring.datasource.url; " +
+                    "§2 requires the migrations and the application to use one database."
         }
     }
 
@@ -74,7 +75,8 @@ internal object MetadataDatabaseRules {
         violations: MutableList<String>,
     ) {
         if (!IDENTIFIER.matches(login)) {
-            violations += "$key is not a plain PostgreSQL identifier; §7 requires a letter or underscore, then letters, digits or underscores, 63 at most."
+            violations += "$key is not a plain PostgreSQL identifier; " +
+                "§7 requires a letter or underscore, then letters, digits or underscores, 63 at most."
         }
     }
 }

@@ -19,7 +19,9 @@ internal data class HostPort(
  * HikariCP would hand it, through reflection because this module compiles against no driver (§10.3).
  *
  * **Null means "cannot say"**, and a caller deciding a refusal treats it as one: a URL the driver would not parse, or
- * a `service` (`pg_service.conf`), whose real target lives in a file this process has not been told about.
+ * a `service` (`pg_service.conf`), whose real target lives in a file this process has not been told about, or a value
+ * holding a control character. The last is not tidiness: the wire protocol ends each start-up value at a NUL, so
+ * `datapipelines%00x` READS as another database here and IS the metadata database there.
  */
 internal data class PostgresEffectiveTarget(
     val hosts: Set<HostPort>,
@@ -33,6 +35,9 @@ internal data class PostgresEffectiveTarget(
         private const val USER = "user"
         private const val DEFAULT_PORT = "5432"
         private val PORTS = 1..65_535
+
+        /** The server cuts a longer database or login name down to this many bytes (`NAMEDATALEN` - 1) before using it. */
+        private const val SERVER_NAME_BYTES = 63
         private val BROKEN_ESCAPE = Regex("%(?![0-9A-Fa-f]{2})")
 
         /** What a pool built from [config] connects to: its URL, its driver properties and its login, in pgjdbc's own precedence. */
@@ -56,7 +61,7 @@ internal data class PostgresEffectiveTarget(
             System.getProperty("user.name")?.let { info.setProperty(USER, it) }
             properties.forEach { (key, value) -> if (key is String && value != null) info.setProperty(key, value.toString()) }
             if (properties[USER] == null && username != null) info.setProperty(USER, username)
-            return driverParse(jdbcUrl, info)?.let(::read)
+            return driverParse(jdbcUrl, info)?.takeUnless(::holdsControlCharacter)?.let(::read)
         }
 
         /** A service definition's target is in a file; naming one is refused before the driver can read it. */
@@ -100,16 +105,27 @@ internal data class PostgresEffectiveTarget(
                 null
             }
 
+        private fun holdsControlCharacter(parsed: Properties): Boolean =
+            parsed.stringPropertyNames().any { name -> (name + parsed.getProperty(name)).any(Char::isISOControl) }
+
+        private fun asServerReads(name: String): String {
+            val bytes = name.toByteArray()
+            return if (bytes.size <= SERVER_NAME_BYTES) name else String(bytes, 0, SERVER_NAME_BYTES)
+        }
+
         private fun read(parsed: Properties): PostgresEffectiveTarget? {
             val login = parsed.getProperty(USER)?.takeIf { it.isNotBlank() } ?: return null
             val hosts = parsed.getProperty("PGHOST").orEmpty().split(',')
             val ports = (parsed.getProperty("PGPORT")?.ifBlank { null } ?: DEFAULT_PORT).split(',').map { it.trim().toIntOrNull() }
             if (hosts.size != ports.size || ports.any { it !in PORTS }) return null
             return PostgresEffectiveTarget(
-                hosts = hosts.zip(ports).mapTo(mutableSetOf()) { (host, port) -> HostPort(HostNames.canonical(host), requireNotNull(port)) },
+                hosts =
+                    hosts.zip(ports).mapTo(mutableSetOf()) { (host, port) ->
+                        HostPort(HostNames.canonical(host), requireNotNull(port))
+                    },
                 // The server's own rule for a connection that names no database: the one named after the login.
-                database = parsed.getProperty("PGDBNAME")?.ifEmpty { null } ?: login,
-                login = login,
+                database = asServerReads(parsed.getProperty("PGDBNAME")?.ifEmpty { null } ?: login),
+                login = asServerReads(login),
             )
         }
     }

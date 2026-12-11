@@ -36,7 +36,9 @@ internal class MetadataLoginGuard(
         if (login.isEmpty()) return listOf("the runtime login does not exist in the database")
         return buildList {
             if (login.single() == NO_LOGIN) add("the runtime role may not log in")
-            if (login.single() == ELEVATED) add("the runtime login is a superuser, or may create databases or roles, replicate or bypass row security")
+            if (login.single() == ELEVATED) {
+                add("the runtime login is a superuser, or may create databases or roles, replicate or bypass row security")
+            }
             named("the runtime login is a member of", owner.rows(ELEVATED_MEMBERSHIPS, runtimeLogin, runtimeLogin))
             named("the runtime login owns, itself or through a role it is a member of,", owner.rows(OWNED, runtimeLogin, runtimeLogin))
             named("the runtime login holds", owner.rows(ELEVATED_GRANTS, runtimeLogin, runtimeLogin))

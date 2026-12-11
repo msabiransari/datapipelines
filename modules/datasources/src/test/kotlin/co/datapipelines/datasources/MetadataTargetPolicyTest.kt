@@ -101,8 +101,28 @@ class MetadataTargetPolicyTest {
             MetadataTargetReason.TARGET
         // A pool built from a DataSource class connects wherever its own properties say, not where the URL does.
         policy.refusalFor(
-            pg("jdbc:postgresql://elsewhere.internal/other", hikari = mapOf("dataSourceClassName" to "org.postgresql.ds.PGSimpleDataSource")),
+            pg(
+                "jdbc:postgresql://elsewhere.internal/other",
+                hikari = mapOf("dataSourceClassName" to "org.postgresql.ds.PGSimpleDataSource"),
+            ),
         ) shouldBe MetadataTargetReason.TARGET
+    }
+
+    @Test
+    fun `a value the server would cut short is judged by what the server would use`() {
+        // The start-up packet ends each value at a NUL: the first of these names the database `datapipelines` on the wire.
+        listOf(
+            pg("jdbc:postgresql://meta.internal/datapipelines%00x"),
+            pg("jdbc:postgresql://meta.internal/other%00database%00datapipelines"),
+            pg("jdbc:postgresql://meta.internal/other", username = "business\u0000user\u0000dp_runtime"),
+            pg("jdbc:postgresql://meta.internal/other?ApplicationName=x%00database%00datapipelines"),
+            pg("jdbc:postgresql://meta.internal/other", jdbc = mapOf("ApplicationName" to "x\u0000user\u0000dp_runtime")),
+        ).forEach { withClue("${it.jdbcUrl} as ${it.username}") { policy.refusalFor(it) shouldBe MetadataTargetReason.TARGET } }
+
+        val longest = "d".repeat(63)
+        MetadataTargetPolicy
+            .of("jdbc:postgresql://meta.internal/$longest", setOf("dp_runtime"))
+            .refusalFor(pg("jdbc:postgresql://meta.internal/${longest}x")) shouldBe MetadataTargetReason.TARGET
     }
 
     // ------------------------------------------------------------------ the login rule
@@ -115,7 +135,11 @@ class MetadataTargetPolicyTest {
                 pg("jdbc:postgresql://meta.internal/other", username = login),
                 pg("jdbc:postgresql://elsewhere.internal/other?user=$login"),
                 pg("jdbc:postgresql://elsewhere.internal/other", jdbc = mapOf("user" to login)),
-            ).forEach { withClue("$login in ${it.jdbcUrl} ${it.properties.jdbc}") { policy.refusalFor(it) shouldBe MetadataTargetReason.LOGIN } }
+            ).forEach {
+                withClue("$login in ${it.jdbcUrl} ${it.properties.jdbc}") {
+                    policy.refusalFor(it) shouldBe MetadataTargetReason.LOGIN
+                }
+            }
         }
     }
 
@@ -149,7 +173,8 @@ class MetadataTargetPolicyTest {
 
     @Test
     fun `no policy refuses nothing`() {
-        MetadataTargetPolicy.NONE.refusalFor(pg("jdbc:postgresql://meta.internal:5432/datapipelines", username = "dp_runtime")) shouldBe null
+        val metadata = pg("jdbc:postgresql://meta.internal:5432/datapipelines", username = "dp_runtime")
+        MetadataTargetPolicy.NONE.refusalFor(metadata) shouldBe null
     }
 
     // ------------------------------------------------------------------ what a refusal says

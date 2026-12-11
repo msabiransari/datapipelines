@@ -14,7 +14,8 @@ import org.springframework.core.env.MapPropertySource
  * last, so it sees every property a suite set, however the suite set it. One place, so a new suite cannot boot the
  * application with more privilege than production gives it by forgetting a line.
  *
- * A suite that states `spring.flyway.user` itself has its own logins in mind, and is left alone.
+ * A suite that states `spring.flyway.user` itself has its own logins in mind, and is left alone; so is one that sets
+ * [OFF], whose subject is the migration login being missing.
  */
 internal class MetadataLoginsInitializer :
     ApplicationContextInitializer<ConfigurableApplicationContext>,
@@ -26,7 +27,7 @@ internal class MetadataLoginsInitializer :
 
         // A suite about a missing setting leaves a placeholder unresolved; that failure is the suite's to assert.
         fun setting(name: String) = runCatching { environment.getProperty(name) }.getOrNull()?.ifBlank { null }
-        if (setting("spring.flyway.user") != null) return
+        if (setting("spring.flyway.user") != null || setting(OFF) != null) return
         val url = setting("spring.datasource.url") ?: return
         val administrator = setting("spring.datasource.username") ?: return
         val password = setting("spring.datasource.password") ?: return
@@ -42,5 +43,10 @@ internal class MetadataLoginsInitializer :
                 ),
             ),
         )
+    }
+
+    companion object {
+        /** Set to anything, it leaves a context's logins exactly as its suite stated them. */
+        const val OFF = "test.metadata-logins.off"
     }
 }
