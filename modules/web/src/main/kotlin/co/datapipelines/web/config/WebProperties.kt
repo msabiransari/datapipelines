@@ -548,9 +548,10 @@ data class OrgProperties(
             fiscalStartDate = fiscalStartDate,
             weekStart = weekStart,
             timezone = timezone.trim(),
-            locale = checkNotNull(SupportedPresentationLocales.canonicalOrNull(locale)) {
-                "The organization locale must be validated before creating OrgContext."
-            },
+            locale =
+                checkNotNull(SupportedPresentationLocales.canonicalOrNull(locale)) {
+                    "The organization locale must be validated before creating OrgContext."
+                },
             currencyCode = currency.code,
         )
 }

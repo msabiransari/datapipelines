@@ -182,8 +182,9 @@ class ParameterSetsControllerTest {
         org: OrgContext,
         binds: CapturingSlot<Map<String, Any?>>,
     ): ParameterSetsController {
-        val sql = "SELECT code AS \"value\", name AS \"display_value\", FALSE AS \"is_default\" " +
-            "FROM s WHERE currency = :org_currency_code AND locale = :org_locale ORDER BY 1"
+        val sql =
+            "SELECT code AS \"value\", name AS \"display_value\", FALSE AS \"is_default\" " +
+                "FROM s WHERE currency = :org_currency_code AND locale = :org_locale ORDER BY 1"
         val templates =
             mockk<TemplateDryRenderer> {
                 every { lookup(workspaceId, any()) } returns TemplateLookup.Found(Dialect.POSTGRES)

@@ -156,9 +156,11 @@ class PipelineNodeSqlPartialControllerTest {
         every { templates.lookupVersion(workspaceId, "test/trips_by_day.sql", 1) } returns
             version("test/trips_by_day.sql", 1)
                 .copy(
-                    body = "SELECT <#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>NULL</#if> AS c, " +
-                        "CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date",
+                    body =
+                        "SELECT <#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>NULL</#if> AS c, " +
+                            "CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date",
                 )
+
         fun panel(org: OrgContext) =
             PipelineNodeSqlPartialController(
                 pipelines,

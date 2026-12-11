@@ -14,7 +14,12 @@ object SupportedPresentationLocales {
     /** Returns the supported canonical tag, or null for any other input. */
     fun canonicalOrNull(raw: String): String? {
         if (!LANGUAGE_REGION.matches(raw)) return null
-        val canonical = Locale.Builder().setLanguageTag(raw).build().toLanguageTag()
+        val canonical =
+            Locale
+                .Builder()
+                .setLanguageTag(raw)
+                .build()
+                .toLanguageTag()
         return canonical.takeIf { it in tags }
     }
 }

@@ -365,9 +365,10 @@ class PipelinesExecuteNodeToolTest {
                 dialect = Dialect.H2,
                 isLibrary = false,
                 imports = emptyList(),
-                body = "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", " +
-                    "<#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>'none'</#if> AS \"currency\" " +
-                    "WHERE CAST(:current_date AS DATE) IS NOT NULL",
+                body =
+                    "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", " +
+                        "<#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>'none'</#if> AS \"currency\" " +
+                        "WHERE CAST(:current_date AS DATE) IS NOT NULL",
                 createdAt = Instant.parse("2026-08-01T00:00:00Z"),
                 createdBy = McpFixtures.USER,
             )
