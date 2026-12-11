@@ -1,6 +1,6 @@
 # Datasources Specification
 
-**Status:** v2.88 (frozen contract — additive-only changes after this point)
+**Status:** v2.89 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
 **Last updated:** 2026-12-11
@@ -1055,7 +1055,7 @@ Shipped in 107 as the MCP tool `sql_probe` ([MCP §6.2.34](mcp-server.md#6234-sq
 | POSTGRES | `EXPLAIN <sql>` | root `QUERY PLAN` line: `seq` for `Seq Scan`, `index:<name>` for `Index [Only] Scan using`; row estimate from the root's `rows=N` |
 | MYSQL | `EXPLAIN <sql>` | first row's `type` (`ALL` → `seq`; else `index:<key>` when a key is read) and `rows` estimate |
 | H2 | `EXPLAIN <sql>` | the access path rides in the rewritten statement's `/* ... */` comment — `/* PUBLIC.TRIPS.tableScan */` → `seq`, `/* PUBLIC.IDX_CITY: CITY = 'x' */` → `index:PUBLIC.IDX_CITY`; no row estimate |
-| DUCKDB / LAKE | `EXPLAIN <sql>` | the box-drawing plan text; the pruning marker is `Scanning Files: x/y` → `partition_prune x/y` with `partitions_scanned`/`partitions_total`; row estimate from the root's `~N rows` annotation. With no static file filter the marker is ABSENT (and a filter selecting every file is optimized away entirely) — the partitions fields stay null, the honest "no pruning information", never `y/y`. DuckDB 1.5.6.0 still prunes through `CAST`/`UPPER` on the partition column (verified, re-probed 2026-11-13 by `SqlProbeLakeTest`) — a function on the column does NOT defeat the pruning this marker reports |
+| DUCKDB / LAKE | `EXPLAIN <sql>` | the box-drawing plan text; the pruning marker is `Scanning Files: x/y` → `partition_prune x/y` with `partitions_scanned`/`partitions_total`; the row estimate is the first `~N row` or `~N rows` annotation in the plan, the root's when the root carries one. Without the marker `scan` is the plan's first scan node as `SEQ_SCAN`, `READ_PARQUET`, `TABLE_SCAN` or `INDEX_SCAN` (DuckDB 2.0 prints the name as a title in the box's border; the summary keeps the earlier spelling), absent when the plan has none. With no static file filter the marker is ABSENT (and a filter selecting every file is optimized away entirely) — the partitions fields stay null, the honest "no pruning information", never `y/y`. DuckDB 1.5.6.0 still prunes through `CAST`/`UPPER` on the partition column (verified, re-probed 2026-11-13 by `SqlProbeLakeTest`) — a function on the column does NOT defeat the pruning this marker reports |
 | SQLITE | `EXPLAIN QUERY PLAN <sql>` | the `detail` column: `SCAN t` → `seq`, `SEARCH t USING [COVERING] INDEX <name>` → `index:<name>`; no row estimate |
 | ORACLE / MSSQL | none — `plan: null` | `EXPLAIN PLAN FOR` writes a plan TABLE and `SHOWPLAN` needs session state; neither is a read, so no wrapper is declared |
 
@@ -1935,6 +1935,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.89 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |
 | 2026-12-11 | v2.88 | 1229 (#1229) | **§5.8:** the standing part of the author-SQL guard also refuses statements: `ATTACH`, `IMPORT DATABASE`, and two kinds new in DuckDB 2.0. **§3.2 and §4.2A:** what a lake's `attach` location may be, refused at save and at pool build. **§5.9:** the dated compatibility entry. |
 | 2026-12-11 | v2.87 | 1229 (#1229) | **§4.2A and §5.6–§5.8:** lake startup closes implicit cloud credential fallback and custom extension trust. The author-SQL guard has temporary and standing refusals, and the reviewed table-function inventory is checked on each upgrade. |
 | 2026-12-10 | v2.86 | 1229 (#1229) | §5.6 loses its fifth, temporary kind: `jdbc_stream_results` is accepted again on DUCKDB and LAKE in both carriers, because the pinned driver (2.0.1.0) now raises an engine error from a streamed cursor (#994 closed). §8C.9: a database file named `main`, `temp` or `system` in any case takes the `_db` suffix, as the 2.0 engine names it. **New §5.9 "DuckDB 2.0 and saved author SQL":** `~`, `!~` and the arrow lambda read differently on 2.0, with the rewrite that means the same on both. |
