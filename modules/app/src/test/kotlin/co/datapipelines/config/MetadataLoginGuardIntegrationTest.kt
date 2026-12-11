@@ -59,20 +59,20 @@ class MetadataLoginGuardIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("faults")
-    @Order(1)
+    @Order(2)
     fun `a spoiled installation is refused by name, before any migration runs`(fault: Fault) {
         refusesUntilRestored(fault, BEFORE_SPLIT)
     }
 
     @Test
-    @Order(1)
+    @Order(2)
     fun `a runtime login that does not exist is refused`() {
         shouldThrow<IllegalStateException> { start(runtime = "guard_nobody", pool = login(RUNTIME)) }.message shouldContain "does not exist"
         version() shouldBe BEFORE_SPLIT
     }
 
     @Test
-    @Order(1)
+    @Order(2)
     fun `an application pool that signs in as someone else is refused`() {
         shouldThrow<IllegalStateException> { start(pool = login(MIGRATOR)) }.message shouldContain
             "signs in as a login other than spring.datasource.username"
@@ -125,7 +125,7 @@ class MetadataLoginGuardIntegrationTest {
     }
 
     @Test
-    @Order(2)
+    @Order(3)
     fun `the same installation migrates once nothing is wrong, and starts again after`() {
         start()
         version() shouldBe SPLIT
@@ -135,7 +135,7 @@ class MetadataLoginGuardIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("faultsAfterTheSplit")
-    @Order(3)
+    @Order(4)
     fun `an installation spoiled after the split is refused at its next start`(fault: Fault) {
         refusesUntilRestored(fault, SPLIT)
     }
