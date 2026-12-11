@@ -337,7 +337,14 @@ class PickerInventoryProcedureTest {
     private fun lineOf(
         script: String,
         anchor: String,
-    ): Int = script.lineSequence().withIndex().filter { it.value.startsWith(anchor) }.singleOrNull()?.index?.plus(1) ?: 0
+    ): Int =
+        script
+            .lineSequence()
+            .withIndex()
+            .filter { it.value.startsWith(anchor) }
+            .singleOrNull()
+            ?.index
+            ?.plus(1) ?: 0
 
     private fun occurrences(
         text: String,
