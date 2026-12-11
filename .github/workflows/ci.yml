@@ -7,7 +7,7 @@
 #
 # WHAT RUNS WHERE —
 #
-#   gate (ubuntu-latest, REQUIRES the runner's Docker daemon; 70-minute budget, #290, #669):
+#   gate (ubuntu-latest, REQUIRES the runner's Docker daemon; 115-minute budget, #290, #669):
 #     ./scripts/helm-check.sh               — the reference Helm chart (deploy/helm/datapipelines)
 #         is linted and rendered by a PINNED helm binary (#411): `helm lint --strict` plus ten
 #         template cases — defaults render no `env:` block at all, both `duckdb.*` values render
@@ -75,6 +75,12 @@
 #         2026-11-28: the js-rendered Node suite reached 1,352 tests and run 46102983573's
 #         build step exceeded 50 min (killed with jsRenderedTest still running; the previous
 #         green run 46034937325 measured 43m13s). Step 50 → 70, job 70 → 90.
+#         2026-12-10 (#1230): the successful build step of run 48279815646 measured 60 min 31 s;
+#         the build steps of runs 48386784276 and 48645850391 were both cut at 70 min (in the
+#         first, jsRenderedTest and :tests:browser-tests:testClasses had completed before the
+#         cut and the coverage step passed afterwards; in the second, jsRenderedTest had not
+#         reported a result when the step was cut and the coverage step then failed on the
+#         offline Playwright dependency): step 70 → 95, job 90 → 115.
 #     ./scripts/docs-audit.sh               — doc-structure checks over docs/ AND the served
 #         manual: `:modules:mcp-server:docsExport` renders it into build/skill-docs first
 #         (offline — the build step above resolved its classpath; 242a). No network.
@@ -199,7 +205,7 @@ jobs:
     # (43574307936): the measured 32.48-minute step gets 50, plus 20 for reports (header).
     # 90 on 2026-11-28: run 46102983573's build step hit the 50-minute ceiling with the grown
     # js-rendered Node suite still running; the previous green run 46034937325 measured 43m13s.
-    timeout-minutes: 90
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         # #1023: all history, not the action's default single commit. FontPathLedgerTest (module web,
@@ -268,7 +274,13 @@ jobs:
         # 70 on 2026-11-28: the js-rendered Node suite grew to 1,352 tests; run 46102983573
         # was killed at 50 min with jsRenderedTest still running, and the previous green
         # run 46034937325 measured 43m13s. The whole job gets 90 (20 for reports, header).
-        timeout-minutes: 70
+        # 2026-12-10 (#1230): the successful build step of run 48279815646 measured 60 min 31 s;
+        # the build steps of runs 48386784276 and 48645850391 were both cut at 70 min (in the
+        # first, jsRenderedTest and :tests:browser-tests:testClasses had completed before the
+        # cut and the coverage step passed afterwards; in the second, jsRenderedTest had not
+        # reported a result when the step was cut and the coverage step then failed on the
+        # offline Playwright dependency): step 70 → 95, job 90 → 115.
+        timeout-minutes: 95
         run: >-
           ./gradlew build ktlintCheck detekt --continue
           -x :tests:integration-tests:test -x :tests:integration-tests:verifyTestsExecuted
