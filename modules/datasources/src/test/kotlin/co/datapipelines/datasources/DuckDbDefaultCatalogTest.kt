@@ -68,6 +68,8 @@ class DuckDbDefaultCatalogTest {
                 "file, reserved temp" to "jdbc:duckdb:$dir/temp",
                 "file, reserved system" to "jdbc:duckdb:$dir/system.db",
                 "file, reserved name in another case" to "jdbc:duckdb:$dir/Main.db",
+                "file, reserved temp in another case" to "jdbc:duckdb:$dir/Temp",
+                "file, reserved system in upper case" to "jdbc:duckdb:$dir/SYSTEM.db",
                 "file, space in the name" to "jdbc:duckdb:$dir/sp ace.db",
             )
 
@@ -83,6 +85,14 @@ class DuckDbDefaultCatalogTest {
         DuckDbDefaultCatalog.of("jdbc:duckdb::memory:") shouldBe "memory"
         DuckDbDefaultCatalog.of("jdbc:duckdb:memory:lbl") shouldBe "memory"
         DuckDbDefaultCatalog.of("jdbc:duckdb:/var/lib/lake/shop.db") shouldBe "shop"
+    }
+
+    @Test
+    fun `a reserved stem in any case gains the suffix and keeps its case`() {
+        DuckDbDefaultCatalog.of("jdbc:duckdb:/var/lib/lake/Main.db") shouldBe "Main_db"
+        DuckDbDefaultCatalog.of("jdbc:duckdb:/var/lib/lake/Temp") shouldBe "Temp_db"
+        DuckDbDefaultCatalog.of("jdbc:duckdb:/var/lib/lake/SYSTEM.db") shouldBe "SYSTEM_db"
+        DuckDbDefaultCatalog.of("jdbc:duckdb:/var/lib/lake/mainly.db") shouldBe "mainly"
     }
 
     @Test

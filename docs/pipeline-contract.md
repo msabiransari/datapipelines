@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.126 (revised — see Change Log)
+**Status:** v1.127 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-10
 
 ---
 
@@ -1287,7 +1287,6 @@ Error codes follow the format `{domain}.{entity}.{failure}`. Codes are lowercase
 | `pipeline.staging.scratch_exhausted` | 500 | A DuckDB staging database's scratch reservation does not fit in the aggregate (`datapipelines.lake.admission.scratch-bytes`); refused before any file exists, retryable once a running execution releases its reservation ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
 | `pipeline.staging.scratch_blocked` | 500 | A DuckDB staging database's scratch reservation can never fit: it exceeds the aggregate (`datapipelines.lake.admission.scratch-bytes`) less the leftover files in the scratch directory nobody can vouch for, or with none the aggregate itself; refused before any file exists, not retryable until an operator clears the scratch directory while no instance uses it or raises the aggregate ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
 | `pipeline.staging.scratch_limit_exceeded` | 500 | A DuckDB staging database outgrew its own scratch reservation: the engine refused a spill past `max_temp_directory_size`, or the database file, WAL and spill directory measured more than the reservation after a write ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
-| `pipeline.staging.result_incomplete` | 500 | TEMPORARY (#994): a DuckDB staging read ended after a different number of rows than the engine counted for it in the same snapshot — the pinned driver ended a streamed cursor without the engine's error; details `rows_read`, `rows_expected`, `reader`, never SQL text or a row value ([Staging §8.3, §8.5](staging.md#85-the-duckdb-engine)) |
 
 ### 13.6 Type mapping
 
@@ -2215,6 +2214,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v1.127 | 1229 (#1229) | §13.5 loses the temporary `pipeline.staging.result_incomplete` (#994): the pinned DuckDB driver (2.0.1.0) raises a mid-stream engine error itself, which fails the node as any other query failure does. |
 | 2026-12-06 | v1.126 | 1135 r5 (#1135) | **H2 pickers never read the end user** (the owner's ruling of 2026-12-06). **§13.20 gains `parameter.validation.end_user_unsupported`** (400, `details.reason` `reads_end_user` or `undecided`) for a template-backed source on an H2 datasource; the §13.20 lead names `details.reason = end_user_unsupported` on a stored picker's `pipeline.node.query_execution_failed`. §13 rows 544 → 545, landed in the SAME commit as the constants. |
 | 2026-12-06 | v1.125 | 1135 (#1135) | **A picker that reads the end user.** **§13.20 gains `parameter.evaluate.end_user_required`** (409, `details.reason` `reads_end_user` or `undecided`): a set whose pinned queries bind `:end_user_id` is evaluated through a dashboard only; `parameter.validation.name_reserved` also covers the name `end_user_id` (`reason: end_user`) at save, import, release and restore; `unknown_parameter` always refuses a selection of that name. §13 rows 543 → 544, landed in the SAME commit as the constants and `ApiErrorCatalog` rows. |
 | 2026-12-04 | v1.124 | 1124 (#1124) | **The end user's id.** §6.2: `end_user_id` is a reserved parameter name — a required, single `STRING` — and §12.7 gains `pipeline.validation.end_user_parameter_shape` (400). §7.2: one sentence on who fills it on a dashboard's run. **§13.23 gains `dashboard.end_user.refused`** (400 for a malformed `DP-End-User-Id`, 403 `caller_may_not_send` for a caller that may not send it) **and `dashboard.end_user.missing`** (400). §13 rows 541 → 543 and §12 codes 91 → 92, landed in the SAME commit as the constants and `ApiErrorCatalog` rows. |

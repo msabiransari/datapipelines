@@ -359,6 +359,7 @@ waived-for-cost co.datapipelines.datasources.LakeTablePreflightTest  starts a co
 waived-for-cost co.datapipelines.datasources.ManagedLakeActiveQueryCloseIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.ManagedLakeMinioIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.ManagedLakeRegistryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.datasources.ManagedLakeTlsWarmupTest  starts a container or context: GenericContainer
 waived-for-cost co.datapipelines.datasources.ReadOnlyStatementLeaseTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.SqlProbePostgresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.TableResolverPostgresIntegrationTest  starts a container or context: PostgreSQLContainer

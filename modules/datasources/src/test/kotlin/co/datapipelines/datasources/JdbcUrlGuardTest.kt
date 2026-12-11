@@ -28,27 +28,14 @@ class JdbcUrlGuardTest {
     private val sqliteKeys = RefusedPropertyKeys.forDialect(Dialect.SQLITE)
     private val oracleKeys = RefusedPropertyKeys.forDialect(Dialect.ORACLE)
 
-    // ------------------------------------------------------------ #994: a temporary correctness refusal
-
+    /** #994's temporary refusal, lifted by #1229: the URL carrier accepts what the properties carrier does. */
     @Test
-    fun `994 - jdbc_stream_results in a DUCKDB URL is refused`() {
-        streamResultsUrl(Dialect.DUCKDB, "jdbc:duckdb:/tmp/a.db;jdbc_stream_results=true")
-    }
-
-    @Test
-    fun `994 - jdbc_stream_results in a LAKE URL is refused`() {
-        streamResultsUrl(Dialect.LAKE, "jdbc:duckdb:;JDBC_STREAM_RESULTS=true")
-    }
-
-    /** #994, TEMPORARY CORRECTNESS exception (datasources.md §5.6): the URL carrier refuses what the properties carrier does. */
-    private fun streamResultsUrl(
-        dialect: Dialect,
-        url: String,
-    ) {
-        val result = DialectAdapters.forDialect(dialect).validateJdbcUrl(url)
-        withClue("$url must be refused for $dialect") {
-            result.valid shouldBe false
-            result.errors.single().code shouldBe DatasourceErrorCodes.JDBC_URL_MALFORMED
+    fun `1229 - jdbc_stream_results in a DUCKDB or LAKE URL is accepted`() {
+        listOf(
+            Dialect.DUCKDB to "jdbc:duckdb:/tmp/a.db;jdbc_stream_results=true",
+            Dialect.LAKE to "jdbc:duckdb:;jdbc_stream_results=true",
+        ).forEach { (dialect, url) ->
+            withClue("$url on $dialect") { DialectAdapters.forDialect(dialect).validateJdbcUrl(url).errors shouldBe emptyList() }
         }
     }
 

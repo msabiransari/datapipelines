@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.85
+**Status:** v1.88
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-11
 
 ---
 
@@ -34,7 +34,7 @@ This is **lighter than the core specs** — most operational concerns are the op
 
 - **Base image**: `eclipse-temurin:21-jre` (the Ubuntu glibc JRE 21 image, chosen over a smaller alpine base because argon2-jvm loads its native library through JNA, which ships glibc binaries).
 - **Layers**: single stage: the boot jar is built on the host (`./gradlew :modules:app:bootJar`) and copied in; the image adds the DuckDB extension bundle, the GraalJS isolate with its pre-installed resource cache, and the third-party notices file.
-- **Bundled DuckDB extensions (dp-lake)**: `httpfs`, `aws`, `iceberg` and `avro` for DuckDB core v1.5.6, pre-populated under `/opt/duckdb/extensions/v1.5.6/<platform>/` (`<platform>` = `linux_amd64` or `linux_arm64`, following the build's `TARGETARCH`) and activated by the image's `ENV DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY` — a LAKE datasource `LOAD`s them from disk and never `INSTALL`s at runtime, so no egress to `extensions.duckdb.org` is needed ([Configuration §3.25](configuration.md)). Adds ~108 MB uncompressed (~39 MB downloaded at build). The eight decompressed binaries (four per platform) are pinned in `deploy/duckdb-extensions.sha256`; the extension build layer runs `sha256sum -c --ignore-missing --strict` before `USER` and refuses a mismatch. `/app/THIRD-PARTY-NOTICES` includes the extensions at their footer commits, their copyrights and licences, and their pinned linked closure: direct and transitive vcpkg ports, the DuckDB core `third_party` components, and code bundled inside ports (the committed closure files and re-pin procedure are described below).
+- **Bundled DuckDB extensions (dp-lake)**: `httpfs`, `aws`, `iceberg` and `avro` for DuckDB core v2.0.1, pre-populated under `/opt/duckdb/extensions/v2.0.1/<platform>/` (`<platform>` = `linux_amd64` or `linux_arm64`, following the build's `TARGETARCH`) and activated by the image's `ENV DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY` — a LAKE datasource `LOAD`s them from disk and never `INSTALL`s at runtime, so no egress to `extensions.duckdb.org` is needed ([Configuration §3.25](configuration.md)). Adds ~161 MB uncompressed (~52 MB downloaded at build). The eight decompressed binaries (four per platform) are pinned in `deploy/duckdb-extensions.sha256`; the extension build layer runs `sha256sum -c --ignore-missing --strict` before `USER` and refuses a mismatch. `/app/THIRD-PARTY-NOTICES` includes the extensions at their footer commits, their copyrights and licences, and their pinned linked closure: direct and transitive vcpkg ports, the DuckDB core `third_party` components, and code bundled inside ports (the committed closure files and re-pin procedure are described below).
 - **Size target**: < 250 MB compressed.
 - **User**: non-root `datapipelines`, a system account with fixed ids: UID 999, GID 999 (`groupadd --system --gid 999`, `useradd --system --uid 999`, Dockerfile); the reference chart's application Deployment pins `runAsUser`/`runAsGroup`/`fsGroup` to 999 (`ImageUserPinSpecDriftTest` holds the three equal), and a pod that runs the application under its own numeric user names 999; Compose sets no `user:` and inherits the image account (the egress renderer's no-override rule, §4.3, is unchanged); the chart's `egress-config-render` init container is the one deliberate exception — it runs this image as 65532 with an `fsGroup`-backed `emptyDir`.
 - **Entrypoint**: `["java", "-Dpolyglot.engine.userResourceCache=/opt/graaljs/resources", "-jar", "/app/datapipelines.jar"]` (exec form). The image defines no JVM-flags hook: a JVM option variable (`JAVA_TOOL_OPTIONS` and friends) would reach the JVM without one, which is why the shipped deploy files refuse those names (§6.4, §9).
@@ -91,7 +91,10 @@ and detected statements described below. A bump follows these steps in order:
    in the allowlist. The notices build refuses an ARG that is not the catalog version's
    core, a reviewed core tag other than `v<ARG>`, and a `duckdb` or `duckdb/*` closure
    row naming another core (DEVELOPMENT.md's message list).
-6. **The guard's lists and inventory.** Run `DriverVersionSpecDriftTest` — it tracks all three driver rows (DuckDB, H2, SQLite), one procedure each. Its red list
+6. **The guard's lists and inventory.** On the new driver, run the table-function review in `DuckDbVersionTest`
+   with the four verified extensions. Classify each new table function before refreshing other
+   catalog expectations. Add a standing refusal for any new function whose access cannot be
+   established under the existing lease rules. Run `DriverVersionSpecDriftTest` — it tracks all three driver rows (DuckDB, H2, SQLite), one procedure each. Its red list
    contains detected, non-allowlisted literals that name an old version without dated
    provenance: move each to the new version, or re-word it when the old version was
    the point. Its re-probe list names detected provenance notes and source locations
@@ -129,6 +132,37 @@ and detected statements described below. A bump follows these steps in order:
    fixtures, `DockerfileDuckDbExtensionPinTest` and `DriverVersionSpecDriftTest`, rebuild
    the jar, and prove one bad sum refuses the image build before building the restored
    pins successfully.
+
+#### 3.1.1 Upgrading a deployment across DuckDB 2.0
+
+For an operator whose running version bundles DuckDB 1.5 and whose next one bundles 2.0. Two things need an answer before the new version serves: what saved SQL does, and what happens to database files. Scratch (tempdb) files are disposable and need nothing.
+
+**Before: saved SQL.**
+
+1. List the pipelines and templates whose SQL runs on DuckDB (a `DUCKDB` or `LAKE` datasource, or a DuckDB tempdb) and that use `~`, `!~` or an arrow lambda (`x -> …`). [Datasources §5.9](datasources.md#59-duckdb-20-and-saved-author-sql) states what each means on 2.0.
+2. Run each one, with representative parameter values, on an isolated copy of the deployment under both versions. Compare the rows, not only the status: `~` and `!~` succeed with other rows.
+3. Release the rewrite, or the author's confirmation that the new result is the intended one, before the pipeline's next scheduled run.
+4. Search the saved SQL of the same pipelines and templates for the word `attach` and the words `import database`, in any case, comments and strings included. A node that runs either statement fails after the upgrade, and so does one whose text merely holds the bare word `attach` ([Datasources §5.8](datasources.md#58-the-author-sql-guard-on-duckdb-and-lake-leases)). Rewrite it before you upgrade.
+5. Check each lake's `attach` setting: a location of the form `word:rest` no longer opens ([Datasources §4.2A](datasources.md#42a-connect-time-setup-and-typed-dialect-configuration)).
+
+**Before: database files.** A file written by 2.0 may not open on 1.5:
+
+| File | After 2.0 writes it | On the last 1.5 release |
+|---|---|---|
+| created by 1.5 | keeps the 1.5 storage format | opens, with 2.0's writes |
+| created by 2.0 | storage version 69 | refused: `Trying to read a database file with version number 69, but we can only read versions between 64 and 68` |
+
+1. List every persistent DuckDB file a datasource names, and **every process that opens each one**: each app instance, and any script, notebook or command-line tool outside DP.
+2. Stop the writers, run `CHECKPOINT` on each file, close it, and take a backup. Open the backup and read from it before you rely on it.
+3. During a rolling upgrade, keep the 1.5 processes off any file 2.0 has created.
+
+**Rolling back.** Restoring the pre-upgrade backup alone loses everything written since.
+
+1. Stop the writers again and **keep a copy of the current files**.
+2. A file 1.5 created: open a copy on 1.5.6 and check the rows written after the upgrade are there.
+3. A file 2.0 created: with 2.0, `EXPORT DATABASE '<fresh private directory>' (FORMAT parquet)` from the stopped file; with 1.5.6, `IMPORT DATABASE '<that directory>'` into a new, empty file.
+4. Compare the two databases: schemas, tables, columns, constraints, indexes, views, sequences, macros, types and every row, the updates and inserts made on 2.0 included. Measured 2026-12-10, all of these survive an export and import. **Comments (`COMMENT ON …`) do not**: the export leaves them out, so apply them again.
+5. Point the datasource at the new file only after the comparison. If any object or row did not survive, keep the current file and stay on 2.0.
 
 **`-Duser.timezone=UTC` is normative, not a suggestion.** The type system assumes a UTC JVM: ingest normalizes timezone-aware source values to UTC and treats naive source timestamps as already-UTC ([Type System §8.4](type-system.md#84-timestamp-timezone-normalization)), and every internal `TIMESTAMPTZ` is stored and rendered in UTC. A container whose JVM default zone is anything else silently shifts rendered timestamps. No image entrypoint sets it: every deployment — container, bare JVM or JAR (§3.2, §6.5) — MUST pass `-Duser.timezone=UTC` itself.
 
@@ -1910,6 +1944,9 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.88 | 1229 (#1229) | **§3.1.1:** search saved SQL for `attach` and `import database`, and check each lake's `attach` locations, before crossing to DuckDB 2.0. |
+| 2026-12-11 | v1.87 | 1229 (#1229) | **§3.1:** require the bundled table-function review before refreshing catalog expectations on a DuckDB upgrade. |
+| 2026-12-10 | v1.86 | 1229 (#1229) | **§3.1:** the image bundles the DuckDB extensions for core v2.0.1. **New §3.1.1 "Upgrading a deployment across DuckDB 2.0":** the saved SQL to compare first, which database files 1.5 can still open, and the rollback that keeps the writes made on 2.0. |
 | 2026-11-25 | v1.85 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution whose `--max-time 10` bound is curl's own (not an external `timeout`), so the status and MIME survive a stream still open at the ten-second mark, and which classifies a refusal, a transport failure, a missing status line, a zero-frame answer or an immediate burst that then closes as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-12-04 | v1.84 | promotion-tree-walk, APIs as rows | **§6.3A:** an API travels only to a level-2 target; a sender lists no API against a level-1 target. |
 | 2026-12-02 | v1.83 | 523 (#523, promotion walks the tree) | **§6.3A:** the upgrade order (either server first: `steps_unsupported` from a new sender, `sender_outdated` from a new target; no API promoted until #879); the datasource pre-check runs before the first step; the request-body cap applies per step, and the steps saved before a refused one stay. |

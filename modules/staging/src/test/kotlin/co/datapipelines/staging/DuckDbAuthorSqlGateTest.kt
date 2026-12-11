@@ -3,6 +3,7 @@ package co.datapipelines.staging
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlGate
+import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -22,7 +23,7 @@ import java.nio.file.Path
 import java.sql.SQLException
 
 /**
- * The TEMPORARY raw-text gate (owner ruling 2026-11-03; staging.md §8.5). Two halves: the text rules
+ * The raw-text gate (staging.md §8.5). Two halves: the text rules
  * on [DuckDbAuthorSqlGate.check] alone, and every author route of a real staging database reaching
  * the gate — `withConnection` statements, prepared statements and batches, `withQuery` and
  * `execute` — with DP's own staging path (`stageRows`) left ungated.
@@ -61,6 +62,40 @@ class DuckDbAuthorSqlGateTest {
                 "SELECT 1 /* truncate_duckdb_logs */",
             )
         forms.forEach { sql -> refusedText(sql).sqlState shouldBe DuckDbAuthorSqlGate.SQL_STATE }
+    }
+
+    @Test
+    fun `standing names are refused independently of case or SQL context`() {
+        val names = DuckDbAuthorSqlGate.STANDING_REFUSED_NAMES
+        names.size shouldBe names.toSet().size
+        (names.size >= 63) shouldBe true
+        names.forEach { name ->
+            val mixed = name.mapIndexed { index, letter -> if (index % 2 == 0) letter.uppercaseChar() else letter }.joinToString("")
+            listOf(name, name.uppercase(), mixed).forEach { spelling ->
+                listOf("SELECT '$spelling'", "SELECT 1 /* $spelling */", "SELECT 1 AS \"$spelling\"").forEach { sql ->
+                    withClue(sql) {
+                        val refusal = shouldThrow<DuckDbAuthorSqlRefusal> { DuckDbAuthorSqlGate.check(sql) }
+                        refusal.sqlState shouldBe "42501"
+                        refusal.message shouldBe "DuckDB capability `$name` is not offered to author SQL."
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the temporary names still carry the temporary message`() {
+        DuckDbAuthorSqlGate.REFUSED_NAMES.forEach { name ->
+            refusedText("SELECT '$name'").message shouldContain "temporary guard"
+        }
+    }
+
+    @Test
+    fun `pre-existing Iceberg capability names and ordinary cloud words pass`() {
+        val text =
+            "SELECT 'iceberg_to_ducklake set_iceberg_table_properties set_iceberg_schema_properties " +
+                "remove_iceberg_table_properties remove_iceberg_schema_properties s3 bucket'"
+        shouldNotThrowAny { DuckDbAuthorSqlGate.check(text) }
     }
 
     @Test
@@ -149,6 +184,52 @@ class DuckDbAuthorSqlGateTest {
     }
 
     @Test
+    fun `a statement author SQL may not run is refused on every author route, and nothing is attached`() {
+        val attach = "ATTACH ':memory:' AS dp_probe"
+        val statements =
+            mapOf(
+                attach to "ATTACH",
+                "ATTACH ? AS dp_probe" to "ATTACH",
+                "IMPORT DATABASE '$scratch'" to "IMPORT DATABASE",
+                "CONNECT ':memory:'" to "CONNECT",
+                "SHOW EXTERNAL RESOURCES" to "EXTERNAL RESOURCE",
+            )
+        statements.forEach { (sql, name) ->
+            authorRoutes(sql).forEach { (route, call) ->
+                withClue("$route: $sql") {
+                    val refusal = shouldThrow<DuckDbAuthorSqlRefusal> { runBlocking { call() } }
+                    refusal.sqlState shouldBe "42501"
+                    refusal.message shouldContain "DuckDB statement `$name` is not offered to author SQL."
+                }
+            }
+        }
+        staging.scalarText(ATTACHED_PROBES) shouldBe "0"
+        // Control: with the guard not in front, the locked engine runs the same in-memory attach.
+        EngineUnderTest(scratch).use { engine -> engine.refusalMessage(attach) shouldBe null }
+    }
+
+    private fun authorRoutes(sql: String): Map<String, suspend () -> Any?> =
+        mapOf(
+            "execute" to { staging.withConnection { c -> c.createStatement().use { it.execute(sql) } } },
+            "executeQuery" to { staging.withConnection { c -> c.createStatement().use { it.executeQuery(sql) } } },
+            "executeUpdate" to { staging.withConnection { c -> c.createStatement().use { it.executeUpdate(sql) } } },
+            "executeLargeUpdate" to { staging.withConnection { c -> c.createStatement().use { it.executeLargeUpdate(sql) } } },
+            "addBatch" to { staging.withConnection { c -> c.createStatement().use { it.addBatch(sql) } } },
+            "prepareStatement" to { staging.withConnection { c -> c.prepareStatement(sql) } },
+            "Staging.withQuery" to { staging.withQuery(sql) { it.next() } },
+            "Staging.execute" to { staging.execute(sql) },
+        )
+
+    @Test
+    fun `the engine's sequence reset and file-borne import are refused by name`() {
+        listOf("SELECT setval('s', 1)", "PRAGMA import_database('$scratch')").forEach { sql ->
+            shouldThrow<DuckDbAuthorSqlRefusal> { staging.authorExec(sql) }.message shouldContain "is not offered to author SQL"
+        }
+        // A name that merely contains the short one is an ordinary column.
+        staging.scalarText("SELECT assetvalue FROM (SELECT 7 AS assetvalue)") shouldBe "7"
+    }
+
+    @Test
     fun `a separator-hidden carrier through execute is refused before the driver, and the database lives on`() {
         // Review F3, staging level: a no-break space between the carrier and its argument, and an
         // argument that assembles the logging call (memory storage only — lane rule). With the gate
@@ -195,6 +276,8 @@ class DuckDbAuthorSqlGateTest {
     }
 
     private companion object {
+        const val ATTACHED_PROBES = "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'dp_probe'"
+
         /** SQL text that assembles the logging call at run time, in memory storage: no refused name appears whole. */
         const val ASSEMBLED_LOGGING_CALL = "'SELECT * FROM enable_' || 'logging(level = ''info'', storage = ''memory'')'"
 

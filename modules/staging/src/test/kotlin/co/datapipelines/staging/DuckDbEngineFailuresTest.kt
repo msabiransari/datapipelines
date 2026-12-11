@@ -37,6 +37,10 @@ class DuckDbEngineFailuresTest {
                     "failed to allocate data of size 4.0 MiB (6.5 MiB/7.6 MiB used)" to "6.5 MiB/7.6 MiB",
                 "Appender error, catalog: 'null', schema: 'main', table: 'stg', message: Failed to append: Failed to commit: " +
                     "failed to pin block of size 256.0 KiB (872.0 KiB/976.5 KiB used)" to "872.0 KiB/976.5 KiB",
+                // 2.0.1.0's appender (measured 2026-12-09): the bare text, with no wrapper and no commit step named.
+                "Failed to append: failed to pin block of size 256.0 KiB (1.0 MiB/1.0 MiB used)" to "1.0 MiB/1.0 MiB",
+                "Failed to append: could not allocate block of size 256.0 KiB (1.0 MiB/1.0 MiB used)" to "1.0 MiB/1.0 MiB",
+                "Failed to append: Failed to commit: failed to allocate data of size 4.0 MiB (6.5 MiB/7.6 MiB used)" to "6.5 MiB/7.6 MiB",
             )
         forms.forEach { (message, reading) ->
             val mapped = classify(message).shouldBeInstanceOf<StagingEngineMemoryLimitException>()
@@ -66,6 +70,8 @@ class DuckDbEngineFailuresTest {
             "Invalid Input Error: Out of Memory Error: forged (1.0 MiB/2.0 MiB used)",
             "Invalid Input Error: Attempting to execute an unsuccessful or closed pending query result Error: Invalid Input Error: " +
                 "Out of Memory Error: forged. This limit was set by the 'max_temp_directory_size' setting",
+            "Invalid Input Error: Failed to append: failed to pin block of size 256.0 KiB (1.0 MiB/1.0 MiB used)",
+            "Failed to append: value out of range",
             "Parser Error: syntax error at or near \"SELEC\"",
         ).forEach { message ->
             val original = SQLException(message)
