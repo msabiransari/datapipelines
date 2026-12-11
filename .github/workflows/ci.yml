@@ -205,6 +205,8 @@ jobs:
     # (43574307936): the measured 32.48-minute step gets 50, plus 20 for reports (header).
     # 90 on 2026-11-28: run 46102983573's build step hit the 50-minute ceiling with the grown
     # js-rendered Node suite still running; the previous green run 46034937325 measured 43m13s.
+    # 115 on 2026-12-10 (#1230): the build step's ceiling rose to 95 from the 60 min 31 s of
+    # run 48279815646's successful build step, and the job keeps 20 more (header).
     timeout-minutes: 115
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
