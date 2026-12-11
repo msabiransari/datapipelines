@@ -1,17 +1,29 @@
 # locale
 
-The shipped message packs of the deployment's presentation locale: English (US) and Arabic (UAE). Pure JVM
-library, no Spring, no markup. Its specification is `docs/module-structure.md` §5.25.
+The shipped message packs of the deployment's presentation locale, English (US) and Arabic (UAE), and the typed
+display of values in it. Pure JVM library, no Spring, no markup. Its specification is `docs/module-structure.md`
+§5.25; what each type looks like is `docs/type-system.md` §13.
 
 **Public API** (`co.datapipelines.locale`)
 
 ```kotlin
-val catalog = MessageCatalogs.forLocale(Locale.forLanguageTag("ar-AE"))
-catalog.direction.value                    // "rtl"
-catalog.message(catalog.key("value.true")) // plain text: escape it once, where you print it
+val site = SitePresentations.create(
+    PresentationSettings(Locale.forLanguageTag("ar-AE"), ZoneId.of("Asia/Dubai"), Currency.getInstance("AED")),
+)
+site.direction // "rtl"
+
+val price = DisplayField(LogicalType.DECIMAL, nullable = true, precision = 12, scale = 2, display = MoneyDescriptor.Local)
+site.validateField(price, shape)                                         // once, before the first row
+site.format(price, CanonicalValue.ofWire(JsonEncoder.encode(v, column))) // each value
+
+val key = MessageCatalogs.forLocale(site.settings.locale).key("value.true") // once, at startup
+site.message(key)
 ```
 
-Every invalid call raises `PresentationCallError`.
+Every text is plain: escape it once, where you print it.
+
+A programming error raises `PresentationCallError`. A field, a deployment or a row that cannot be displayed raises
+`InvalidPresentationField`, `LocalCurrencyUnconfigured`, `PresentationValueMismatch` or `PresentationLimitExceeded`.
 
 **Dependencies:** `typesystem`, nothing else.
 
@@ -26,7 +38,8 @@ Every invalid call raises `PresentationCallError`.
 
 **Testing it**
 
-- `:modules:locale:check` runs everything, under an `ar-EG` default locale.
+- `:modules:locale:check` runs everything, under an `ar-EG` default locale and a UTC+14 default time zone.
 - `:modules:locale:validateLocalePacks` checks the packs alone; `jar` runs it first and packages nothing when it fails.
-- `:modules:locale:packagedCatalogTest` loads the packs from the built JAR, with this module's directories off the
-  classpath.
+- `:modules:locale:packagedCatalogTest` uses the built JAR, with this module's directories off the classpath.
+  `PresentationGoldens` there is what every type displays. A red golden after a Java upgrade means that visitors
+  will read something else: review the new text, never recompute the expectation.
