@@ -1,0 +1,5 @@
+[
+  { "key": "value.true", "kind": "plain", "arguments": [], "family": "value" },
+  { "key": "value.false", "kind": "plain", "arguments": [], "family": "value" },
+  { "key": "value.empty", "kind": "plain", "arguments": [], "family": "value" }
+]

@@ -1,0 +1,20 @@
+{
+  "fixture.rows": {
+    "zero": "zero {count}",
+    "one": "one",
+    "two": "two",
+    "few": "few {count}",
+    "many": "many {count}",
+    "other": "other {count}"
+  },
+  "fixture.rows-in": {
+    "zero": "لا صفوف في {table}",
+    "one": "صف واحد في {table}",
+    "two": "صفان في {table}",
+    "few": "{count} صفوف في {table}",
+    "many": "{count} صفًا في {table}",
+    "other": "{count} صف في {table}"
+  },
+  "fixture.moved": "نُقل {name} إلى {place}.",
+  "fixture.ready": "جاهز"
+}
