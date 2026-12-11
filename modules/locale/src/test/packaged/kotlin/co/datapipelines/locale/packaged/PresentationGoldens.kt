@@ -113,7 +113,11 @@ internal object PresentationGoldens {
             shows(field(INTEGER, identifier), -1_234_567, "-1234567")
             shows(field(BIGINTEGER), "9007199254740993", "9,007,199,254,740,993")
             shows(field(BIGINTEGER), "-9223372036854775808", "-9,223,372,036,854,775,808")
+            shows(field(BIGINTEGER), "9223372036854775807", "9,223,372,036,854,775,807")
             shows(field(BIGINTEGER, identifier), "9007199254740993", "9007199254740993")
+            shows(field(BIGINTEGER, identifier), "9223372036854775807", "9223372036854775807")
+            shows(field(BIGINTEGER, identifier), "-9223372036854775808", "-9223372036854775808")
+            notBigIntegers()
             refuses(field(BIGINTEGER), "1E3", mismatch)
             shows(sized, dec("1234.565"), "1,234.56")
             shows(sized, dec("1234.575"), "1,234.58")
@@ -140,17 +144,23 @@ internal object PresentationGoldens {
             shows(sized.copy(display = fixed("KWD")), dec("1234.57"), "KWD1,234.570")
             shows(field(INTEGER, local), 100L, "$100.00")
             shows(field(BIGINTEGER, fixed("JPY")), "9007199254740993", "JPY9,007,199,254,740,993")
+            shows(field(BIGINTEGER, fixed("JPY")), "9223372036854775807", "JPY9,223,372,036,854,775,807")
+            shows(field(BIGINTEGER, fixed("JPY")), "-9223372036854775808", "-JPY9,223,372,036,854,775,808")
             shows(field(BIGDECIMAL, row), "1234.5", "JPY1,234", rowCurrency = "JPY")
             shows(field(BIGDECIMAL, row), null, "No value")
             refuses(field(BIGDECIMAL, row), "1234.5", mismatch, rowCurrency = "usd")
 
             dated(field(DATE), "2026-12-31", "Dec 31, 2026")
             dated(field(DATE, DisplayPreset.DATE_MEDIUM), "2026-01-05", "Jan 5, 2026")
+            dated(field(DATE), "+10000-01-01", "Jan 1, 10000")
+            refuses(field(DATE), "+02026-01-05", mismatch)
             refuses(field(DATE), "2026-02-29", mismatch)
             dated(field(TIME), "23:59:59.123456", "11:59:59 PM")
             dated(field(TIME, DisplayPreset.TIME_MEDIUM), "00:00:00.000000", "12:00:00 AM")
             dated(field(TIMESTAMP), "2026-12-31T20:30:00.123456Z", "Dec 31, 2026, 3:30:00 PM")
             dated(field(TIMESTAMP, DisplayPreset.DATETIME_MEDIUM), "2026-07-01T03:59:59.000000Z", "Jun 30, 2026, 11:59:59 PM")
+            dated(field(TIMESTAMP), "+10000-01-01T00:00:00.000000Z", "Dec 31, 9999, 7:00:00\u202FPM")
+            refuses(field(TIMESTAMP), "+02026-01-05T12:30:00.123456Z", mismatch)
             goldens
         }
 
@@ -167,7 +177,12 @@ internal object PresentationGoldens {
             shows(field(INTEGER), -1_234_567L, "‎-1,234,567")
             shows(field(INTEGER, identifier), 1_234_567L, "1234567")
             shows(field(BIGINTEGER), "9007199254740993", "9,007,199,254,740,993")
+            shows(field(BIGINTEGER), "9223372036854775807", "9,223,372,036,854,775,807")
+            shows(field(BIGINTEGER), "-9223372036854775808", "\u200E-9,223,372,036,854,775,808")
             shows(field(BIGINTEGER, identifier), "-9007199254740993", "-9007199254740993")
+            shows(field(BIGINTEGER, identifier), "9223372036854775807", "9223372036854775807")
+            shows(field(BIGINTEGER, identifier), "-9223372036854775808", "-9223372036854775808")
+            notBigIntegers()
             shows(sized, dec("1234.565"), "1,234.56")
             shows(sized, dec("-1234.575"), "‎-1,234.58")
             shows(approximate.copy(displayScale = 0), 1.0E22, "10,000,000,000,000,000,000,000")
@@ -183,16 +198,22 @@ internal object PresentationGoldens {
             shows(sized.copy(display = fixed("KWD")), dec("1234.57"), "‏1,234.570 KWD")
             shows(field(INTEGER, local), 100L, "‏100.00 د.إ.‏")
             shows(field(BIGINTEGER, local, 0), "9007199254740993", "‏9,007,199,254,740,993 د.إ.‏")
+            shows(field(BIGINTEGER, local, 0), "9223372036854775807", "\u200F9,223,372,036,854,775,807\u00A0د.إ.\u200F")
+            shows(field(BIGINTEGER, local, 0), "-9223372036854775808", "\u200F\u200E-9,223,372,036,854,775,808\u00A0د.إ.\u200F")
             shows(field(BIGDECIMAL, row), "1234.5", "‏1,234.50 USD", rowCurrency = "USD")
             shows(field(BIGDECIMAL, row), "1234.5", "‏1,234.50 د.إ.‏", rowCurrency = "AED")
             refuses(field(BIGDECIMAL, row), "1234.5", mismatch)
 
             dated(field(DATE), "2026-12-31", "31‏/12‏/2026")
+            dated(field(DATE), "+10000-01-01", "01\u200F/01\u200F/10000")
+            refuses(field(DATE), "+02026-01-05", mismatch)
             dated(field(TIME), "23:59:59.123456", "11:59:59 م")
             dated(field(TIME), "00:00:00.000000", "12:00:00 ص")
             // Half past midnight in Dubai, on the next day and in the next year.
             dated(field(TIMESTAMP), "2026-12-31T20:30:00.123456Z", "01‏/01‏/2027، 12:30:00 ص")
             dated(field(TIMESTAMP), "2026-12-31T19:59:59.999999Z", "31‏/12‏/2026، 11:59:59 م")
+            dated(field(TIMESTAMP), "+10000-01-01T00:00:00.000000Z", "01\u200F/01\u200F/10000\u060C 4:00:00 \u0635")
+            refuses(field(TIMESTAMP), "+02026-01-05T12:30:00.123456Z", mismatch)
             goldens
         }
 
@@ -229,6 +250,13 @@ internal object PresentationGoldens {
             rowCurrency: String? = null,
         ) {
             goldens += Golden(tag, field, wire, rowCurrency, refusal = refusal)
+        }
+
+        /** Whole numbers that no BIGINTEGER is, on each of its displays. */
+        fun notBigIntegers() {
+            for (text in listOf("9223372036854775808", "-9223372036854775809", "9".repeat(20), "-0")) {
+                for (display in listOf(null, identifier, local, fixed("JPY"))) refuses(field(BIGINTEGER, display), text, mismatch)
+            }
         }
     }
 }

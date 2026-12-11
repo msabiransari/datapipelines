@@ -11,6 +11,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DecimalStyle
 import java.time.format.FormatStyle
 import java.time.format.ResolverStyle
+import java.time.temporal.TemporalAccessor
+import java.time.temporal.TemporalQuery
 import java.util.Locale
 
 /**
@@ -25,29 +27,39 @@ internal class TemporalText(
     private val time = localized(DateTimeFormatter.ofLocalizedTime(FormatStyle.MEDIUM))
     private val dateTime = localized(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM))
 
-    fun date(canonical: String): DisplayText = display(canonical) { date.format(LocalDate.parse(it, WIRE_DATE)) }
+    fun date(canonical: String): DisplayText = display(canonical, WIRE_DATE, LocalDate::from) { date.format(it) }
 
-    fun time(canonical: String): DisplayText = display(canonical) { time.format(LocalTime.parse(it, WIRE_TIME)) }
+    fun time(canonical: String): DisplayText = display(canonical, WIRE_TIME, LocalTime::from) { time.format(it) }
 
     fun instant(canonical: String): DisplayText =
-        display(canonical) { dateTime.format(LocalDateTime.parse(it, WIRE_INSTANT).atOffset(ZoneOffset.UTC).atZoneSameInstant(zone)) }
+        display(canonical, WIRE_INSTANT, LocalDateTime::from) { dateTime.format(it.atOffset(ZoneOffset.UTC).atZoneSameInstant(zone)) }
 
-    private fun display(
+    /**
+     * Reads [canonical], and writes it for a person. [wire] reads some years that it writes another way (`+02026`),
+     * so a text is canonical only when [wire] writes the same one for what it [read].
+     */
+    private fun <T : TemporalAccessor> display(
         canonical: String,
-        write: (String) -> String,
-    ): DisplayText =
-        try {
-            DisplayText(write(canonical), datetime = canonical)
-        } catch (ignored: DateTimeException) {
-            // Its message quotes the row's value, so it is not the cause of this one.
-            throw PresentationValueMismatch("The value is not a canonical date, time or instant")
-        }
+        wire: DateTimeFormatter,
+        read: TemporalQuery<T>,
+        write: (T) -> String,
+    ): DisplayText {
+        val text =
+            try {
+                wire.parse(canonical, read).takeIf { wire.format(it) == canonical }?.let(write)
+            } catch (ignored: DateTimeException) {
+                null // Its message quotes the row's value, so it is not the cause of the error below.
+            }
+        return DisplayText(text ?: throw PresentationValueMismatch(NOT_CANONICAL), datetime = canonical)
+    }
 
     // Not an extension of the formatter: in one, `locale` would be the formatter's own, the JVM's default.
     private fun localized(formatter: DateTimeFormatter): DateTimeFormatter =
         formatter.withLocale(locale).withChronology(IsoChronology.INSTANCE).withDecimalStyle(DecimalStyle.of(locale))
 
     private companion object {
+        const val NOT_CANONICAL = "The value is not a canonical date, time or instant"
+
         // What the wire writes (type-system.md §3.5): nothing else is read, and no impossible date is adjusted.
         val WIRE_DATE: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
         val WIRE_TIME = wire("HH:mm:ss.SSSSSS")

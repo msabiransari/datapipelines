@@ -25,11 +25,10 @@ class NumericLimitTest {
     @Test
     fun `a whole number has 1024 digits, its sign and separators not among them`() {
         val digits = "1".repeat(1024)
-        shows(whole, text(digits), grouped(digits))
-        shows(whole, text("-$digits"), "-" + grouped(digits))
-        shows(whole.copy(display = DisplayPreset.IDENTIFIER), text(digits), digits)
-        refuses(whole, text(digits + "1"))
-        refuses(whole.copy(display = DisplayPreset.IDENTIFIER), text(digits + "1"))
+        shows(unsized, text(digits), grouped(digits))
+        shows(unsized, text("-$digits"), "-" + grouped(digits))
+        refuses(unsized, text(digits + "1"))
+        refuses(unsized, text("-${digits}1"))
     }
 
     @Test
@@ -78,7 +77,9 @@ class NumericLimitTest {
 
     @Test
     fun `a limit is not a mismatch, and a mismatch comes first`() {
-        shouldThrow<PresentationValueMismatch> { site.format(whole, text("x".repeat(5000))) }
+        for (field in listOf(whole, unsized)) {
+            shouldThrow<PresentationValueMismatch> { site.format(field, text("x".repeat(5000))) }
+        }
         shows(DisplayField(INTEGER, nullable = true, scale = 5000), CanonicalValue.Integral(5), "5")
     }
 

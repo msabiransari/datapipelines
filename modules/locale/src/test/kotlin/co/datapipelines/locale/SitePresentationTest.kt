@@ -96,6 +96,14 @@ class SitePresentationTest {
             "2026-12-31T20:30:00.123456Z",
             DisplayText("Jan 1, 2027, 12:30:00 AM", "2026-12-31T20:30:00.123456Z"),
         )
+        check(column(DATE), LocalDate.of(10000, 1, 1), "+10000-01-01", DisplayText("Jan 1, 10000", "+10000-01-01"))
+        check(column(DATE), LocalDate.of(-1, 12, 31), "-0001-12-31", DisplayText("Dec 31, 2", "-0001-12-31"))
+        check(
+            column(TIMESTAMP),
+            Instant.parse("+10000-01-01T00:00:00Z"),
+            "+10000-01-01T00:00:00.000000Z",
+            DisplayText("Jan 1, 10000, 4:00:00\u202FAM", "+10000-01-01T00:00:00.000000Z"),
+        )
         JsonEncoder.encode(byteArrayOf(0, 1, 2), column(LogicalType.BINARY)) shouldBe "AAEC"
     }
 
@@ -159,11 +167,72 @@ class SitePresentationTest {
     }
 
     @Test
+    fun `a BIGINTEGER is a 64-bit integer, however it is displayed`() {
+        val ordinary = DisplayField(BIGINTEGER, nullable = true)
+        val identifier = ordinary.copy(display = DisplayPreset.IDENTIFIER)
+        val yen = ordinary.copy(display = MoneyDescriptor.Fixed("JPY"))
+        val dollars = ordinary.copy(display = MoneyDescriptor.Local, displayScale = 0)
+
+        fun shown(text: String) = listOf(ordinary, identifier, yen, dollars).map { site.format(it, CanonicalValue.Text(text)).text }
+
+        shown("9223372036854775807") shouldBe
+            listOf(
+                "9,223,372,036,854,775,807",
+                "9223372036854775807",
+                "JPY9,223,372,036,854,775,807",
+                "$9,223,372,036,854,775,807",
+            )
+        shown("-9223372036854775808") shouldBe
+            listOf(
+                "-9,223,372,036,854,775,808",
+                "-9223372036854775808",
+                "-JPY9,223,372,036,854,775,808",
+                "-$9,223,372,036,854,775,808",
+            )
+        // Beyond it is a mismatch at any length, past the digit limit too.
+        val beyond = listOf("9223372036854775808", "-9223372036854775809", "9".repeat(20), "1".repeat(1024), "1".repeat(1025))
+        for (text in beyond) {
+            for (field in listOf(ordinary, identifier, yen, dollars)) mismatch(field, CanonicalValue.Text(text))
+        }
+    }
+
+    @Test
+    fun `a zero has no minus, and a number that rounds to zero loses its own`() {
+        val whole = DisplayField(BIGINTEGER, nullable = true)
+        for (field in listOf(whole, whole.copy(display = DisplayPreset.IDENTIFIER), whole.copy(display = MoneyDescriptor.Local))) {
+            mismatch(field, CanonicalValue.Text("-0"))
+        }
+        val unsized = DisplayField(BIGDECIMAL, nullable = true)
+        val rounded = unsized.copy(displayScale = 2)
+        val amount = money(MoneyDescriptor.Local)
+        for (zero in listOf("-0", "-0.0", "-0.00")) {
+            for (field in listOf(unsized, rounded, amount)) mismatch(field, CanonicalValue.Text(zero))
+        }
+
+        fun DisplayField.shows(text: String) = site.format(this, CanonicalValue.Text(text)).text
+        whole.shows("0") shouldBe "0"
+        unsized.shows("0") shouldBe "0"
+        unsized.shows("0.00") shouldBe "0.00"
+        unsized.shows("-0.50") shouldBe "-0.50"
+        amount.shows("-0.50") shouldBe "-$0.50"
+        unsized.shows("-0.001") shouldBe "-0.001"
+        rounded.shows("-0.001") shouldBe "0.00"
+        amount.shows("-0.001") shouldBe "$0.00"
+        // A double has a negative zero of its own, which the wire carries.
+        val approximate = DisplayField(DECIMAL, nullable = true, precision = 15)
+        site.format(approximate, CanonicalValue.Approximate(-0.0)).text shouldBe "0.0"
+    }
+
+    @Test
     fun `a date or a time that is not written canonically is a mismatch`() {
         val others =
             mapOf(
-                DATE to listOf("", "2026-02-29", "2026-1-5", "20260105", "2026-01-05T00:00:00", "٢026-01-05"),
-                TIME to listOf("24:00:00.000000", "14:30", "14:30:00", "14:30:00.123", "14:30:00.123456Z", "14:30:00.1234567"),
+                DATE to
+                    listOf("", "2026-02-29", "2026-1-5", "20260105", "2026-01-05T00:00:00", "٢026-01-05") +
+                    listOf("+2026-01-05", "10000-01-01", "-0000-01-05", "+0000-01-05"),
+                TIME to
+                    listOf("24:00:00.000000", "14:30", "14:30:00", "14:30:00.123", "14:30:00.123456Z", "14:30:00.1234567") +
+                    listOf("+14:30:00.123456", "014:30:00.123456"),
                 TIMESTAMP to
                     listOf(
                         "2026-12-31T20:30:00Z",
@@ -173,10 +242,42 @@ class SitePresentationTest {
                         "2026-02-30T20:30:00.123456Z",
                         // Canonical, but no clock in Dubai reaches it.
                         "+999999999-12-31T23:59:59.999999Z",
+                        "10000-01-01T00:00:00.000000Z",
+                        "-0000-01-05T12:30:00.123456Z",
                     ),
             )
         for ((type, texts) in others) {
             for (text in texts) mismatch(DisplayField(type, nullable = true), CanonicalValue.Text(text))
+        }
+    }
+
+    @Test
+    fun `a year spelled with more digits than the wire writes is a mismatch`() {
+        val others =
+            mapOf(
+                DATE to listOf("+02026-01-05", "-02026-01-05", "+010000-01-01", "-00001-12-31"),
+                TIMESTAMP to listOf("+02026-01-05T12:30:00.123456Z", "-02026-01-05T12:30:00.123456Z"),
+            )
+        for ((type, texts) in others) {
+            for (text in texts) mismatch(DisplayField(type, nullable = true), CanonicalValue.Text(text))
+        }
+    }
+
+    @Test
+    fun `the machine value of a date or a time is the text it came as`() {
+        val canonical =
+            mapOf(
+                DATE to listOf("2026-01-05", "0000-01-05", "-0001-12-31", "9999-12-31", "+10000-01-01"),
+                TIME to listOf("14:30:00.123456", "14:30:00.000000"),
+                TIMESTAMP to
+                    listOf("2026-01-05T12:30:00.123456Z", "9999-12-31T23:59:59.999999Z", "+10000-01-01T00:00:00.000000Z"),
+            )
+        for ((type, texts) in canonical) {
+            for (text in texts) {
+                withClue("$type $text") {
+                    site.format(DisplayField(type, nullable = true), CanonicalValue.Text(text)).datetime shouldBe text
+                }
+            }
         }
     }
 
@@ -227,6 +328,12 @@ class SitePresentationTest {
                 },
             )
         for (error in errors) error.stackTraceToString() shouldNotContain "s3cret"
+
+        // These two are read before they are refused, and cannot carry the word.
+        for ((type, text) in listOf(BIGINTEGER to "9223372036854775808", DATE to "+02026-01-05")) {
+            val error = shouldThrow<PresentationValueMismatch> { site.format(DisplayField(type, true), CanonicalValue.Text(text)) }
+            error.stackTraceToString() shouldNotContain text
+        }
     }
 
     private fun money(currency: MoneyDescriptor) = DisplayField(BIGDECIMAL, nullable = true, display = currency)
