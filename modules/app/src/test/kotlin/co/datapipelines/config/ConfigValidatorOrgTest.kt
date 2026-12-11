@@ -3,6 +3,7 @@ package co.datapipelines.config
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EmptySource
@@ -65,6 +66,7 @@ class ConfigValidatorOrgTest {
     @Test
     fun `timezone must be an IANA id - a fixed offset is not one`() {
         ConfigValidator.validate(validSnapshot().copy(orgTimezone = "Europe/London")).violations.shouldBeEmpty()
+        ConfigValidator.validate(validSnapshot().copy(orgTimezone = "  Asia/Dubai  ")).violations.shouldBeEmpty()
 
         // ZoneId.of accepts "+02:00", so `runCatching { ZoneId.of(..) }` would have passed it.
         // The check is membership of the tz database, which is what "IANA id" means.
@@ -82,12 +84,15 @@ class ConfigValidatorOrgTest {
 
     @ParameterizedTest
     @EmptySource
-    @ValueSource(strings = [" ar-AE", "ar-AE ", "ar_AE", "ar", "ar-Arab-AE", "ar-AE-u-nu-arab", "en-GB", "fr-FR"])
+    @ValueSource(strings = [" ar-AE", "ar-AE ", "ar_AE", "ar", "ar-Arab-AE", "ar-Latn-AE", "ar-AE-u-nu-arab", "en-GB", "fr-FR"])
     fun `invalid locale reports the property and both supported tags`(locale: String) {
         val violations = ConfigValidator.validate(validSnapshot().copy(orgLocale = locale)).violations
         violations.shouldHaveSize(1)
         violations.single() shouldContain "datapipelines.org.locale"
         violations.single() shouldContain "en-US | ar-AE"
+        if (locale in setOf("en-GB", "fr-FR", "ar-Arab-AE", "ar-Latn-AE", "ar-AE-u-nu-arab")) {
+            violations.single() shouldNotContain locale
+        }
     }
 
     @ParameterizedTest
@@ -103,6 +108,9 @@ class ConfigValidatorOrgTest {
         val violations = ConfigValidator.validate(validSnapshot().copy(orgCurrencyCode = code)).violations
         violations.shouldHaveSize(1)
         violations.single() shouldContain "datapipelines.org.currency.code"
+        if (code in setOf("aed", "null", "XAU", "XXX", "ZZZ")) {
+            violations.single() shouldNotContain code
+        }
     }
 
     @Test
@@ -115,10 +123,12 @@ class ConfigValidatorOrgTest {
                     orgTimezone = "Mars/Olympus",
                     orgCurrencyName = "  ",
                     orgCurrencySymbol = "",
+                    orgLocale = "en-GB",
+                    orgCurrencyCode = "XAU",
                 ),
             )
 
-        report.violations.shouldHaveSize(5)
+        report.violations.shouldHaveSize(7)
         report.violations.forEach { it.shouldContain("datapipelines.org.") }
     }
 }

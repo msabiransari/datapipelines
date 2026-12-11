@@ -527,7 +527,8 @@ class LakeReferenceIndexE2eTest {
                 ).build()
         val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
         response.statusCode() shouldBe 200
-        val result = mapper.readTree(response.body()).path("result")
+        val envelope = response.body().lineSequence().map { it.removePrefix("data:").trim() }.first { it.startsWith("{\"jsonrpc\"") }
+        val result = mapper.readTree(envelope).path("result")
         result.path("isError").asBoolean(false) shouldBe false
         val payload = mapper.readTree(result.path("content").path(0).path("text").asText())
         return payload.path("context_keys").path("org").map { it.asText() }

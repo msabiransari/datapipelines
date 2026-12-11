@@ -47,11 +47,20 @@ class OrgPropertiesTest {
     }
 
     @Test
-    fun `projection refuses an explicitly empty locale`() {
-        val properties = bind(mapOf("datapipelines.org.locale" to ""))
+    fun `projection refuses an explicitly empty or unsupported locale`() {
+        val empty = bind(mapOf("datapipelines.org.locale" to ""))
+        empty.locale shouldBe ""
+        shouldThrow<IllegalStateException> { empty.toContext() }
 
-        properties.locale shouldBe ""
-        shouldThrow<IllegalStateException> { properties.toContext() }
+        val unsupported = bind(mapOf("datapipelines.org.locale" to "en-GB"))
+        shouldThrow<IllegalStateException> { unsupported.toContext() }
+    }
+
+    @Test
+    fun `a padded timezone reaches OrgContext trimmed`() {
+        val org = bind(mapOf("datapipelines.org.timezone" to "  Asia/Dubai  ")).toContext()
+
+        org.values["org_timezone"] shouldBe "Asia/Dubai"
     }
 
     private fun bind(source: Map<String, String>): OrgProperties =
