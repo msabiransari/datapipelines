@@ -953,7 +953,11 @@ class LakeReferenceIndexE2eTest {
                 "depends_on" to emptyList<String>(),
             )
         val document = pipelineDocument(name, listOf("read_events" to template), DATASOURCE, extraNodes = listOf(calculator))
-        document.path("nodes").first().withArrayProperty("depends_on").add("quarter")
+        document
+            .path("nodes")
+            .first()
+            .withArrayProperty("depends_on")
+            .add("quarter")
         return document
     }
 
