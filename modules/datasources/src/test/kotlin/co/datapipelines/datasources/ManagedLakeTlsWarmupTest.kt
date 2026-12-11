@@ -125,8 +125,31 @@ class ManagedLakeTlsWarmupTest {
     fun `controlled startup failure after loopback relay starts releases containers network and cert directory and preserves error`() {
         cluster?.close()
         cluster = null
-        TlsFixtureCleanup.verifyControlledStartupFailureReleasesResources()
-        TlsFixtureCleanup.verifyCleanupFailurePreservesPrimaryDiagnostic()
+        TlsFixtureRollbackChecks.verifyControlledStartupFailureReleasesResources()
+    }
+
+    @Test
+    @Order(2)
+    fun `startup rollback reports a surviving container and a failed network removal and still runs the later steps`() {
+        cluster?.close()
+        cluster = null
+        TlsFixtureRollbackChecks.verifyRollbackReportsWhatSurvives()
+    }
+
+    @Test
+    @Order(3)
+    fun `early startup failure with nothing acquired removes nothing and adds no cleanup diagnostics`() {
+        cluster?.close()
+        cluster = null
+        TlsFixtureRollbackChecks.verifyEarlyFailureAddsNoDiagnostics()
+    }
+
+    @Test
+    @Order(4)
+    fun `unlistable Docker during rollback is reported and still deletes the work directory`() {
+        cluster?.close()
+        cluster = null
+        TlsFixtureRollbackChecks.verifyUnlistableDockerIsReported()
     }
 
     @Test
@@ -694,115 +717,304 @@ private data class LiveFixtureHandles(
 )
 
 /**
- * #1228 (Cadence round 6 `F1`) — fail-closed startup rollback and live-resource verification for
- * [TlsFixtureCluster.start]: every started fixture container, the Docker bridge network, and the
- * throwaway-certificate `workDir` are released on any startup failure while the original diagnostic
- * stays primary (cleanup errors ride along via [Throwable.addSuppressed]).
+ * The Docker operations a [TlsFixtureCluster] cleans up with. Docker's own label list is the inventory of what
+ * the cluster owns, so nothing here depends on a Testcontainers handle: those drop a resource's ID, and swallow
+ * a refused removal, before anyone can tell that it survived.
  */
+private interface TlsFixtureDocker {
+    /** IDs of every container, in any state, labelled with [fixtureId]. */
+    fun containerIds(fixtureId: String): List<String>
+
+    /** IDs of every network labelled with [fixtureId]. */
+    fun networkIds(fixtureId: String): List<String>
+
+    /** Force-removes one container; one that is already absent is success. */
+    fun removeContainer(containerId: String)
+
+    /** Removes one network; one that is already absent is success. */
+    fun removeNetwork(networkId: String)
+}
+
+private object LiveTlsFixtureDocker : TlsFixtureDocker {
+    override fun containerIds(fixtureId: String): List<String> =
+        DockerClientFactory
+            .instance()
+            .client()
+            .listContainersCmd()
+            .withShowAll(true)
+            .withLabelFilter(mapOf(TlsFixtureCluster.FIXTURE_LABEL to fixtureId))
+            .exec()
+            .map { it.id }
+
+    override fun networkIds(fixtureId: String): List<String> =
+        DockerClientFactory
+            .instance()
+            .client()
+            .listNetworksCmd()
+            .withFilter("label", listOf("${TlsFixtureCluster.FIXTURE_LABEL}=$fixtureId"))
+            .exec()
+            .map { it.id }
+
+    override fun removeContainer(containerId: String) {
+        try {
+            DockerClientFactory
+                .instance()
+                .client()
+                .removeContainerCmd(containerId)
+                .withForce(true)
+                .withRemoveVolumes(true)
+                .exec()
+        } catch (_: NotFoundException) {
+            // Already absent: the outcome the caller asked for.
+        }
+    }
+
+    override fun removeNetwork(networkId: String) {
+        try {
+            DockerClientFactory
+                .instance()
+                .client()
+                .removeNetworkCmd(networkId)
+                .exec()
+        } catch (_: NotFoundException) {
+            // Already absent: the outcome the caller asked for.
+        }
+    }
+}
+
+/** #1228 — the one release routine behind [TlsFixtureCluster.start]'s rollback and [TlsFixtureCluster.close]. */
 private object TlsFixtureCleanup {
-    const val CONTROLLED_STARTUP_FAILURE = "Simulated post-relay startup failure"
-
-    fun failWithCleanup(
-        primary: Throwable,
-        steps: List<() -> Unit>,
-    ): Nothing {
-        for (step in steps) {
-            try {
-                step()
-            } catch (
-                @Suppress("TooGenericExceptionCaught") cleanupError: Throwable,
-            ) {
-                if (cleanupError !== primary) {
-                    primary.addSuppressed(cleanupError)
-                }
-            }
+    /**
+     * Removes everything Docker lists under [fixtureId], asks Docker again to confirm, then runs [deleteWorkDir].
+     * Every step is attempted whatever the earlier ones did. Never throws: each failure, and each resource that is
+     * still listed after the removals, is one entry of the returned list.
+     */
+    fun release(
+        docker: TlsFixtureDocker,
+        fixtureId: String,
+        deleteWorkDir: () -> Unit,
+    ): List<Throwable> {
+        val problems = mutableListOf<Throwable>()
+        for (id in listOrRecord(problems) { docker.containerIds(fixtureId) }) {
+            attempt(problems) { docker.removeContainer(id) }
         }
-        throw primary
+        for (id in listOrRecord(problems) { docker.networkIds(fixtureId) }) {
+            attempt(problems) { docker.removeNetwork(id) }
+        }
+        recordSurvivors(problems, docker, fixtureId)
+        attempt(problems, deleteWorkDir)
+        return problems
     }
 
-    fun runBestEffort(steps: List<() -> Unit>) {
-        for (step in steps) {
-            runCatching { step() }
+    private fun recordSurvivors(
+        problems: MutableList<Throwable>,
+        docker: TlsFixtureDocker,
+        fixtureId: String,
+    ) {
+        for (id in listOrRecord(problems) { docker.containerIds(fixtureId) }) {
+            problems += IllegalStateException("TLS fixture container $id is still present after cleanup")
         }
-    }
-
-    fun isContainerPresent(containerId: String): Boolean {
-        val docker = DockerClientFactory.instance().client()
-        return try {
-            docker.inspectContainerCmd(containerId).exec()
-            true
-        } catch (_: NotFoundException) {
-            false
-        }
-    }
-
-    fun isNetworkPresent(networkId: String): Boolean {
-        val docker = DockerClientFactory.instance().client()
-        return try {
-            docker.inspectNetworkCmd().withNetworkId(networkId).exec()
-            true
-        } catch (_: NotFoundException) {
-            false
+        for (id in listOrRecord(problems) { docker.networkIds(fixtureId) }) {
+            problems += IllegalStateException("TLS fixture network $id is still present after cleanup")
         }
     }
 
-    fun emergencyCleanupIfLeaked(live: LiveFixtureHandles) {
-        val docker = DockerClientFactory.instance().client()
-        for (containerId in listOf(live.relayContainerId, live.envoyContainerId, live.minioContainerId)) {
-            runCatching {
-                docker
-                    .removeContainerCmd(containerId)
-                    .withRemoveVolumes(true)
-                    .withForce(true)
-                    .exec()
-            }
-        }
-        runCatching { docker.removeNetworkCmd(live.networkId).exec() }
-        runCatching { live.workDir.toFile().deleteRecursively() }
+    private fun listOrRecord(
+        problems: MutableList<Throwable>,
+        list: () -> List<String>,
+    ): List<String> {
+        var ids = emptyList<String>()
+        attempt(problems) { ids = list() }
+        return ids
     }
+
+    private fun attempt(
+        problems: MutableList<Throwable>,
+        step: () -> Unit,
+    ) {
+        try {
+            step()
+        } catch (
+            @Suppress("TooGenericExceptionCaught") problem: Throwable,
+        ) {
+            problems += problem
+        }
+    }
+}
+
+/**
+ * #1228 (Cadence rounds 6 and 7 `F1`) — what a failed [TlsFixtureCluster.start] leaves behind and reports: every
+ * owned container, the bridge network and the throwaway-certificate `workDir` are released, the startup exception
+ * stays the one thrown, and a cleanup error or a surviving resource rides along via [Throwable.addSuppressed].
+ */
+private object TlsFixtureRollbackChecks {
+    private const val CONTROLLED_STARTUP_FAILURE = "Simulated post-relay startup failure"
 
     fun verifyControlledStartupFailureReleasesResources() {
         var captured: LiveFixtureHandles? = null
-        try {
-            val failingCluster =
-                TlsFixtureCluster { live ->
+        lateinit var failingCluster: TlsFixtureCluster
+        failingCluster =
+            TlsFixtureCluster(
+                afterRelayStartedHook = { live ->
                     captured = live
                     assertLiveResourcesPresentBeforeFailure(live)
+                    assertInventoryEquals(failingCluster.fixtureId, live)
                     throw IllegalStateException(CONTROLLED_STARTUP_FAILURE)
-                }
+                },
+            )
+        try {
             val thrown = shouldThrow<IllegalStateException> { failingCluster.start() }
             thrown.message shouldBe CONTROLLED_STARTUP_FAILURE
             assertLiveResourcesReleasedAfterFailure(captured.shouldNotBeNull())
+            assertInventoryEmpty(failingCluster.fixtureId)
+            thrown.suppressed.toList().shouldBeEmpty()
         } finally {
-            captured?.let { emergencyCleanupIfLeaked(it) }
+            emergencyCleanup(failingCluster.fixtureId, captured?.workDir)
         }
     }
 
-    fun verifyCleanupFailurePreservesPrimaryDiagnostic() {
-        val primary = IllegalStateException("primary startup rejection")
-        val attempted = mutableListOf<String>()
-        val thrown =
-            shouldThrow<IllegalStateException> {
-                failWithCleanup(
-                    primary,
-                    listOf(
-                        {
-                            attempted += "relay"
-                            failStep(IllegalStateException("relay stop failed"))
-                        },
-                        { attempted += "envoy" },
-                        { attempted += "minio" },
-                        {
-                            attempted += "network"
-                            failStep(IOException("network remove failed"))
-                        },
-                        { attempted += "workdir" },
-                    ),
-                )
+    fun verifyRollbackReportsWhatSurvives() {
+        val primary = IllegalStateException(CONTROLLED_STARTUP_FAILURE)
+        val networkError = IllegalStateException("Simulated network removal failure")
+        var captured: LiveFixtureHandles? = null
+        val docker =
+            object : TlsFixtureDocker by LiveTlsFixtureDocker {
+                override fun removeContainer(containerId: String) {
+                    // The relay's removal "succeeds" without removing it, as Testcontainers' best-effort reaper can.
+                    if (containerId != captured?.relayContainerId) LiveTlsFixtureDocker.removeContainer(containerId)
+                }
+
+                override fun removeNetwork(networkId: String): Unit = throw networkError
             }
-        (thrown === primary) shouldBe true
-        attempted shouldBe listOf("relay", "envoy", "minio", "network", "workdir")
-        thrown.suppressed.map { it.message } shouldBe listOf("relay stop failed", "network remove failed")
+        val failingCluster =
+            TlsFixtureCluster(
+                afterRelayStartedHook = { live ->
+                    captured = live
+                    assertLiveResourcesPresentBeforeFailure(live)
+                    throw primary
+                },
+                docker = docker,
+            )
+        try {
+            val thrown = shouldThrow<IllegalStateException> { failingCluster.start() }
+            (thrown === primary) shouldBe true
+            val live = captured.shouldNotBeNull()
+            assertSurvivorsReported(thrown.suppressed.toList(), networkError, live)
+            isContainerPresent(live.envoyContainerId) shouldBe false
+            isContainerPresent(live.minioContainerId) shouldBe false
+            isContainerPresent(live.relayContainerId) shouldBe true
+            isNetworkPresent(live.networkId) shouldBe true
+            live.workDir.exists() shouldBe false
+            LiveTlsFixtureDocker.removeContainer(live.relayContainerId)
+            LiveTlsFixtureDocker.removeNetwork(live.networkId)
+            isContainerPresent(live.relayContainerId) shouldBe false
+            isNetworkPresent(live.networkId) shouldBe false
+            println("TLS_FIXTURE_ROLLBACK_REPORTS survivor=reported removal_error=reported later_steps=ran")
+        } finally {
+            emergencyCleanup(failingCluster.fixtureId, captured?.workDir)
+        }
+    }
+
+    fun verifyEarlyFailureAddsNoDiagnostics() {
+        val primary = IllegalStateException("Simulated early startup failure")
+        var workDir: Path? = null
+        var removals = 0
+        val docker =
+            object : TlsFixtureDocker by LiveTlsFixtureDocker {
+                override fun removeContainer(containerId: String) {
+                    removals++
+                    LiveTlsFixtureDocker.removeContainer(containerId)
+                }
+
+                override fun removeNetwork(networkId: String) {
+                    removals++
+                    LiveTlsFixtureDocker.removeNetwork(networkId)
+                }
+            }
+        val failingCluster = earlyFailingCluster(primary, docker) { workDir = it }
+        try {
+            val thrown = shouldThrow<IllegalStateException> { failingCluster.start() }
+            (thrown === primary) shouldBe true
+            thrown.suppressed.toList().shouldBeEmpty()
+            removals shouldBe 0
+            assertInventoryEmpty(failingCluster.fixtureId)
+            workDir.shouldNotBeNull().exists() shouldBe false
+            println("TLS_FIXTURE_EARLY_ROLLBACK diagnostics=0 removals=$removals workdir_gone=true")
+        } finally {
+            emergencyCleanup(failingCluster.fixtureId, workDir)
+        }
+    }
+
+    fun verifyUnlistableDockerIsReported() {
+        val primary = IllegalStateException("Simulated early startup failure")
+        val listError = IllegalStateException("Simulated Docker list failure")
+        var workDir: Path? = null
+        val docker =
+            object : TlsFixtureDocker by LiveTlsFixtureDocker {
+                override fun containerIds(fixtureId: String): List<String> = throw listError
+
+                override fun networkIds(fixtureId: String): List<String> = throw listError
+            }
+        val failingCluster = earlyFailingCluster(primary, docker) { workDir = it }
+        try {
+            val thrown = shouldThrow<IllegalStateException> { failingCluster.start() }
+            (thrown === primary) shouldBe true
+            assertOnlyListErrors(thrown.suppressed.toList(), listError)
+            workDir.shouldNotBeNull().exists() shouldBe false
+            val closeError = shouldThrow<IllegalStateException> { failingCluster.close() }
+            assertOnlyListErrors(closeError.suppressed.toList(), listError)
+        } finally {
+            emergencyCleanup(failingCluster.fixtureId, workDir)
+        }
+    }
+
+    /** A cluster whose startup fails before it has asked Docker for anything, once [onWorkDir] has seen a real `workDir`. */
+    private fun earlyFailingCluster(
+        primary: Throwable,
+        docker: TlsFixtureDocker,
+        onWorkDir: (Path) -> Unit,
+    ): TlsFixtureCluster =
+        TlsFixtureCluster(
+            afterWorkDirCreatedHook = { workDir ->
+                onWorkDir(workDir)
+                workDir.exists() shouldBe true
+                throw primary
+            },
+            docker = docker,
+        )
+
+    private fun assertOnlyListErrors(
+        suppressed: List<Throwable>,
+        listError: Throwable,
+    ) {
+        suppressed.isNotEmpty() shouldBe true
+        suppressed.all { it === listError } shouldBe true
+    }
+
+    private fun assertSurvivorsReported(
+        suppressed: List<Throwable>,
+        networkError: Throwable,
+        live: LiveFixtureHandles,
+    ) {
+        suppressed.size shouldBe 3
+        suppressed.count { it === networkError } shouldBe 1
+        val residuals = suppressed.filter { it !== networkError }.map { it.message.orEmpty() }
+        residuals.count { it.contains("container ${live.relayContainerId}") } shouldBe 1
+        residuals.count { it.contains("network ${live.networkId}") } shouldBe 1
+    }
+
+    private fun assertInventoryEquals(
+        fixtureId: String,
+        live: LiveFixtureHandles,
+    ) {
+        val expected = setOf(live.minioContainerId, live.envoyContainerId, live.relayContainerId)
+        LiveTlsFixtureDocker.containerIds(fixtureId).toSet() shouldBe expected
+        LiveTlsFixtureDocker.networkIds(fixtureId) shouldBe listOf(live.networkId)
+    }
+
+    private fun assertInventoryEmpty(fixtureId: String) {
+        LiveTlsFixtureDocker.containerIds(fixtureId).shouldBeEmpty()
+        LiveTlsFixtureDocker.networkIds(fixtureId).shouldBeEmpty()
     }
 
     private fun assertLiveResourcesPresentBeforeFailure(live: LiveFixtureHandles) {
@@ -825,7 +1037,36 @@ private object TlsFixtureCleanup {
         println("TLS_FIXTURE_STARTUP_CLEANUP relay_gone=true envoy_gone=true minio_gone=true network_gone=true workdir_gone=true")
     }
 
-    private fun failStep(error: Throwable): Nothing = throw error
+    private fun isContainerPresent(containerId: String): Boolean {
+        val docker = DockerClientFactory.instance().client()
+        return try {
+            docker.inspectContainerCmd(containerId).exec()
+            true
+        } catch (_: NotFoundException) {
+            false
+        }
+    }
+
+    private fun isNetworkPresent(networkId: String): Boolean {
+        val docker = DockerClientFactory.instance().client()
+        return try {
+            docker.inspectNetworkCmd().withNetworkId(networkId).exec()
+            true
+        } catch (_: NotFoundException) {
+            false
+        }
+    }
+
+    /** Safety net for a check that went red first: best effort, and deliberately not the routine under test. */
+    private fun emergencyCleanup(
+        fixtureId: String,
+        workDir: Path?,
+    ) {
+        val docker = LiveTlsFixtureDocker
+        runCatching { docker.containerIds(fixtureId).forEach { id -> runCatching { docker.removeContainer(id) } } }
+        runCatching { docker.networkIds(fixtureId).forEach { id -> runCatching { docker.removeNetwork(id) } } }
+        runCatching { workDir?.toFile()?.deleteRecursively() }
+    }
 }
 
 /**
@@ -837,15 +1078,31 @@ private object TlsFixtureCleanup {
  *   plus a test-only countable HTTP access logger (`DP_EGRESS_EVENT`) with zero request fields, headers, or credentials
  * - Pre-verified local DuckDB extension bundle (`httpfs` + `aws` checked against `deploy/duckdb-extensions.sha256`)
  *
- * Plain constructor parameter on purpose: the guard inventory's declaration scan (#995) reads a
+ * Every container and the bridge network carry [FIXTURE_LABEL] = [fixtureId]; whatever Docker lists under that
+ * label is what the cluster owns and cleans up.
+ *
+ * Plain constructor parameters on purpose: the guard inventory's declaration scan (#995) reads a
  * line-initial `private val` constructor parameter as a top-level declaration, because parentheses
  * carry no brace depth there, and that truncates this class's extent to its header — severing the
  * reference chain the `ManagedLakeTlsWarmupTest` inventory row depends on (#1228 lane check).
  */
 private class TlsFixtureCluster(
     afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
+    afterWorkDirCreatedHook: ((Path) -> Unit)? = null,
+    docker: TlsFixtureDocker = LiveTlsFixtureDocker,
 ) : AutoCloseable {
     private val afterRelayStartedHook = afterRelayStartedHook
+    private val afterWorkDirCreatedHook = afterWorkDirCreatedHook
+    private val docker = docker
+
+    /** The [FIXTURE_LABEL] value of this instance alone. Declared above `network`, which carries it. */
+    val fixtureId: String =
+        "dp1228-" +
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(12)
     private val json = ObjectMapper()
     private val yaml = ObjectMapper(YAMLFactory())
     private val repoRoot = findRepoRoot()
@@ -866,7 +1123,11 @@ private class TlsFixtureCluster(
                 .toString()
                 .replace("-", "")
                 .take(16)
-    private val network: Network = Network.newNetwork()
+    private val network: Network =
+        Network
+            .builder()
+            .createNetworkCmdModifier { cmd -> cmd.withLabels(mapOf(FIXTURE_LABEL to fixtureId)) }
+            .build()
     private val temurinImage: String = readDockerfileBaseImage(repoRoot)
     private val envoyImage: String = readComposeEnvoyImage(repoRoot)
     private lateinit var cpMount: TlsExtensionStage.ClasspathMount
@@ -882,6 +1143,7 @@ private class TlsFixtureCluster(
         try {
             workDir = Files.createTempDirectory("dp1228-tls-fixture")
             coordDir = Files.createDirectories(workDir.resolve("coord")).also { it.toFile().setWritable(true, false) }
+            afterWorkDirCreatedHook?.invoke(workDir)
             val certsDir = Files.createDirectories(workDir.resolve("certs"))
             TlsCertGenerator.generateAll(certsDir, MINIO_ALIAS, RELAY_ALIAS, caBStorePass)
             caACertPath = certsDir.resolve("ca-a.crt")
@@ -903,7 +1165,8 @@ private class TlsFixtureCluster(
         } catch (
             @Suppress("TooGenericExceptionCaught") primary: Throwable,
         ) {
-            TlsFixtureCleanup.failWithCleanup(primary, cleanupSteps())
+            releaseResources().filter { it !== primary }.forEach { primary.addSuppressed(it) }
+            throw primary
         }
     }
 
@@ -1050,6 +1313,7 @@ private class TlsFixtureCluster(
             }
         return GenericContainer(DockerImageName.parse(temurinImage))
             .withNetwork(network)
+            .withLabel(FIXTURE_LABEL, fixtureId)
             .withFileSystemBind(caACertPath.toAbsolutePath().toString(), "/certs/ca-a.crt", BindMode.READ_ONLY)
             .withFileSystemBind(extensionDir.toAbsolutePath().toString(), "/opt/duckdb/extensions", BindMode.READ_ONLY)
             .withFileSystemBind(cpMount.hostDir.toAbsolutePath().toString(), "/app/cp", BindMode.READ_ONLY)
@@ -1135,6 +1399,7 @@ private class TlsFixtureCluster(
         val container =
             GenericContainer(DockerImageName.parse(LakeConnectivityIntegrationTest.MINIO_IMAGE))
                 .withNetwork(network)
+                .withLabel(FIXTURE_LABEL, fixtureId)
                 .withNetworkAliases(MINIO_ALIAS)
                 .withEnv("MINIO_ROOT_USER", accessKey)
                 .withEnv("MINIO_ROOT_PASSWORD", secretKey)
@@ -1195,6 +1460,7 @@ private class TlsFixtureCluster(
         val container =
             GenericContainer(DockerImageName.parse(envoyImage))
                 .withNetwork(network)
+                .withLabel(FIXTURE_LABEL, fixtureId)
                 .withNetworkAliases(ENVOY_ALIAS)
                 .withCommand(
                     "-c",
@@ -1219,6 +1485,7 @@ private class TlsFixtureCluster(
         val container =
             GenericContainer(DockerImageName.parse(temurinImage))
                 .withNetwork(network)
+                .withLabel(FIXTURE_LABEL, fixtureId)
                 .withNetworkAliases(RELAY_ALIAS)
                 .withFileSystemBind(cpMount.hostDir.toAbsolutePath().toString(), "/app/cp", BindMode.READ_ONLY)
                 .withCopyToContainer(Transferable.of(p12Bytes, OCTAL_0644), "/certs/server-b.p12")
@@ -1299,14 +1566,7 @@ private class TlsFixtureCluster(
             bindings = verifyClusterPortBindings(),
         )
 
-    private fun cleanupSteps(): List<() -> Unit> =
-        listOf(
-            { relay.stop() },
-            { envoy.stop() },
-            { minio.stop() },
-            { network.close() },
-            { deleteWorkDir() },
-        )
+    private fun releaseResources(): List<Throwable> = TlsFixtureCleanup.release(docker, fixtureId) { deleteWorkDir() }
 
     private fun deleteWorkDir() {
         if (::workDir.isInitialized && Files.exists(workDir) && !workDir.toFile().deleteRecursively()) {
@@ -1315,10 +1575,16 @@ private class TlsFixtureCluster(
     }
 
     override fun close() {
-        TlsFixtureCleanup.runBestEffort(cleanupSteps())
+        val problems = releaseResources()
+        if (problems.isNotEmpty()) {
+            val failure = IllegalStateException("TLS fixture $fixtureId cleanup left ${problems.size} problem(s)")
+            problems.forEach { failure.addSuppressed(it) }
+            throw failure
+        }
     }
 
     companion object {
+        const val FIXTURE_LABEL = "co.datapipelines.tls-fixture"
         const val MINIO_ALIAS = "minio-tls"
         const val MINIO_PORT = 9000
         const val ENVOY_ALIAS = "envoy-proxy"
