@@ -218,12 +218,13 @@ private fun SQLException.isH2ConnectionLoss(): Boolean =
  * The closed-connection lifecycle messages of the drivers that report them as a **plain
  * `java.sql.SQLException`** with NULL SQLState and vendor code 0 — leaving type, state, and
  * code with nothing to say:
- * - duckdb_jdbc 1.5.5.1: `getSchema()`/`getCatalog()` on a closed connection throw exactly
+ * - duckdb_jdbc through the 1.5 line: `getSchema()`/`getCatalog()` on a closed connection throw exactly
  *   `"Connection was closed"`. Its NATIVE errors are ALSO plain null-state `SQLException`s —
  *   with driver-specific text ("Invalid Input Error: …"), so the exact message is the only
  *   discriminator, and the exact-class test (`java.sql.SQLException` itself, not a subclass)
- *   keeps this from matching any driver's specific exception type. Live-probed 2026-08-16;
- *   both arms re-pinned in `EmbeddedDialectBehaviorTest`.
+ *   keeps this from matching any driver's specific exception type. 2.0.1.0 (2026-12-10) throws the
+ *   same text with SQLState `08003` and vendor code 2100; the connection-class state rule
+ *   classifies it before this one; both arms are pinned in `EmbeddedDialectBehaviorTest`.
  * - sqlite-jdbc 3.49.1.0, 2026-08-16: a closed connection's `getCatalog()` throws exactly
  *   `"database connection closed"`, the same null-state plain-`SQLException` shape (its
  *   `getSchema()` returns hardcoded null instead of throwing — adapter KDoc).

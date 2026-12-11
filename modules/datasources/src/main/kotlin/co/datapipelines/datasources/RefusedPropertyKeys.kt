@@ -23,7 +23,7 @@ import co.datapipelines.typesystem.Dialect
  * | POSTGRES | `postgresql-42.7.13.jar` | `org.postgresql.PGProperty` |
  * | MSSQL | `mssql-jdbc-12.10.2.jre11.jar` | `SQLServerDriver{String,Boolean,Object}Property` |
  * | MYSQL | `mysql-connector-j-9.7.0.jar` | `com.mysql.cj.conf.PropertyKey` |
- * | DUCKDB | `duckdb_jdbc-1.5.6.0.jar` | `org.duckdb.DuckDBDriver` |
+ * | DUCKDB | `duckdb_jdbc-2.0.1.0.jar` | `org.duckdb.DuckDBDriver` |
  * | SQLITE | `sqlite-jdbc-3.49.1.0.jar` | `org.sqlite.SQLiteConfig.Pragma` |
  * | ORACLE | `ojdbc11-23.7.0.25.01.jar` | `oracle.jdbc.OracleConnection` |
  *
@@ -300,11 +300,6 @@ internal object DialectRefusalSets {
             "http_proxy",
             "http_proxy_username",
             "http_proxy_password",
-            // #994, TEMPORARY CORRECTNESS exception (datasources.md §5.6, the fifth kind): with streamed results the
-            // pinned driver (1.5.6.0) ends a cursor silently when the engine fails mid-stream, so a failed read looks
-            // like a shorter one. Remove together with staging's StreamedReadGuard when StreamedResultTripwireTest
-            // goes red on a driver that throws.
-            "jdbc_stream_results",
         )
 
     /**

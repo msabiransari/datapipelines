@@ -1,37 +1,40 @@
-# aws commit=28c853c baseline=84bab45d415d22042bd0b9081aea57f362da3f35 overlays=duckdb/duckdb-excel@f4c72b5ef04a03b3a78a95b5a2ee94ba93e3178d,duckdb/duckdb-iceberg@890b78a9cfae380396b435b033c27cdbdad04e42,duckdb/extension-ci-tools@3fd6109fc01555673b7c7123eba8d0d143fe8ce4 features=aws-sdk-cpp[cognito-identity,dynamodb,identity-management,kinesis,rds,s3,sso,sts];curl[non-http,openssl,ssl]
-aws-c-auth	0.9.4#0	Apache-2.0	https://github.com/awslabs/aws-c-auth/tree/v0.9.4	linked
-aws-c-cal	0.9.13#0	Apache-2.0	https://github.com/awslabs/aws-c-cal/tree/v0.9.13	linked
-aws-c-common	0.12.6#0	Apache-2.0 AND MIT	https://github.com/awslabs/aws-c-common/tree/v0.12.6	linked
-aws-c-compression	0.3.1#0	Apache-2.0	https://github.com/awslabs/aws-c-compression/tree/v0.3.1	linked
-aws-c-event-stream	0.5.9#0	Apache-2.0	https://github.com/awslabs/aws-c-event-stream/tree/v0.5.9	linked
-aws-c-http	0.10.7#0	Apache-2.0	https://github.com/awslabs/aws-c-http/tree/v0.10.7	linked
-aws-c-io	0.24.0#0	Apache-2.0	https://github.com/awslabs/aws-c-io/tree/v0.24.0	linked
-aws-c-mqtt	0.13.3#0	Apache-2.0	https://github.com/awslabs/aws-c-mqtt/tree/v0.13.3	linked
-aws-c-s3	0.11.3#0	Apache-2.0	https://github.com/awslabs/aws-c-s3/tree/v0.11.3	linked
-aws-c-sdkutils	0.2.4#0	Apache-2.0	https://github.com/awslabs/aws-c-sdkutils/tree/v0.2.4	linked
-aws-checksums	0.2.7#0	Apache-2.0	https://github.com/awslabs/aws-checksums/tree/v0.2.7	linked
-aws-crt-cpp	0.36.0#0	Apache-2.0	https://github.com/awslabs/aws-crt-cpp/tree/v0.36.0	linked
-aws-sdk-cpp	1.11.702#0	Apache-2.0 AND MIT AND Zlib	https://github.com/aws/aws-sdk-cpp/tree/1.11.702	linked
-curl	8.17.0#0	curl AND ISC AND BSD-3-Clause	https://github.com/curl/curl/tree/curl-8_17_0	linked
-duckdb	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6	linked
-duckdb/concurrentqueue	1.5.6	(BSD-2-Clause OR BSL-1.0) AND Zlib	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/concurrentqueue	header-only
-duckdb/fast_float	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/fast_float	header-only
-duckdb/fmt	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/fmt	linked
-duckdb/fsst	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/fsst	linked
-duckdb/httplib	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/httplib	header-only
-duckdb/jaro_winkler	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/jaro_winkler	header-only
-duckdb/jemalloc	1.5.6	BSD-2-Clause	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/jemalloc	linked
-duckdb/libpg_query	1.5.6	BSD-3-Clause AND PostgreSQL	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/libpg_query	linked
-duckdb/mbedtls	1.5.6	Apache-2.0 OR GPL-2.0-or-later	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/mbedtls	linked
-duckdb/miniz	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/miniz	linked
-duckdb/pcg	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/pcg	header-only
-duckdb/yyjson	1.5.6	MIT	https://github.com/duckdb/duckdb/tree/v1.5.6/third_party/yyjson	linked
-openssl	3.6.0#0	Apache-2.0	https://github.com/openssl/openssl/tree/openssl-3.6.0	linked
-s2n	1.6.2#0	Apache-2.0	https://github.com/aws/s2n-tls/tree/v1.6.2	linked
+# aws commit=9ba41b09a0 baseline=cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 overlays=duckdb/duckdb-aws@9ba41b09a010322008f160af0dfce93941d6f52a features=aws-sdk-cpp[cloudformation,cognito-identity,dynamodb,identity-management,kinesis,rds,redshift,redshift-serverless,s3,s3tables,sso,sts];curl[non-http,openssl,ssl]
+aws-c-auth	0.10.3#0	Apache-2.0	https://github.com/awslabs/aws-c-auth/tree/v0.10.3	linked
+aws-c-cal	0.9.14#0	Apache-2.0	https://github.com/awslabs/aws-c-cal/tree/v0.9.14	linked
+aws-c-common	0.14.0#0	Apache-2.0 AND MIT	https://github.com/awslabs/aws-c-common/tree/v0.14.0	linked
+aws-c-compression	0.3.2#0	Apache-2.0	https://github.com/awslabs/aws-c-compression/tree/v0.3.2	linked
+aws-c-event-stream	0.7.1#0	Apache-2.0	https://github.com/awslabs/aws-c-event-stream/tree/v0.7.1	linked
+aws-c-http	0.11.0#0	Apache-2.0	https://github.com/awslabs/aws-c-http/tree/v0.11.0	linked
+aws-c-io	0.27.2#0	Apache-2.0	https://github.com/awslabs/aws-c-io/tree/v0.27.2	linked
+aws-c-mqtt	0.16.0#0	Apache-2.0	https://github.com/awslabs/aws-c-mqtt/tree/v0.16.0	linked
+aws-c-s3	0.12.6#0	Apache-2.0	https://github.com/awslabs/aws-c-s3/tree/v0.12.6	linked
+aws-c-sdkutils	0.2.5#0	Apache-2.0	https://github.com/awslabs/aws-c-sdkutils/tree/v0.2.5	linked
+aws-checksums	0.2.11#0	Apache-2.0 AND BSD-2-Clause	https://github.com/awslabs/aws-checksums/tree/v0.2.11	linked
+aws-crt-cpp	0.40.1#0	Apache-2.0	https://github.com/awslabs/aws-crt-cpp/tree/v0.40.1	linked
+aws-sdk-cpp	1.11.820#1	Apache-2.0 AND MIT AND Zlib	https://github.com/aws/aws-sdk-cpp/tree/1.11.820	linked
+curl	8.21.0#0	curl AND ISC AND BSD-3-Clause	https://github.com/curl/curl/tree/curl-8_21_0	linked
+duckdb	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1	linked
+duckdb/concurrentqueue	2.0.1	(BSD-2-Clause OR BSL-1.0) AND Zlib	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/concurrentqueue	header-only
+duckdb/fast_float	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/fast_float	header-only
+duckdb/fmt	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/fmt	linked
+duckdb/hyperloglog	2.0.1	MIT AND BSD-3-Clause	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/hyperloglog	linked
+duckdb/jaro_winkler	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/jaro_winkler	header-only
+duckdb/jemalloc	2.0.1	BSD-2-Clause	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/jemalloc	linked
+duckdb/mbedtls	2.0.1	Apache-2.0 OR GPL-2.0-or-later	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/mbedtls	linked
+duckdb/pcg	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/pcg	header-only
+duckdb/pdqsort	2.0.1	Zlib	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/pdqsort	header-only
+duckdb/re2	2.0.1	BSD-3-Clause	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/re2	linked
+duckdb/ska_sort	2.0.1	BSL-1.0	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/ska_sort	header-only
+duckdb/utf8proc	2.0.1	MIT AND LicenseRef-utf8proc-Unicode-data	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/utf8proc	linked
+duckdb/vergesort	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/vergesort	header-only
+duckdb/yyjson	2.0.1	MIT	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/yyjson	linked
+duckdb/zstd	2.0.1	BSD-3-Clause	https://github.com/duckdb/duckdb/tree/v2.0.1/third_party/zstd	linked
+openssl	3.6.3#0	Apache-2.0	https://github.com/openssl/openssl/tree/openssl-3.6.3	linked
+s2n	1.7.3#0	Apache-2.0	https://github.com/aws/s2n-tls/tree/v1.7.3	linked
 # why: vcpkg-cmake — CMake helper script port; installed for the host triplet, no code compiled into the binary
-vcpkg-cmake	2025-08-07#0	MIT	https://github.com/duckdb/extension-ci-tools/tree/3fd6109fc01555673b7c7123eba8d0d143fe8ce4/vcpkg_ports/vcpkg-cmake	build-only
+vcpkg-cmake	2024-04-24#9	MIT	https://github.com/duckdb/vcpkg-duckdb-ports/tree/4a39aaaace793e256039aaf0cf4f10a96cfe08b3/ports/vcpkg-cmake	build-only
 # why: vcpkg-cmake-config — CMake config-fixup script port; host-only, no code compiled into the binary
-vcpkg-cmake-config	2024-05-23#0	MIT	https://github.com/microsoft/vcpkg/tree/84bab45d415d22042bd0b9081aea57f362da3f35/ports/vcpkg-cmake-config	build-only
+vcpkg-cmake-config	2024-05-23#0	MIT	https://github.com/microsoft/vcpkg/tree/cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3/ports/vcpkg-cmake-config	build-only
 # why: vcpkg-cmake-get-vars — CMake toolchain-query script port; host-only, no code compiled into the binary
-vcpkg-cmake-get-vars	2025-05-29#0	MIT	https://github.com/microsoft/vcpkg/tree/84bab45d415d22042bd0b9081aea57f362da3f35/ports/vcpkg-cmake-get-vars	build-only
-zlib	1.3.1#0	Zlib	https://github.com/madler/zlib/tree/v1.3.1	linked
+vcpkg-cmake-get-vars	2025-05-29#0	MIT	https://github.com/microsoft/vcpkg/tree/cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3/ports/vcpkg-cmake-get-vars	build-only
+zlib	1.3.2#1	Zlib	https://github.com/madler/zlib/tree/v1.3.2	linked

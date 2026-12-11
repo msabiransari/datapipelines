@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.85 (frozen contract — additive-only changes after this point)
+**Status:** v2.86 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-10
 
 ---
 
@@ -586,8 +586,6 @@ The authoritative enumeration is the module's per-dialect refusal sets, pinned b
 | DUCKDB | the session-init-SQL-file option family of the pinned driver (connect-time fetch-and-run SQL); the six embedded-hardening keys of the paragraph below, `lock_configuration` included (#816); `http_proxy`, `http_proxy_username` and `http_proxy_password` (#845: a datasource's outbound path is configuration's, never a caller's — `LAKE` shares this set) |
 | ORACLE | reviewed set of the pinned ojdbc when built with `-Poracle` (class-loading and file-path properties at minimum) |
 
-**A fifth kind, temporary: a correctness switch the pinned driver mishandles (#994).** `jdbc_stream_results` is refused on DUCKDB and LAKE datasources in both carriers. With streamed results the pinned DuckDB driver (1.5.6.0) ends a cursor without an error when the engine fails mid-stream, so a failed read would reach the caller as a complete, shorter result ([Staging §8.5](staging.md#85-the-duckdb-engine), **Streamed reads**). This is a TEMPORARY CORRECTNESS exception, not a security one: it is removed together with staging's guard when a driver throws mid-stream (`StreamedResultTripwireTest`), and §2 principle 8 is unchanged.
-
 **The credential-carrier rule (087), stated once:** a credential travels ONLY in `credential` (§3.4) — never in `jdbc_url`, never in `properties.*`. `credential.secret` is encrypted at rest (§7.1); `jdbc_url` and `properties_json` are stored plaintext and returned to `read`-scope principals (§3.2). There is no third carrier and no exception.
 
 The suffix predicate below covers `…password`, `…passwd`, `…pwd`, `…secret` and `…clientkey`, which is narrow on purpose — a legitimate property cannot end in one of those. Narrowness has a cost the 2026-09-07 contract audit found: it misses every secret whose name ends in a bare `key` or `token`, and both spellings are real in the drivers of the connectors on the roadmap. Verified against the vendors' current documentation, read 2026-09-07: BigQuery's `OAuthPvtKey` is "the service account key … a raw JSON keyfile object or a path", and `OAuthAccessToken`/`OAuthRefreshToken` are the pre-generated-token credentials; Databricks's OAuth token-passthrough flow is `Auth_AccessToken=<token>`. **Those names are ENUMERATED** (`RefusedPropertyKeys.SECRET_VALUED_KEYS`) rather than fixed by widening the suffix list, because `key`/`token` as suffixes would refuse future properties that merely end in those words and destroy the predicate's justification. The rule that follows: **before a dialect ships, every driver property whose value is credential material and whose name escapes the suffixes is added to that set.** The names are cross-dialect, so the guard exists before the dialect does and nobody has to remember.
@@ -628,6 +626,20 @@ The flag is a first-class writable field since the workspaces surfaces slice. Wh
 - **Configuration lock.** A `DUCKDB` connection opens with `lock_configuration=true` (§5.6), so author SQL can change no engine setting — only session state (`SET search_path`, `USE`). A `LAKE` instance is **not** locked: the lock is engine-wide, and a second pool joining a named or file engine (a rebuild beside a live generation, a second datasource on the same file) must still apply its own `memory_limit`/`threads`/`temp_directory` — measured red on the pinned driver. A lake opens with external access enabled. Its configuration remains mutable, so that initial setting is not an author-SQL invariant; the statement guard applies independently of it.
 - **Cost.** Measured on a 10 kB statement: ~17 µs when the text never spells the SQL-text function word (a literal pre-filter skips the pattern), ~290 µs in the worst ordinary case (the word in every one of 1,000 column names).
 - **Residuals.** `ResultSet.getStatement()` returns the driver's statement, and `DatabaseMetaData` runs the driver's own SQL — both reachable from DP code only, never from author text.
+
+### 5.9 DuckDB 2.0 and saved author SQL
+
+The bundled engine is DuckDB 2.0. Two expressions an author may have saved before the upgrade read differently on it. Measured 2026-12-10 on both drivers (`duckdb_jdbc` 1.5.6.0 and 2.0.1.0), each with its own defaults; `names` holds the rows `cat` and `bobcat`:
+
+| Saved SQL | 1.5 | 2.0 | Write instead (the same result on both) |
+|---|---|---|---|
+| `SELECT name FROM names WHERE name ~ 'cat'` | `cat` (the whole value must match) | `cat`, `bobcat` (a match anywhere) | `WHERE regexp_full_match(name, 'cat')` → `cat` |
+| `SELECT name FROM names WHERE name !~ 'cat'` | `bobcat` | no row | `WHERE NOT regexp_full_match(name, 'cat')` → `bobcat` |
+| `SELECT list_transform([2,4], x -> x + 1)` | `[3, 5]` | refused: `Binder Error: Deprecated lambda arrow (->) detected` | `list_transform([2,4], lambda x : x + 1)` → `[3, 5]` |
+
+The first two are the ones to look for: they still run, and return other rows. The third fails the node, so a run shows it.
+
+DP does not rewrite saved SQL and sets no legacy parser option: what an author wrote is what the engine reads. Before an upgrade, find the pipelines and templates that use these forms and compare their results on both versions ([Deployment §3.1.1](deployment.md#311-upgrading-a-deployment-across-duckdb-20)). This applies to SQL that runs on DuckDB: a `DUCKDB` or `LAKE` datasource, and a DuckDB tempdb.
 
 ---
 
@@ -1505,7 +1517,7 @@ come from is the operator key `datapipelines.duckdb.extension-directory`
 ([configuration.md §3.25](configuration.md#325-duckdb-extension-directory-dp-lake)):
 
 - **Set — the shipped image**: the published image bundles the four extensions for DuckDB
-  core **v1.5.6** under `/opt/duckdb/extensions/v1.5.6/<platform>/` (+108 MB uncompressed),
+  core **v2.0.1** under `/opt/duckdb/extensions/v2.0.1/<platform>/` (+161 MB uncompressed),
   the `<platform>` following the image build's architecture (`linux_amd64` or `linux_arm64`
   via the Dockerfile's `TARGETARCH` mapping), and
   exports the variable from the Dockerfile. Every lake connection then runs
@@ -1601,7 +1613,7 @@ On boot, a backfill scans each released version that has no row, or a row from a
   site's DATASOURCE's, read from its URL without opening a connection: `memory` for the
   anonymous URL and for `:memory:<label>` / `memory:<label>`, and for a file the name DuckDB
   gives it (the last path segment up to its first `.`, so `/data/shop.db` is `shop`; a file
-  named `main`, `temp` or `system` is `main_db`, `temp_db`, `system_db`). When the catalog cannot
+  named `main`, `temp` or `system`, in any case, gains `_db` and keeps its case: `main_db`, `Main_db`). When the catalog cannot
   be read (the datasource is gone, or its URL is another form, such as `md:`), a name written
   with a catalog is recorded unresolved and gets no availability check; one- and two-part names
   resolve as above. Only a later scan corrects it: a new release, or the next scanner version.
@@ -1890,6 +1902,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v2.86 | 1229 (#1229) | §5.6 loses its fifth, temporary kind: `jdbc_stream_results` is accepted again on DUCKDB and LAKE in both carriers, because the pinned driver (2.0.1.0) now raises an engine error from a streamed cursor (#994 closed). §8C.9: a database file named `main`, `temp` or `system` in any case takes the `_db` suffix, as the 2.0 engine names it. **New §5.9 "DuckDB 2.0 and saved author SQL":** `~`, `!~` and the arrow lambda read differently on 2.0, with the rewrite that means the same on both. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
 | 2026-12-06 | v2.84 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |
 | 2026-12-04 | v2.83 | #792 the lake question inside Promote | §8C.9 "Who reads it": the sender reads its rows of every planned release before the first push and asks the target about each name as written (rest-api §18.3); a name the target cannot serve refuses the press before anything is sent. |
