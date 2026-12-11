@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import java.sql.Connection
 import java.sql.DriverManager
-import java.sql.Statement
 import java.sql.SQLException
+import java.sql.Statement
 
 /**
  * The 123 §A three-state rule against the module's shared Postgres container (the
