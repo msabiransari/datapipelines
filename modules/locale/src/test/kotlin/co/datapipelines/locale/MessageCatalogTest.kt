@@ -98,7 +98,7 @@ class MessageCatalogTest {
     fun `a missing, extra or misspelled argument is a call error naming the arguments and never their values`() {
         val key = english.key("fixture.moved")
         for (arguments in listOf(
-            emptyMap(),
+            emptyMap<String, String>(),
             mapOf("name" to "s3cret"),
             mapOf("name" to "s3cret", "place" to "s3cret", "other" to "s3cret"),
             mapOf("name" to "s3cret", "Place" to "s3cret"),

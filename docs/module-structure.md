@@ -1,9 +1,9 @@
 # Module Structure Specification
 
-**Status:** v1.31 (frozen contract — additive-only changes after this point)
+**Status:** v1.33 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** (all other specs — this spec operationalizes them into code structure)
-**Last updated:** 2026-11-26
+**Last updated:** 2026-12-11
 
 ---
 
