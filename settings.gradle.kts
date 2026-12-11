@@ -30,6 +30,7 @@ include(
     ":modules:persistence",
     ":modules:log-capture",
     ":modules:calculators",
+    ":modules:locale",
     ":modules:scripting",
     ":modules:pipeline-contract",
     ":modules:templates",
