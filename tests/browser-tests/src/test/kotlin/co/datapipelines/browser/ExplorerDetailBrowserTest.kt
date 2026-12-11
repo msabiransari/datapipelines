@@ -118,6 +118,12 @@ class ExplorerDetailBrowserTest : BrowserSuite() {
         page.locator("a.tpl-result", Page.LocatorOptions().setHasText(leaf)).first().click()
         page.waitForURL("**/templates/**")
         page.waitForSelector(".tw-root")
+        // The row's click is a boosted swap: `.tw-root` lands before template-editor/workspace.js
+        // mounts and binds the tab buttons' delegated click listener, and a tab click in that
+        // window is dropped (the Versions pane stayed hidden for 90 s, #1263). `arm()` sets the
+        // root's `__twWired` as it binds, so this waits for the binding, not for time; the
+        // pipeline workspace's readiness wait below is the same fix (#469).
+        page.waitForFunction("() => document.querySelector('.tw-root')?.__twWired === true")
     }
 
     /**
