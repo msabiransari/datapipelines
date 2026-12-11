@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 
 /** A TemplateBundle that records and answers nothing; these cases carry no templates. */
-private object SilentBundle : TemplateBundle {
+private object SilentBundle : LookupFreeBundle {
     override fun export(
         workspaceId: UUID,
         pins: List<TemplateRef>,

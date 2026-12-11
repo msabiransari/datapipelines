@@ -15,6 +15,7 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.scheduler.JobExecutor
 import co.datapipelines.scheduler.ScheduleRepository
 import co.datapipelines.scheduler.SchedulerAutoConfiguration
+import co.datapipelines.visualization.DashboardRepository
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.SmartInitializingSingleton
 import org.springframework.context.annotation.Bean
@@ -44,7 +45,13 @@ class DependencyGraphNonArtifactConfiguration {
         DatasourceDependencyFamily.descriptor(
             DatasourceRepository(ceiling.jdbc),
             ceiling,
-            incoming = IncomingArmCatalog.datasource(PipelineRepository(ceiling.jdbc), ParameterSetRepository(ceiling.jdbc), ceiling),
+            incoming =
+                IncomingArmCatalog.datasource(
+                    PipelineRepository(ceiling.jdbc),
+                    ParameterSetRepository(ceiling.jdbc),
+                    DashboardRepository(ceiling.jdbc),
+                    ceiling,
+                ),
         )
 
     /** Record §4 row `schedule`: a revisioned workspace object with exactly one `EXECUTOR_TARGET` edge. */

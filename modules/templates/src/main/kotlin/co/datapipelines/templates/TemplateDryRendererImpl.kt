@@ -104,6 +104,9 @@ class TemplateDryRendererImpl(
     }
 }
 
+/** #1234 — the §12.13 view of a script's contract, for a script a dashboard import brings and has not stored yet. */
+fun ScriptContract.view(): co.datapipelines.pipeline.ScriptContractView = viewOf(this)
+
 /**
  * The one mapping from 7b's contract model to pipeline-contract's §12.13 view — see the view's KDoc.
  * A body input (#1038) projects as the view's body input, which §12.13 binds only to `@request_body`.

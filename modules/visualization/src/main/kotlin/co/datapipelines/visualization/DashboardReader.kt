@@ -74,6 +74,7 @@ class DashboardReader(
                 "outgoing_overrides",
                 "layout",
                 "timeouts",
+                "end_user_lookup",
             )
         val SOURCE_KEYS: Set<String> = setOf("name", "pipeline", "parameters")
         val PARAMETER_BINDING_KEYS: Set<String> = setOf("parameter", "value")
@@ -90,6 +91,8 @@ class DashboardReader(
         val PLACEMENT_KEYS: Set<String> = setOf("group", "region")
         val GRID_ITEM_KEYS: Set<String> = setOf("name", "x", "y", "w", "h")
         val TIMEOUT_KEYS: Set<String> = setOf("refresh_seconds")
+        val END_USER_LOOKUP_KEYS: Set<String> = setOf("template", "datasource")
+        val LOOKUP_TEMPLATE_KEYS: Set<String> = setOf("id", "version")
     }
 }
 
@@ -111,6 +114,7 @@ private class DashboardScan(
         scan.requiredText(tree, "display_name", "display_name")
         scan.optionalText(tree, "description", "description")
         scan.present(tree, "parameter_set")?.let { scan.ref(it, "parameter_set") }
+        scan.objectAt(tree, "end_user_lookup", "end_user_lookup", required = false)?.let(::endUserLookup)
         sources(tree)
         occurrences(tree)
         list(tree, "groups", required = false) { node, path -> group(node, path) }
@@ -123,6 +127,39 @@ private class DashboardScan(
         scan.objectAt(tree, "timeouts", "timeouts", required = false)?.let { timeouts ->
             scan.unknownKeys(timeouts, DashboardReader.TIMEOUT_KEYS, "timeouts")
             scan.optionalInt(timeouts, "refresh_seconds", "timeouts.refresh_seconds")
+        }
+    }
+
+    private fun endUserLookup(node: JsonNode) {
+        val path = "end_user_lookup"
+        scan.unknownKeys(node, DashboardReader.END_USER_LOOKUP_KEYS, path)
+        lookupText(node, "datasource", "$path.datasource")
+        val templatePath = "$path.template"
+        val template = scan.objectAt(node, "template", templatePath, required = true) ?: return
+        scan.unknownKeys(template, DashboardReader.LOOKUP_TEMPLATE_KEYS, templatePath)
+        lookupText(template, "id", "$templatePath.id")
+        val versionPath = "$templatePath.version"
+        scan.requiredInt(template, "version", versionPath)
+        val version = template.path("version")
+        if (JsonScan.isInt(version) && version.intValue() <= 0) {
+            failures.add(
+                DashboardErrorCodes.BODY_INVALID,
+                versionPath,
+                "The lookup template version must be positive.",
+                mapOf("reason" to "out_of_range"),
+            )
+        }
+    }
+
+    private fun lookupText(
+        node: JsonNode,
+        key: String,
+        path: String,
+    ) {
+        scan.requiredText(node, key, path)
+        val value = node.path(key)
+        if (value.isTextual && value.textValue().isBlank()) {
+            failures.add(DashboardErrorCodes.BODY_INVALID, path, "The lookup field must not be blank.", mapOf("reason" to "blank"))
         }
     }
 

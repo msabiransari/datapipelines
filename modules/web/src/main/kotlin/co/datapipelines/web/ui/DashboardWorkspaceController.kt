@@ -5,9 +5,12 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.visualization.DashboardEndUserText
+import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.dashboards.runtime.DashboardRuntime
+import co.datapipelines.web.dashboards.runtime.EndUserHeader
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -97,18 +100,16 @@ class DashboardWorkspaceController(
         model.addAttribute("activeTab", activeTab.wire)
 
         // The version state the chip, the selector and the choose-a-version state read.
+        val selectedVersion = resolved.selectedVersion
         model.addAttribute("hasSelected", resolved.hasSelected)
-        model.addAttribute("viewedVersion", resolved.selectedVersion)
+        model.addAttribute("viewedVersion", selectedVersion)
         model.addAttribute("viewedLabel", resolved.viewedLabel ?: NO_VERSION_SELECTED)
         model.addAttribute("viewedIsDraft", resolved.selectedIsDraft)
         model.addAttribute("viewedIsCurrent", resolved.selectedIsCurrent)
         model.addAttribute("servedVersion", resolved.served?.version)
         model.addAttribute("hasDraft", resolved.draftVersion != null)
         model.addAttribute("draftVersion", resolved.draftVersion)
-        // The board's version channel: an explicit selection or a default draft rides
-        // data-dp-dashboard-version (#369's integer attribute), so the glue boots that version.
-        // Only a current-release default omits it and keeps the glue's "released" value (#537).
-        model.addAttribute("boardVersion", if (requested != null || !resolved.selectedIsCurrent) resolved.selectedVersion else null)
+        model.addAttribute("boardVersion", selectedVersion)
         model.addAttribute(
             "versions",
             resolved.versions.map {
@@ -126,10 +127,16 @@ class DashboardWorkspaceController(
         // error page): the name stays in the h1, the code and sentence fill the board pane's
         // refusal region, and no chart script loads (the template renders the script block
         // only with the engine's script list).
-        if (resolved.hasSelected) {
+        if (selectedVersion != null) {
             try {
-                runtime.config(principal, id, resolved.selectedVersion)
-                model.addAttribute("chartEngineScripts", JsRenderedAssetConfig.scripts)
+                val readsEndUser = runtime.boardRequiresEndUser(principal, id, selectedVersion)
+                if (readsEndUser && !EndUserHeader.mayViewAs(principal)) {
+                    model.addAttribute("refusalCode", DashboardErrorCodes.END_USER_MISSING)
+                    model.addAttribute("refusalMessage", DashboardEndUserText.MISSING)
+                } else {
+                    model.addAttribute("canViewAs", readsEndUser)
+                    model.addAttribute("chartEngineScripts", JsRenderedAssetConfig.scripts)
+                }
             } catch (e: DatapipelinesException) {
                 model.addAttribute("refusalCode", e.code)
                 model.addAttribute("refusalMessage", e.message)

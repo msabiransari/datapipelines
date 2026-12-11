@@ -8,6 +8,7 @@ import co.datapipelines.application.dashboards.RefreshPlan
 import co.datapipelines.application.dashboards.RefreshPlanner
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.AuditEventSink
+import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.WorkspaceContext
@@ -18,8 +19,10 @@ import co.datapipelines.executor.RefreshStartMarker
 import co.datapipelines.executor.RefreshStartMarkers
 import co.datapipelines.executor.StartMarkerRegistration
 import co.datapipelines.parameters.ParameterEvaluator
+import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.visualization.ArtifactRecord
 import co.datapipelines.visualization.ArtifactVersion
+import co.datapipelines.visualization.ArtifactVersionDetail
 import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardRefreshRepository
@@ -32,6 +35,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -66,6 +70,7 @@ class DashboardRuntimeAbortTest {
     private val startMarkers = mockk<RefreshStartMarkers>(relaxed = true)
     private val cancellation = mockk<ExecutionCancellationService>(relaxed = true)
     private val planner = mockk<RefreshPlanner>()
+    private val audit = mockk<AuditEventSink>()
     private val config = DashboardRuntimeConfig()
 
     // A REAL metrics instance (#772): the 429 cases read the reason tag each refusal counted
@@ -87,7 +92,7 @@ class DashboardRuntimeAbortTest {
             abortFlags,
             startMarkers,
             cancellation,
-            mockk<AuditEventSink>(),
+            audit,
             mockk<DashboardService>(),
             mockk<PromoterLens>(relaxed = true),
             config,
@@ -103,6 +108,7 @@ class DashboardRuntimeAbortTest {
         every { principal.userId } returns userId
         // A session principal (no key): the L5 ownership split asks the key id first.
         every { principal.keyId } returns null
+        every { principal.isDashboardKey } returns false
         every { principal.requireWorkspace() } returns WorkspaceContext(workspaceId, "acme", role)
         every { principal.holds(Permission.EXECUTION_CANCEL_ALL) } returns false
         return principal
@@ -136,6 +142,10 @@ class DashboardRuntimeAbortTest {
         every { refreshes.find(workspaceId, refreshId) } returns null
         every { streams.atStreamLimit(userId) } returns false
         every { streams.maxStreamsPerUser } returns MARKER_BOUND
+        every { streams.reserve(any(), any(), any()) } answers {
+            ReservationResult.Reserved(RefreshStreamReservation(refreshId, userId, null, false, null))
+        }
+        every { streams.release(any()) } returns Unit
         every { resolver.resolve(workspaceId, any(), dashboardId) } returns resolvedDashboard
         every { startMarkers.register(any(), ttlSeconds = any(), perPrincipalLimit = MARKER_BOUND) } returns
             StartMarkerRegistration.REGISTERED
@@ -312,6 +322,52 @@ class DashboardRuntimeAbortTest {
         assertThrows<IllegalStateException> { runtime.startRefresh(principal(), dashboardId, request()) }
 
         verify(exactly = 1) { granted.close() }
+    }
+
+    @Test
+    fun `a failed View as audit closes the start and never launches the engine`() {
+        val resolution = resolved()
+        val served = resolution.served
+        val body = served.body
+        val detail = mockk<ArtifactVersionDetail>()
+        every { detail.version } returns 1
+        every { detail.status } returns PipelineVersionStatus.RELEASED
+        every { served.detail } returns detail
+        every { body.visualizations } returns emptyList()
+        every { body.timeouts } returns null
+        stubStart(resolution)
+        every { planner.plan(any(), any(), any(), any(), any()) } returns
+            mockk<RefreshPlan> {
+                every { invocations } returns emptyList()
+                every { targets } returns emptyList()
+            }
+        val granted = mockk<Admission>(relaxUnitFun = true)
+        every { granted.reservation } returns null
+        coEvery { admission.admit(workspaceId, 0) } returns AdmissionResult.Admitted(granted)
+        every { refreshes.insertRunning(any()) } returns true
+        every { refreshes.finish(refreshId, RefreshStatus.FAILED, "{}") } returns true
+        every { streams.open(refreshId, any(), any(), any()) } returns mockk()
+        every { streams.close(refreshId) } returns Unit
+        val failure = IllegalStateException("fixture audit sink unavailable")
+        every { audit.log(DashboardAuditEvents.VIEW_AS, userId, details = any()) } throws failure
+        val author = principal(WorkspaceRole.AUTHOR)
+        every { author.authMethod } returns AuthMethod.OIDC
+        every { author.keyKind } returns null
+        every { author.isDashboardKey } returns false
+        every { author.holds(Permission.DASHBOARD_VIEW_AS) } returns true
+
+        assertThrows<IllegalStateException> {
+            runtime.startRefresh(author, dashboardId, request(), endUserHeader = listOf("test-person"))
+        } shouldBe failure
+
+        verify(exactly = 1) {
+            streams.close(refreshId)
+            abortSignal.forget(refreshId)
+            refreshes.finish(refreshId, RefreshStatus.FAILED, "{}")
+            granted.close()
+            startMarkers.clear(workspaceId, userId, refreshId)
+        }
+        coVerify(exactly = 0) { engine.run(any(), any()) }
     }
 
     @Test

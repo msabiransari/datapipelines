@@ -17,7 +17,7 @@
 //     build/. The JVM identity guard (modules/application JsRenderedIdentityTest) compares the sandbox's result with
 //     these files byte for byte (I6/A3), reading them from this module's jsRenderedTestData configuration.
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
+import java.time.Duration
 
 plugins {
     id("datapipelines.common-conventions")
@@ -59,18 +59,17 @@ fun runNode(
     minutes: Long,
     task: String,
 ): Int {
-    log.parentFile.mkdirs()
-    val process =
-        ProcessBuilder(listOf(node.absolutePath) + args)
-            .directory(projectDir)
-            .redirectErrorStream(true)
-            .redirectOutput(log)
-            .start()
-    if (!process.waitFor(minutes, TimeUnit.MINUTES)) {
-        process.destroyForcibly()
-        throw GradleException("$task: node ran past $minutes min (log: $log)")
+    try {
+        return OwnedProcessRun().run(
+            command = listOf(node.absolutePath) + args,
+            directory = projectDir.toPath(),
+            log = log.toPath(),
+            bound = Duration.ofMinutes(minutes),
+            record = File(log.parentFile, "${log.name}.owner").toPath(),
+        )
+    } catch (timeout: OwnedProcessRun.TimedOut) {
+        throw GradleException("$task: node ran past $minutes min (log: $log)", timeout)
     }
-    return process.exitValue()
 }
 
 val jsRenderedTestResult = layout.buildDirectory.file("js-rendered-test/result.txt")

@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.147 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.150 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-10
 
 ---
 
@@ -1520,6 +1520,11 @@ Fails with `datasource.in_use` if any non-deleted pipeline or parameter set, in 
 
 `details` carries `datasource_name`, `referencing_pipelines` (the distinct pipeline names), `referencing_parameter_sets` (the distinct set names, #873) and `references` — one entry per referencing node, `{"kind": "pipeline", "pipeline", "node_id", "pipeline_version", "version_status"}`, then one per referencing selector, `{"kind": "parameter_set", "parameter_set", "parameter_set_version", "version_status", "path"}` — the same shape `template.in_use` uses (§8.6), because the version is what tells the operator which body to go and edit.
 
+A dashboard's `end_user_lookup.datasource` also blocks deletion when any of its stored versions references
+the datasource and the dashboard has a live draft or release. When the caller can see such references, the
+details include `referencing_dashboards` and add `{kind: "dashboard", dashboard, dashboard_version,
+version_status, path: "end_user_lookup.datasource"}` rows to `references`.
+
 The delete refusal's details are scoped to the caller's workspaces (#873): a super admin's lists name every workspace's references; anyone else's name only those in the workspace the request acts in. The refusal still fires when only another workspace's bodies use the name — then the lists are empty and the message is `Datasource '<name>' is in use and cannot be deleted.`, identical however many references lie outside.
 
 D8-gated like update: deleting an INSTANCE datasource requires super admin; below super admin, deleting a workspace-owned one needs `member-datasources-enabled` on.
@@ -1847,9 +1852,9 @@ All limits are **per principal** — a signed-in person, or a key acting as its 
 
 - Requests: `rate-limit.requests-per-second` (100), `rate-limit.requests-per-minute` (1000).
 - Pipeline execution: `executor.max-concurrent-executions-per-user` (10) → `pipeline.execution.concurrency_limit`.
-- SSE connections: `sse.max-streams-per-user` (50) concurrent streams per user — execution (§6), refresh (§23.3) and observed-evaluation (§21.5) streams count together. Each of the three registries counts the other two families' open streams, so the one cap holds whichever family a user's streams belong to.
+- SSE connections: `sse.max-streams-per-user` (50) concurrent streams per user — execution (§6), refresh (§23.3) and observed-evaluation (§21.5) streams count together. Each of the three registries counts the other two families' open streams, so the one cap holds whichever family a user's streams belong to. A refresh whose request carries an admitted `DP-End-User-Id` (§23.3) is judged first by `sse.max-streams-per-end-user` (6), the streams that caller holds open for that person (#1136). What follows depends on the caller: for a bound `dashboard` key, `sse.max-streams-per-dashboard-key` (500), the streams that key holds open for every person it names, **in place of** the per-user cap; for a "View as" member, the per-user cap over every stream of theirs. A refresh without the header is judged by the per-user cap alone. A key's named and unnamed streams never fill each other's limits ([Dashboards §6.5](dashboards.md#65-credentials-session-and-proxy)).
 
-The SSE counters are **per instance**: each of the three registries keeps its open streams in memory, so in a multi-instance deployment `sse.max-streams-per-user` is a per-instance cap, not a cluster-wide one. The check and the later stream registration are not atomic, and neither are the cross-family reads, so under simultaneous admissions a user can briefly exceed the cap (a bounded overshoot, each extra stream ending with its run's timeout or the disconnect grace).
+The SSE counters are **per instance**: each of the three registries keeps its open streams in memory, so in a multi-instance deployment `sse.max-streams-per-user` is a per-instance cap, not a cluster-wide one. The check and the later stream registration are not atomic, and neither are the cross-family reads, so under simultaneous admissions a user can briefly exceed the cap (a bounded overshoot, each extra stream ending with its run's timeout or the disconnect grace). The person's and the key's limits (#1136) are per instance too, and exact: a start takes its place before any source runs, so simultaneous starts cannot exceed them, and gives it back when it is refused later or when its refresh or its connection ends. Every concurrent-stream refusal is `429 rate_limit.exceeded`, with no `Retry-After` and with exactly `limit`, `window` (`concurrent_streams`) and `scope` in `error.details`: `end_user` (the person's limit), `key` (the key's) or `user` (the per-user cap). Where two limits are full the person's is the answer. No part of the response carries the end user's id.
 
 The request-rate counters (`rate-limit.requests-per-second`, `rate-limit.requests-per-minute`) are tracked in Redis, so those limits hold across instances in a multi-instance deployment. The executor concurrency limit is the executor's own (`executor.max-concurrent-executions-per-user`).
 
@@ -1863,7 +1868,7 @@ RateLimit-Remaining: 87
 RateLimit-Reset: 1691234567
 ```
 
-On limit exceeded: `429 Too Many Requests` with `Retry-After` header and the single system-wide code `rate_limit.exceeded` ([Pipeline Contract §13.11](pipeline-contract.md#1311-rate-limiting--idempotency)) — the same code at every layer (REST, MCP, login).
+On a request-rate limit exceeded: `429 Too Many Requests` with `Retry-After` header and the single system-wide code `rate_limit.exceeded` ([Pipeline Contract §13.11](pipeline-contract.md#1311-rate-limiting--idempotency)) — the same code at every layer (REST, MCP, login).
 
 ### 12.3 When the limiter itself is unavailable
 
@@ -2281,6 +2286,8 @@ Rows 8 to 10 are checked entry by entry in the arm's order; then row 11, then ro
 `visualizations` and `dashboards` (#10 L1c, [Dashboards §3.3](dashboards.md#33-export-and-import)) entries are the versions' payloads — the body with its lifecycle fields, NEVER the §22/§23 export envelopes — bound through the families' strict readers inside the step's transaction. Each arm carries its own family alone: a dashboard's pinned visualizations, and a visualization's templates and parameter sets, travel as steps of their own, BEFORE the dashboard or the visualization that pins them, so a dashboard step finds its pins stored. The per-document ceiling `datapipelines.visualization.max-visualizations-per-dashboard` bounds each dashboard document as its reader judges it; no ceiling applies to a step or an arm as a whole (O19). A landing is judged by the RELEASE rules (O2): a step's entry lands RELEASED, so a pin it carries that this deployment does not hold RELEASED — absent, a draft, or a discarded version — refuses with the family's release code (`<family>.release.dependency_not_released`, `details.pin` and `details.pinned_by`). The sender re-raises a receiver refusal verbatim — the code, the message and the details — and the promotion page names the step it stopped at.
 
 A **template-backed set is received** (#302): each entry's full parameter-set validation — the selector probe among it, which opens a CUSTOMER-datasource connection — runs BEFORE the step's transaction opens, on this deployment's own datasources, against the templates this deployment stores (the template steps came first). A refusal at that phase is the entry's own catalogued code and NOTHING of the step has landed.
+
+A **dashboard with an end-user lookup** (#1234): the entry's `pins` name the lookup's own template and not the libraries it imports — those are the template's pins, sent in steps of their own — and no row or member names its datasource outside the dashboard's body. The receiver decides in this order. First its stored rows: a release it stores as another is the conflict, and one it stores RELEASED with the same hash is `unchanged`; neither opens a datasource. Then, for a release it does not store, it runs the lookup's query once, before the step's transaction, against its own templates, datasource and grant. Then, under the guard, every check of this section as for any entry — the stored rows again, each pin's identity, status and hash, the release rules — and only then the query's own refusal (`400 dashboard.validation.body_invalid`, `end_user_lookup_query`), so a pin that differs keeps its own code even where the query could not run. A datasource, a grant or a template that changed since the query refuses the step (`end_user_lookup_changed`, or the missing dependency). Two releases of one dashboard in one step are saved together or not at all.
 
 The sender owns the order (§10.4): it sends every dependency's step before the step of a release that pins it, so the receiver does not re-derive a closure. A release this deployment already stores RELEASED with the same hash under the same identity is answered `unchanged`; a DRAFT or DISCARDED row of that number, another hash, or another object under the name refuses the step with the family's conflict code. **The pointer rule:** the step never moves a pointer that names a release or a draft; an object without a pointer after the save is pointed at the highest release of the step, and nothing on the wire can ask for a move.
 
@@ -3289,7 +3296,7 @@ A refusal ends the stream at that write with a final `: revoked` comment, and th
 | `parameter.not_found` | 404 | No such set, a set the lens hides, or no such version — the identical body §21.3 answers |
 | `parameter.evaluate.unknown_parameter` | 400 | A selections key names no parameter of the set — judged before the stream opens |
 | `parameter.evaluate.end_user_required` | 409 | The set's pickers read the end user, or that cannot be decided (`details.reason` `reads_end_user` / `undecided`) — judged after the selections keys, a reused `evaluation_id` and the stream cap, before the stream opens (#1135) |
-| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation streams count together; no stream opened |
+| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation streams count together; `details.scope: user`; no stream opened |
 | `parameter.evaluate.timeout` / `.response_too_large` | — | Inside the stream only: `evaluation_failed` |
 
 ## 22. Visualizations
@@ -3378,8 +3385,8 @@ The seven lifecycle permissions govern the same thirteen routes as §22.2 under 
 |---|---|---|
 | `POST /api/v1/dashboards/{id}/release?release_pinned_visualizations=` | `dashboard.release` | Release the draft at `If-Match` ([Dashboards §3.2](dashboards.md#32-releasing-a-dashboard)): the rules re-run against the dependencies as they are NOW; the pinned set release RELEASED; every pinned visualization RELEASED — or released through ITS OWN release under a release plan body that selects it (§5.10's fields; since #876 a bare `release_pinned_visualizations=true` is `428 dashboard.release.plan_required`); every source release RELEASED and read-only. Otherwise `409 dashboard.release.dependency_not_released` naming every dependency. One transaction; the answer names `visualizations_released`. Until L4 a DRAFT visualization cannot be released, so the consented cascade answers the visualization's `409 visualization.release.tests_missing`. |
 | `POST /api/v1/dashboards/{id}/validate` | `dashboard.update` | Validate the WORKING version against the dependencies' CURRENT state — the §3.2 rules, no write (the agent's loop before a human releases). The verdict is the answer: `200` with `id`, `name`, `version`, `status`, `body_hash`, `valid` and `failures` (each `{code, path, message, details}` — the 400's failure shape, exhaustive), and since #1124 `reads_end_user`: `true` when any pinned pipeline release declares `end_user_id`, `false` when every pin is known and none does, omitted while a pin is unresolved and none says true (MCP's `dashboards_validate` answers the same member by the same rule). Since #1135 r5, a pinned set version whose picker reads the end user's id on an H2 datasource, or cannot be read there, is a failure `dashboard.validation.body_invalid` at `parameter_set` (`details.reason` `end_user_unsupported`, with the parameter and the datasource); `reads_end_user` keeps its own value beside it. An AUTHOR verb — the implementation spec's §6.2 names `dashboard.read`; the owner ruled it `dashboard.update` (2026-09-29) because the validator reads the pinned pipelines', set's and visualizations' statuses unlensed, so a viewer and a promoter are refused `403 auth.role_required` before the handler. No body. |
-| `GET /api/v1/dashboards/{id}/export` | `dashboard.read` | The export envelope (§12, [Dashboards §3.3](dashboards.md#33-export-and-import)): the dashboard's payload, each pinned visualization's OWN envelope inside it, and the manifest naming the pinned pipelines and set BY REFERENCE — a dashboard export assumes they were promoted first. Lensed before the export (§22.2's mould). The bundled closure — each pinned visualization and its templates — is the dashboard's pins, not lensed; the root is (#344). Audited `dashboard.exported`. |
-| `POST /api/v1/dashboards/import` | `dashboard.import` | Import the envelope ([Dashboards §3.3](dashboards.md#33-export-and-import)): every bundled visualization (D61), then the dashboard; the exported ids KEPT. The same §13.21 read + READER bind as §22.2's import — the two dashboard bounds hold, a non-array `visualizations` refuses, and the bundle is count-bounded (O7: at most `max-visualizations-per-dashboard` entries, `body_invalid` `reason: too_many` before any member binds). ONE transaction around templates → visualizations → dashboard (F1 of the L1c pass): a refused dashboard leaves NOTHING landed. Lands RELEASED, judged by the RELEASE rules (O2): a pinned set or visualization that exists here but is not RELEASED refuses `409 dashboard.release.dependency_not_released`; a pin the deployment lacks is `400 dashboard.import.missing_dependency`; an id another workspace's artifact holds is `409 dashboard.import.id_taken` (C29). The workspace-admin verb (the owner's ruling, exactly `visualization.import`'s row). Audited `dashboard.imported` — and one `visualization.imported` row per LANDED bundled visualization, each naming its id, its version and its own envelope manifest's evidence flag (F1's record honesty: nothing landed is unaudited). |
+| `GET /api/v1/dashboards/{id}/export` | `dashboard.read` | The export envelope (§12, [Dashboards §3.3](dashboards.md#33-export-and-import)): the dashboard's payload, each pinned visualization's OWN envelope inside it, and the manifest naming the pinned pipelines and set BY REFERENCE — a dashboard export assumes they were promoted first. Lensed before the export (§22.2's mould). The bundled closure — each pinned visualization and its templates — is the dashboard's pins, not lensed; the root is (#344). A dashboard with an `end_user_lookup` (#1234) also carries `templates` — the lookup's template and every library it imports, exact released versions — with `manifest.template_pins` (the same `{id, version}` list) and `manifest.datasource` (its name alone); one that is no longer RELEASED here is `400 dashboard.validation.dependency_not_found` at `end_user_lookup.template`. Audited `dashboard.exported`. |
+| `POST /api/v1/dashboards/import` | `dashboard.import` | Import the envelope ([Dashboards §3.3](dashboards.md#33-export-and-import)): every bundled visualization (D61), then the dashboard; the exported ids KEPT. The same §13.21 read + READER bind as §22.2's import — the two dashboard bounds hold, a non-array `visualizations` refuses, and the bundle is count-bounded (O7: at most `max-visualizations-per-dashboard` entries, `body_invalid` `reason: too_many` before any member binds). ONE transaction around templates → visualizations → dashboard (F1 of the L1c pass): a refused dashboard leaves NOTHING landed. Lands RELEASED, judged by the RELEASE rules (O2): a pinned set or visualization that exists here but is not RELEASED refuses `409 dashboard.release.dependency_not_released`; a pin the deployment lacks is `400 dashboard.import.missing_dependency`; an id another workspace's artifact holds is `409 dashboard.import.id_taken` (C29). The workspace-admin verb (the owner's ruling, exactly `visualization.import`'s row). Audited `dashboard.imported` — and one `visualization.imported` row per LANDED bundled visualization, each naming its id, its version and its own envelope manifest's evidence flag (F1's record honesty: nothing landed is unaudited). With an `end_user_lookup` (#1234, [Dashboards §3.3](dashboards.md#33-export-and-import)) the envelope's own `templates` is read too, under the same count bound: an entry that is not an exact `{id, version}`, or that neither the lookup nor a bundled script reaches, is `400 dashboard.validation.body_invalid` at `templates[i]`; a template the lookup needs and neither the envelope nor this workspace has is `400 dashboard.import.missing_dependency` (held but not RELEASED: `409 dashboard.release.dependency_not_released`) at `end_user_lookup.template`; a damaged or conflicting copy is `409 template.version.conflict`; a datasource this workspace does not have is `400 dashboard.import.missing_dependency` at `end_user_lookup.datasource`; a query that cannot run here is `400 dashboard.validation.body_invalid` (`end_user_lookup_query`) at `end_user_lookup.template`. Every one of them comes before any write, and all but the last before the datasource is opened; a change between the query and the save is `end_user_lookup_changed` and saves nothing. |
 
 A source whose pinned release does not DECLARE its caller columns — a SQL caller node; only a script caller node's contract names them — is not judged against its visualization's input contract at save (`input_contract_mismatch` needs declared columns); the runtime judges the real columns ([Dashboards §2.2](dashboards.md#22-dashboard)). The export/import routes (L1c) are the `/export` and `/import` rows above; the runtime and refresh routes are §23.3, and L5's key-binding routes are here:
 
@@ -3432,18 +3439,22 @@ and `refresh_completed` `{refresh_id, status, targets: {name: {outcome, stage?, 
 `PARTIAL`, `FAILED`, `ABORTED`, `TIMED_OUT`; `outcome`: `ok` — the data frame delivered — `no-data`, `error` (with `stage`/`reason`),
 or `abort`). A `source_failed` names a code and never a driver or datasource message.
 
-**The end user's id (#1124).** `POST /runtime/parameters` and `POST /runtime/visualizations` read the request header
-`DP-End-User-Id`: the id of the person signed in to the application that embeds the dashboard, sent by its relay
-([Dashboard relay §3.10](dashboard-relay.md)). After the route's authentication, permission and the dashboard's
-visibility, and before the configuration is compared or anything is evaluated. Only a `dashboard` key and a session
-get this far: an `mcp`, `endpoint` or `server` key is refused by its kind first (`403 endpoint.key_kind_refused`), and
-a caller who may not see the dashboard gets the family's 404. A session that sends the header is
-`403 dashboard.end_user.refused` (`details.reason: caller_may_not_send`), whatever its form; a
-`dashboard` key's value must be sent once, 1 to 256 visible ASCII characters, else `400 dashboard.end_user.refused`
-(`empty`, `too_long`, `bad_character`, `repeated`); a version whose pinned pipeline releases declare `end_user_id`
-called without it is `400 dashboard.end_user.missing`. A version that declares none ignores a well-formed header, and
-`GET /runtime/config` and the abort route ignore it always. No answer, `details` or log line carries the value; it
-reaches each declaring pipeline as its `end_user_id` parameter ([Dashboards §5.5](dashboards.md)).
+**The end user's id.** The parameters and visualizations POSTs admit `DP-End-User-Id` from
+a bound dashboard key or an interactive session with `dashboard.view_as`. The caller and dashboard
+visibility are checked before the header value. An ineligible caller gets 403
+`dashboard.end_user.refused` with `caller_may_not_send`. Send the header once with 1–256
+visible ASCII characters. Invalid values get 400 with reason `empty`, `too_long`, `bad_character`
+or `repeated`. A source or picker that reads the end user requires the header. A dashboard whose
+data is independent of the identity evaluates normally with an admitted header. Config and abort
+ignore the header. A refresh under an admitted header counts against that person's stream limit,
+whatever the dashboard reads, and then against the key's (a bound key) or the member's per-user cap
+(a session); at a limit the POST answers `429 rate_limit.exceeded` with `details.scope` `end_user`,
+`key` or `user` (§12.1, #1136).
+
+A successful config response for an interactive session holding `dashboard.view_as` appends the
+Boolean `requires_end_user_id` after `budgets`. The field follows the same admission decision for
+the resolved version, including an undecidable picker. Other callers receive the existing ordered
+shape. The projection contains no lookup SQL or selected identity.
 
 For `POST /runtime/parameters`, `dashboard.execute` authorizes the pinned set evaluation under D50 without separately
 requiring `parameter_set.evaluate`. The response remains the evaluator's unchanged response, including its existing
@@ -3471,7 +3482,34 @@ window. A dashboard execution has no stored result: `GET /api/v1/executions/{id}
 | `dashboard.refresh.saturated` | 429 | No room for the refresh within `max-wait-seconds`; carries `Retry-After`; **no row is written** |
 | `dashboard.refresh.result_too_large` | — | Inside the stream only: `source_failed` / a target's `reason` at stage `budget` |
 | `dashboard.refresh.not_found` | 404 | No such refresh for the caller on this dashboard, or it already finished (abort), or it is still starting for someone else — the four answer the identical body |
-| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation (§21.5) streams count together |
+| `rate_limit.exceeded` | 429 | A concurrent-stream limit (§12.1), without `Retry-After`. With an admitted `DP-End-User-Id` (#1136): the person's (`details.scope: end_user`), then for a bound `dashboard` key the key's (`scope: key`) and for a session the per-user cap (`scope: user`). Without the header: the per-user cap (`scope: user`), which counts execution, refresh and observed-evaluation (§21.5) streams together |
+
+### 23.4 Search for an end user
+
+`POST /api/v1/dashboards/{id}/end-users/search` requires an interactive session, CSRF and
+`dashboard.view_as`. Send JSON such as `{"search":"An","version":2}`. Omit `version` to
+search the visible current release. A supplied version is a positive JSON integer. The text
+is 2–100 Unicode code points and is passed unchanged as the bound `:search` value. Dashboard
+visibility and version resolution precede lookup refusals.
+
+A successful response has `Cache-Control: no-store` and an unwrapped JSON object such as
+`{"end_users":[{"value":"42","display_value":"Anna"}],"truncated":false}`. The lookup validates
+all of the first 21 candidates in database order and returns at most 20 of them. The value is
+the exact opaque id the host uses. Labels may repeat. Values are unique within the candidate
+set. Both columns are text. A label is 1–200 Unicode code points and at most 800 UTF-8 bytes.
+
+| Code | HTTP | Details |
+|---|---|---|
+| `dashboard.end_user_lookup.invalid_request` | 400 | `field`, either `search` or `version` |
+| `dashboard.end_user_lookup.absent` | 409 | Empty |
+| `dashboard.end_user_lookup.dependency_unavailable` | 409 | Empty |
+| `dashboard.end_user_lookup.invalid_row` | 409 | `reason`, one of `columns`, `type`, `value`, `label` or `duplicate` |
+| `dashboard.end_user_lookup.timeout` | 504 | Empty |
+| `dashboard.end_user_lookup.saturated` | 429 | Empty, with `Retry-After: 1` |
+| `dashboard.end_user_lookup.query_failed` | 502 | Empty |
+
+Errors use the standard JSON envelope. Selection and execution share the selector's deadline.
+The search audit records a logical choice count and the visibly resolved version, when known.
 
 ## 24. First-party navigation trees
 
@@ -3599,7 +3637,8 @@ Edge       = { edge_id, from: node_id, to: node_id, relationship: Relationship,
                resolved_version: integer | null, constraints: [Constraint] }
 Relationship = "TEMPLATE" | "CHILD_PIPELINE" | "DATASOURCE" | "IMPORT" | "PARAMETER_SOURCE_TEMPLATE"
              | "PARAMETER_SOURCE_DATASOURCE" | "TRANSFORM_TEMPLATE" | "PARAMETER_SET" | "SOURCE_PIPELINE"
-             | "VISUALIZATION" | "PIPELINE_PIN" | "EXECUTOR_TARGET"
+             | "VISUALIZATION" | "END_USER_LOOKUP_TEMPLATE" | "END_USER_LOOKUP_DATASOURCE"
+             | "PIPELINE_PIN" | "EXECUTOR_TARGET"
 Constraint = { kind: "parameter_names", names: [string], unmet_names?: [string] }
            | { kind: "datasource_access", mode: "read" | "write" }
            | { kind: "datasource_dialect", dialect: string }
@@ -3619,6 +3658,10 @@ and no facts, and the absent and hidden cases are byte-identical. The routes run
 them apart and remove no node. `source_path` is `null` when a reference has no single field (a body
 read as a whole). The payload never carries a stored body, SQL, parameter values, an internal
 fingerprint or a hidden count.
+
+A dashboard lookup has an `END_USER_LOOKUP_TEMPLATE` edge at `/end_user_lookup/template` with the exact
+SQL template pin and an `END_USER_LOOKUP_DATASOURCE` edge at `/end_user_lookup/datasource` with the
+datasource entity selector and the template's SQL dialect constraint.
 
 **Target marks (#888).** Every node carries `target`, written last and never omitted. It says what the
 deployment's promotion target holds of that node's object, read from the target's inventory
@@ -3777,6 +3820,9 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v2.150 | #1234 a dashboard's lookup travels | **Additive.** §23: the export of a dashboard with an `end_user_lookup` gains `templates`, `manifest.template_pins` and `manifest.datasource`, and the import reads that `templates` (it was ignored, and still is without a lookup), with its refusals by index and path. §18.2: the order a step's lookup is judged in. No new code, route or member of a step. |
+| 2026-12-10 | v2.149 | #1136 the stream limit follows the person | **Additive.** §12.1 and §23.3: a refresh whose request carries an admitted `DP-End-User-Id` is judged first by the person's limit (`sse.max-streams-per-end-user`, 6 per caller and person), then for a bound `dashboard` key by the key's (`sse.max-streams-per-dashboard-key`, 500) in place of the per-user cap, and for a "View as" member by the per-user cap as before. Same code and status: the concurrent-stream `429 rate_limit.exceeded`, whose `details` gain `scope` (`end_user`, `key` or `user`); `user` is the unchanged answer of every other caller. No part of a refusal carries the end user's id. A reserved selection, a stale configuration and a `refresh_id` already starting keep their own refusals at a full limit of a caller who names a person. No route, permission or other field. |
+| 2026-12-09 | v2.148 | #1133 | **§23:** Member sender, ordered configuration fact and the first-party end-user search. **§9.5:** Visible dashboard lookup references in datasource delete refusals. **§25:** Two dashboard lookup relationships. |
 | 2026-12-06 | v2.147 | 1135 r5 (#1135, H2 pickers never read the end user) | **Additive.** A parameter set's create, update, release, restore and import refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource: `400 parameter.validation.end_user_unsupported` at `parameters[i].source.datasource` (`details.reason` `reads_end_user` / `undecided`; pipeline-contract §13.20). §23.2's validate reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). A stored one fails its own picker at runtime (`pipeline.node.query_execution_failed`, `details.reason` `end_user_unsupported`). No route, permission or field. |
 | 2026-12-06 | v2.146 | 1135 (#1135, a picker that reads the end user) | **Additive.** §21.3 and the observed evaluation: `409 parameter.evaluate.end_user_required` (`reads_end_user` / `undecided`, one message for both) after the selections keys, before any selector — on the observed evaluation also after a reused `evaluation_id` and the stream cap; `unknown_parameter` always refuses a key named `end_user_id`. §23: the dashboard's parameters and refresh routes may answer the same code with `undecided`, and a `dashboard` key's inline errors carry a code, a fixed sentence and an allowlisted reason (dashboards.md §5.2). No route, permission or field. |
 | 2026-12-04 | v2.145 | 1124 (#1124, the end user's id) | **Additive.** §23.3: the parameters and refresh routes read `DP-End-User-Id` (who may send it, a session refused 403 after the key kinds' own earlier refusal, its form, missing; the configuration and abort routes ignore it). §23.2: the validate answer gains `reads_end_user`, omitted when unknown. The codes are `dashboard.end_user.refused` (400, or 403 `caller_may_not_send`) and `dashboard.end_user.missing` (400), pipeline-contract §13.23. |

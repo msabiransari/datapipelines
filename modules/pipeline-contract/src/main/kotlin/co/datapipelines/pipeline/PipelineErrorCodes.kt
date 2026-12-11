@@ -2436,6 +2436,14 @@ object PipelineErrorCodes {
 
         /** §13.23 (#1124 D5) — 400: a dashboard that reads the end user was asked to run without the header. */
         const val END_USER_MISSING = "dashboard.end_user.missing"
+
+        const val LOOKUP_INVALID_REQUEST = "dashboard.end_user_lookup.invalid_request"
+        const val LOOKUP_ABSENT = "dashboard.end_user_lookup.absent"
+        const val LOOKUP_DEPENDENCY_UNAVAILABLE = "dashboard.end_user_lookup.dependency_unavailable"
+        const val LOOKUP_INVALID_ROW = "dashboard.end_user_lookup.invalid_row"
+        const val LOOKUP_TIMEOUT = "dashboard.end_user_lookup.timeout"
+        const val LOOKUP_SATURATED = "dashboard.end_user_lookup.saturated"
+        const val LOOKUP_QUERY_FAILED = "dashboard.end_user_lookup.query_failed"
     }
 
     /**

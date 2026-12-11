@@ -83,6 +83,7 @@ class TemplateWorkspaceController(
         model.addAttribute("usedByCount", resolved.usedBy.pipelineCount)
         model.addAttribute("usedBySets", resolved.usedBy.sets)
         model.addAttribute("usedByVisualizations", resolved.usedBy.visualizations)
+        model.addAttribute("usedByDashboards", resolved.usedBy.dashboards)
         model.addAttribute("usedBySummary", resolved.usedBy.summary)
         // #398 — the sidebar tree's current-leaf hook: the FULL path (the name is the id),
         // so the rail can mark this template's leaf and reveal its folders.

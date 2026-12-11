@@ -3,6 +3,7 @@ package co.datapipelines.web.dashboards.runtime
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.AuditEventSink
+import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
@@ -64,6 +65,7 @@ class DashboardRuntimeVersionTest {
         mockk {
             every { userId } returns UUID.randomUUID()
             every { keyId } returns null
+            every { authMethod } returns AuthMethod.OIDC
             every { requireWorkspace() } returns WorkspaceContext(workspaceId, "acme", WorkspaceRole.VIEWER)
             every { holds(any()) } returns false
         }

@@ -90,11 +90,10 @@ class PickerEndUserBrowserTest : ParameterSetBrowserSuite() {
         val key = mintDashboardKey("$root/boards")
         val projected = AtomicReference<HttpResponse<String>>()
         // Optional, so the field carries the query's failure alone (a required picker with no options adds required_missing).
-        val parameters = "**/api/v1/dashboards/$board/runtime/parameters"
-        page.route(parameters) { route ->
-            // The page's own request, answered by the real server as an embedded caller would be.
+        val relay = "**/picker-test-relay/api/v1/dashboards/$board/runtime/**"
+        page.route(relay) { route ->
             val answer = asEmbeddedCaller(route, board, key)
-            projected.set(answer)
+            if (route.request().url().endsWith("/parameters")) projected.set(answer)
             route.fulfill(
                 Route
                     .FulfillOptions()
@@ -104,7 +103,7 @@ class PickerEndUserBrowserTest : ParameterSetBrowserSuite() {
             )
         }
         try {
-            page.navigate("$baseUrl/dashboards/$board")
+            mountRelayClient(board)
             page.waitForSelector("$CHILD_ROW .dp-dashboard-parameter-error[role=alert]")
             val answer = projected.get()
             answer.statusCode() shouldBe 200
@@ -129,24 +128,45 @@ class PickerEndUserBrowserTest : ParameterSetBrowserSuite() {
             row shouldNotContain IDENTITY_MARKER
             row shouldNotContain DRIVER_MARKER
         } finally {
-            page.unroute(parameters)
+            page.unroute(relay)
         }
     }
 
-    /** [route]'s own request body, sent to the real parameters route with a dashboard key and the end user's id. */
+    private fun mountRelayClient(board: String) {
+        page.navigate("$baseUrl/dashboards/$board")
+        page.waitForFunction("() => window.DatapipelinesDashboard && window.__dpPage")
+        page.evaluate(
+            """(id) => {
+              const runtime = window.DatapipelinesDashboard;
+              const container = document.getElementById('dp-board');
+              window.__dpPage.instance = runtime.init({
+                server: { credentials: { proxyBaseUrl: '/picker-test-relay' } },
+                dashboard: { id, version: 'released' },
+                container,
+                adapter: runtime.adapters(container, { parametersContainer: document.getElementById('dp-board-filters') })
+              });
+            }""",
+            board,
+        )
+    }
+
+    /** Relay the fixture's browser request to the real runtime using a bound dashboard key. */
     private fun asEmbeddedCaller(
         route: Route,
         board: String,
         key: String,
     ): HttpResponse<String> {
+        val request = route.request()
+        val segment = request.url().substringAfter("/runtime/")
+        val body = request.postData()?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody()
         val keyed =
             HttpRequest
-                .newBuilder(URI("$baseUrl/api/v1/dashboards/$board/runtime/parameters"))
+                .newBuilder(URI("$baseUrl/api/v1/dashboards/$board/runtime/$segment"))
                 .header("DP-API-Key", key)
                 .header("DP-End-User-Id", IDENTITY_MARKER)
                 .header("Content-Type", "application/json")
-                .header("Accept", route.request().headerValue("accept") ?: "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(route.request().postData()))
+                .header("Accept", request.headerValue("accept") ?: "application/json")
+                .method(request.method(), body)
                 .build()
         return HttpClient.newHttpClient().send(keyed, HttpResponse.BodyHandlers.ofString())
     }

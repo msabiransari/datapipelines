@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -238,6 +239,113 @@ class DependencyGuardsE2eTest {
                 "dashboard.validation.dependency_not_found" to 1,
                 "auth.role_required" to 4,
             )
+    }
+
+    @Test
+    @Order(13)
+    fun `the lookup used-by answer and tab show only admitted working dashboards`() {
+        val template = "$ROOT/templates/lookup_used_by.sql"
+        val hash = createTemplate(template)
+        post("/api/v1/templates/release", """{"name":"$template"}""", ifMatch = hash).statusCode shouldBe 200
+        val visibleId = UUID.randomUUID().toString()
+        val visible = "$ROOT/boards/lookup_visible"
+        val draft = "$ROOT/boards/lookup_draft"
+        val foreign = "$ROOT/boards/lookup_foreign"
+        seedDashboard(visibleId, visible, WORKSPACE_ID, "RELEASED", PINNED_PIPELINE, lookup = template)
+        seedDashboard(HIDDEN_DASHBOARD_ID, HIDDEN_DASHBOARD_NAME, WORKSPACE_ID, "RELEASED", PINNED_PIPELINE, lookup = template)
+        seedDashboard(UUID.randomUUID().toString(), draft, WORKSPACE_ID, "DRAFT", PINNED_PIPELINE, lookup = template)
+        seedDashboard(UUID.randomUUID().toString(), foreign, OTHER_WORKSPACE_ID, "RELEASED", PINNED_PIPELINE, lookup = template)
+
+        lookupReferences(ADMIN_KEY, template).map { it.path("dashboard").asText() }.toSet() shouldBe
+            setOf(visible, draft, HIDDEN_DASHBOARD_NAME)
+        val admitted = lookupReferences(PROMOTER_KEY, template).single()
+        admitted.path("dashboard").asText() shouldBe visible
+        admitted.path("dashboard_version").asInt() shouldBe 1
+        admitted.path("dashboard_version_status").asText() shouldBe "RELEASED"
+        assertScopedUsedByTab(template, visible, draft, foreign)
+
+        post("/api/v1/dashboards/$visibleId/versions/1/discard", "").statusCode shouldBe 200
+        lookupReferences(PROMOTER_KEY, template).isMissingNode shouldBe true
+    }
+
+    private fun lookupReferences(
+        key: E2eAuth.SeededKey,
+        template: String,
+    ): JsonNode = callTool(key, "templates_used_by", mapOf("id" to template, "version" to 1)).path("dashboard_references")
+
+    private fun assertScopedUsedByTab(
+        template: String,
+        visible: String,
+        draft: String,
+        foreign: String,
+    ) {
+        val path = "/templates/$template?tab=used-by"
+        val admin = get(path)
+        admin.statusCode shouldBe 200
+        admin.asString() shouldContain "data-used-by-dashboard"
+        admin.asString() shouldContain visible
+        admin.asString() shouldContain HIDDEN_DASHBOARD_NAME
+        admin.asString() shouldNotContain foreign
+        val promoter = given().port(port).asSession(PROMOTER_SESSION).get(path)
+        promoter.statusCode shouldBe 200
+        promoter.asString() shouldContain visible
+        promoter.asString() shouldNotContain HIDDEN_DASHBOARD_NAME
+        promoter.asString() shouldNotContain draft
+        promoter.asString() shouldNotContain foreign
+    }
+
+    @Test
+    @Order(14)
+    fun `a lookup pin at the last cascade recheck rolls back the pipeline and template purge`() {
+        val pipelineId = UUID.randomUUID().toString()
+        val dashboardId = UUID.randomUUID().toString()
+        val template = "$ROOT/templates/lookup_cascade.sql"
+        val dashboard = "$ROOT/boards/cascade_lookup"
+        createTemplate(template)
+        seedDraftPipeline(pipelineId, "$ROOT/pipelines/lookup_cascade", template)
+        val path = "/api/v1/pipelines/$pipelineId?include_exclusive_draft_templates=true"
+        installLateLookupPin(pipelineId, dashboardId, dashboard, template)
+        try {
+            val refusal = delete(path)
+            withClue(refusal.asString().take(EXCERPT)) {
+                refusal.statusCode shouldBe 409
+                refusal.jsonPath().getString("error.code") shouldBe "template.in_use"
+                refusal.jsonPath().getList<String>("error.details.referencing_dashboards") shouldContainExactly listOf(dashboard)
+            }
+            rowStatus("pipeline_versions", "pipeline_id", pipelineId) shouldBe "DRAFT"
+            templateExists(template) shouldBe true
+            get("/api/v1/dashboards/$dashboardId").statusCode shouldBe 404
+        } finally {
+            sql("DROP TRIGGER dg_lookup_cascade_test ON pipelines")
+            sql("DROP FUNCTION dg_lookup_cascade_test()")
+        }
+        val control = delete(path)
+        withClue(control.asString().take(EXCERPT)) { control.statusCode shouldBe 200 }
+        templateExists(template) shouldBe false
+        get("/api/v1/pipelines/$pipelineId").statusCode shouldBe 404
+    }
+
+    private fun installLateLookupPin(
+        pipelineId: String,
+        dashboardId: String,
+        dashboard: String,
+        template: String,
+    ) {
+        // A fixture trigger inserts after the pipeline disappears, inside the guarded transaction and before the purge port rechecks.
+        val body = """{"end_user_lookup":{"template":{"id":"$template","version":1},"datasource":"unused"}}"""
+        sql(
+            """
+            CREATE FUNCTION dg_lookup_cascade_test() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN
+                INSERT INTO dashboards (id, workspace_id, name, display_name, description, created_by)
+                    VALUES (''$dashboardId'', ''$WORKSPACE_ID'', ''$dashboard'', ''Cascade fixture'', '''', ''$ADMIN_ID'');
+                INSERT INTO dashboard_versions (dashboard_id, version, body_json, status, body_hash, created_by)
+                    VALUES (''$dashboardId'', 1, ''$body''::jsonb, ''DRAFT'', ''fixture'', ''$ADMIN_ID'');
+                RETURN OLD;
+            END;';
+            CREATE TRIGGER dg_lookup_cascade_test AFTER DELETE ON pipelines
+              FOR EACH ROW WHEN (OLD.id = '$pipelineId'::uuid) EXECUTE FUNCTION dg_lookup_cascade_test();
+            """.trimIndent(),
+        )
     }
 
     // ------------------------------------------------------------------------------- helpers
@@ -493,6 +601,7 @@ class DependencyGuardsE2eTest {
         pipeline: String,
         visualization: String = RESTORE_VIZ_NAME,
         parameterSet: String? = null,
+        lookup: String? = null,
     ) {
         val node = mapper.readTree(DASHBOARD) as ObjectNode
         node.remove("name")
@@ -500,6 +609,9 @@ class DependencyGuardsE2eTest {
         ((node.get("visualizations").get(0) as ObjectNode).get("visualization") as ObjectNode).put("name", visualization)
         parameterSet?.let {
             node.set<JsonNode>("parameter_set", mapper.readTree("""{"name": "$it", "version": 1}"""))
+        }
+        lookup?.let {
+            node.set<JsonNode>("end_user_lookup", mapper.readTree("""{"template":{"id":"$it","version":1},"datasource":"unused"}"""))
         }
         seedArtifact("dashboards", "dashboard_versions", "dashboard_id", id, name, workspaceId, status, node.toString())
     }
@@ -691,6 +803,11 @@ class DependencyGuardsE2eTest {
                 "seeded-$HIDDEN_VIZ_ID",
             )
 
+        private const val HIDDEN_DASHBOARD_ID = "d9000000-0000-0000-0000-000000000031"
+        private const val HIDDEN_DASHBOARD_NAME = "$ROOT/boards/lookup_hidden"
+        private val HIDDEN_DASHBOARD_ROW get() =
+            PromotionStubInventory.Row("dashboard", HIDDEN_DASHBOARD_ID, HIDDEN_DASHBOARD_NAME, 1, "seeded-$HIDDEN_DASHBOARD_ID")
+
         /**
          * The stub higher environment: a level-1 inventory (#523) whose older lists are empty and whose `stored_releases`
          * holds ONE row, Order 11's hidden chart (N = T: not listed). Every other object RELEASED here is newer, so the
@@ -705,7 +822,7 @@ class DependencyGuardsE2eTest {
                             PromotionStubInventory.document(
                                 WORKSPACE,
                                 """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[]""",
-                                listOf(HIDDEN_VIZ_ROW),
+                                listOf(HIDDEN_VIZ_ROW, HIDDEN_DASHBOARD_ROW),
                             )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")

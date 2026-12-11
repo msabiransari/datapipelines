@@ -135,6 +135,7 @@ class ReleaseConfiguration {
                     TemplateRepository(ceiling.jdbc),
                     ParameterSetRepository(ceiling.jdbc),
                     VisualizationRepository(ceiling.jdbc),
+                    DashboardRepository(ceiling.jdbc),
                     ceiling,
                 ),
         ).descriptor()
@@ -164,7 +165,7 @@ class ReleaseConfiguration {
     /** The dashboard family's native provider (#873 G2): set, source-pipeline and visualization edges, one batch read per frontier. */
     @Bean
     fun dashboardDependencyFamily(ceiling: PostgresStatementCeiling): FamilyDescriptor<*> =
-        DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), ceiling).descriptor()
+        DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor()
 
     /** Every descriptor bean, one registry; a duplicate or non-production key fails the context here. */
     @Bean

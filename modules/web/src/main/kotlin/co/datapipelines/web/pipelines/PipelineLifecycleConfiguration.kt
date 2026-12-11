@@ -164,6 +164,12 @@ class PipelineLifecycleConfiguration {
                         .distinct()
                         .takeIf { it.isNotEmpty() }
                         ?.let { put("referencing_templates", it) }
+                    usage
+                        .dashboardsReferencedAnywhere(workspaceId, LensedView.EVERYTHING, templateId)
+                        .map { it.name }
+                        .distinct()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { put("referencing_dashboards", it) }
                 }
 
             override fun exclusiveIds(
@@ -193,7 +199,12 @@ class PipelineLifecycleConfiguration {
                 if (pinned.isNotEmpty()) {
                     throw co.datapipelines.typesystem.DatapipelinesException(
                         code = co.datapipelines.pipeline.PipelineErrorCodes.Template.IN_USE,
-                        message = "Template '$templateId' is now pinned by another parameter set or visualization; it is not purged.",
+                        message =
+                            if ("referencing_dashboards" in pinned) {
+                                "Template '$templateId' is now pinned by another artifact and cannot be purged."
+                            } else {
+                                "Template '$templateId' is now pinned by another parameter set or visualization; it is not purged."
+                            },
                         details = mapOf<String, Any>("template_id" to templateId) + pinned,
                     )
                 }

@@ -169,6 +169,14 @@ object DashboardErrorCodes {
     /** 400 — a dashboard version that reads the end user, asked to evaluate or refresh without `DP-End-User-Id`. */
     const val END_USER_MISSING = "dashboard.end_user.missing"
 
+    const val LOOKUP_INVALID_REQUEST = "dashboard.end_user_lookup.invalid_request"
+    const val LOOKUP_ABSENT = "dashboard.end_user_lookup.absent"
+    const val LOOKUP_DEPENDENCY_UNAVAILABLE = "dashboard.end_user_lookup.dependency_unavailable"
+    const val LOOKUP_INVALID_ROW = "dashboard.end_user_lookup.invalid_row"
+    const val LOOKUP_TIMEOUT = "dashboard.end_user_lookup.timeout"
+    const val LOOKUP_SATURATED = "dashboard.end_user_lookup.saturated"
+    const val LOOKUP_QUERY_FAILED = "dashboard.end_user_lookup.query_failed"
+
     /** Every code above — the catalog tests' handle. */
     val ALL: Set<String> =
         DashboardErrorCodes::class.java.declaredFields

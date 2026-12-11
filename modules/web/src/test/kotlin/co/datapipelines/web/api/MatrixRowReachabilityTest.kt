@@ -178,8 +178,8 @@ class MatrixRowReachabilityTest {
         const val MINIMUM_PERMISSIONS = 40
         const val MINIMUM_CHECKED = 8
 
-        /** 61 since #353's two visualizations_test_* tools (auth.md's change log keeps the history). */
-        const val TOOL_COUNT = 61
+        /** 63 since #1134's two dashboard end-user tools (auth.md's change log keeps the history). */
+        const val TOOL_COUNT = 63
         const val MCP_LABEL = "MCP:"
         val TOOL = Regex("[a-z][a-z_]+")
 

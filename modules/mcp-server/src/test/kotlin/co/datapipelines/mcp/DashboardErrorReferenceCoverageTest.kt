@@ -319,6 +319,10 @@ class DashboardErrorReferenceCoverageTest {
                 "only that registry's activeStreamsFor, for the shared per-user stream cap",
             "ParameterEvaluationEventProjection" to
                 "the observed-evaluation stream's frames (another route), reached the same way as its request reader",
+            "PipelineDeserializer" to "DashboardTestPins captures a child body for the MCP test-run tool only",
+            "LookupQueries" to "DashboardTestRun inspects and trials the lookup for the MCP test-run tool only",
+            "ValidationFailure" to "DashboardTestResult takes validation failures as input for the MCP test-run tool only",
+            "LibraryResolver" to "ExecutableBindAnalysis consumes library resolution and returns a reading, with no exception forwarded",
         )
 
     /**
@@ -353,6 +357,9 @@ class DashboardErrorReferenceCoverageTest {
             "dashboard.exported" to AUDIT_EVENT + " (DashboardAuditEvents)",
             "dashboard.imported" to AUDIT_EVENT + " (DashboardAuditEvents)",
             "dashboard.refresh" to AUDIT_EVENT + " (DashboardAuditEvents: the refresh's own audit row)",
+            "dashboard.end_users.search" to AUDIT_EVENT + " (DashboardAuditEvents: the lookup's result audit)",
+            "dashboard.view_as" to AUDIT_EVENT + " (DashboardAuditEvents: the privileged refresh start)",
+            "end_user_lookup.template" to "the dependency field path in the draft dashboard's existing dependency refusal",
             "dashboard.key_bound" to AUDIT_EVENT + " (DashboardKeyService)",
             "dashboard.key_unbound" to AUDIT_EVENT + " (DashboardKeyService)",
             "datapipelines.web.request_body_drain" to METRIC + " (RequestBodyCapFilter)",
@@ -362,6 +369,7 @@ class DashboardErrorReferenceCoverageTest {
             "datapipelines.dashboard.refresh.refused" to METRIC + " (DashboardMetrics)",
             "datapipelines.dashboard.refreshes" to METRIC + " (DashboardMetrics)",
             "datapipelines.dashboard.refreshes.active" to METRIC + " (DashboardMetrics)",
+            "datapipelines.dashboard.test.workers.residual" to METRIC + " (DashboardMetrics)",
         )
 
     /**
@@ -371,6 +379,7 @@ class DashboardErrorReferenceCoverageTest {
      */
     private val producerCannotReach: Map<String, String> =
         mapOf(
+            "pipeline.node.timeout" to "DashboardTestResult uses this delegated code to classify the MCP test summary's timed_out state",
             "auth.role_required" to
                 "ScopeMatrix raises it when a role cell lacks the route's permission, and ApiKeyService when minting: " +
                 "every member role and the dashboard key role hold dashboard.execute (the role cells), and every other " +
@@ -944,6 +953,8 @@ class DashboardErrorReferenceCoverageTest {
                 "SelectorRunner: Failed" to "INLINE — the runner's own failure, re-wrapped for the save-time probe",
                 "ParameterEvaluator: Failed" to
                     "INLINE — the selector runner's own failure, whose codes the runner's scan above already names",
+                "ParameterEvaluator: DatapipelinesException" to
+                    "MCP test only — captured selector admission checks for a matching and currently eligible pin",
             )
 
         const val DELEGATED_EXECUTION =

@@ -3,7 +3,7 @@
      visualization and importing template versions (#907), and a version ANY of them pins
      renders no button. -->
 <div xmlns:th="http://www.thymeleaf.org" class="u-backdrop" data-lifecycle-dialog="template-discard"
-     th:with="pinned=${!#lists.isEmpty(dlg.pinnerPipelines) or !#lists.isEmpty(dlg.pinnerParameterSets) or !#lists.isEmpty(dlg.pinnerVisualizations) or !#lists.isEmpty(dlg.pinnerTemplates)}">
+     th:with="pinned=${!#lists.isEmpty(dlg.pinnerPipelines) or !#lists.isEmpty(dlg.pinnerParameterSets) or !#lists.isEmpty(dlg.pinnerVisualizations) or !#lists.isEmpty(dlg.pinnerTemplates) or !#lists.isEmpty(dlg.pinnerDashboards)}">
   <div class="ds-card app-modal app-modal-md" role="dialog" aria-modal="true" aria-labelledby="tlc-discard-title">
     <button type="button" class="ds-button ds-button-ghost ds-button-sm app-modal-close u-text-xl"
             aria-label="Close" data-lifecycle-close>
@@ -21,6 +21,7 @@
         <li th:each="p : ${dlg.pinnerPipelines}" class="u-mono" th:text="${p}">parent/pipeline</li>
         <li th:each="p : ${dlg.pinnerParameterSets}" class="u-mono" data-discard-pinner-set th:text="${p}">parameter/set</li>
         <li th:each="p : ${dlg.pinnerVisualizations}" class="u-mono" data-discard-pinner-visualization th:text="${p}">a/visualization</li>
+        <li th:each="p : ${dlg.pinnerDashboards}" class="u-mono" data-discard-pinner-dashboard th:text="${p}">a/dashboard</li>
         <li th:each="p : ${dlg.pinnerTemplates}" class="u-mono" data-discard-pinner-template th:text="${p}">an/importing_template.sql</li>
       </ul>
     </th:block>

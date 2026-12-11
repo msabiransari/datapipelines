@@ -28,7 +28,6 @@ import co.datapipelines.templates.TemplateValidator
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import io.modelcontextprotocol.server.McpStatelessSyncServer
-import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
@@ -185,6 +184,8 @@ class McpServerAutoConfiguration {
         // #1038 — the bounded structured-body decoder `web` publishes from `datapipelines.endpoints.body-max-*`, so
         // `pipelines_execute`'s `request_body` obeys the configured limits; a provider, as a module slice has none.
         bodyDecoder: ObjectProvider<StructuredBodyDecoder>,
+        dashboardRuntime: ObjectProvider<DashboardMcpRuntime>? = null,
+        dashboardCancellations: DashboardTestCancellationRegistry = DashboardTestCancellationRegistry(),
     ): List<McpTool> {
         val runtime =
             inlineRuntime(pipelines, templates, templateEngines, datasources, introspector, jdbc)
@@ -253,7 +254,16 @@ class McpServerAutoConfiguration {
             ) +
             visualizationTools(visualizationService, dashboardService, visualizationReader, lens) +
             visualizationTestTools(visualizationTestSessions, visualizationTestLinks) +
-            dashboardTools(dashboardService, visualizationService, pipelineReleaseFacts, dashboardReader, lens, dashboardRefreshHistory)
+            dashboardTools(
+                dashboardService,
+                visualizationService,
+                pipelineReleaseFacts,
+                dashboardReader,
+                lens,
+                dashboardRefreshHistory,
+                { dashboardRuntime?.getIfAvailable() },
+                dashboardCancellations,
+            )
     }
 
     /** The datasource, execution and calculator tools, extracted at 194d when the list passed detekt's length. */
@@ -510,18 +520,22 @@ class McpServerAutoConfiguration {
     ): McpResourceReader = McpResourceReader(pipelines, templates, datasources, executions, events, auditSink, lens, docSet)
 
     @Bean
+    fun dashboardTestCancellations(): DashboardTestCancellationRegistry = DashboardTestCancellationRegistry()
+
+    @Bean
     @ConditionalOnMissingBean
-    fun mcpTransport(): HttpServletStatelessServerTransport = McpServerFactory.transport()
+    fun mcpTransport(): DashboardMcpServlet = DashboardMcpServlet(McpServerFactory.transport())
 
     @Bean
     @ConditionalOnMissingBean
     fun mcpServer(
-        transport: HttpServletStatelessServerTransport,
+        transport: DashboardMcpServlet,
         dispatcher: McpToolDispatcher,
         prompts: McpPromptCatalog,
         catalog: McpResourceCatalog,
         reader: McpResourceReader,
-    ): McpStatelessSyncServer = McpServerFactory.server(transport, dispatcher, prompts, catalog, reader, SERVER_VERSION)
+        cancellations: DashboardTestCancellationRegistry,
+    ): McpStatelessSyncServer = McpServerFactory.server(transport, dispatcher, prompts, catalog, reader, SERVER_VERSION, cancellations)
 
     /**
      * Registers the transport servlet at `/mcp`.
@@ -532,9 +546,9 @@ class McpServerAutoConfiguration {
      */
     @Bean
     fun mcpServletRegistration(
-        transport: HttpServletStatelessServerTransport,
+        transport: DashboardMcpServlet,
         @Suppress("UNUSED_PARAMETER") mcpServer: McpStatelessSyncServer,
-    ): ServletRegistrationBean<HttpServletStatelessServerTransport> =
+    ): ServletRegistrationBean<DashboardMcpServlet> =
         ServletRegistrationBean(transport, McpServerFactory.ENDPOINT).apply {
             setName("mcpTransport")
             isAsyncSupported = true

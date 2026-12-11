@@ -83,8 +83,15 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
 
     private fun refreshBodies(): MutableList<String> {
         val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val refreshPath = Regex("/api/v1/dashboards/[^/]+/runtime/visualizations")
         page.onRequest { request ->
-            if (request.method() == "POST" && request.url().endsWith("/runtime/visualizations")) {
+            if (request.method() == "POST" &&
+                refreshPath.matches(
+                    java.net.URI
+                        .create(request.url())
+                        .path,
+                )
+            ) {
                 request.postData()?.let(bodies::add)
             }
         }
@@ -118,7 +125,11 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
             page.locator(button).scrollIntoViewIfNeeded()
             page.locator("#dp-board-filters").screenshot(Locator.ScreenshotOptions().setPath(shots.resolve("apply-$theme.png")))
             page.screenshot(Page.ScreenshotOptions().setPath(shots.resolve("board-$theme.png")))
-            val request = page.waitForRequest("**/runtime/visualizations") { page.locator(button).click() }
+            val request =
+                page.waitForRequest({ request ->
+                    request.method() == "POST" &&
+                        request.url().substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/visualizations"
+                }) { page.locator(button).click() }
             val body = JsonParser.parseString(requireNotNull(request.postData())).asJsonObject
             val selections = body.getAsJsonObject("selections")
             val sentLimit = selections.get("limit").asJsonPrimitive
@@ -142,7 +153,11 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
         openBoard(board)
         assertApplyAvailable()
         var held: Route? = null
-        page.route("**/runtime/parameters") { route -> held = route }
+        val parameters =
+            java.util.function.Predicate<String> { url ->
+                url.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/parameters"
+            }
+        page.route(parameters) { route -> held = route }
         try {
             val seen = bodies.size
             page.selectOption(region, SelectOption().setLabel("United States"))
@@ -163,7 +178,7 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
             println("548-locked described='$lockedSentence' refreshes=${bodies.size - seen}")
         } finally {
             held?.resume()
-            page.unroute("**/runtime/parameters")
+            page.unroute(parameters)
         }
     }
 
@@ -216,7 +231,11 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
         page.waitForFunction("() => document.getElementById('dp-board-filters-trigger').getAttribute('aria-expanded') === 'true'")
         page.locator(button).isVisible shouldBe true
         var held: Route? = null
-        page.route("**/runtime/parameters") { route -> held = route }
+        val parameters =
+            java.util.function.Predicate<String> { url ->
+                url.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/parameters"
+            }
+        page.route(parameters) { route -> held = route }
         try {
             val seen = bodies.size
             // (c) a held evaluation closes the gate.
@@ -236,7 +255,7 @@ class DashboardActionControlBrowserTest : DashboardBrowserSuite() {
         } finally {
             // (f)
             held?.resume()
-            page.unroute("**/runtime/parameters")
+            page.unroute(parameters)
         }
     }
 

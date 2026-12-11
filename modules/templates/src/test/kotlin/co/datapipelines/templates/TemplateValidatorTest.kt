@@ -172,6 +172,30 @@ class TemplateValidatorTest {
     }
 
     @Test
+    fun `over another resolver the same rules judge imports this one cannot see (#1234)`() {
+        val draft = TemplateFixtures.draft(imports = listOf(TemplateImport("test/lib.sql", 1, "l")))
+        val library = TemplateFixtures.version("test/lib.sql", isLibrary = true, body = "<#macro m></#macro>")
+        val arriving = InMemoryTemplateRegistry(listOf(library))
+        val bounded =
+            TemplateValidator(
+                libraryResolver = LibraryResolver { _ -> InMemoryTemplateRegistry(emptyList()) },
+                maxBodyChars = 8,
+            )
+
+        bounded.validate(draft.copy(body = "SELECT 1"), workspaceId).codes shouldBe listOf(PipelineErrorCodes.Template.IMPORT_NOT_FOUND)
+        val over = bounded.over(LibraryResolver { _ -> arriving })
+        over.validate(draft.copy(body = "SELECT 1"), workspaceId).isValid.shouldBeTrue()
+        withClue("its other rules and limits are the first one's") {
+            over.validate(draft.copy(body = "SELECT 12"), workspaceId).codes shouldBe
+                bounded
+                    .over(LibraryResolver { _ -> InMemoryTemplateRegistry(emptyList()) })
+                    .validate(TemplateFixtures.draft(body = "SELECT 12"), workspaceId)
+                    .codes
+            over.validate(draft.copy(body = "SELECT 12"), workspaceId).isValid shouldBe false
+        }
+    }
+
+    @Test
     fun `import_not_library rejects importing a non-library template`() {
         val notLib = TemplateFixtures.version("test/regular.sql", isLibrary = false)
         val draft = TemplateFixtures.draft(imports = listOf(TemplateImport("test/regular.sql", 1, "r")))

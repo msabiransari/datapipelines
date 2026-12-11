@@ -516,6 +516,8 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | Value | Trigger |
 |---|---|
 | `dashboard.refresh` | A dashboard refresh ended — COMPLETED, PARTIAL, FAILED, ABORTED or TIMED_OUT |
+| `dashboard.end_users.search` | An authorized search ended. Records the dashboard, workspace, resolved version when visible, and final result count |
+| `dashboard.view_as` | A privileged member started a refresh with an admitted end-user id. Records the dashboard, version, workspace and end-user id |
 
 **Lake definition audit events** (same `audit_log` table; emitted by the managed lake's table definitions, [Lake §2](lake.md#2-lifecycle) and [§3](lake.md#3-apply-states), #798). Each row is written INSIDE the transaction of the state change it records (strict: a refused audit insert rolls the change back). `user_id` is the acting person, or NULL when the system applies a definition (a promotion landing, a settle pass). `details` carries `table_id`, `namespace`, `table` and `version`; never a definition body, a column name list, a storage location or a credential.
 

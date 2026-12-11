@@ -3,7 +3,6 @@ package co.datapipelines.executor
 import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.typesystem.DatapipelinesException
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -17,7 +16,6 @@ import java.sql.Connection
 import java.sql.DatabaseMetaData
 import java.sql.DriverManager
 import java.sql.PreparedStatement
-import java.sql.SQLException
 import kotlin.io.path.readText
 
 /**
@@ -112,26 +110,30 @@ class SqlBindTranslatorTest {
     }
 
     @Test
-    fun `a direct bind recognizes actual H2 before setting even the first value`() {
+    fun `a direct bind sets the identity value through the house path even inside the identity scope`() {
         val statement = mockk<PreparedStatement>(relaxed = true)
+        // The statement carries an H2-flavored connection — the shape the r9 refusal inspected.
+        // After the 2026-12-08 ruling the bind reads no driver metadata; the stub only models
+        // the scenario, and the bind must succeed inside the identity scope anyway.
         val connection = mockk<Connection>()
         val metadata = mockk<DatabaseMetaData>()
         every { statement.connection } returns connection
         every { connection.metaData } returns metadata
-        every { metadata.url } returns "jdbc:h2:mem:actual"
+        every { metadata.url } returns "jdbc:h2:mem:identity"
         val identity = IdentityBind("IDENTITY-DIRECT-H2-483")
 
         IdentityStatementScope.enterJdbc(identity).use {
-            val refusal = shouldThrow<SQLException> { SqlBindTranslator.bind(statement, listOf("ordinary", identity.value)) }
-            refusal.sqlState shouldBe "0A000"
-            verify(exactly = 0) { statement.setString(any(), any()) }
+            SqlBindTranslator.bind(statement, listOf("ordinary", identity.value))
         }
-        SqlBindTranslator.bind(statement, listOf("ordinary"))
-        verify(exactly = 1) { statement.setString(1, "ordinary") }
+
+        // StatementCreatorUtils routes both values through setString positionally — the identity
+        // value like any other, whatever the driver's own trace does with it.
+        verify { statement.setString(1, "ordinary") }
+        verify { statement.setString(2, identity.value) }
     }
 
     @Test
-    fun `H2 driver trace records the ordinary value while the protected bind is refused`(
+    fun `H2 driver trace records the identity bind and the query returns the exact bound id`(
         @TempDir dir: Path,
     ) {
         val identity = IdentityBind("IDENTITY-H2-TRACE-295")
@@ -139,18 +141,29 @@ class SqlBindTranslatorTest {
         DriverManager.getConnection("jdbc:h2:file:${dir.resolve("trace")};TRACE_LEVEL_FILE=3", "sa", "").use { connection ->
             connection.prepareStatement("SELECT CAST(? AS VARCHAR)").use { statement ->
                 IdentityStatementScope.enterJdbc(identity).use {
-                    shouldThrow<SQLException> { SqlBindTranslator.bind(statement, listOf(identity.value)) }.sqlState shouldBe "0A000"
+                    SqlBindTranslator.bind(statement, listOf(identity.value))
+                    readSingleVarchar(statement, identity.value)
                 }
                 SqlBindTranslator.bind(statement, listOf(ordinary))
-                statement.executeQuery().use {
-                    it.next() shouldBe true
-                    it.getString(1) shouldBe ordinary
-                }
+                readSingleVarchar(statement, ordinary)
             }
         }
+        // TRACE_LEVEL_FILE=3 is the driver's own log — the tracing the ruling accepts, not the
+        // platform's. Both binds ran and both landed in it; the exact id came back from the query.
         val trace = dir.resolve("trace.trace.db").readText()
+        trace shouldContain identity.value
         trace shouldContain ordinary
-        trace shouldNotContain identity.value
+    }
+
+    /** Runs the prepared statement and reads back its one row's one VARCHAR column. */
+    private fun readSingleVarchar(
+        statement: PreparedStatement,
+        expected: String,
+    ) {
+        statement.executeQuery().use {
+            it.next() shouldBe true
+            it.getString(1) shouldBe expected
+        }
     }
 
     @Test

@@ -1,6 +1,8 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleaseNodeStatus
@@ -35,19 +37,33 @@ import java.util.UUID
  */
 class RestoreDependenciesIntegrationTest {
     private lateinit var h: LifecycleHarness
+    private val lookupPreparations = mutableListOf<Boolean>()
+    private val lookupRechecks = mutableListOf<Boolean>()
 
     @BeforeEach
     fun reset() {
         VisualizationTestDb.reset()
-        h = LifecycleHarness()
+        h =
+            LifecycleHarness(
+                lookupPreparation =
+                    DashboardLookupPreparation { workspace, lookup, requireReleased ->
+                        workspace shouldBe WORKSPACE
+                        lookup shouldBe LOOKUP
+                        lookupPreparations += requireReleased
+                        LookupPreparation.Ready { released ->
+                            lookupRechecks += released
+                            null
+                        }
+                    },
+            )
     }
 
     private fun refusal(block: () -> Unit): DatapipelinesException = shouldThrow<DatapipelinesException>(block)
 
     /** A RELEASED dashboard version 1, then DISCARDED: the state whose pins are unprotected. */
-    private fun discardedDashboard(): UUID {
+    private fun discardedDashboard(document: DashboardDocument = h.dashboardDocument(1)): UUID {
         h.createVisualization()
-        val created = h.dashboards.create(WORKSPACE, h.dashboardDocument(1), AUTHOR, co.datapipelines.pipeline.WriteSurface.MCP)
+        val created = h.dashboards.create(WORKSPACE, document, AUTHOR, co.datapipelines.pipeline.WriteSurface.MCP)
         h.dashboards.release(WORKSPACE, created.record.id, created.detail.bodyHash, AUTHOR, releasePinnedVisualizations = true)
         h.dashboards.discardVersion(WORKSPACE, created.record.id, 1, AUTHOR)
         return created.record.id
@@ -161,16 +177,49 @@ class RestoreDependenciesIntegrationTest {
         status(id) shouldBe PipelineVersionStatus.DISCARDED
     }
 
-    @Test
-    fun `#1124 - a discarded dashboard whose pinned release declares end_user_id restores - no binding is needed`() {
-        val id = discardedDashboard()
+    private fun discardedReadingDashboard(): UUID {
         val pinned = h.fakes.pipelines.getValue(ValidatorFakes.PIPELINE_REF)
         h.fakes.pipelines[ValidatorFakes.PIPELINE_REF] =
-            pinned.copy(parameters = pinned.parameters + PipelineParameterFact("end_user_id", required = true))
+            pinned.copy(parameters = pinned.parameters + PipelineParameterFact(EndUserParameter.NAME, required = true))
+        val base = h.dashboardDocument(1)
+        val document = base.copy(body = base.body.copy(endUserLookup = LOOKUP))
+        val id = discardedDashboard(document)
+        lookupPreparations.clear()
+        lookupRechecks.clear()
+        status(id) shouldBe PipelineVersionStatus.DISCARDED
+        return id
+    }
+
+    @Test
+    fun `a discarded reading dashboard with a valid lookup restores without an end_user_id binding`() {
+        val id = discardedReadingDashboard()
 
         h.dashboards
             .restoreVersion(WORKSPACE, id, 1)
             .detail.status shouldBe PipelineVersionStatus.RELEASED
+        status(id) shouldBe PipelineVersionStatus.RELEASED
+        lookupPreparations shouldContainExactly listOf(true)
+        lookupRechecks shouldContainExactly listOf(true)
+    }
+
+    @Test
+    fun `a discarded reading dashboard without a lookup is refused and stays discarded`() {
+        val id = discardedReadingDashboard()
+        // Model a version stored before lookups were required.
+        h.jdbc.update(
+            "UPDATE dashboard_versions SET body_json = body_json - 'end_user_lookup' WHERE dashboard_id = :id AND version = 1",
+            mapOf("id" to id),
+        ) shouldBe 1
+
+        val error = refusal { h.dashboards.restoreVersion(WORKSPACE, id, 1) }
+
+        error.code shouldBe DashboardErrorCodes.BODY_INVALID
+        val failure = (error.details["failures"] as List<*>).single() as Map<*, *>
+        failure["path"] shouldBe "end_user_lookup"
+        (failure["details"] as Map<*, *>)["reason"] shouldBe "end_user_lookup_missing"
+        status(id) shouldBe PipelineVersionStatus.DISCARDED
+        lookupPreparations shouldBe emptyList()
+        lookupRechecks shouldBe emptyList()
     }
 
     @Test
@@ -357,6 +406,7 @@ class RestoreDependenciesIntegrationTest {
     }
 
     private companion object {
+        val LOOKUP = EndUserLookup(TemplateRef("acme/people/search.sql", 1), "people")
         const val VIZ_PIN = "visualizations[0].visualization"
         const val TRANSFORM_PIN = "transform.template"
     }
