@@ -1,5 +1,5 @@
-// module-structure.md §5.25 — layer 1: the shipped message packs and the display rules of the deployment's
-// presentation locale (#1247). The ONLY internal dependency is `typesystem`, for the supported locale tags and the
+// module-structure.md §5.25 — layer 1: the shipped message packs (#1247) and the display rules (#1248) of the
+// deployment's presentation locale. The ONLY internal dependency is `typesystem`, for the supported locale tags and the
 // project's JSON stack. The module renders nothing and reads no request: a consumer escapes what it returns once.
 //
 // The packs are checked twice, by the same code (`LocalePacks`):
@@ -9,14 +9,15 @@
 plugins { id("datapipelines.common-conventions") }
 
 dependencies {
-    implementation(project(":modules:typesystem"))
+    // `api`: a DisplayField names a LogicalType.
+    api(project(":modules:typesystem"))
 }
 
-// A test JVM whose default locale is neither supported tag and formats digits of its own (ar-EG): nothing the
-// module prints may depend on the process locale, and nothing it does may change it.
-val foreignDefaultLocale = mapOf("user.language" to "ar", "user.country" to "EG")
+// A test JVM whose default locale is neither supported tag and formats digits of its own (ar-EG), in a time zone a
+// day ahead of most (UTC+14): nothing the module prints may depend on either, and nothing it does may change them.
+val foreignDefaults = mapOf("user.language" to "ar", "user.country" to "EG", "user.timezone" to "Pacific/Kiritimati")
 
-tasks.named<Test>("test") { systemProperties(foreignDefaultLocale) }
+tasks.named<Test>("test") { systemProperties(foreignDefaults) }
 
 val packSources = layout.projectDirectory.dir("src/main/resources")
 val validateLocalePacks =
@@ -55,11 +56,11 @@ detekt { source.from("src/test/packaged/kotlin") }
 val packagedCatalogTest =
     tasks.register<Test>("packagedCatalogTest") {
         group = "verification"
-        description = "Loads the message packs from the built JAR, with this module's own directories off the classpath."
+        description = "Consumes the built JAR, with this module's own directories off the classpath."
         testClassesDirs = packagedCatalog.output.classesDirs
         classpath = packagedCatalog.runtimeClasspath
         shouldRunAfter(tasks.named("test"))
-        systemProperties(foreignDefaultLocale)
+        systemProperties(foreignDefaults)
         val archiveFile = archive.flatMap { it.archiveFile }
         jvmArgumentProviders.add(
             CommandLineArgumentProvider { listOf("-Dlocale.archive=${archiveFile.get().asFile.path}") },
