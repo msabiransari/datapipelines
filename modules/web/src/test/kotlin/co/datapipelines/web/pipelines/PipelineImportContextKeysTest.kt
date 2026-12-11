@@ -28,8 +28,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.mockk.every
 import io.mockk.mockk
-import java.time.Instant
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -435,10 +435,10 @@ class PipelineImportContextKeysTest {
         """.trimIndent()
 
     private companion object {
-        val SCRIPT_WRITER =
+        const val SCRIPT_WRITER =
             """{"id":"writer","description":"the run's region","type":"SCRIPT","template":{"id":"test/region.jsonata","version":1},
                 "inputs":{},"context_key":"org_region","depends_on":[]}"""
-        val CALCULATOR_WRITER =
+        const val CALCULATOR_WRITER =
             """{"id":"writer","description":"the run's region","type":"CALCULATOR","kind":"if_null",
                 "inputs":{"value":"EU","default":"US"},"context_key":"org_region","depends_on":[]}"""
     }

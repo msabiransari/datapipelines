@@ -279,8 +279,7 @@ class ContextProvidersTest {
             contextKey = KEY,
         )
 
-    private fun scriptWriter(key: String = KEY): Node =
-        script(WRITER, SCRIPT_WRITER, emptyMap(), key, emptyList())
+    private fun scriptWriter(key: String = KEY): Node = script(WRITER, SCRIPT_WRITER, emptyMap(), key, emptyList())
 
     private fun script(
         id: String,

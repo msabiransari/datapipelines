@@ -32,6 +32,7 @@ class ClosureBindScanTest {
     fun `the PINNED version is the one read`() {
         val v1 = library("test/lib.sql", body = "<#macro s>1</#macro>")
         val v2 = v1.copy(version = 2, body = "<#macro s>:org_region</#macro>")
+
         fun binds(pin: TemplateVersion) =
             root("test/q.sql", listOf(pin), "SELECT <@s.s/> AS a").let { scan(listOf(it), listOf(v1, v2, it)) }
 

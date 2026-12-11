@@ -380,9 +380,10 @@ class PipelinesExecuteNodeToolTest {
             }
         val shipped =
             realShippedTools(
-                org = co.datapipelines.pipeline.OrgContext.ofValues(
-                    co.datapipelines.pipeline.OrgContext.DEFAULTS.values + ("org_region" to "EU"),
-                ),
+                org =
+                    co.datapipelines.pipeline.OrgContext.ofValues(
+                        co.datapipelines.pipeline.OrgContext.DEFAULTS.values + ("org_region" to "EU"),
+                    ),
                 pipelines = pipelines,
                 templates = templates,
                 templateEngines = co.datapipelines.templates.WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),

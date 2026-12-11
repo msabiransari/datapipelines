@@ -181,6 +181,11 @@ fun Pipeline.referencedContextKeys(): Set<String> {
         nodes
             .flatMap { it.parameters.orEmpty().values }
             .filter { it.isTextual }
-            .mapNotNull { CompositionRules.PARAMETER_REFERENCE.matchEntire(it.asText())?.groupValues?.get(1) }
+            .mapNotNull {
+                CompositionRules.PARAMETER_REFERENCE
+                    .matchEntire(it.asText())
+                    ?.groupValues
+                    ?.get(1)
+            }
     return LinkedHashSet(inputs + arguments)
 }
