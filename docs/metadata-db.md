@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.79 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.80 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-11
 
 ---
 
@@ -3088,7 +3088,7 @@ Creating the logins and handing the database over is a provisioning step that co
 - creates the empty schema `customer_auth`;
 - on every table and sequence already in the two schemas, takes away what `PUBLIC` and the runtime login hold and grants the runtime login the row above. `flyway_schema_history` gets no grant at all;
 - takes `CREATE` and `TEMPORARY` on the database, all rights on both schemas and `EXECUTE` on their routines from `PUBLIC`;
-- clears the migration login's **default privileges** for `PUBLIC` and the runtime login on tables, sequences and routines — globally (with no schema) and in both `public` and `customer_auth`, because PostgreSQL adds global and per-schema defaults together — and then grants the runtime login `SELECT`, `INSERT`, `UPDATE`, `DELETE` on future tables and `USAGE`, `SELECT` on future sequences in each of the two schemas, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own and inherits nothing from before the split.
+- clears the migration login's **default privileges** for `PUBLIC` and the runtime login only, on tables, sequences and routines — globally (with no schema) and in both `public` and `customer_auth`, because PostgreSQL adds global and per-schema defaults together — and then grants the runtime login `SELECT`, `INSERT`, `UPDATE`, `DELETE` on future tables and `USAGE`, `SELECT` on future sequences in each of the two schemas, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own and inherits nothing from before the split. Default-privilege entries naming any other role are left alone by V70 and refused at startup when the runtime login is a member of that role;
 
 Objects an extension created belong to the extension and are left alone. `TRUNCATE` is withheld because it fires no row trigger, so it would pass under the lake's revision log ([§4.43](#443-iceberg_tables)).
 
@@ -3100,6 +3100,7 @@ Objects an extension created belong to the extension and are left alone. `TRUNCA
 - it is in no role, at any depth, that can do those things, that is one of PostgreSQL's own `pg_…` roles, that is the migration login, or over which it has `ADMIN`;
 - neither it nor a role it is in owns the database or anything in it;
 - neither holds `CREATE`, `TEMPORARY`, `TRUNCATE`, `REFERENCES`, `TRIGGER` or a grant it could pass on, or may write the migration history;
+- the migration login has no default-privilege entry (globally or in `public` or `customer_auth`, for any object kind or privilege) naming a role the runtime login is a member of at any depth — including memberships without inheritance, because `SET ROLE` reaches them. Entries for `PUBLIC` and the runtime login itself are allowed before V70 (which clears them), and an ordinary membership with no such default stays allowed. Remedy: revoke the default privilege as a database administrator (`ALTER DEFAULT PRIVILEGES FOR ROLE <migration_login> [IN SCHEMA <schema>] REVOKE ALL ON <TABLES | SEQUENCES | ROUTINES | TYPES | SCHEMAS> FROM <role>`) or remove the membership (`REVOKE <role> FROM <member>`);
 - the migration login owns the database, both schemas and every object in them. PostgreSQL only warns when someone who is not the owner grants, so without this check an unprovisioned installation would migrate and then fail on its first query;
 - the application's pool really signs in as the runtime login.
 
@@ -3280,7 +3281,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks, how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
+| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks (including refusing migration-login default privileges that name any role the runtime login is a member of, with its revoke/membership remedy), how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |

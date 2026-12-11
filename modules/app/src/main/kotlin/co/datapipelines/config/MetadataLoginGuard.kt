@@ -16,6 +16,10 @@ import javax.sql.DataSource
  *
  * Everything is asked over the MIGRATION connection, whose view of the catalog is the one the migrations will act on.
  * One question goes to the application's own pool: who it really signs in as, since a URL argument can say otherwise.
+ *
+ * Also refuses any default-privilege entry of the migration login (globally or in `public` or `customer_auth`, for any
+ * object kind or privilege) that names a role the runtime login is a member of at any depth — V70 clears defaults for
+ * `PUBLIC` and the runtime login only, so an entry for a held role would grant on future tables, sequences or routines.
  */
 internal class MetadataLoginGuard(
     private val runtimeLogin: String,
@@ -42,6 +46,11 @@ internal class MetadataLoginGuard(
             named("the runtime login is a member of", owner.rows(ELEVATED_MEMBERSHIPS, runtimeLogin, runtimeLogin))
             named("the runtime login owns, itself or through a role it is a member of,", owner.rows(OWNED, runtimeLogin, runtimeLogin))
             named("the runtime login holds", owner.rows(ELEVATED_GRANTS, runtimeLogin, runtimeLogin))
+            named(
+                "the migration login's default privileges name a role the runtime login is a member of " +
+                    "(revoke the default privilege or the membership)",
+                owner.rows(HELD_DEFAULT_PRIVILEGES, runtimeLogin, runtimeLogin),
+            )
             named("the migration login does not own", owner.rows(NOT_OWNED_BY_MIGRATION_LOGIN))
         }
     }
@@ -165,6 +174,27 @@ internal class MetadataLoginGuard(
              WHERE grantee IN (SELECT oid FROM identity)
                AND (grantable OR privilege IN ('CREATE', 'TEMPORARY', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN')
                     OR (target = 'the migration history' AND privilege IN ('INSERT', 'UPDATE', 'DELETE')))
+             ORDER BY 1
+            """
+
+        /**
+         * Default privileges of the migration login that name a role the runtime login is in (at any depth, including
+         * `NOINHERIT` memberships), globally or in either application schema, for any object kind and any privilege.
+         * Entries for `PUBLIC` and the runtime login itself are excluded here: V70 clears those on upgrade.
+         */
+        private const val HELD_DEFAULT_PRIVILEGES =
+            """
+            $HELD
+            SELECT DISTINCT pg_catalog.pg_get_userbyid(a.grantee) || ' on ' ||
+                   CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' WHEN 'f' THEN 'routines'
+                                        WHEN 'T' THEN 'types' WHEN 'n' THEN 'schemas'
+                                        ELSE d.defaclobjtype::text END ||
+                   CASE WHEN d.defaclnamespace = 0 THEN ' in every schema' ELSE ' in schema ' || n.nspname END
+              FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace,
+                   pg_catalog.aclexplode(d.defaclacl) a
+             WHERE d.defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+               AND (d.defaclnamespace = 0 OR n.nspname IN ('public', 'customer_auth'))
+               AND a.grantee IN (SELECT oid FROM held)
              ORDER BY 1
             """
 

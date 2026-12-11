@@ -50,6 +50,8 @@ class MetadataLoginGuardIntegrationTest {
         administrator = JdbcTemplate(DriverManagerDataSource(url, postgres.username, postgres.password))
         administrator.execute("DROP ROLE IF EXISTS $BETWEEN")
         administrator.execute("CREATE ROLE $BETWEEN NOLOGIN")
+        administrator.execute("DROP ROLE IF EXISTS $FAR")
+        administrator.execute("CREATE ROLE $FAR NOLOGIN")
         // Before the split: one login, the administrator, ran every migration and owned all of it.
         flyway(administrator.dataSource!!).target("$BEFORE_SPLIT").load().migrate()
         MetadataLogins.provision(url, postgres.username, postgres.password, RUNTIME, MIGRATOR)
@@ -75,6 +77,51 @@ class MetadataLoginGuardIntegrationTest {
         shouldThrow<IllegalStateException> { start(pool = login(MIGRATOR)) }.message shouldContain
             "signs in as a login other than spring.datasource.username"
         version() shouldBe BEFORE_SPLIT
+    }
+
+    @Test
+    @Order(1)
+    fun `a membership in a plain role with no default privilege is allowed`() {
+        try {
+            administrator.execute("GRANT $BETWEEN TO $RUNTIME")
+            problemsNow() shouldBe emptyList()
+            version() shouldBe BEFORE_SPLIT
+        } finally {
+            administrator.execute("REVOKE $BETWEEN FROM $RUNTIME")
+        }
+    }
+
+    @Test
+    @Order(1)
+    fun `a default privilege for a role the runtime login is not in is allowed`() {
+        try {
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT ALL ON TABLES TO $FAR")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON SEQUENCES TO $FAR")
+            problemsNow() shouldBe emptyList()
+            version() shouldBe BEFORE_SPLIT
+        } finally {
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON SEQUENCES FROM $FAR")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE ALL ON TABLES FROM $FAR")
+        }
+    }
+
+    @Test
+    @Order(1)
+    fun `at V69, defaults of ALL on tables and sequences for PUBLIC and the runtime login are allowed`() {
+        val targets = "PUBLIC, $RUNTIME"
+        try {
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT ALL ON TABLES TO $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT ALL ON SEQUENCES TO $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON TABLES TO $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON SEQUENCES TO $targets")
+            problemsNow() shouldBe emptyList()
+            version() shouldBe BEFORE_SPLIT
+        } finally {
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON SEQUENCES FROM $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON TABLES FROM $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE ALL ON SEQUENCES FROM $targets")
+            administrator.execute("ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE ALL ON TABLES FROM $targets")
+        }
     }
 
     @Test
@@ -154,8 +201,14 @@ class MetadataLoginGuardIntegrationTest {
 
         /** A role neither login is: what a membership goes through. */
         const val BETWEEN = "guard_between"
+
+        /** A second role neither login is: what a two-step membership reaches. */
+        const val FAR = "guard_far"
         const val BEFORE_SPLIT = 69
         const val SPLIT = 70
+        const val DEFAULT_PRIVILEGE_PREFIX =
+            "the migration login's default privileges name a role the runtime login is a member of " +
+                "(revoke the default privilege or the membership): "
 
         private fun fault(
             name: String,
@@ -182,8 +235,15 @@ class MetadataLoginGuardIntegrationTest {
             restore: List<String>,
         ) = fault(name, "the runtime login is a member of: $role", plant, restore)
 
+        private fun defaultPrivilege(
+            name: String,
+            target: String,
+            plant: List<String>,
+            restore: List<String>,
+        ) = fault(name, "$DEFAULT_PRIVILEGE_PREFIX$target", plant, restore)
+
         @JvmStatic
-        fun faults(): List<Fault> = attributes() + memberships() + owned() + grants()
+        fun faults(): List<Fault> = attributes() + memberships() + owned() + grants() + defaultPrivileges()
 
         private fun attributes() =
             listOf("SUPERUSER", "CREATEDB", "CREATEROLE", "BYPASSRLS", "REPLICATION").map {
@@ -279,6 +339,60 @@ class MetadataLoginGuardIntegrationTest {
                 ),
             )
 
+        private fun defaultPrivileges() =
+            listOf(
+                defaultPrivilege(
+                    "default on tables in every schema for a direct member role",
+                    "$BETWEEN on tables in every schema",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT ALL ON TABLES TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE ALL ON TABLES FROM $BETWEEN",
+                    ),
+                ),
+                defaultPrivilege(
+                    "default on sequences in schema public for a role two memberships away",
+                    "$FAR on sequences in schema public",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public GRANT ALL ON SEQUENCES TO $FAR",
+                        "GRANT $FAR TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "REVOKE $FAR FROM $BETWEEN",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA public REVOKE ALL ON SEQUENCES FROM $FAR",
+                    ),
+                ),
+                defaultPrivilege(
+                    "default EXECUTE on routines in every schema with NOINHERIT membership",
+                    "$BETWEEN on routines in every schema",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT EXECUTE ON ROUTINES TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME WITH INHERIT FALSE",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE EXECUTE ON ROUTINES FROM $BETWEEN",
+                    ),
+                ),
+                defaultPrivilege(
+                    "default of SELECT only on tables in every schema",
+                    "$BETWEEN on tables in every schema",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR GRANT SELECT ON TABLES TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR REVOKE SELECT ON TABLES FROM $BETWEEN",
+                    ),
+                ),
+            )
+
         @JvmStatic
         fun faultsAfterTheSplit() =
             listOf(
@@ -296,6 +410,18 @@ class MetadataLoginGuardIntegrationTest {
                 ),
                 granted("CREATE", "SCHEMA customer_auth", "CREATE on schema customer_auth"),
                 granted("UPDATE", "TABLE flyway_schema_history", "UPDATE on the migration history"),
+                defaultPrivilege(
+                    "default on tables in schema customer_auth",
+                    "$BETWEEN on tables in schema customer_auth",
+                    listOf(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA customer_auth GRANT ALL ON TABLES TO $BETWEEN",
+                        "GRANT $BETWEEN TO $RUNTIME",
+                    ),
+                    listOf(
+                        "REVOKE $BETWEEN FROM $RUNTIME",
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE $MIGRATOR IN SCHEMA customer_auth REVOKE ALL ON TABLES FROM $BETWEEN",
+                    ),
+                ),
             )
     }
 }

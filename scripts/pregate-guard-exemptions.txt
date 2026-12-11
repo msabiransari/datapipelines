@@ -88,6 +88,7 @@ waived-for-cost ProbeVerificationTest  starts a nested build: GradleRunner (1.3 
 
 # waived-for-cost by time: a class measured over 120 s by itself in a stage-3 run (no container).
 waived-for-cost co.datapipelines.config.DriverVersionSpecDriftTest  measured 271 s alone (276 s in the full stage-3 run, 2026-11-15; its bump rehearsals walk the tree per case)
+waived-for-cost co.datapipelines.config.MetadataDefaultPrivilegeUpgradeStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataLoginGuardIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataLoginsStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataPrivilegeSplitIntegrationTest  starts a container or context: PostgreSQLContainer
