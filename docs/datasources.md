@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.85 (frozen contract — additive-only changes after this point)
+**Status:** v2.88 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-11
 
 ---
 
@@ -111,7 +111,7 @@ Identical to request, except:
   | LAKE | `region`, `endpoint`, `url_style` | shown | addressing; an operator debugging signature/region mismatches needs all three |
   | LAKE | `unsigned` | shown | whether reads skip the credential chain — the demo bucket's public-read posture |
   | LAKE | `memory_limit`, `threads`, `temp_directory` | shown | the §8C.4 engine limits the row actually runs with |
-  | LAKE | `attach` | shown | extra catalogs to attach at connect |
+  | LAKE | `attach` | shown | extra catalogs to attach at connect, as `alias=location` pairs; §4.2A states what a location may be |
   | any | a key the §5.6 classification refuses (`password`-suffixed, `access_key`-shaped, the `SECRET_VALUED_KEYS` set, `CREDENTIALS`, `SERVER_MANAGED`) | **hidden** | defense in depth: no such key is accepted under `dialect` today, and the filter exists so a future key cannot reopen the hole |
   | JDBC dialects | `properties.hikari.*` (the §5 pool tunables) | shown via the existing `pool` object | the pool's EFFECTIVE settings (value + unit + source layer), which is what an operator reads; the raw stored `properties.hikari` map has been on the wire since 094 |
 
@@ -335,8 +335,12 @@ Reference uses, none of them implemented: Snowflake `dialect.warehouse` / `diale
 | Step | Emitted when | What |
 |---|---|---|
 | `INSTALL`/`LOAD` | `dialect.catalog.kind` is declared | `httpfs` + `aws`, plus `iceberg` for the Iceberg kinds (`glue`, `s3_tables`, `rest`). |
+| Set the AWS credential policy | After the AWS extension loads | Disable implicit host credential fallback for the entire engine. |
+| Set the extension repository policy | Every lake engine, after the adapter's extension statements | Forbid custom repositories. The view prelude can still load bundled or default-repository extensions. |
 | `CREATE OR REPLACE SECRET dp_lake` | `dialect.catalog.kind` is declared | `TYPE s3` with `PROVIDER credential_chain` for `credential.kind: none` (the IAM chain), or `KEY_ID`/`SECRET` from the stored credential for `kind: password`. Plus `REGION` / `ENDPOINT` / `URL_STYLE` when declared. |
-| `ATTACH … (READ_ONLY)` | `dialect.attach` names `alias=location` pairs | Read-only is not configurable: a lake datasource is a READ connector. |
+| `ATTACH … (READ_ONLY)` | `dialect.attach` names `alias=location` pairs | Read-only is not configurable: a lake datasource is a READ connector. A location is a file path or an `s3://`, `https://` or `file://` URL (below). |
+
+**What an `attach` location may be (#1229).** The engine reads a location that starts with two or more letters, digits or underscores and a colon (`word:rest`, not `word://rest`) as the name of a storage type rather than a path, and would load an add-on for it. DP refuses such a location at save with `datasource.validation.properties_invalid` on `properties.dialect.attach`; the only words accepted are `duckdb:` and `iceberg:`. A row stored before the rule is refused with the same code when its pool is built, so it does not open. A path whose name holds a colon is written with a directory in front of it (`./a:b.db`).
 
 A lake with **no** `catalog.kind` — data on a mounted volume, an NFS export, files a sidecar syncs — emits neither extensions nor a secret. That conditional is not a convenience: `INSTALL httpfs` needs egress to DuckDB's extension repository, and emitting it for a datasource that never touches the network would turn an air-gapped deployment's working configuration into a connect failure.
 
@@ -583,10 +587,8 @@ The authoritative enumeration is the module's per-dialect refusal sets, pinned b
 | MYSQL | `allowLoadLocalInfile`, `autoDeserialize`, `allowPublicKeyRetrieval`, plus every `*FactoryClass`/plugin-class property of the pinned Connector/J |
 | H2 | `INIT` (RUNSCRIPT vector), `AUTO_SERVER` (the embedded engine would open a TCP listener with `-tcpAllowOthers` — a network port is a deployment change, not a connection property) |
 | SQLITE | `enable_load_extension`, `limit_attached` |
-| DUCKDB | the session-init-SQL-file option family of the pinned driver (connect-time fetch-and-run SQL); the six embedded-hardening keys of the paragraph below, `lock_configuration` included (#816); `http_proxy`, `http_proxy_username` and `http_proxy_password` (#845: a datasource's outbound path is configuration's, never a caller's — `LAKE` shares this set) |
+| DUCKDB | the session-init-SQL-file option family of the pinned driver (connect-time fetch-and-run SQL); the six embedded-hardening keys of the paragraph below, `lock_configuration` included (#816); the extension trust-store path and repository policy, implicit host credential fallback, the file-capable logging sink, extra HTTP headers and the HTTP log redaction control; `http_proxy`, `http_proxy_username` and `http_proxy_password` (#845: a datasource's outbound path is configuration's, never a caller's — `LAKE` shares this set) |
 | ORACLE | reviewed set of the pinned ojdbc when built with `-Poracle` (class-loading and file-path properties at minimum) |
-
-**A fifth kind, temporary: a correctness switch the pinned driver mishandles (#994).** `jdbc_stream_results` is refused on DUCKDB and LAKE datasources in both carriers. With streamed results the pinned DuckDB driver (1.5.6.0) ends a cursor without an error when the engine fails mid-stream, so a failed read would reach the caller as a complete, shorter result ([Staging §8.5](staging.md#85-the-duckdb-engine), **Streamed reads**). This is a TEMPORARY CORRECTNESS exception, not a security one: it is removed together with staging's guard when a driver throws mid-stream (`StreamedResultTripwireTest`), and §2 principle 8 is unchanged.
 
 **The credential-carrier rule (087), stated once:** a credential travels ONLY in `credential` (§3.4) — never in `jdbc_url`, never in `properties.*`. `credential.secret` is encrypted at rest (§7.1); `jdbc_url` and `properties_json` are stored plaintext and returned to `read`-scope principals (§3.2). There is no third carrier and no exception.
 
@@ -595,6 +597,11 @@ The suffix predicate below covers `…password`, `…passwd`, `…pwd`, `…secr
 Under `properties.hikari`, `exceptionOverrideClassName` joins the server-managed refusal set (arbitrary class instantiation). `connectionInitSql` joins it too (DS-SEC-22, 087): HikariCP runs it on every new connection, so it is connect-time SQL — the same §5.6 category as H2's `INIT` and DuckDB's `session_init_sql_file`, and it executes IN THIS PROCESS on the embedded engines. It is additionally server-DERIVED since 087 (§4.2A), so an operator passthrough would also silently replace the adapter's own setup. `readOnly` joins it too (workspaces design §6 layer 2b): the flag is the entity's — the server derives `HikariConfig.isReadOnly` from `is_readonly` — so operator passthrough must not flip it EITHER way on ANY datasource (`datasource.validation.properties_invalid` for `true` on a writable datasource and for `false` on a readonly one alike; silently hardening a writable one would be as much a lie as silently un-hardening a readonly one, and a properties-derived flag is a second source of truth the executor never sees). The refusal sets are part of every dialect adapter's contract — an adapter without a reviewed set is a defect, and the validation path must fail **closed** (an unknown or non-conforming adapter yields no exemption from refusal, never an empty set).
 
 **Embedded in-process dialects harden at the adapter, not just the refusal set (normative).** DuckDB and SQLite run **inside the server JVM**, so author-authored SQL against such a datasource executes in-process — a loaded native extension is arbitrary code in the server, not in a remote database. The refusal set governs `properties.jdbc`/`jdbc_url` keys, but DuckDB **autoloads** known/community extensions with no property involvement at all (`allow_community_extensions` and `autoload_known_extensions` default `true`). Therefore `DuckdbDialectAdapter.defaultProperties` sets, at connect (exact set verified against the pinned driver): `allow_unsigned_extensions=false`, `allow_community_extensions=false`, `autoload_known_extensions=false`, `autoinstall_known_extensions=false`, `enable_external_access=false`, and (#816, §5.8) `lock_configuration=true`. The **load-bearing lock is `enable_external_access=false`**: it is non-overridable by session SQL (a `SET … = true` from author SQL fails — "cannot enable external access while database is running"), and with the filesystem and network off, no `INSTALL`/`LOAD`/`ATTACH`/`read_csv`/`COPY` path is reachable regardless of the autoload toggles. (Verified before #816: `autoload_known_extensions`/`autoinstall_known_extensions` were settable at runtime, but **inert** — every actual load path is closed by the external-access lock; a `LOAD json` succeeds only because that extension is statically linked into the pinned jar, not fetched. Since #816 `lock_configuration=true` freezes them and every other engine setting after connect — measured on the pinned driver: of its 158 settings only the session state `search_path` and `schema` (`USE`) still change.) These six keys are **additionally refused in `properties.jdbc` / `jdbc_url`** (the DUCKDB entry of the §5.6 refusal set) — because `properties.jdbc` is applied *after* `defaultProperties` (§4.2), an operator could otherwise set `enable_external_access=true` and re-open the RCE surface; for an in-process engine that operator foot-gun is refused, not merely defaulted. `SqliteDialectAdapter.defaultProperties` sets, at connect: `enable_load_extension=false` (explicit hardening; already the driver default) and `limit_attached=0`. The **load-bearing lock is `limit_attached=0`**: this sets `SQLITE_LIMIT_ATTACHED` via the xerial driver's `sqlite3_limit()` call, which runs before author SQL and prevents any `ATTACH DATABASE` — a filesystem-access primitive that would let an attacker open and query any file on the server filesystem. Both keys are **additionally refused in `properties.jdbc` / `jdbc_url`** (the SQLITE entry of the §5.6 refusal set) so an operator cannot set `limit_attached=10` and re-open the surface. This is the datasource analogue of Staging §9.5's de-privileging: an in-process engine must not give author SQL — or an operator's `properties.jdbc` — a code-execution or filesystem-access primitive.
+
+The lake adapter disables implicit host credential fallback after it loads the AWS extension, then
+forbids custom extension repositories after its extension setup. Both settings apply to the whole
+engine, including later connections. A failed setup statement stops the pool from opening. Explicit
+credential-chain secrets continue to work.
 
 ### 5.7 Readonly datasources (flag semantics and enforcement layers)
 
@@ -617,17 +624,55 @@ A datasource flagged `is_readonly` (metadata-db §4.10, V4; workspaces design 20
 
 The flag is a first-class writable field since the workspaces surfaces slice. Whoever may edit a datasource may flip `readonly` on it — EXCEPT on an INSTANCE datasource (owned by no workspace; `global: true` on the wire), where only a super admin may, because every mutation of an instance datasource is a super admin's (workspaces design §6 last paragraph, D8; `DatasourceWorkspaceRules`). Every flag write crosses the registry's save boundary, so the pool is drained on update and rebuilds under the new `readOnly` setting at the next lease; there is no column-level UPDATE path, by construction. The §5.2 pool lifecycle is the mechanism — this paragraph is the pointer, not a second statement of it.
 
-### 5.8 The author-SQL guard on DUCKDB and LAKE leases (TEMPORARY, #816)
+### 5.8 The author-SQL guard on DUCKDB and LAKE leases
 
-**TEMPORARY (owner ruling 2026-11-03).** Every connection a `DUCKDB` or `LAKE` pool hands out passes each statement text through the raw-text author-SQL guard before the driver sees it — the same guard as DuckDB staging (lane #795). It accommodates a defect in the pinned engine, reported privately to its maintainers; it is removed when a fixed engine is pinned, and nothing else may come to depend on it.
+Every connection a `DUCKDB` or `LAKE` pool hands out passes statement text through
+the shared author-SQL guard before the driver sees it. DuckDB staging uses the same guard.
+
+**Temporary part (owner ruling 2026-11-03).** It accommodates a defect in the pinned engine,
+reported privately to its maintainers. This part comes out when a fixed engine is pinned,
+and nothing else may come to depend on it.
+
+**Standing part (owner ruling 2026-12-11).** It refuses engine-wide activity and resource
+features, parser controls, cloud administration and newer catalog maintenance and scan
+interfaces. The table-function review test loads the four verified extensions. A new
+function must be reviewed and either allowed or refused before an upgrade can pass.
+
+It also refuses statements, by their keywords:
+
+| Statement | Why | Instead |
+|---|---|---|
+| `ATTACH`, of any kind, an in-memory one included | it opens storage the datasource did not register | a lake's catalogs are its `attach` setting (§4.2A); a pipeline's intermediate tables live in staging |
+| `IMPORT DATABASE` | it runs SQL read from a file | write the SQL in the node |
+| `CONNECT`, new in DuckDB 2.0 | it opens storage the datasource did not register | a datasource of its own for each database |
+| The statements that manage or list external resources, new in DuckDB 2.0 | engine-wide resource features, as above | none |
+
+`DETACH` is not refused. The statement sweep tests ask the pinned engine, for every code point up to U+2FFFF, which spellings of these it runs, and require each to be refused.
 
 - **Where.** At the pool: the lease is a JDBC decorator (`co.datapipelines.typesystem.jdbc`, [Module Structure §5](module-structure.md)) over Hikari's own connection, so every author path — pipeline nodes, `sql_probe`, preview rows, parameter selectors, introspection — is covered with no call site changed. Every JDBC entry point that takes SQL text (each `execute*`/`addBatch`/`prepareStatement` overload) checks first; `prepareCall` is refused; nothing reachable unwraps to the driver. DP's own connection setup (`connectionInitSql`, the lake owner's initializer, the session postlude) runs on the physical connection inside the pool and never meets it. Every other dialect's lease is unchanged.
-- **Rule.** Over the whole text, case-insensitively, string literals and comments included: a short list of engine function names is refused anywhere, and a call to either of the engine's SQL-text table functions is refused — the name, quoted or not, followed by `(` or a comment opener after any run of the separators the engine accepts between a name and its argument list (ASCII whitespace and 18 Unicode space, format and control characters, measured over U+0001–U+2FFFF on the pinned driver). The names live in source (`DuckDbAuthorSqlGate`), pinned by a catalog test that goes red when a driver bump changes the engine's function set, and by a separator sweep that asks the engine itself which call forms it runs.
+- **Rule.** Both parts inspect the whole text, case-insensitively, including strings, quoted identifiers and comments. The temporary part also refuses calls to the engine's SQL-text functions. The names live in source. The spelling tests check the pinned engine's accepted call forms.
 - **Refusal.** SQLState `42501`, a message naming what was found and never echoing the author's text. An author statement's refusal surfaces as `pipeline.node.query_execution_failed` carrying that message — on a pipeline node, `sql_probe`, preview rows and a parameter selector — never `datasource.table_forbidden`, because the privilege classifier (§5.6's boundaries, 123 §A) excludes the guard's own refusal type: no table was read and no credential is at fault.
-- **False positives (stated).** The guard reads raw text, so it also refuses an ordinary statement whose string literal, comment or identifier — a lake table's name or location included — contains one of the refused names, or that writes one of the SQL-text function names directly before `(` or a comment. The author rewrites the statement; there is no escape hatch. A statement DP generates meets the same rule, so a writeback into, or the introspection of, a table so named fails under that operation's own code.
-- **Configuration lock.** A `DUCKDB` connection opens with `lock_configuration=true` (§5.6), so author SQL can change no engine setting — only session state (`SET search_path`, `USE`). A `LAKE` instance is **not** locked: the lock is engine-wide, and a second pool joining a named or file engine (a rebuild beside a live generation, a second datasource on the same file) must still apply its own `memory_limit`/`threads`/`temp_directory` — measured red on the pinned driver. A lake opens with external access enabled. Its configuration remains mutable, so that initial setting is not an author-SQL invariant; the statement guard applies independently of it.
-- **Cost.** Measured on a 10 kB statement: ~17 µs when the text never spells the SQL-text function word (a literal pre-filter skips the pattern), ~290 µs in the worst ordinary case (the word in every one of 1,000 column names).
+- **False positives (stated).** The guard reads raw text, so it also refuses an ordinary statement whose string literal, comment or identifier — a lake table's name or location included — contains one of the refused names, or that writes one of the SQL-text function names directly before `(` or a comment. The statements add their keywords: the bare word `attach`, anywhere, in any case (a string, a comment, a column named `attach` or `reattach`); the words `import database` together; and the bare word `connect` unless a quote stands directly before it (`'connect'` and `"connect"` pass). A longer word passes: `attachment`, `attached`, `attach_id`, `import_date`, `disconnect`, `connect_rate`. The author rewrites the statement; there is no escape hatch. A statement DP generates meets the same rule, so a writeback into, or the introspection of, a table so named fails under that operation's own code.
+- **What the statement rules do not claim.** They close author text. The add-ons a lake loads stay loaded, and its storage secret stays visible to them; taking the cloud add-on out of the engine that runs author SQL is tracked separately.
+- **Configuration lock.** A `DUCKDB` instance freezes engine settings at open and still accepts session state such as `SET search_path` and `USE`. Managed lake generations lock their settings after initialization. External lake engines stay unlocked so a joining pool can apply its limits. Every lake engine forbids custom extension repositories at open, and the engine keeps that restriction for its lifetime. Where the adapter loads AWS it turns off implicit host credential fallback. The adapter can still use host identity through its configured secret. An external lake can already create a secret through author SQL under its existing engine policy.
+- **Cost.** With every rule in place (measured 2026-12-11), the mean on the 10 kB SQL fixtures was 143 µs without the SQL-text function word and 392 µs with that word in each of 1,000 column names.
 - **Residuals.** `ResultSet.getStatement()` returns the driver's statement, and `DatabaseMetaData` runs the driver's own SQL — both reachable from DP code only, never from author text.
+
+### 5.9 DuckDB 2.0 and saved author SQL
+
+The bundled engine is DuckDB 2.0. Two expressions an author may have saved before the upgrade read differently on it. Measured 2026-12-10 on both drivers (`duckdb_jdbc` 1.5.6.0 and 2.0.1.0), each with its own defaults; `names` holds the rows `cat` and `bobcat`:
+
+| Saved SQL | 1.5 | 2.0 | Write instead (the same result on both) |
+|---|---|---|---|
+| `SELECT name FROM names WHERE name ~ 'cat'` | `cat` (the whole value must match) | `cat`, `bobcat` (a match anywhere) | `WHERE regexp_full_match(name, 'cat')` → `cat` |
+| `SELECT name FROM names WHERE name !~ 'cat'` | `bobcat` | no row | `WHERE NOT regexp_full_match(name, 'cat')` → `bobcat` |
+| `SELECT list_apply([2,4], x -> x + 1)` | `[3, 5]` | refused: `Binder Error: Deprecated lambda arrow (->) detected` | `list_apply([2,4], lambda x : x + 1)` → `[3, 5]` |
+
+The first two are the ones to look for: they still run, and return other rows. The third fails the node, so a run shows it.
+
+DP does not rewrite saved SQL and sets no legacy parser option: what an author wrote is what the engine reads. Before an upgrade, find the pipelines and templates that use these forms and compare their results on both versions ([Deployment §3.1.1](deployment.md#311-upgrading-a-deployment-across-duckdb-20)). This applies to SQL that runs on DuckDB: a `DUCKDB` or `LAKE` datasource, and a DuckDB tempdb.
+
+**2026-12-11: two statements stop working (compatibility).** A node on a `DUCKDB` or `LAKE` datasource, or on DuckDB staging, can no longer run `ATTACH` (an in-memory one included) or `IMPORT DATABASE`: the author-SQL guard refuses both (§5.8), and the node fails with `pipeline.node.query_execution_failed`. Text that only holds the bare word `attach` is refused too. Both ran on a 1.5 release. Before upgrading, search saved SQL for both words.
 
 ---
 
@@ -1505,7 +1550,7 @@ come from is the operator key `datapipelines.duckdb.extension-directory`
 ([configuration.md §3.25](configuration.md#325-duckdb-extension-directory-dp-lake)):
 
 - **Set — the shipped image**: the published image bundles the four extensions for DuckDB
-  core **v1.5.6** under `/opt/duckdb/extensions/v1.5.6/<platform>/` (+108 MB uncompressed),
+  core **v2.0.1** under `/opt/duckdb/extensions/v2.0.1/<platform>/` (+161 MB uncompressed),
   the `<platform>` following the image build's architecture (`linux_amd64` or `linux_arm64`
   via the Dockerfile's `TARGETARCH` mapping), and
   exports the variable from the Dockerfile. Every lake connection then runs
@@ -1601,7 +1646,7 @@ On boot, a backfill scans each released version that has no row, or a row from a
   site's DATASOURCE's, read from its URL without opening a connection: `memory` for the
   anonymous URL and for `:memory:<label>` / `memory:<label>`, and for a file the name DuckDB
   gives it (the last path segment up to its first `.`, so `/data/shop.db` is `shop`; a file
-  named `main`, `temp` or `system` is `main_db`, `temp_db`, `system_db`). When the catalog cannot
+  named `main`, `temp` or `system`, in any case, gains `_db` and keeps its case: `main_db`, `Main_db`). When the catalog cannot
   be read (the datasource is gone, or its URL is another form, such as `md:`), a name written
   with a catalog is recorded unresolved and gets no availability check; one- and two-part names
   resolve as above. Only a later scan corrects it: a new release, or the next scanner version.
@@ -1890,6 +1935,9 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.88 | 1229 (#1229) | **§5.8:** the standing part of the author-SQL guard also refuses statements: `ATTACH`, `IMPORT DATABASE`, and two kinds new in DuckDB 2.0. **§3.2 and §4.2A:** what a lake's `attach` location may be, refused at save and at pool build. **§5.9:** the dated compatibility entry. |
+| 2026-12-11 | v2.87 | 1229 (#1229) | **§4.2A and §5.6–§5.8:** lake startup closes implicit cloud credential fallback and custom extension trust. The author-SQL guard has temporary and standing refusals, and the reviewed table-function inventory is checked on each upgrade. |
+| 2026-12-10 | v2.86 | 1229 (#1229) | §5.6 loses its fifth, temporary kind: `jdbc_stream_results` is accepted again on DUCKDB and LAKE in both carriers, because the pinned driver (2.0.1.0) now raises an engine error from a streamed cursor (#994 closed). §8C.9: a database file named `main`, `temp` or `system` in any case takes the `_db` suffix, as the 2.0 engine names it. **New §5.9 "DuckDB 2.0 and saved author SQL":** `~`, `!~` and the arrow lambda read differently on 2.0, with the rewrite that means the same on both. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
 | 2026-12-06 | v2.84 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |
 | 2026-12-04 | v2.83 | #792 the lake question inside Promote | §8C.9 "Who reads it": the sender reads its rows of every planned release before the first push and asks the target about each name as written (rest-api §18.3); a name the target cannot serve refuses the press before anything is sent. |

@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.96 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.97 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-10
 
 ---
 
@@ -102,7 +102,7 @@ The switch is `datapipelines.observability.logging.format` ([configuration.md §
 | `mcp-server` | tool calls (tool name + caller), transport errors |
 | `web` | request log (method, path, status, duration), CORS preflight, SSE connections opened/closed; `staging.scratch.health` on a scratch-health status change: WARN into a non-`UP` status (path, `usable_bytes` or `unknown` on a failed reading, `threshold_bytes`, reason), INFO on return to `UP` (path, reason with the usable and threshold bytes); never one per probe (§6.1, #806) |
 
-The tables below catalogue fourteen namespaces: `audit`, `dashboard`, `datasource`, `endpoint`, `execution`, `pipeline`, `shutdown`, `parameter`, `lake`, `mail`, `persistence`, `scheduler`, `retention` and `staging` (§3.4Z only). The first thirteen are enforced by `ObservabilityEventCatalogParityTest` (#439, #443); `staging` is not (the test's `ENFORCED` map has no entry for it, and `staging.scratch.health` is catalogued in the module table above, which the test does not read): the `event=<namespace>.<name>` literals under `modules/<module>/src/main/kotlin` and the backticked names in these tables' event column must agree in both directions. Per-namespace non-vacuity floors prevent an empty extraction from passing. This is a source-text check (comments count), not an AST or runtime inventory; uncatalogued code namespaces remain outside it. Computed event identities in files logging an enforced namespace are refused. The two exact retained `audit_log write failed` formats in `AuditLogger.kt` (§3.4G) carry an audit-row identity in `event={}` rather than a structured-log identity; each exception is pinned to that file and required exactly once. `audit_event={}` is a separate field.
+The tables below catalogue thirteen namespaces: `audit`, `dashboard`, `datasource`, `endpoint`, `execution`, `pipeline`, `shutdown`, `parameter`, `lake`, `mail`, `persistence`, `scheduler` and `retention`. All thirteen are enforced by `ObservabilityEventCatalogParityTest` (#439, #443); `staging.scratch.health` is catalogued in the module table above, which the test does not read: the `event=<namespace>.<name>` literals under `modules/<module>/src/main/kotlin` and the backticked names in these tables' event column must agree in both directions. Per-namespace non-vacuity floors prevent an empty extraction from passing. This is a source-text check (comments count), not an AST or runtime inventory; uncatalogued code namespaces remain outside it. Computed event identities in files logging an enforced namespace are refused. The two exact retained `audit_log write failed` formats in `AuditLogger.kt` (§3.4G) carry an audit-row identity in `event={}` rather than a structured-log identity; each exception is pinned to that file and required exactly once. `audit_event={}` is a separate field.
 
 #### 3.4A The pool-retirement events (094)
 
@@ -583,18 +583,6 @@ figures only: no file location, no storage endpoint, no message text, no credent
 | WARN | `lake.maintenance.compaction_blocked` | The part ended with files no run can take (once per blocked result): the part's outcome is `capacity`. With `limit_source=scratch` and a group's input as the largest need, the scratch database ran out mid-sort: the evidence to raise `compaction-scratch-factor` or `admission.scratch-bytes` | `run_id`, `table_id`, `blocked` (files), `largest_need_bytes`, `limit_bytes`, `limit_source` (`cap` \| `scratch` \| `time`), `grant_bytes` (the run's scratch for the part), `committed`, `left_for_fresh_run` |
 | WARN | `lake.maintenance.compaction_deadline` | A statement or the open of the run's scratch database failed after the run's deadline: the clock decided it was the deadline (whatever the driver said), the group is abandoned and the part ends `deadline` | `deadline`, `cause`, `sql_state` |
 
-#### 3.4Z The streamed-read guard events (#994, TEMPORARY)
-
-The guard of [Staging §8.5](staging.md#85-the-duckdb-engine) (**Streamed reads**) on an author's DuckDB tempdb read (a
-caller or a non-lake write-back output). Logged from the `dag` module (`NodeRunner`); removed with the guard when the
-pinned DuckDB driver throws mid-stream. Ids, a fixed kind word and an engine message only: never the author's SQL, a
-bound value, a row value or a path.
-
-| Level | Event | When | Fields |
-|---|---|---|---|
-| INFO | `staging.guard.unguarded_read` | An author's tempdb read that the written form does not take (the engine's parse refuses it: `SHOW …`, `SHOW TABLES`, `DESCRIBE`, `SUMMARIZE`, a `PIVOT` without an `IN` list, `PRAGMA`, `EXPLAIN`, several statements in one text) has executed and is read as before, without a count; once per read | `execution_id`, `node`, `kind` (`MULTI` for several statements; else `PIVOT` when the word PIVOT stands outside quotes and comments, a nested one included; else the statement's first word upper-cased — `SHOW`, `DESCRIBE`, `SUMMARIZE`, `PRAGMA`, `EXPLAIN`, …; `OTHER` when it starts with no word) |
-| WARN | `staging.guard.drop_failed` | The `DROP` of the guard's own `dp_guard_<uuid>` relation, after a written read, failed (on success, failure or cancel); the read's own outcome stands and the staging database's close deletes its file anyway | `execution_id`, `node`, `cause` (the engine's message for the failed `DROP`) |
-
 #### 3.4AA The runtime capture events (#1043)
 
 Runtime capture of published mutations ([REST API §26](rest-api.md#26-runtime-capture-of-published-mutations)) writes a captured execution's declared outputs to private tables. These lines are its operational record and are **value-free by construction**: identifiers, counts and exception class names only — never a captured value, a request body, a header, a key or an exception message (a driver message can quote the rejected row). The administrator actions themselves (start, stop, inspection) are audit rows, not log lines ([Auth §10.1](auth.md)).
@@ -913,6 +901,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v1.97 | 1229 (#1229) | **§3.4Z is removed** with #994's guard: `staging.guard.unguarded_read` and `staging.guard.drop_failed` are no longer logged. §3.4's namespace sentence: thirteen catalogued, all enforced. |
 | 2026-12-05 | v1.96 | #1167 #1168 #1169 the target client's answers are bounded | **§3.4D:** `pipeline.promotion.lens_unavailable` names four new `reason` words — `workspace_mismatch`, `answer_too_large`, `answer_deadline`, `client_closed`; `pipeline.promotion.push_failed` carries the reason word as `cause` where the ending has no exception, and `limit_bytes` with `answer_too_large`; NEW INFO `pipeline.promotion.answer_refused` for a fresh inventory read or a lake question whose answer is refused. |
 | 2026-12-04 | v1.95 | #888 the tree shows what the target holds | **§3.4D, `pipeline.promotion.lens_unavailable`:** the probe can also be made by a dependency tree's target marks, so the WARN can follow a tree read by an author, a workspace admin or a super admin; a viewer's tree never probes, and no probe is made for marks without a configured target. **§4.1, `datapipelines.promotion.lens.inventory`:** it counts every cached inventory read — the lens's and the tree marks' share the one cache. No event, metric or field added. |
 | 2026-12-04 | v1.94 | promotion-tree-walk, APIs as rows | **§3.4F:** `endpoint.promotion_legacy_omitted` and its sentence retired — a legacy row is never a promotion row, so no batch omits one. |

@@ -4,9 +4,13 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.DriverManager
 
 /**
@@ -58,6 +62,44 @@ class DuckDbVersionTest {
         }
         loadFrom("jdbc = 1.5.6.0 \n") shouldBe DuckDbVersion("1.5.6.0")
     }
+
+    @Test
+    fun `every core and bundled table function has exactly one reviewed disposition`(
+        @TempDir scratch: Path,
+    ) {
+        DuckDbTableFunctionReview(scratch, verifiedExtensions(scratch)).verify()
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `external lake settings and the Iceberg prelude survive a joining pool`(
+        bundled: Boolean,
+        @TempDir scratch: Path,
+    ) {
+        val directory = if (bundled) verifiedExtensions(scratch).toString() else null
+        LakeEnginePolicyChecks(scratch).checkExternal(directory)
+    }
+
+    @Test
+    fun `managed lake retains the engine policy after lockdown`(
+        @TempDir scratch: Path,
+    ) {
+        LakeEnginePolicyChecks(scratch).checkManaged(verifiedExtensions(scratch).toString())
+    }
+
+    @Test
+    fun `a locked DUCKDB lease refuses extension repository creation before filesystem access`(
+        @TempDir scratch: Path,
+    ) {
+        LakeEnginePolicyChecks(scratch).checkLockedDuckDb()
+    }
+
+    private fun verifiedExtensions(scratch: Path): Path =
+        VerifiedDuckDbExtensions.prepareVerifiedExtensions(
+            repoFile("deploy/duckdb-extensions.sha256").parentFile.parentFile.toPath(),
+            scratch.resolve("extensions"),
+            listOf("httpfs", "aws", "avro", "iceberg"),
+        )
 
     private fun loadFrom(text: String): DuckDbVersion {
         val root = Files.createTempDirectory("duckdb-version").toFile()

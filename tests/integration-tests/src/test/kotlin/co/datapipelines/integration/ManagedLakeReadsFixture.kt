@@ -21,6 +21,7 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
@@ -530,18 +531,53 @@ class ManagedLakeReadsFixture(
                 .invoke(pool) as Connection
         }
 
-        /** The CPU nanoseconds [run]'s thread burned once two reads apart show it rising: the engine is executing. */
+        /**
+         * CPU nanoseconds of each thread of this process that may be running a query: a native engine worker is no Java
+         * thread, so the thread bean cannot see it. The JVM's own compiler, collector and VM threads are left out by name.
+         * Empty where the platform has no such listing.
+         */
+        private fun nativeThreadCpu(): Map<Path, Long> {
+            val tasks = Path.of("/proc/self/task")
+            if (!Files.isDirectory(tasks)) return emptyMap()
+            return Files.list(tasks).use { entries ->
+                entries
+                    .toList()
+                    .mapNotNull { task ->
+                        try {
+                            val name = Files.readString(task.resolve("comm"))
+                            if (JVM_SERVICE_THREADS.any(name::startsWith)) return@mapNotNull null
+                            task to Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
+                        } catch (_: IOException) {
+                            // A thread can exit between listing the task directory and reading its counters.
+                            null
+                        }
+                    }.toMap()
+            }
+        }
+
+        /** Thread names (as the kernel lists them) of the JVM's own services, which burn CPU with no query running. */
+        private val JVM_SERVICE_THREADS = listOf("C1 Compiler", "C2 Compiler", "GC Thread", "G1 ", "VM ")
+
+        /** Observes an unfinished query consuming CPU on its JDBC caller or a native engine worker. */
         internal fun awaitBurning(run: LongRead): Long {
             val threads = ManagementFactory.getThreadMXBean()
+            val caller = run.thread.threadId()
+            val minimum = Duration.ofMillis(EXECUTING_CPU_MIN_MILLIS).toNanos()
             val until = System.nanoTime() + Duration.ofSeconds(EXECUTING_BUDGET_SECONDS).toNanos()
             while (System.nanoTime() < until) {
-                val before = threads.getThreadCpuTime(run.thread.threadId())
+                val callerBefore = threads.getThreadCpuTime(caller)
+                val nativeBefore = nativeThreadCpu()
                 Thread.sleep(EXECUTING_GAP_MILLIS)
-                val after = threads.getThreadCpuTime(run.thread.threadId())
+                val callerAfter = threads.getThreadCpuTime(caller)
                 withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
-                if (before >= 0 && after - before >= Duration.ofMillis(EXECUTING_CPU_MIN_MILLIS).toNanos()) return after
+                if (callerBefore >= 0 && callerAfter - callerBefore >= minimum) return callerAfter
+                nativeThreadCpu()
+                    .entries
+                    .firstOrNull { (task, after) ->
+                        nativeBefore[task]?.let { before -> after - before >= minimum } == true
+                    }?.let { return it.value }
             }
-            error("the query thread never burned CPU within $EXECUTING_BUDGET_SECONDS s")
+            error("the unfinished query did not consume the minimum CPU within the witness budget")
         }
 
         internal fun awaitUntil(

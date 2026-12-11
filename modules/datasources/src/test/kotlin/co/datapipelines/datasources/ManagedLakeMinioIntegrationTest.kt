@@ -1,8 +1,11 @@
 package co.datapipelines.datasources
 
+import co.datapipelines.datasources.pooling.ConnectionPool
+import co.datapipelines.datasources.pooling.HikariConnectionPool
 import co.datapipelines.datasources.pooling.PoolCloser
 import co.datapipelines.logcapture.capturingLogs
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -180,7 +183,7 @@ class ManagedLakeMinioIntegrationTest {
             val first = pool.leaseConnection()
             val second = pool.leaseConnection()
             try {
-                listOf(first, second).forEach { assertLockedDown(it, parquet, local) }
+                listOf(first, second).forEach { assertLockedDown(pool, it, parquet, local) }
             } finally {
                 second.close()
                 first.close()
@@ -200,6 +203,7 @@ class ManagedLakeMinioIntegrationTest {
      * and `RESET` of each are refused by the configuration lock, so the term holds for every query a lease runs.
      */
     private fun assertLockedDown(
+        pool: ConnectionPool,
         connection: Connection,
         parquet: Path,
         local: Path,
@@ -208,13 +212,23 @@ class ManagedLakeMinioIntegrationTest {
             listOf<() -> Unit>(
                 { refusal(connection, "SELECT * FROM read_parquet('$parquet')") shouldContain "disabled" },
                 { refusal(connection, "COPY (SELECT 1) TO '${local.resolve("out.csv")}'") shouldContain "disabled" },
-                { refusal(connection, "ATTACH '${local.resolve("x.duckdb")}' AS x") shouldContain "disabled" },
+                // #1229: the author-SQL guard refuses these two statements before the driver; the engine's own
+                // lock is the wall behind it, asked on the pool's connection of the same engine.
+                { refusal(connection, attach(local)) shouldContain "DuckDB statement `ATTACH` is not offered" },
+                { refusal(connection, "ATTACH ':memory:' AS dp_probe") shouldContain "DuckDB statement `ATTACH` is not offered" },
+                { shouldThrow<DuckDbAuthorSqlRefusal> { connection.prepareStatement("ATTACH ? AS dp_probe") } },
+                { count(connection, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'dp_probe'") shouldBe 0 },
+                { refusal(connection, "IMPORT DATABASE '$local'") shouldContain "DuckDB statement `IMPORT DATABASE` is not offered" },
+                { refusal(connection, "PRAGMA import_database('$local')") shouldContain "DuckDB capability `import_database`" },
+                { refusal((pool as HikariConnectionPool).poolConnectionOf(connection), attach(local)) shouldContain "disabled" },
                 { refusal(connection, "SET disabled_filesystems = ''") shouldContain "locked" },
                 { refusal(connection, "SET lock_configuration = false") shouldContain "locked" },
                 { count(connection, "SELECT count(*) FROM trips") shouldBe ICEBERG_ROWS },
             ) + httpBoundsLocked(connection) + egressProxyLocked(connection)
         ).toTypedArray(),
     )
+
+    private fun attach(local: Path): String = "ATTACH '${local.resolve("x.duckdb")}' AS x"
 
     /**
      * #845 (D2, Security): a lease can neither point the engine's object-store traffic at a proxy of its own nor clear
