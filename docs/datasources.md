@@ -1,6 +1,6 @@
 # Datasources Specification
 
-**Status:** v2.87 (frozen contract — additive-only changes after this point)
+**Status:** v2.88 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
 **Last updated:** 2026-12-11
@@ -1895,6 +1895,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.88 | #1255 | §8C.9: scanner version 3. A site renders over the deployment's org and platform values (#1245) and a key another node writes takes its sample (#1256), so the boot backfill re-scans what is indexed. No wire change. |
 | 2026-12-11 | v2.87 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |
 | 2026-12-09 | v2.86 | #1133 | §6.2 includes dashboard lookups in the any-version delete guard and visible refusal details. |
 | 2026-12-06 | v2.85 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |

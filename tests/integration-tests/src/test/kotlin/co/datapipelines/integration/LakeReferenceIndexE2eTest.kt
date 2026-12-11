@@ -11,6 +11,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
@@ -263,6 +264,41 @@ class LakeReferenceIndexE2eTest {
         withClue("non-vacuity: the pass must scan the version it lacks") { scanned shouldBeGreaterThanOrEqual 1 }
         failed shouldBe 0
         sourceJdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$id' AND resolved") shouldBe "2"
+
+        backfillPass() shouldBe (0 to 0)
+    }
+
+    @Test
+    @Order(5)
+    fun `the boot backfill re-scans a row an older scanner stored unscannable - the org-key reader is indexed`() {
+        val id = pipelineId(REGIONAL_PIPELINE)
+        // What version 2 stored for the org-key reader: its references gone, its row unscannable for a render the
+        // deployment's own org values now satisfy.
+        sourceJdbc.execute("DELETE FROM lake_table_references WHERE entity_id = '$id'")
+        sourceJdbc.execute(
+            "UPDATE lake_reference_scans SET scanner_version = 2, status = 'unscannable', " +
+                "reasons_json = '[{\"site\":\"node:read_regional\",\"kind\":\"render_failed\"," +
+                "\"detail\":\"$REGIONAL_TEMPLATE@1\"}]'::jsonb WHERE entity_id = '$id'",
+        )
+        val stored =
+            sourceJdbc.rows(
+                "SELECT scanner_version::text AS scanner_version, status FROM lake_reference_scans WHERE entity_id = '$id'",
+            )
+        withClue("the plant must be one row of what version 2 stored: $stored") {
+            stored.size shouldBe 1
+            stored.first()["scanner_version"] shouldBe "2"
+            stored.first()["status"] shouldBe "unscannable"
+        }
+
+        val (scanned, failed) = backfillPass()
+        withClue("non-vacuity: the pass must re-scan the row the older scanner stored") { scanned shouldBeGreaterThanOrEqual 1 }
+        failed shouldBe 0
+        sourceJdbc.scalar("SELECT scanner_version::text FROM lake_reference_scans WHERE entity_id = '$id'") shouldBe SCANNER_VERSION
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id'") shouldNotBe "unscannable"
+        sourceJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "events"))
 
         backfillPass() shouldBe (0 to 0)
     }
@@ -1147,7 +1183,7 @@ class LakeReferenceIndexE2eTest {
             )
 
         /** `LakeReferenceScanService.SCANNER_VERSION` — spelled here, since this module cannot import it. */
-        private const val SCANNER_VERSION = "2"
+        private const val SCANNER_VERSION = "3"
 
         private val sourceDb = SharedE2e.scratchDatabase("lake_reference_778_src")
         private val receiverDb = SharedE2e.scratchDatabase("lake_reference_778_recv")

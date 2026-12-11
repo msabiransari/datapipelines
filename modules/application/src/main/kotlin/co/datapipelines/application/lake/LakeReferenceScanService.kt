@@ -293,9 +293,11 @@ class LakeReferenceScanService(
         /**
          * Bumped whenever the scanner's answer for the same content can change (a classifier narrowing, a resolver rule);
          * the boot backfill re-scans every row below it (metadata-db §4.41 `scanner_version`). 2 (#790): `c.s.t` resolves
-         * against the site's datasource's own default catalog, no longer the parse engine's `memory`.
+         * against the site's datasource's own default catalog, no longer the parse engine's `memory`. 3 (#1245, #1256): a
+         * site renders over the deployment's org and platform values, and a key another node writes takes its sample; a
+         * row stored `unscannable` for either reason is scanned again.
          */
-        const val SCANNER_VERSION = 2
+        const val SCANNER_VERSION = 3
 
         /** The scanner's own reason kinds beside the classifier's ([TemplateCompletenessClassifier.Kind]). */
         const val KIND_RENDER_FAILED = "render_failed"
