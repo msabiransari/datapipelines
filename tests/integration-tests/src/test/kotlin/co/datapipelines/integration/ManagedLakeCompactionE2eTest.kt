@@ -193,7 +193,7 @@ class ManagedLakeCompactionE2eTest {
     @Test
     fun `C13 b - a reservation too small for the sort is capacity by scratch, nothing committed, the scratch released`() {
         val pipeline = createPipeline(SPILLS)
-        repeat(2) { n -> deliver(pipeline, spilling(start = n * SPILLS_ROWS, rows = SPILLS_ROWS)) }
+        repeat(SPILLS_DELIVERIES) { n -> deliver(pipeline, spilling(start = n * SPILLS_ROWS, rows = SPILLS_ROWS)) }
         val before = revisions(SPILLS)
         measure() shouldContain tableId(SPILLS).toString()
 
@@ -933,7 +933,16 @@ class ManagedLakeCompactionE2eTest {
         private const val TIMING_REPEATS = 2_500
         private const val TIMING_ROWS = 6_000L
         private const val TWO_GROUPS_ROWS = 100_000L
-        private const val SPILLS_ROWS = 400_000L
+
+        /**
+         * #1270: four deliveries of 200,000 rows, so the compaction still sorts 800,000 rows while each delivery's own
+         * ordered append stays clear of the 128 MB staging memory limit. Measured on DuckDB 2.0.1.0 with the staging
+         * settings (4 threads, 128 MiB of temp): the append's ordered scan of 400,000 rows of this shape failed 5 of 5
+         * at 112 MB and passed at 128 MB, a margin the append's write buffers sometimes used up on CI; 200,000 rows
+         * passed 5 of 5 at 64 MB. The floor itself is #993's.
+         */
+        private const val SPILLS_DELIVERIES = 4
+        private const val SPILLS_ROWS = 200_000L
         private const val MISSING_ROWS = 1_000L
         private const val ADAPTER_GRANT = 950L shl 20
         private const val MIN_FIRST_ROW_MILLIS = 2_000L
@@ -1047,7 +1056,7 @@ class ManagedLakeCompactionE2eTest {
         @DynamicPropertySource
         fun properties(registry: DynamicPropertyRegistry) {
             ManagedLakeDeliveryProperties.register(registry, SECRET, oidc.issuer, LAKE, BUCKET)
-            // Each delivery reserves 32 MB x 4 = 128 MiB: the 400,000-row inputs of the spilling table sort in their own
+            // Each delivery reserves 32 MB x 4 = 128 MiB: the 200,000-row inputs of the spilling table sort in their own
             // delivery. The budget holds that and the adapter's 950 MiB reservation (C14 through the adapter), never at
             // the same time; 2 GB lets the stored C14 case's run declare enough for its whole sort to spill (only the
             // deadline may stop it there).
