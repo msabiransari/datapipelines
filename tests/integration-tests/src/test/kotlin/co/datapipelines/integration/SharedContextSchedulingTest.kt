@@ -69,12 +69,12 @@ class SharedContextSchedulingTest {
     fun `SharedContextClassOrderer groups shared classes with clean members before dirty members`() {
         val classes =
             listOf(
+                SharedContextSchedulingTest::class.java, // Module-local class with no Spring context
                 PipelineCompositionE2eTest::class.java, // V30_TwoOidc singleton
                 FamilyRootsReleaseCascadeE2eTest::class.java, // G01_OneOidc dirty
                 ParameterCascadeE2eTest::class.java, // G02_TwoOidc clean
                 DependenciesGoldenE2eTest::class.java, // G01_OneOidc clean
                 OidcOnlyRegressionE2eTest::class.java, // G02_TwoOidc clean
-                ArchitectureGuardTest::class.java, // NO_CONTEXT plain
                 TemplateImportClosureE2eTest::class.java, // G01_OneOidc clean
             )
         val ordered = applyOrderer(SharedContextClassOrderer(), classes)
@@ -85,8 +85,8 @@ class SharedContextSchedulingTest {
                 FamilyRootsReleaseCascadeE2eTest::class.java,
                 OidcOnlyRegressionE2eTest::class.java,
                 ParameterCascadeE2eTest::class.java,
-                ArchitectureGuardTest::class.java,
                 PipelineCompositionE2eTest::class.java,
+                SharedContextSchedulingTest::class.java,
             )
     }
 
@@ -99,8 +99,8 @@ class SharedContextSchedulingTest {
                 DependenciesGoldenE2eTest::class.java, // G01_OneOidc clean
                 ParameterCascadeE2eTest::class.java, // G02_TwoOidc clean
                 TemplateImportClosureE2eTest::class.java, // G01_OneOidc clean
+                SharedContextSchedulingTest::class.java, // Module-local class with no Spring context
                 PipelineCompositionE2eTest::class.java, // V30_TwoOidc singleton
-                ArchitectureGuardTest::class.java, // NO_CONTEXT plain
             )
         val ordered = applyOrderer(SharedContextReverseMemberOrderer(), classes)
         ordered shouldBe
@@ -110,8 +110,8 @@ class SharedContextSchedulingTest {
                 FamilyRootsReleaseCascadeE2eTest::class.java,
                 ParameterCascadeE2eTest::class.java,
                 OidcOnlyRegressionE2eTest::class.java,
-                ArchitectureGuardTest::class.java,
                 PipelineCompositionE2eTest::class.java,
+                SharedContextSchedulingTest::class.java,
             )
     }
 
