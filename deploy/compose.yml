@@ -242,9 +242,7 @@ services:
       DATAPIPELINES_ENDPOINTS_TIMEOUT_MIN_SECONDS: ${DATAPIPELINES_ENDPOINTS_TIMEOUT_MIN_SECONDS:-1}
       DATAPIPELINES_ENDPOINTS_TIMEOUT_MAX_SECONDS: ${DATAPIPELINES_ENDPOINTS_TIMEOUT_MAX_SECONDS:-300}
 
-      # 072 — the organisation facts (configuration.md §3.21). Every one of these lands in
-      # EVERY execution's Context as an `org_*` key, so a deployment that cannot set them
-      # runs every pipeline against the shipped defaults with nothing to say so. The
+      # Organisation settings (configuration.md §3.21) supply the deployment's `org_*` keys. The
       # currency symbol's default is written `$$`: a lone `$` is Compose's interpolation
       # sigil, and `$$` is its escape for a literal one (the container receives `$`).
       # 068's key-provider selector; without this line a deployment that sets aws-kms in its env file
@@ -252,6 +250,9 @@ services:
       DATAPIPELINES_DB_KEY_PROVIDER: ${DATAPIPELINES_DB_KEY_PROVIDER:-env}
       DATAPIPELINES_ORG_CURRENCY_NAME: ${DATAPIPELINES_ORG_CURRENCY_NAME:-Dollar}
       DATAPIPELINES_ORG_CURRENCY_SYMBOL: ${DATAPIPELINES_ORG_CURRENCY_SYMBOL:-$$}
+      DATAPIPELINES_ORG_CURRENCY_CODE: ${DATAPIPELINES_ORG_CURRENCY_CODE:-}
+      # Preserve an explicit empty locale so startup validation can refuse it.
+      DATAPIPELINES_ORG_LOCALE: ${DATAPIPELINES_ORG_LOCALE-en-US}
       DATAPIPELINES_ORG_FISCAL_START_DATE: ${DATAPIPELINES_ORG_FISCAL_START_DATE:-01-01}
       DATAPIPELINES_ORG_WEEK_START: ${DATAPIPELINES_ORG_WEEK_START:-monday}
       # 7b (#7) — the script evaluation budgets (configuration.md §3.28).

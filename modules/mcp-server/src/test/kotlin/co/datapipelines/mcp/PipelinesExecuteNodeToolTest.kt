@@ -6,6 +6,7 @@ import co.datapipelines.datasources.QueryRows
 import co.datapipelines.datasources.SqlRunner
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeType
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
@@ -24,6 +25,9 @@ import io.mockk.verify
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.time.Instant
 import java.util.UUID
 
@@ -334,6 +338,66 @@ class PipelinesExecuteNodeToolTest {
             )
         tool.call(McpArguments(mapOf("pipeline_id" to pipelineId.toString(), "node_id" to "fetch")), ctx)
         verify(exactly = 1) { runner.select(readonly, any(), any(), any()) }
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = ["AED"])
+    fun `the shipped tool resolves the deployment locale and optional currency in real SQL`(currencyCode: String?) {
+        val template = TemplateRef("test/fetch.sql", 1)
+        val pipelines = mockk<co.datapipelines.pipeline.PipelineRepository>()
+        val templates = mockk<co.datapipelines.templates.TemplateRepository>()
+        val registry = mockk<DatasourceRegistry>()
+        every { pipelines.findDraftDetail(McpFixtures.WORKSPACE_ID, pipelineId) } returns null
+        every { pipelines.findCurrentVersionDetail(McpFixtures.WORKSPACE_ID, pipelineId) } returns
+            draft.copy(status = PipelineVersionStatus.RELEASED)
+        every { pipelines.findVersionBody(McpFixtures.WORKSPACE_ID, pipelineId, 2) } returns
+            """
+            {"schema_version": 1, "name": "test/regional", "display_name": "Regional", "description": "",
+             "settings": {"tempdb": {"engine": "H2"}}, "parameters": {},
+             "nodes": [{"id": "fetch", "type": "DQL", "source": "sample-trips",
+                        "template": {"id": "test/fetch.sql", "version": 1}, "depends_on": []}]}
+            """.trimIndent()
+        every { templates.lookupVersion(McpFixtures.WORKSPACE_ID, template.id, template.version) } returns
+            co.datapipelines.templates.TemplateVersion(
+                id = template.id,
+                version = template.version,
+                dialect = Dialect.H2,
+                isLibrary = false,
+                imports = emptyList(),
+                body =
+                    "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", " +
+                        "<#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>'none'</#if> AS \"currency\" " +
+                        "WHERE CAST(:current_date AS DATE) IS NOT NULL",
+                createdAt = Instant.parse("2026-08-01T00:00:00Z"),
+                createdBy = McpFixtures.USER,
+            )
+        val h2 = datasource.copy(dialect = Dialect.H2, jdbcUrl = "jdbc:h2:mem:")
+        every { registry.getVisible("sample-trips", McpFixtures.WORKSPACE_ID) } returns h2
+        every { registry.poolFor(h2) } returns
+            object : co.datapipelines.datasources.pooling.ConnectionPool {
+                override val name = h2.name
+
+                override fun leaseConnection() = java.sql.DriverManager.getConnection(h2.jdbcUrl)
+
+                override fun close() = Unit
+            }
+        val shipped =
+            realShippedTools(
+                org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = currencyCode),
+                pipelines = pipelines,
+                templates = templates,
+                templateEngines = co.datapipelines.templates.WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),
+                datasources = registry,
+            ).single { it.name == "pipelines_execute_node" }
+
+        val payload =
+            payloadOf(shipped.call(McpArguments(mapOf("pipeline_id" to pipelineId.toString(), "node_id" to "fetch")), ctx))
+
+        val currencySql = if (currencyCode == null) "'none'" else "CAST(:org_currency_code AS VARCHAR)"
+        payload["sql"] shouldBe
+            "SELECT CAST(:org_locale AS VARCHAR) AS \"locale\", $currencySql AS \"currency\" WHERE CAST(:current_date AS DATE) IS NOT NULL"
+        payload["rows"] shouldBe listOf(mapOf("locale" to "ar-AE", "currency" to (currencyCode ?: "none")))
     }
 
     @Test

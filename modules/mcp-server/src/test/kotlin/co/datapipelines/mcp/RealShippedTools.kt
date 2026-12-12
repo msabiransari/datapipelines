@@ -9,6 +9,7 @@ import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateValidator
@@ -18,6 +19,7 @@ import io.mockk.every
 import io.mockk.mockk
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.core.env.StandardEnvironment
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 
 /**
  * The REAL `mcpTools` `@Bean` method's output, with mocked collaborators (033/C2).
@@ -26,18 +28,26 @@ import org.springframework.core.env.StandardEnvironment
  * claimed to match it — a claim, not a constraint: a 19th tool added to the bean left each
  * fixture's copy (and every guard asserting against it) silently stale. Tests that need the
  * shipped tool list call THIS, so the bean method itself is the only list under test.
+ *
+ * #1245: the parameters are the collaborators a test drives THROUGH a tool of that list — the
+ * deployment's [org] among them, whose wiring into the bean is itself under test.
  */
-fun realShippedTools(): List<McpTool> {
+fun realShippedTools(
+    org: OrgContext = OrgContext.DEFAULTS,
+    pipelines: PipelineRepository = mockk<PipelineRepository>(),
+    templates: TemplateRepository = mockk<TemplateRepository>(),
+    templateEngines: WorkspaceTemplateEngines = mockk<WorkspaceTemplateEngines>(),
+    datasources: DatasourceRegistry = mockk<DatasourceRegistry>(),
+): List<McpTool> {
     val executionRunner = mockk<ObjectProvider<McpExecutionRunner>>()
     every { executionRunner.getIfAvailable() } returns null
     val launcher = mockk<ObjectProvider<ExecutionLauncher>>()
     every { launcher.getIfAvailable() } returns null
-    val pipelines = mockk<PipelineRepository>()
     return McpServerAutoConfiguration().mcpTools(
         pipelines = pipelines,
         pipelineService = McpFixtures.pipelineService(pipelines),
-        templates = mockk<TemplateRepository>(),
-        datasources = mockk<DatasourceRegistry>(),
+        templates = templates,
+        datasources = datasources,
         introspector = mockk<SchemaIntrospector>(),
         executions = mockk<ExecutionRepository>(),
         executor = mockk<PipelineExecutor>(),
@@ -45,7 +55,7 @@ fun realShippedTools(): List<McpTool> {
         resultUrls = ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" },
         executorConfig = ExecutorConfig(),
         templateValidator = mockk<TemplateValidator>(),
-        templateEngines = mockk<WorkspaceTemplateEngines>(),
+        templateEngines = templateEngines,
         environment = StandardEnvironment(),
         executionRunner = executionRunner,
         launcher = launcher,
@@ -55,10 +65,9 @@ fun realShippedTools(): List<McpTool> {
         mcpCallAudit = mockk<co.datapipelines.application.mcp.McpCallAudit>(),
         // 139 — the entry-point checks' audit reader; a bare mock jdbc is fine, the tools
         // under these tests never reach the queries.
-        jdbc =
-            org.springframework.jdbc.core.namedparam
-                .NamedParameterJdbcTemplate(mockk<javax.sql.DataSource>()),
+        jdbc = NamedParameterJdbcTemplate(mockk<javax.sql.DataSource>()),
         auditSink = mockk<co.datapipelines.auth.AuditEventSink>(),
+        org = org,
         semanticsService = mockk<co.datapipelines.application.semantics.SemanticsService>(),
         factEnrichment = co.datapipelines.application.semantics.FactEnrichment.NONE,
         checkRunner = mockk<co.datapipelines.application.checks.PipelineCheckRunner>(),

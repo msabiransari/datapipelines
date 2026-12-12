@@ -146,7 +146,8 @@ class TemplateEditorContextRowBrowserTest : BrowserSuite() {
         // The name's segments are path segments (the workspace's capture variable) — a
         // percent-encoded slash is refused 400 below routing (§9.6).
         page.navigate("$baseUrl/templates/$name")
-        page.waitForSelector(".tw-root")
+        // The next step clicks a tab; the page-script loader mounts the tab glue after load (#1263).
+        TemplateWorkspaceReady.wait(page)
         // The Render tab is where the context rows live (#398); a fresh draft-only template
         // is the seed here, so the tab is on the page.
         page.locator("#tw-tab-render").click()

@@ -1056,6 +1056,8 @@ The pipeline aggregates these into the response:
 
 072 (calculators design §0.5). The terminal UPDATE writes the **fully resolved execution Context** into `parameters_json`: org config, the platform keys, the declared parameters after defaulting, the execute-time inputs (declared parameters and caller-supplied calculator keys), and every `CALCULATOR` node's output — everything the nodes actually saw.
 
+The organization tier contributes `org_locale` to each run and contributes `org_currency_code` when configured. A pipeline that supplies either name through a higher-precedence tier records the value and type the nodes used.
+
 **The column name is historical.** It held the request's `parameters` object as the caller sent it, which was the whole Context when the Context was only parameters. It is not renamed because a rename is a migration, a re-read of every consumer and a break for anything already querying it, in exchange for a better name — and this sentence is cheaper. [Metadata DB §4.6](metadata-db.md#46-pipeline_executions) says the same thing beside the column.
 
 Why the snapshot is worth a column at all: without it a completed execution cannot answer *what fiscal quarter did this run report on?* The parameters the caller sent do not contain the answer — a calculator computed it, from configuration that may since have changed. An execution record that cannot reproduce its own inputs is a record you cannot audit, and a promoted pipeline whose numbers are questioned a month later is exactly when it is asked.

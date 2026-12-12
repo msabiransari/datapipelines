@@ -115,6 +115,7 @@ class ScheduleBindingsE2eTest {
             }
         withClue("the run the dispatcher fired was the occurrence we made due") {
             Instant.parse(run["reference_at"].asText()) shouldBe due
+            run["reference_timezone"].asText() shouldBe ZONE
             listOf("catch_up", "cron").contains(run["origin"].asText()) shouldBe true
         }
 
@@ -122,7 +123,7 @@ class ScheduleBindingsE2eTest {
         // scenario, pinned by construction: the ledger stamps `started_at` from the same
         // controlled clock the dispatcher used for the occurrence, and the pin sits just past
         // midnight (#342).
-        logicalDay = LocalDate.ofInstant(Instant.parse(run["reference_at"].asText()), NY_ZONE)
+        logicalDay = LocalDate.ofInstant(due, NY_ZONE)
         val startDay = LocalDate.ofInstant(Instant.parse(run["started_at"].asText()), NY_ZONE)
         withClue("the scenario is the one the brief names: frozen on D, started on D+1") {
             startDay shouldBe logicalDay.plusDays(1)
@@ -151,6 +152,8 @@ class ScheduleBindingsE2eTest {
             rootParameters["as_of_date"].asText() shouldBe logicalDay.toString()
             rootParameters["previous_date"].asText() shouldBe logicalDay.minusDays(1).toString()
             rootParameters["note"].asText() shouldBe "TODAY"
+            rootParameters["org_locale"].asText() shouldBe "en-US"
+            rootParameters.has("org_currency_code") shouldBe false
             // §5.1's "two todays": the pipeline's own $current_date is still the ACTUAL start's
             // date — the frozen reference changes bindings, never the Context. The actual start
             // is the execution row's own stamp, which is the executor's real clock, NOT the
@@ -212,10 +215,10 @@ class ScheduleBindingsE2eTest {
     private fun executionParameters(executionId: String): String =
         scalar("SELECT parameters_json::text FROM pipeline_executions WHERE execution_id = '$executionId'").shouldNotBeNull()
 
-    /** The execution's own start date in UTC — the executor's stamp, not the scheduler's clock. */
+    /** The executor's start date in the deployment's configured zone. */
     private fun executionStartedDate(executionId: String): LocalDate =
         LocalDate.parse(
-            scalar("SELECT (started_at AT TIME ZONE 'UTC')::date::text FROM pipeline_executions WHERE execution_id = '$executionId'")
+            scalar("SELECT (started_at AT TIME ZONE '$ORG_ZONE')::date::text FROM pipeline_executions WHERE execution_id = '$executionId'")
                 .shouldNotBeNull(),
         )
 
@@ -348,6 +351,7 @@ class ScheduleBindingsE2eTest {
         private const val CRON = "45 23 * * *"
         private const val ZONE = "America/New_York"
         private val NY_ZONE: ZoneId = ZoneId.of(ZONE)
+        private const val ORG_ZONE = "Asia/Dubai"
 
         private const val WORKSPACE = "bind-e2e"
         private val WORKSPACE_ID = UUID.randomUUID().toString()
@@ -392,6 +396,7 @@ class ScheduleBindingsE2eTest {
             registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
             registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            registry.add("datapipelines.org.timezone") { ORG_ZONE }
 
             // This context DISPATCHES (the module default is API mode), on a one-second clock,
             // with a 48 h catch-up window: yesterday's 23:45 must always still be catchable,

@@ -71,15 +71,23 @@ Four rules, and the third is the one that bites:
 | `org_fiscal_start_date` | STRING | `MM-DD` — when the fiscal year starts |
 | `org_week_start` | STRING | `monday` or `sunday` |
 | `org_timezone` | STRING | IANA zone id |
+| `org_locale` | STRING | Canonical deployment locale, always available |
+| `org_currency_code` | STRING | ISO 4217 currency code, available when configured |
 | `current_date` | DATE | Today, in `org_timezone`, fixed at execution start |
 | `current_timestamp` | TIMESTAMP | The execution's start instant |
 | `execution_id` | STRING | This execution's id |
+
+Read the deployment's available organization keys from `calculators_list` (`context_keys.org`).
+If an organization key is unavailable on the import or promotion target, a pipeline that needs
+it without a declared parameter or node output of that name can fail with
+`pipeline.import.context_key_missing`.
 
 Precedence, lowest first — **org config < platform < declared `parameters` < execute-time
 inputs < calculator outputs**. Declaring a parameter named `org_timezone` overrides the
 deployment's, and that override is visible in the body, which is the point. A calculator may
 shadow an org or platform key; it may **never** shadow a declared parameter
-(`calculator_output_collision`), and two nodes may not write the same key.
+(`calculator_output_collision`), and two nodes may not write the same key. A key a node writes is
+readable only from a node that depends on it, whatever else has a value under that name.
 
 After a run, `executions_get` shows each CALCULATOR node's `context_key` and `context_value` in
 its `node_stats` entry, and `parameters` carries the fully resolved Context — every tier, the
