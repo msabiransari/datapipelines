@@ -402,10 +402,11 @@ class IntegrationContextSharingGuardTest {
             listOf(".MockitoBean", ".MockitoSpyBean", ".MockBean", ".SpyBean")
 
         /**
-         * The 51 dedicated `@SpringBootTest` concrete classes that own private containers,
-         * scratch metadata DBs, HTTP/SMTP stubs, `@Import` test configs, `@MockitoSpyBean`
-         * overrides, boot-time `LocalAdminSeeder` credentials, temp bootstrap files, per-class
-         * managed-lake buckets or non-`RANDOM_PORT` web environments.
+         * The 52 dedicated `@SpringBootTest` concrete classes that own private containers,
+         * scratch metadata DBs, HTTP/SMTP stubs, `@Import` / `@SpringBootTest(classes = ...)`
+         * test configs, `@MockitoSpyBean` overrides, boot-time `LocalAdminSeeder` credentials,
+         * temp bootstrap files, per-class managed-lake buckets or non-`RANDOM_PORT` web
+         * environments.
          */
         val DEDICATED_CONTEXT_ALLOWLIST: Map<String, String> =
             mapOf(
@@ -429,6 +430,8 @@ class IntegrationContextSharingGuardTest {
                     "per-class managed-lake name and S3 bucket",
                 "co.datapipelines.integration.DatasourcePoolInvalidationE2eTest" to
                     "owned Redis container",
+                "co.datapipelines.integration.DependenciesBlockedStatementE2eTest" to
+                    "custom @TestConfiguration BeanPostProcessor (TransactionRecorder) via @SpringBootTest(classes)",
                 "co.datapipelines.integration.DependenciesRouteE2eTest" to
                     "private promotion-target closed port and server key",
                 "co.datapipelines.integration.DependencyGuardsE2eTest" to

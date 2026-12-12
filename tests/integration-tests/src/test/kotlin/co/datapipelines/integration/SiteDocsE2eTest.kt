@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.test.web.server.LocalServerPort
 import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 033, at the wire against the FULL application: the public/private split of the new
@@ -367,16 +366,21 @@ class SiteDocsE2eTest : SharedLocalAuthE2eBase() {
 
         private val argon2 = Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)
 
-        private val seeded = AtomicBoolean(false)
+        private var seededAtEpoch = -1L
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
 
-        /** Seed-in-first-test (TracerBullet pattern): Flyway must have migrated first. */
+        /**
+         * Seed-in-first-test (TracerBullet pattern): Flyway must have migrated first. Re-seeds if an
+         * earlier suite truncated tables via [E2eClean] and grants `default` workspace viewer
+         * membership directly so login does not depend on boot-time `demo` workspace rows surviving
+         * an earlier suite's truncation.
+         */
         private fun seedUser() {
-            if (!seeded.compareAndSet(false, true)) return
+            if (seededAtEpoch == E2eClean.cleanEpoch) return
             val chars = PASSWORD.toCharArray()
             val hash =
                 try {
@@ -390,10 +394,20 @@ class SiteDocsE2eTest : SharedLocalAuthE2eBase() {
                         """
                         INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
                         VALUES ('$EMAIL', 'Site Docs', 'local', '$EMAIL', TRUE, '$hash')
+                        ON CONFLICT (email) DO NOTHING
+                        """.trimIndent(),
+                    )
+                    statement.execute(
+                        """
+                        INSERT INTO workspace_members (workspace_id, user_id, role)
+                        SELECT 'defa0000-0000-0000-0000-000000000001', id, 'viewer'
+                        FROM users WHERE email = '$EMAIL'
+                        ON CONFLICT DO NOTHING
                         """.trimIndent(),
                     )
                 }
             }
+            seededAtEpoch = E2eClean.cleanEpoch
         }
     }
 }

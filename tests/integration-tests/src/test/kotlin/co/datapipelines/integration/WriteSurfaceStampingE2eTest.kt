@@ -297,8 +297,8 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
 
         private val ADMIN_KEY = E2eAuth.generateKey("e2e-via-stamping-key")
 
-        /** FIXED, not random: the session leg mints its own JWT against this secret. */
-        private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LWZvci12aWEtc3RhbXBpbmctMzI="
+        /** Shared per-worker-JVM JWT secret matching the shared application context. */
+        private val JWT_SECRET get() = SharedApp.jwtSecret
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres

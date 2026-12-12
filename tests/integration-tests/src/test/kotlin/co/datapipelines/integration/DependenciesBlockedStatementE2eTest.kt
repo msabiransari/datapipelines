@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldNotBeEmpty
@@ -10,13 +11,17 @@ import io.restassured.RestAssured.given
 import io.restassured.config.HttpClientConfig
 import io.restassured.config.RestAssuredConfig
 import io.restassured.response.Response
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.springframework.beans.factory.config.BeanPostProcessor
+import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.annotation.Bean
-import org.springframework.test.context.TestPropertySource
+import org.springframework.test.annotation.DirtiesContext
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -41,15 +46,13 @@ import javax.sql.DataSource
  * and `SHOW transaction_isolation` = read committed, on the walk's own connection just before its batch read. The HTTP
  * client's socket timeout and the class's hard timeout make a plant that hangs fail instead of blocking the suite.
  */
-@Timeout(value = 3, unit = TimeUnit.MINUTES)
-@TestPropertySource(
-    properties = [
-        "datapipelines.release.dependencies.metadata-timeout-seconds=1",
-        "datapipelines.release.dependencies.statement-timeout-seconds=1",
-        "datapipelines.scheduler.enabled=false",
-    ],
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@SpringBootTest(
+    classes = [DatapipelinesApplication::class, DependenciesBlockedStatementE2eTest.TransactionRecorder::class],
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 )
-class DependenciesBlockedStatementE2eTest : SharedOneProviderOidcE2eBase() {
+@Timeout(value = 3, unit = TimeUnit.MINUTES)
+class DependenciesBlockedStatementE2eTest {
     @LocalServerPort
     private var port: Int = 0
 
@@ -187,10 +190,11 @@ class DependenciesBlockedStatementE2eTest : SharedOneProviderOidcE2eBase() {
         /** `(transaction_read_only, transaction_isolation)` per provider batch, as the walk's transaction reported them. */
         val OBSERVED = CopyOnWriteArrayList<Pair<String, String>>()
 
-        val JWT_SECRET get() = SharedApp.jwtSecret
-        val ENCRYPTION_KEY get() = SharedApp.encryptionKey
+        val JWT_SECRET = E2eSession.newSecret()
+        val ENCRYPTION_KEY = E2eSession.newSecret()
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
+        private val oidc = OidcDiscoveryStub()
         private var seeded = false
 
         /** One workspace, its author and one granted datasource (read by name only — never opened by a graph read). */
@@ -218,5 +222,33 @@ class DependenciesBlockedStatementE2eTest : SharedOneProviderOidcE2eBase() {
                 }
             }
         }
+
+        @DynamicPropertySource
+        @JvmStatic
+        fun properties(registry: DynamicPropertyRegistry) {
+            registry.add("management.server.port") { "0" }
+            registry.add("spring.datasource.url") { postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { postgres.username }
+            registry.add("spring.datasource.password") { postgres.password }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.redis.host") { redis.host }
+            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
+            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
+            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
+            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
+            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
+            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
+            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            // Both bounds at one second: the statement is the one the database cancels, and the deadline agrees.
+            registry.add("datapipelines.release.dependencies.metadata-timeout-seconds") { "1" }
+            registry.add("datapipelines.release.dependencies.statement-timeout-seconds") { "1" }
+            registry.add("datapipelines.scheduler.enabled") { "false" }
+        }
+
+        @JvmStatic
+        @AfterAll
+        fun tearDown() = oidc.close()
     }
 }

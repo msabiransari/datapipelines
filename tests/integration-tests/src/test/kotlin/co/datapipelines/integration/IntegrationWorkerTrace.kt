@@ -98,7 +98,8 @@ internal object IntegrationTraceState {
     }
 
     internal fun onBeforeAllTopLevel(topClass: Class<*>) {
-        capturedCtxIdByClass.remove(topClass)
+        // Do NOT clear capturedCtxIdByClass here: on @TestInstance(PER_CLASS) suites, Spring's
+        // prepareTestInstance runs BEFORE BeforeAllCallback.beforeAll and records ctxId first.
         pendingByClass[topClass] = PendingClassTrace(seq = seqCounter.incrementAndGet(), classification = classify(topClass))
     }
 
@@ -179,10 +180,26 @@ class IntegrationSpringTraceListener : AbstractTestExecutionListener() {
         val appCtx = testContext.applicationContext
         val ctxId = System.identityHashCode(appCtx)
         if (IntegrationTraceState.recordFirstContextAccess(topClass, ctxId)) {
+            ensureJulBridgeInstalled()
             if (SharedIntegrationContextBase::class.java.isAssignableFrom(topClass)) {
                 syncApplicationStateWithDatabase(appCtx)
                 E2eClean.registerActiveSharedContext(topClass, appCtx)
             }
+        }
+    }
+
+    /**
+     * With `spring.test.context.cache.maxSize=1`, inserting a new context evicts and closes the
+     * previous context AFTER the new context booted. Closing the evicted context runs
+     * `LogbackLoggingSystem.cleanUp()`, which uninstalls `SLF4JBridgeHandler` for the whole JVM.
+     * Reinstalling it here restores JUL-to-SLF4J bridging (e.g. pgjdbc `FE=> Bind` diagnostics).
+     */
+    private fun ensureJulBridgeInstalled() {
+        val bridge = runCatching { Class.forName("org.slf4j.bridge.SLF4JBridgeHandler") }.getOrNull() ?: return
+        val isInstalled = bridge.getMethod("isInstalled").invoke(null) as Boolean
+        if (!isInstalled) {
+            bridge.getMethod("removeHandlersForRootLogger").invoke(null)
+            bridge.getMethod("install").invoke(null)
         }
     }
 
