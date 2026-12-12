@@ -1144,7 +1144,7 @@ every module the diff touched — its **unfiltered** `test` (so `verifyTestsExec
 meaningful), every other test task it carries (scripting's `breachSuite`, web's `editorJsTest`) and
 its coverage floor (`koverVerify`), each floor printed as a number beside it (2026-09-28's landing
 failed two gates on floors no pregate had run, #297); `editorJsTest` runs one `node --test` process
-per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (810 s; see the constant's KDoc) and captured to
+per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (1065 s; see the constant's KDoc) and captured to
 `build/editor-js-test/<file>.tap`, so a hung or short-counted file is named in the build log with
 its TAP trace beside it (#508); (2b) for the two `tests/*` modules the
 changed test classes, focused — where the changed file is not itself a runnable test class (an
