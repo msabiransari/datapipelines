@@ -74,6 +74,7 @@ class ReadFloorTest {
 
     /** Non-vacuity: every family classifies the handlers it exists for. */
     @Test
+    @Suppress("LongMethod")
     fun `every family actually classifies handlers`() {
         val byFamily = readers().groupBy { familyOf(it.path).name }
         Family.entries.forEach { family ->
@@ -148,6 +149,7 @@ class ReadFloorTest {
         familyOf("/partials/mcp-key/secret") shouldBeFamily Family.SELF
         familyOf("/settings/password") shouldBeFamily Family.SELF
         familyOf("/avatar") shouldBeFamily Family.SELF
+        familyOf("/auth/mfa/replace") shouldBeFamily Family.MFA_SELF
     }
 
     private infix fun Family.shouldBeFamily(expected: Family) {
@@ -303,6 +305,13 @@ class ReadFloorTest {
             floor = 1,
             permissions = setOf(Permission.PIPELINE_READ),
             matches = { path -> path == "/pipelines/{id}/editor" },
+        ),
+
+        /** #1237 — voluntary own authenticator replacement: session-only, all 5 member roles, never a key. */
+        MFA_SELF(
+            floor = 1,
+            permissions = setOf(Permission.AUTH_FACTOR_OWN),
+            matches = { path -> path == "/auth/mfa/replace" },
         ),
 
         /** The self verbs' reads — and, since #215, the settings pages that serve them (every role's rows). */

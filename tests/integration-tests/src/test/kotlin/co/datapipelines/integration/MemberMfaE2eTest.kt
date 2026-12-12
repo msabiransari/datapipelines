@@ -1,0 +1,761 @@
+package co.datapipelines.integration
+
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
+import io.restassured.response.Response
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.sql.DriverManager
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * End-to-end acceptance suite for management member MFA (#1237, dp-auth-spec §§3–8):
+ * - Deferred login side effects until verified TOTP (local login, `must_change_password`, invitations, demo join)
+ * - Blank enrollment GET, authorized start/verify, replay/expiry/exhaustion/cancel/method/same-origin guards
+ * - Voluntary replacement (local + OIDC fresh vs stale `primary_at`, zero-workspace member)
+ * - Workspace switch preservation (`mfa_at`, `mfa_epoch`, `primary_at`, `exp`)
+ * - Super-admin assisted recovery RBAC + live session assurance enforcement (REST/HTML/htmx) + machine-key control
+ * - Shared Redis admission limit (429 + `Retry-After`), bounded retention purge, and zero secret leakage in logs/audit
+ */
+@SpringBootTest(
+    classes = [DatapipelinesApplication::class],
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+)
+class MemberMfaE2eTest {
+    @LocalServerPort
+    private var port: Int = 0
+
+    @Autowired
+    private lateinit var context: ApplicationContext
+
+    private val mapper = ObjectMapper()
+
+    @BeforeEach
+    fun seedWorkspaceOnce() {
+        ensureSeeded()
+    }
+
+    @Test
+    fun `primary login defers all side effects until verified MFA and enforces forced password change before enrollment`() {
+        val email = "mfa-defer-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, INITIAL_PASSWORD, mustChange = true)
+        insertWorkspaceInvitation(WORKSPACE_ID, email, "author")
+
+        val primary = primaryLogin(email, INITIAL_PASSWORD)
+        primary.statusCode shouldBe 302
+        primary.header("Location") shouldBe "/auth/mfa/password"
+        primary.cookies["dp_session"].isNullOrEmpty() shouldBe true
+        val firstTx = primary.cookies["dp_mfa_tx"].shouldNotBeNull()
+
+        assertDeferredSideEffectsUnwritten(userId)
+
+        val enrollCookies = completeForcedPasswordAndVerifyRotation(primary, firstTx)
+        assertBlankAndUnauthorizedEnrollRefused(enrollCookies)
+
+        val outcome = completeAuthorizedEnrollmentWithRedactionCheck(email, userId, enrollCookies)
+        outcome.cookies["dp_session"].shouldNotBeNull()
+        sqlNullable("SELECT last_login_at::text FROM public.users WHERE id = '$userId'").shouldNotBeNull()
+        sqlInt("SELECT COUNT(*) FROM public.audit_log WHERE user_id = '$userId' AND event = 'auth.login.success'") shouldBe 1
+        sqlInt("SELECT COUNT(*) FROM public.audit_log WHERE user_id = '$userId' AND event = 'auth.factor.enrolled'") shouldBe 1
+        sqlInt("SELECT COUNT(*) FROM public.workspace_members WHERE user_id = '$userId' AND workspace_id = '$WORKSPACE_ID'") shouldBe 1
+
+        // Activating TOTP step replay is rejected on immediate re-login.
+        val relogin = primaryLogin(email, CHOSEN_PASSWORD)
+        relogin.header("Location") shouldBe "/auth/mfa/challenge"
+        postForm("/auth/mfa/challenge", relogin.cookies, mapOf("code" to outcome.activatingCode)).statusCode shouldBe 400
+    }
+
+    private fun assertDeferredSideEffectsUnwritten(userId: String) {
+        sqlNullable("SELECT last_login_at::text FROM public.users WHERE id = '$userId'").shouldBeNull()
+        sqlInt("SELECT COUNT(*) FROM public.audit_log WHERE user_id = '$userId' AND event = 'auth.login.success'") shouldBe 0
+        sqlInt("SELECT COUNT(*) FROM public.workspace_members WHERE user_id = '$userId'") shouldBe 0
+    }
+
+    private fun completeForcedPasswordAndVerifyRotation(
+        primary: PrimaryResult,
+        firstTx: String,
+    ): Map<String, String> {
+        val pwResp =
+            postForm(
+                "/auth/mfa/password",
+                primary.cookies,
+                mapOf(
+                    "currentPassword" to INITIAL_PASSWORD,
+                    "newPassword" to CHOSEN_PASSWORD,
+                    "confirmPassword" to CHOSEN_PASSWORD,
+                ),
+            )
+        pwResp.statusCode shouldBe 302
+        pwResp.header("Location") shouldBe "/auth/mfa/enroll"
+        pwResp.cookie("dp_session").shouldBeNull()
+        val rotatedTx = pwResp.cookie("dp_mfa_tx").shouldNotBeNull()
+        (rotatedTx != firstTx) shouldBe true
+        given()
+            .port(port)
+            .cookies(primary.cookies)
+            .redirects()
+            .follow(false)
+            .get("/auth/mfa/enroll")
+            .statusCode shouldBe 302
+        return primary.cookies + mapOf("dp_mfa_tx" to rotatedTx)
+    }
+
+    private fun assertBlankAndUnauthorizedEnrollRefused(enrollCookies: Map<String, String>) {
+        val blankGet =
+            given()
+                .port(port)
+                .cookies(enrollCookies)
+                .redirects()
+                .follow(false)
+                .get("/auth/mfa/enroll")
+        blankGet.statusCode shouldBe 200
+        blankGet.header("Cache-Control") shouldContain "no-store"
+        blankGet.asString() shouldNotContain "mfa-manual-secret"
+        blankGet.asString() shouldNotContain "otpauth://"
+        blankGet.asString() shouldNotContain "data:image/svg+xml"
+
+        val unauthEmail = "mfa-unauth-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        insertLocalUser(unauthEmail, CHOSEN_PASSWORD, mustChange = false)
+        val unauthCookies = primaryLogin(unauthEmail, CHOSEN_PASSWORD).cookies
+        val badStart = postForm("/auth/mfa/enroll", unauthCookies, mapOf("stage" to "start", "enrollmentToken" to "not-valid"))
+        badStart.statusCode shouldBe 400
+        badStart.asString() shouldNotContain "mfa-manual-secret"
+
+        val expiredToken = E2eMfa.grantEnrollmentAuthorization(postgres.jdbcUrl, postgres.username, postgres.password, unauthEmail, -5L)
+        postForm("/auth/mfa/enroll", unauthCookies, mapOf("stage" to "start", "enrollmentToken" to expiredToken)).statusCode shouldBe 400
+    }
+
+    private data class EnrollOutcome(
+        val cookies: Map<String, String>,
+        val activatingCode: String,
+    )
+
+    private fun completeAuthorizedEnrollmentWithRedactionCheck(
+        email: String,
+        userId: String,
+        enrollCookies: Map<String, String>,
+    ): EnrollOutcome {
+        val rawAuthToken = E2eMfa.grantEnrollmentAuthorization(postgres.jdbcUrl, postgres.username, postgres.password, email, 15L)
+        val rootLogger = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        lateinit var manualSecret: String
+        lateinit var activatingCode: String
+        lateinit var verifiedCookies: Map<String, String>
+        val logLines =
+            capturingLogEvents(rootLogger) {
+                val started = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "start", "enrollmentToken" to rawAuthToken))
+                started.statusCode shouldBe 200
+                started.header("Cache-Control") shouldContain "no-store"
+                started.asString() shouldContain "data:image/svg+xml;base64,"
+                started.asString() shouldContain "otpauth://totp/"
+                manualSecret = E2eMfa.extractManualSecret(started.asString())
+
+                postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "start", "enrollmentToken" to rawAuthToken))
+                    .statusCode shouldBe 400
+
+                val wrongVerify = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to "000000"))
+                wrongVerify.statusCode shouldBe 400
+                wrongVerify.asString() shouldNotContain manualSecret
+                wrongVerify.asString() shouldNotContain "data:image/svg+xml"
+
+                activatingCode = E2eMfa.totpCode(manualSecret, E2eMfa.currentStep())
+                val verified = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to activatingCode))
+                verified.statusCode shouldBe 302
+                verified.header("Location") shouldBe "/dashboard"
+                verifiedCookies = enrollCookies + verified.detailedCookies().asList().associate { it.name to it.value }
+            }.map { it.formattedMessage }
+
+        val auditBlob = sqlNullable("SELECT string_agg(details_json::text, ' ') FROM public.audit_log WHERE user_id = '$userId'").orEmpty()
+        listOf(rawAuthToken, manualSecret, activatingCode, "otpauth://").forEach { secret ->
+            logLines.forEach { it shouldNotContain secret }
+            auditBlob shouldNotContain secret
+        }
+        return EnrollOutcome(verifiedCookies, activatingCode)
+    }
+
+    private inline fun capturingLogEvents(
+        logger: Logger,
+        block: () -> Unit,
+    ): List<ILoggingEvent> {
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        return try {
+            block()
+            appender.list.toList()
+        } finally {
+            logger.detachAppender(appender)
+            appender.stop()
+        }
+    }
+
+    private fun assertExactMfaHttpMethods() {
+        given()
+            .port(port)
+            .accept("application/json")
+            .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+            .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+            .redirects()
+            .follow(false)
+            .put("/auth/mfa/challenge")
+            .statusCode shouldBe 401
+        given()
+            .port(port)
+            .accept("application/json")
+            .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+            .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+            .redirects()
+            .follow(false)
+            .delete("/auth/mfa/enroll")
+            .statusCode shouldBe 401
+        given()
+            .port(port)
+            .accept("application/json")
+            .redirects()
+            .follow(false)
+            .get("/auth/mfa/cancel")
+            .statusCode shouldBe 401
+    }
+
+    @Test
+    fun `challenge enforces expiry, five-failure exhaustion, cancellation, exact HTTP methods, and same-origin`() {
+        val email = "mfa-chal-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+
+        assertExactMfaHttpMethods()
+
+        // Cross-origin and cross-site POSTs are refused 403.
+        val first = primaryLogin(email, CHOSEN_PASSWORD)
+        first.header("Location") shouldBe "/auth/mfa/challenge"
+        postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "123456"), origin = "https://evil.example")
+            .statusCode shouldBe 403
+        postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "123456"), fetchSite = "cross-site")
+            .statusCode shouldBe 403
+
+        // Cancellation consumes dp_mfa_tx and returns to /login; cancelled tx cannot be reused.
+        val cancelled = postForm("/auth/mfa/cancel", first.cookies, emptyMap())
+        cancelled.statusCode shouldBe 302
+        cancelled.header("Location") shouldBe "/login"
+        given()
+            .port(port)
+            .cookies(first.cookies)
+            .redirects()
+            .follow(false)
+            .get("/auth/mfa/challenge")
+            .header("Location") shouldBe
+            "/login?error=mfa_required"
+
+        // Expiry (>5 min) invalidates an active challenge.
+        val expiring = primaryLogin(email, CHOSEN_PASSWORD)
+        sqlExec(
+            "UPDATE public.member_mfa_challenges " +
+                "SET created_at = NOW() - INTERVAL '2 minutes', expires_at = NOW() - INTERVAL '1 minute' " +
+                "WHERE member_id = '$userId'",
+        )
+        postForm("/auth/mfa/challenge", expiring.cookies, mapOf("code" to "123456")).header("Location") shouldBe "/login?error=mfa_required"
+
+        // Five consecutive wrong codes exhaust the challenge.
+        val exhaust = primaryLogin(email, CHOSEN_PASSWORD)
+        repeat(4) {
+            postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to "999999")).statusCode shouldBe 400
+        }
+        val fifth = postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to "999999"))
+        fifth.statusCode shouldBe 302
+        fifth.header("Location") shouldBe "/login?error=mfa_failed"
+    }
+
+    @Test
+    fun `voluntary replacement works for local zero-workspace member and rejects old factor and activating step replay`() {
+        val zeroWsEmail = "mfa-zerows-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val zeroWsId = insertLocalUser(zeroWsEmail, CHOSEN_PASSWORD, mustChange = false)
+        val oldSecret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, zeroWsEmail, ENCRYPTION_KEY)
+        val session = E2eSession.jwt(JWT_SECRET, zeroWsId, zeroWsEmail, workspace = null, seedAuthenticator = false)
+        val cookies = mapOf("dp_session" to session, "dp_csrf" to E2eSession.CSRF_TOKEN)
+
+        given()
+            .port(port)
+            .cookies(cookies)
+            .get("/auth/mfa/replace")
+            .statusCode shouldBe 200
+        val currentStep = E2eMfa.currentStep()
+        val start =
+            postForm(
+                "/auth/mfa/replace",
+                cookies,
+                mapOf(
+                    "stage" to "start",
+                    "currentPassword" to CHOSEN_PASSWORD,
+                    "currentCode" to E2eMfa.totpCode(oldSecret, currentStep),
+                ),
+            )
+        start.statusCode shouldBe 200
+        start.header("Cache-Control") shouldContain "no-store"
+        val newSecret = E2eMfa.extractManualSecret(start.asString())
+        val txCookies = cookies + start.detailedCookies().asList().associate { it.name to it.value }
+
+        val activatingCode = E2eMfa.totpCode(newSecret, currentStep)
+        val verified = postForm("/auth/mfa/replace", txCookies, mapOf("stage" to "verify", "code" to activatingCode))
+        verified.statusCode shouldBe 302
+        verified.header("Location") shouldBe "/workspaces?ok=mfa_replaced"
+        val rotatedSession = verified.cookie("dp_session").shouldNotBeNull()
+        decodeJwtPayload(rotatedSession)["mfa_epoch"].asInt() shouldBe 2
+        given()
+            .port(port)
+            .cookie("dp_session", session)
+            .get("/api/v1/workspaces")
+            .statusCode shouldBe 401
+        given()
+            .port(port)
+            .cookie("dp_session", rotatedSession)
+            .get("/api/v1/workspaces")
+            .statusCode shouldBe 200
+
+        val next = primaryLogin(zeroWsEmail, CHOSEN_PASSWORD)
+        postForm("/auth/mfa/challenge", next.cookies, mapOf("code" to E2eMfa.totpCode(oldSecret, currentStep))).statusCode shouldBe 400
+        postForm("/auth/mfa/challenge", next.cookies, mapOf("code" to activatingCode)).statusCode shouldBe 400
+    }
+
+    @Test
+    fun `voluntary replacement for OIDC sessions requires fresh primary_at within 15 minutes`() {
+        val oidcEmail = "mfa-oidc-rep-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val oidcId = insertOidcUser(oidcEmail)
+        val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, oidcEmail, ENCRYPTION_KEY)
+        val now = Instant.now().epochSecond
+        val step = E2eMfa.currentStep()
+
+        val staleSession =
+            E2eSession.jwt(JWT_SECRET, oidcId, oidcEmail, workspace = null, mfaAt = now, primaryAt = now - 1200, seedAuthenticator = false)
+        val staleStart =
+            postForm(
+                "/auth/mfa/replace",
+                mapOf("dp_session" to staleSession, "dp_csrf" to E2eSession.CSRF_TOKEN),
+                mapOf("stage" to "start", "currentCode" to E2eMfa.totpCode(secret, step - 1)),
+            )
+        staleStart.statusCode shouldBe 400
+
+        val freshSession =
+            E2eSession.jwt(JWT_SECRET, oidcId, oidcEmail, workspace = null, mfaAt = now, primaryAt = now, seedAuthenticator = false)
+        val freshStart =
+            postForm(
+                "/auth/mfa/replace",
+                mapOf("dp_session" to freshSession, "dp_csrf" to E2eSession.CSRF_TOKEN),
+                mapOf("stage" to "start", "currentCode" to E2eMfa.totpCode(secret, step)),
+            )
+        freshStart.statusCode shouldBe 200
+        freshStart.asString() shouldContain "mfa-manual-secret"
+    }
+
+    @Test
+    fun `workspace switch preserves mfa_at, mfa_epoch, primary_at, and exp verbatim`() {
+        val email = "mfa-sw-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        addWorkspaceMember(WORKSPACE_ID, userId, "author")
+        addWorkspaceMember(WORKSPACE_B_ID, userId, "author")
+        val now = Instant.now().epochSecond
+        val original =
+            E2eSession.jwt(
+                JWT_SECRET,
+                userId,
+                email,
+                workspace = WORKSPACE_NAME,
+                mfaAt = now - 30,
+                mfaEpoch = 1,
+                primaryAt = now - 45,
+            )
+        val originalPayload = decodeJwtPayload(original)
+
+        val switched =
+            postForm(
+                "/workspace/switch",
+                mapOf("dp_session" to original, "dp_csrf" to E2eSession.CSRF_TOKEN),
+                mapOf("name" to WORKSPACE_B_NAME),
+            )
+        switched.statusCode shouldBe 302
+        val reissued = switched.cookie("dp_session").shouldNotBeNull()
+        val reissuedPayload = decodeJwtPayload(reissued)
+        reissuedPayload["active_workspace"].asText() shouldBe WORKSPACE_B_NAME
+        reissuedPayload["mfa_at"].asLong() shouldBe originalPayload["mfa_at"].asLong()
+        reissuedPayload["mfa_epoch"].asInt() shouldBe originalPayload["mfa_epoch"].asInt()
+        reissuedPayload["primary_at"].asLong() shouldBe originalPayload["primary_at"].asLong()
+        reissuedPayload["exp"].asLong() shouldBe originalPayload["exp"].asLong()
+    }
+
+    @Test
+    fun `assisted recovery enforces RBAC, live assurance rejects invalid sessions across REST HTML htmx, and API key passes`() {
+        val targetEmail = "mfa-target-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val targetId = insertLocalUser(targetEmail, CHOSEN_PASSWORD, mustChange = false)
+        val targetSession = E2eSession.jwt(JWT_SECRET, targetId, targetEmail, workspace = WORKSPACE_NAME)
+
+        // Viewer and workspace_admin are refused 403 auth.role_required; API key refused 403 endpoint.key_kind_refused.
+        val wsAdminSession = E2eSession.jwt(JWT_SECRET, WS_ADMIN_ID, "mfa-wsadmin@e2e.test", workspace = WORKSPACE_NAME)
+        val refusedMember =
+            given()
+                .port(port)
+                .asSession(wsAdminSession)
+                .header("Origin", "http://localhost:$port")
+                .post("/api/v1/auth/mfa/members/$targetId/recovery")
+        refusedMember.statusCode shouldBe 403
+        refusedMember.asString() shouldContain "auth.role_required"
+
+        val refusedKey =
+            given()
+                .port(port)
+                .header("DP-API-Key", MCP_KEY.plaintext)
+                .post("/api/v1/auth/mfa/members/$targetId/recovery")
+        refusedKey.statusCode shouldBe 403
+        refusedKey.asString() shouldContain "endpoint.key_kind_refused"
+
+        // Super admin recovers target -> 200 no-store, increments epoch, invalidates target session immediately.
+        val superSession = E2eSession.jwt(JWT_SECRET, SUPER_ADMIN_ID, "mfa-super@e2e.test", workspace = WORKSPACE_NAME)
+        val recovered =
+            given()
+                .port(port)
+                .asSession(superSession)
+                .header("Origin", "http://localhost:$port")
+                .post("/api/v1/auth/mfa/members/$targetId/recovery")
+        recovered.statusCode shouldBe 200
+        recovered.header("Cache-Control") shouldContain "no-store"
+        recovered.jsonPath().getString("data.enrollment_token").shouldNotBeNull()
+        recovered.jsonPath().getInt("data.epoch") shouldBe 2
+
+        // Reset session rejected across REST (401 auth.mfa_required), HTML (302 /login?error=mfa_required), htmx (401 + HX-Redirect).
+        assertMfaRequiredAcrossSurfaces(targetSession)
+
+        // Legacy (missing MFA claims), future mfa_at (>+60s), and stale mfa_at (>24h) all rejected.
+        val now = Instant.now().epochSecond
+        val healthyEmail = "mfa-live-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val healthyId = insertLocalUser(healthyEmail, CHOSEN_PASSWORD, mustChange = false)
+        E2eSession.seedAuthenticator(postgres.jdbcUrl, postgres.username, postgres.password, healthyId)
+        assertMfaRequiredAcrossSurfaces(
+            E2eSession.jwt(JWT_SECRET, healthyId, healthyEmail, includeMfaClaims = false, seedAuthenticator = false),
+        )
+        assertMfaRequiredAcrossSurfaces(
+            E2eSession.jwt(JWT_SECRET, healthyId, healthyEmail, mfaAt = now + 300, seedAuthenticator = false),
+        )
+        assertMfaRequiredAcrossSurfaces(
+            E2eSession.jwt(JWT_SECRET, healthyId, healthyEmail, mfaAt = now - 90_000, seedAuthenticator = false),
+        )
+
+        // Machine API key control still passes unaffected on /mcp.
+        val mcpResp =
+            given()
+                .port(port)
+                .header("DP-API-Key", MCP_KEY.plaintext)
+                .contentType(ContentType.JSON)
+                .accept("application/json, text/event-stream")
+                .body("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""")
+                .post("/mcp")
+        mcpResp.statusCode shouldBe 200
+    }
+
+    @Test
+    fun `shared admission rate limit returns 429 with Retry-After and retention purge keeps unexpired replay rows`() {
+        // 1. Admission limiter (default 5 per 60s): 6th MFA POST for the same member gets 429 + Retry-After.
+        val email = "mfa-rl-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val first = primaryLogin(email, CHOSEN_PASSWORD)
+        repeat(4) { postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "111111")).statusCode shouldBe 400 }
+        postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "111111")).statusCode shouldBe 302
+        val second = primaryLogin(email, CHOSEN_PASSWORD)
+        val throttled = postForm("/auth/mfa/challenge", second.cookies, mapOf("code" to "111111"))
+        throttled.statusCode shouldBe 429
+        throttled.header("Retry-After").toInt() shouldBeGreaterThanOrEqual 1
+
+        // 2. Retention purge deletes expired rows only, keeping unexpired consumed rows intact.
+        val purgeEmail = "mfa-purge-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val purgeUser = insertLocalUser(purgeEmail, CHOSEN_PASSWORD, mustChange = false)
+        E2eSession.seedAuthenticator(postgres.jdbcUrl, postgres.username, postgres.password, purgeUser)
+        val expiredAuthId = UUID.randomUUID()
+        val liveConsumedAuthId = UUID.randomUUID()
+        sqlExec(
+            """
+            INSERT INTO public.member_mfa_enrollment_authorizations (
+                id, token_digest, member_id, issued_via, created_at, expires_at, consumed_at
+            )
+            VALUES
+              ('$expiredAuthId', '${UUID.randomUUID()}', '$purgeUser', 'host_bootstrap',
+               NOW() - INTERVAL '30 minutes', NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '10 minutes'),
+              ('$liveConsumedAuthId', '${UUID.randomUUID()}', '$purgeUser', 'host_bootstrap',
+               NOW() - INTERVAL '1 minute', NOW() + INTERVAL '14 minutes', NOW())
+            """.trimIndent(),
+        )
+        val purgeBean = context.getBean(Class.forName("co.datapipelines.auth.MfaRetentionPurge"))
+        purgeBean.javaClass.getMethod("purgeOnce").invoke(purgeBean)
+
+        sqlInt("SELECT COUNT(*) FROM public.member_mfa_enrollment_authorizations WHERE id = '$expiredAuthId'") shouldBe 0
+        sqlInt("SELECT COUNT(*) FROM public.member_mfa_enrollment_authorizations WHERE id = '$liveConsumedAuthId'") shouldBe 1
+        sqlInt("SELECT COUNT(*) FROM public.member_authenticators WHERE member_id = '$purgeUser'") shouldBe 1
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun assertMfaRequiredAcrossSurfaces(session: String) {
+        val api =
+            given()
+                .port(port)
+                .cookie("dp_session", session)
+                .accept("application/json")
+                .get("/api/v1/auth/me")
+        api.statusCode shouldBe 401
+        api.asString() shouldContain "auth.mfa_required"
+        api.headers.getValues("Set-Cookie").any { it.startsWith("dp_session=;") || it.contains("Max-Age=0") } shouldBe true
+
+        val html =
+            given()
+                .port(port)
+                .cookie("dp_session", session)
+                .accept("text/html")
+                .redirects()
+                .follow(false)
+                .get("/dashboard")
+        html.statusCode shouldBe 302
+        html.header("Location") shouldBe "/login?error=mfa_required"
+
+        val htmx =
+            given()
+                .port(port)
+                .cookie("dp_session", session)
+                .header("HX-Request", "true")
+                .redirects()
+                .follow(false)
+                .get("/partials/dashboard-stats")
+        htmx.statusCode shouldBe 401
+        htmx.header("HX-Redirect") shouldBe "/login?error=mfa_required"
+    }
+
+    private data class PrimaryResult(
+        val statusCode: Int,
+        val location: String?,
+        val cookies: Map<String, String>,
+    ) {
+        fun header(name: String): String? = if (name == "Location") location else null
+    }
+
+    private fun primaryLogin(
+        email: String,
+        password: String,
+    ): PrimaryResult {
+        val page =
+            given()
+                .port(port)
+                .get("/login")
+                .then()
+                .statusCode(200)
+                .extract()
+        val csrf = Regex("""name="_csrf" value="([^"]+)"""").find(page.asString())!!.groupValues[1]
+        val initialCookies = page.detailedCookies().asList().associate { it.name to it.value }
+        val resp =
+            given()
+                .port(port)
+                .cookies(initialCookies)
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("email", email)
+                .formParam("password", password)
+                .redirects()
+                .follow(false)
+                .post("/login")
+        val merged = initialCookies + resp.detailedCookies().asList().associate { it.name to it.value }
+        return PrimaryResult(resp.statusCode, resp.header("Location"), merged)
+    }
+
+    private fun postForm(
+        path: String,
+        cookies: Map<String, String>,
+        params: Map<String, String>,
+        origin: String = "http://localhost:$port",
+        fetchSite: String = "same-origin",
+    ): Response {
+        val csrf = cookies["dp_csrf"] ?: E2eSession.CSRF_TOKEN
+        val spec =
+            given()
+                .port(port)
+                .cookies(cookies + ("dp_csrf" to csrf))
+                .header("Origin", origin)
+                .header("Sec-Fetch-Site", fetchSite)
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .redirects()
+                .follow(false)
+        params.forEach { (k, v) -> spec.formParam(k, v) }
+        return spec.post(path)
+    }
+
+    private fun decodeJwtPayload(jwt: String) = mapper.readTree(String(Base64.getUrlDecoder().decode(jwt.split(".")[1]), Charsets.UTF_8))
+
+    private fun insertLocalUser(
+        email: String,
+        password: String,
+        mustChange: Boolean,
+    ): String {
+        val id = UUID.randomUUID().toString()
+        val hash = E2eAuth.argon2Hash(password)
+        sqlExec(
+            """
+            INSERT INTO public.users (
+                id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash, must_change_password
+            )
+            VALUES ('$id', '$email', 'MFA Member', 'local', '$email', TRUE, FALSE, '$hash', $mustChange)
+            """.trimIndent(),
+        )
+        return id
+    }
+
+    private fun insertOidcUser(email: String): String {
+        val id = UUID.randomUUID().toString()
+        sqlExec(
+            """
+            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+            VALUES ('$id', '$email', 'OIDC Member', 'google', 'sub-$id', TRUE, FALSE)
+            """.trimIndent(),
+        )
+        return id
+    }
+
+    private fun insertWorkspaceInvitation(
+        workspaceId: String,
+        email: String,
+        role: String,
+    ) {
+        sqlExec(
+            """
+            INSERT INTO public.workspace_invitations (workspace_id, email, role, invited_by)
+            VALUES ('$workspaceId', '$email', '$role', '$SUPER_ADMIN_ID')
+            """.trimIndent(),
+        )
+    }
+
+    private fun addWorkspaceMember(
+        workspaceId: String,
+        userId: String,
+        role: String,
+    ) {
+        sqlExec(
+            """
+            INSERT INTO public.workspace_members (workspace_id, user_id, role)
+            VALUES ('$workspaceId', '$userId', '$role')
+            ON CONFLICT (workspace_id, user_id) DO NOTHING
+            """.trimIndent(),
+        )
+    }
+
+    private fun sqlExec(sql: String) {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
+            c.createStatement().use { it.execute(sql) }
+        }
+    }
+
+    private fun sqlInt(sql: String): Int =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
+            c.createStatement().use { s ->
+                s.executeQuery(sql).use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            }
+        }
+
+    private fun sqlNullable(sql: String): String? =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
+            c.createStatement().use { s -> readFirstStringOrNull(s, sql) }
+        }
+
+    private fun readFirstStringOrNull(
+        statement: java.sql.Statement,
+        sql: String,
+    ): String? = statement.executeQuery(sql).use { rs -> if (rs.next()) rs.getString(1) else null }
+
+    companion object {
+        private const val WORKSPACE_ID = "fa123700-0000-0000-0000-000000000001"
+        private const val WORKSPACE_NAME = "mfa-ws-a"
+        private const val WORKSPACE_B_ID = "fa123700-0000-0000-0000-000000000002"
+        private const val WORKSPACE_B_NAME = "mfa-ws-b"
+        private const val SUPER_ADMIN_ID = "fa123700-0000-0000-0000-000000000010"
+        private const val WS_ADMIN_ID = "fa123700-0000-0000-0000-000000000011"
+        private const val MCP_KEY_IDENTITY = "fa123700-0000-0000-0000-000000000012"
+        private const val INITIAL_PASSWORD = "Initial-Temp-Password-1237!"
+        private const val CHOSEN_PASSWORD = "Chosen-Strong-Password-1237!"
+
+        private val JWT_SECRET = E2eSession.newSecret()
+        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val MCP_KEY = E2eAuth.generateKey("mfa-e2e-mcp", ownerId = MCP_KEY_IDENTITY)
+        private var seeded = false
+
+        private val postgres get() = SharedE2e.postgres
+        private val redis get() = SharedE2e.redis
+
+        private fun ensureSeeded() {
+            if (seeded) return
+            seeded = true
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
+                c.createStatement().use { s ->
+                    s.execute(
+                        "INSERT INTO public.workspaces (id, name, display_name) VALUES " +
+                            "('$WORKSPACE_ID', '$WORKSPACE_NAME', 'MFA A'), ('$WORKSPACE_B_ID', '$WORKSPACE_B_NAME', 'MFA B') " +
+                            "ON CONFLICT (id) DO NOTHING",
+                    )
+                    s.execute(
+                        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$SUPER_ADMIN_ID', 'mfa-super@e2e.test', 'Super', 'local', 'mfa-super', TRUE, TRUE), " +
+                            "('$WS_ADMIN_ID', 'mfa-wsadmin@e2e.test', 'WsAdmin', 'local', 'mfa-wsadmin', TRUE, FALSE) " +
+                            "ON CONFLICT (id) DO NOTHING",
+                    )
+                    s.execute(
+                        "INSERT INTO public.users " +
+                            "(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
+                            "('$MCP_KEY_IDENTITY', '${MCP_KEY.id.lowercase()}@keys.invalid', 'MCP Key', 'key', " +
+                            "'${MCP_KEY.id}', TRUE, FALSE, 'service') ON CONFLICT (id) DO NOTHING",
+                    )
+                    s.execute(
+                        "INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES " +
+                            "('$WORKSPACE_ID', '$WS_ADMIN_ID', 'workspace_admin') ON CONFLICT (workspace_id, user_id) DO NOTHING",
+                    )
+                    s.execute(
+                        "INSERT INTO public.api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) VALUES " +
+                            "('${MCP_KEY.id}', '$MCP_KEY_IDENTITY', '$WS_ADMIN_ID', '${MCP_KEY.name}', " +
+                            "'${MCP_KEY.hash}', '$WORKSPACE_ID', 'mcp', 'author') ON CONFLICT (id) DO NOTHING",
+                    )
+                }
+            }
+        }
+
+        @DynamicPropertySource
+        @JvmStatic
+        fun properties(registry: DynamicPropertyRegistry) {
+            registry.add("management.server.port") { "0" }
+            registry.add("spring.datasource.url") { postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { postgres.username }
+            registry.add("spring.datasource.password") { postgres.password }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.redis.host") { redis.host }
+            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
+            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
+            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
+            registry.add("datapipelines.auth.local.enabled") { true }
+            registry.add("datapipelines.auth.oauth.enabled") { false }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 5 }
+            registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
+        }
+    }
+}

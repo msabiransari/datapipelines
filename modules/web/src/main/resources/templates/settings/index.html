@@ -151,6 +151,18 @@
       </div>
     </div>
 
+    <!-- ------------------------------------------------------------ authenticator -->
+    <div class="ds-card">
+      <div class="app-card-h app-card-h-flush">
+        <h2 class="ds-title">Authenticator app</h2>
+      </div>
+      <div class="app-card-b app-card-b-flush">
+        <p class="app-page-sub app-note-flush">Replace your enrolled TOTP authenticator app after confirming
+          your current factor.</p>
+        <a th:href="@{/auth/mfa/replace}" hx-boost="false" class="ds-button ds-button-secondary">Replace authenticator</a>
+      </div>
+    </div>
+
     <!-- ---------------------------------------------------------------------- api -->
     <div class="ds-card">
       <div class="app-card-h app-card-h-flush">

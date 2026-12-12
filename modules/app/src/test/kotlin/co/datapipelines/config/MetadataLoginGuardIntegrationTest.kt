@@ -128,16 +128,16 @@ class MetadataLoginGuardIntegrationTest {
     @Order(3)
     fun `the same installation migrates once nothing is wrong, and starts again after`() {
         start()
-        version() shouldBe SPLIT
+        version() shouldBe LATEST
         start()
-        version() shouldBe SPLIT
+        version() shouldBe LATEST
     }
 
     @ParameterizedTest
     @MethodSource("faultsAfterTheSplit")
     @Order(4)
     fun `an installation spoiled after the split is refused at its next start`(fault: Fault) {
-        refusesUntilRestored(fault, SPLIT)
+        refusesUntilRestored(fault, LATEST)
     }
 
     private fun refusesUntilRestored(
@@ -206,6 +206,7 @@ class MetadataLoginGuardIntegrationTest {
         const val FAR = "guard_far"
         const val BEFORE_SPLIT = 69
         const val SPLIT = 70
+        const val LATEST = 71
         const val DEFAULT_PRIVILEGE_PREFIX =
             "the migration login's default privileges name a role the runtime login is a member of " +
                 "(revoke the default privilege or the membership): "

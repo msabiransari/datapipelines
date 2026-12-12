@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/auth :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-center">
+    <section class="app-mfa-card" aria-labelledby="mfa-challenge-title">
+      <p class="app-eyebrow">Two-step verification</p>
+      <h1 id="mfa-challenge-title">Enter verification code</h1>
+      <p class="app-mfa-subtitle">Enter the 6-digit code from your authenticator app to complete sign-in.</p>
+      <p th:if="${accountLabel}" class="app-mfa-account">Account: <bdi th:text="${accountLabel}">Member</bdi></p>
+      <div th:if="${errorMessage}" class="app-alert app-alert-danger u-mb-md" role="alert" th:text="${errorMessage}">Error</div>
+      <form method="post" th:action="@{/auth/mfa/challenge}" hx-boost="false">
+        <div class="app-login-field">
+          <label for="mfa-challenge-code">6-digit verification code</label>
+          <input id="mfa-challenge-code" type="text" name="code" class="ds-input ds-mono" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s-]{6,12}">
+        </div>
+        <div class="app-mfa-actions">
+          <button type="submit" class="ds-button ds-button-primary">Verify</button>
+        </div>
+      </form>
+      <form method="post" th:action="@{/auth/mfa/cancel}" hx-boost="false" class="app-mfa-cancel-form">
+        <button type="submit" class="ds-button ds-button-ghost">Cancel sign-in</button>
+      </form>
+    </section>
+  </div>
+</th:block>
+</html>

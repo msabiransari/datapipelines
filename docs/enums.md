@@ -436,6 +436,9 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `execution.capture.started` | (#1043) A workspace administrator or super admin opened a runtime capture window on a published mutation route ([Auth §10.1](auth.md#101-events)); `details` carry identities and times, never the correlation filter, a request or a captured output |
 | `execution.capture.stopped` | (#1043) The window was stopped (`details.end_reason`: `STOPPED` / `EXPIRED`); a repeated stop of an ended window writes no row |
 | `execution.capture.inspected` | (#1043) An administrator read a captured execution's private details; a refused read (absent, expired) writes no row, and `details` never carry a value |
+| `auth.factor.enrolled` | (#1237) A member started MFA enrollment (`stage=start`) or activated an initial/replacement TOTP authenticator (`stage=verified`, `reason`, `epoch`); never carries secrets, codes, URIs, or tokens ([Auth §10.1](auth.md#101-events)) |
+| `auth.factor.verified` | (#1237) A member verified a TOTP code for login, step-up, or replacement (`purpose`); never carries codes or secrets ([Auth §10.1](auth.md#101-events)) |
+| `auth.factor.reset` | (#1237) A super admin (`admin_recovery`) or host operator (`host_bootstrap`) reset a member's authenticator, incremented `epoch`, and issued a single-use 15-minute enrollment authorization; never carries the token ([Auth §10.1](auth.md#101-events)) |
 
 > Password and lockout events exist only for the optional local accounts ([Auth §5A](auth.md#5a-local-password-accounts-optional)); an OIDC-only deployment never writes them. No event in this table ever carries credential material.
 

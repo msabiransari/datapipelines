@@ -2,19 +2,19 @@ package co.datapipelines.web.ui
 
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
-import co.datapipelines.auth.AuditLogger
-import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.ClientAddressResolver
-import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LocalAuthService
 import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.MfaChallengePurpose
+import co.datapipelines.auth.MfaService
+import co.datapipelines.auth.MfaTokens
+import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
-import co.datapipelines.auth.WorkspaceService
 import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -29,25 +29,20 @@ import java.util.UUID
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post as mvcPost
 
 /**
- * [LocalLoginController] — the form half of the login ceremony, in the unit layer beside
- * LocalLoginE2eTest's wire-level coverage. Pins the four outcomes' redirects (unknown
- * email, OIDC-only and wrong password are ONE answer — the §5A.5 no-oracle rule), the
- * workspace resolution call, the session cookie the success mints, and the disabled 404.
+ * [LocalLoginController] — the form half of the login ceremony (#1237: verified primary login
+ * clears any stale `dp_session`, starts a bound MFA pre-session `dp_mfa_tx`, and redirects into
+ * `/auth/mfa/{password,enroll,challenge}`).
  */
 class LocalLoginControllerTest {
     private val localAuthService = mockk<LocalAuthService>()
-    private val jwtService = mockk<JwtService>()
-    private val auditLogger = mockk<AuditLogger>(relaxed = true)
-    private val workspaceService = mockk<WorkspaceService>()
     private val clientAddressResolver = mockk<ClientAddressResolver>()
+    private val mfaService = mockk<MfaService>()
     private val controller =
         LocalLoginController(
             localAuthService,
-            jwtService,
-            auditLogger,
             AuthProperties(local = AuthProperties.Local(enabled = true)),
-            workspaceService,
             clientAddressResolver,
+            mfaService,
         )
 
     private val userId = UUID.randomUUID()
@@ -83,29 +78,22 @@ class LocalLoginControllerTest {
     }
 
     @Test
-    fun `a correct password mints the session and lands on the dashboard`() {
+    fun `a correct password starts a bound MFA pre-session and clears stale dp_session`() {
         val user = user()
         stubAuthenticate(LocalAuthService.LocalLoginResult.Success(user))
-        every { workspaceService.workspaceForLogin(user, user.email, LoginMethod.PWD) } returns
-            co.datapipelines.auth.WorkspaceContext(UUID.randomUUID(), "acme")
-        every { jwtService.issue(user, "acme") } returns "jwt-token"
+        every {
+            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, userCreated = false)
+        } returns MfaService.PreSessionStarted("mfa-tx-1", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
 
         val (request, response) = post("local@x.test", "correct horse")
         val view = controller.login("local@x.test", "correct horse", request, response)
 
-        view shouldBe "redirect:/dashboard"
-        val cookie = response.cookies.single()
-        cookie.name shouldBe "dp_session"
-        cookie.value shouldBe "jwt-token"
-        verify {
-            auditLogger.log(
-                event = "auth.login.success",
-                userId = userId,
-                sourceIp = any(),
-                userAgent = any(),
-                details = any(),
-            )
-        }
+        view shouldBe "redirect:${MfaService.CHALLENGE_PATH}"
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull().maxAge shouldBe 0
+        val tx = response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
+        tx.value shouldBe "mfa-tx-1"
+        tx.path shouldBe MfaTokens.TRANSACTION_COOKIE_PATH
+        tx.isHttpOnly shouldBe true
     }
 
     @Test
@@ -139,11 +127,9 @@ class LocalLoginControllerTest {
         val disabled =
             LocalLoginController(
                 localAuthService,
-                jwtService,
-                auditLogger,
-                AuthProperties(), // local.enabled defaults false
-                workspaceService,
+                AuthProperties(),
                 clientAddressResolver,
+                mfaService,
             )
         val (request, response) = post("local@x.test", "pw")
 
@@ -158,31 +144,17 @@ class LocalLoginControllerTest {
     fun `the controller passes the submission through - normalization is the service's boundary`() {
         val user = user()
         stubAuthenticate(LocalAuthService.LocalLoginResult.Success(user))
-        every { workspaceService.workspaceForLogin(user, user.email, LoginMethod.PWD) } returns null
-        every { jwtService.issue(user, null) } returns "jwt"
+        every {
+            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, userCreated = false)
+        } returns MfaService.PreSessionStarted("tx-norm", MfaChallengePurpose.LOGIN_ENROLL, MfaService.ENROLL_PATH)
 
         val (request, response) = post("  LOCAL@X.TEST ", "pw")
-        controller.login("  LOCAL@X.TEST ", "pw", request, response)
+        controller.login("  LOCAL@X.TEST ", "pw", request, response) shouldBe "redirect:${MfaService.ENROLL_PATH}"
 
         verify { localAuthService.authenticate("  LOCAL@X.TEST ", "pw", any(), any()) }
-        response.cookies.single().value shouldBe "jwt"
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull().value shouldBe "tx-norm"
     }
 
-    /**
-     * 098 §C — a login POST whose form does not bind answers what a WRONG PASSWORD answers.
-     *
-     * Driven through a real MVC pipeline, because the defect lives in the binding step: calling
-     * `controller.login(...)` directly, as every test above does, can never reproduce it — the
-     * arguments are already there. Measured on the demo stack before the fix (2026-09-08):
-     * `POST /login` with `username=x&password=y` answered **500** and logged
-     * `500 POST /login: unhandled …` with a stack trace, on a public unauthenticated route
-     * (093 §5, 095 §5.3). The reference answer, measured in the same run, is
-     * `302 Location: /login?error=credentials`.
-     *
-     * `UiExceptionHandler` is registered as the advice here exactly as it is in production, so
-     * this also pins that the controller's own handler WINS over it — the advice's general
-     * answer for an unbindable UI form is a 400 page, and the login ceremony's is this redirect.
-     */
     @Test
     fun `a login post with no email field is the same 302 a wrong password gets, and logs no ERROR`() {
         val mvc =
@@ -193,7 +165,6 @@ class LocalLoginControllerTest {
 
         val uiLog = org.slf4j.LoggerFactory.getLogger(UiExceptionHandler::class.java) as ch.qos.logback.classic.Logger
         val loginLog = org.slf4j.LoggerFactory.getLogger(LocalLoginController::class.java) as ch.qos.logback.classic.Logger
-        // raw-list-appender: synchronous — standalone MockMvc dispatches on the test thread
         val appender = ListAppender<ILoggingEvent>()
         appender.start()
         uiLog.addAppender(appender)
@@ -212,11 +183,6 @@ class LocalLoginControllerTest {
         }
     }
 
-    /**
-     * #847 — a native verification fault is not a wrong password: the exception propagates out of the
-     * controller (no redirect string, no cookie), and over the wire the advice answers 503 with no
-     * `Location` — never `/login?error=credentials`.
-     */
     @Test
     fun `a native verification fault propagates and answers 503, never the credentials redirect`() {
         every { clientAddressResolver.clientAddressOf(any()) } returns "127.0.0.1"
@@ -244,7 +210,6 @@ class LocalLoginControllerTest {
         answer.redirectedUrl shouldBe null
     }
 
-    /** The same wire, the reference answer — so the two are compared, not asserted separately. */
     @Test
     fun `a wrong password over the same wire is that identical 302`() {
         stubAuthenticate(LocalAuthService.LocalLoginResult.BadCredentials)

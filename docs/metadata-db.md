@@ -2712,6 +2712,9 @@ table and the test's expected-table list in the same commit.
 | `template_versions` | promotable | Template | per-template `version` — same preservation rule | `(name, version)` | Content of the artifact rows promotion transfers (versioning §6/§9.2) |
 | `datasources` | environment-local | Datasource | — | `name` | Connection secrets never leave the environment; the NAME is the cross-env contract (portability §11.1) |
 | `users` | environment-local | User | — | `email` | Identities are per-deployment; imported rows' `created_by` names the importing actor (versioning §10.6's service principal, when promotion ships) |
+| `member_authenticators` | environment-local | MemberMfa | — | — | Per-deployment encrypted TOTP authenticator seeds, monotonic replay step, and session assurance epoch (#1237); credentials never travel across environments |
+| `member_mfa_enrollment_authorizations` | environment-local | MemberMfa | — | — | Single-use hashed 15-minute enrollment and recovery authorizations issued for this deployment's members (#1237); purged after expiry |
+| `member_mfa_challenges` | environment-local | MemberMfa | — | — | Short-lived server-side MFA pre-session, step-up, and replacement transactions (#1237); purged after expiry |
 | `api_keys` | environment-local | ApiKey | — | — | Credentials are per-deployment by definition |
 | `workspaces` | environment-local | Workspace | — | `name` | Isolation topology is per-deployment |
 | `workspace_members` | environment-local | Membership | — | — | Follows `users` and `workspaces`, both local. It is also where CAPABILITY lives since V23 (§4.12), which makes it doubly local: a role granted in one environment must not travel to another — that is the whole point of having a promoter who can release on staging and not in production |
@@ -3253,6 +3256,10 @@ DELETE FROM execution_capture_runs
 
 `:batch` is 1000 and a tick runs at most 20 batches (code constants beside the job, not configuration); a backlog drains over the following ticks. Nothing is remembered between ticks, so a restart or a failed batch is continued by the next tick from the same predicate. The expiry itself is not a bind of configuration here — it was fixed per execution at admission (§4.61). Reads refuse an expired row whether or not this has run (§4.63), so the purge only reclaims space. A failed batch logs `execution.capture_retention_failed` (class and SQLSTATE) and counts `datapipelines.scheduled_jobs.tick_failed{job=capture_retention}` ([Observability §3.4AA](observability.md)). Windows (§4.62) are not purged; reservations follow their own retirement (§4.61), and deleting one cascades its capture rows.
 
+### 8.7 Management MFA challenges and enrollment authorizations (#1237)
+
+The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 1000`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
+
 ---
 
 ## 9. What Is NOT In This Database
@@ -3281,6 +3288,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.81 | V71 (#1237, management member MFA) | **V71.** New `public.member_authenticators` (one per member, ACTIVE/INACTIVE state CHECK, monotonic `epoch`, AES-256-GCM `secret_sealed` + `encryption_key_version`, `last_accepted_step` replay watermark), `public.member_mfa_enrollment_authorizations` (SHA-256 digest only, 15-minute single-use bootstrap/recovery tokens, partial open index + expiry index), and `public.member_mfa_challenges` (SHA-256 digest only, bound pre-session/step-up/replace transactions, pending sealed seed, attempt ceiling, expiry index). Explicit least-privilege `REVOKE ALL` + `GRANT SELECT, INSERT, UPDATE, DELETE` to `${runtimeRole}`. §5A classifies all three `environment-local`; new §8.7 bounded retention purge (`mfa_retention`). Down path documented in the migration header, not shipped. |
 | 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks (including refusing migration-login default privileges that name any role the runtime login is a member of, with its revoke/membership remedy), how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |

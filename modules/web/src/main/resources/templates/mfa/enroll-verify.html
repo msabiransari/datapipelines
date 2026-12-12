@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/auth :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-center">
+    <section class="app-mfa-card" aria-labelledby="mfa-enroll-verify-title">
+      <p class="app-eyebrow">Authenticator setup</p>
+      <h1 id="mfa-enroll-verify-title">Scan QR code and verify</h1>
+      <p class="app-mfa-subtitle">Scan this QR code or enter the manual key in your authenticator app. This setup secret is displayed once.</p>
+      <p th:if="${accountLabel}" class="app-mfa-account">Account: <bdi th:text="${accountLabel}">Member</bdi></p>
+      <div class="app-mfa-qr-box">
+        <img th:src="${qrDataUri}" alt="Authenticator setup QR code" class="app-mfa-qr">
+      </div>
+      <div class="app-mfa-secret-block">
+        <span class="app-mfa-secret-label">Manual entry key</span>
+        <code id="mfa-manual-secret" th:text="${manualSecret}">SECRET</code>
+      </div>
+      <div class="app-mfa-secret-block">
+        <span class="app-mfa-secret-label">Provisioning URI</span>
+        <code id="mfa-otpauth-uri" th:text="${otpauthUri}">otpauth://totp/...</code>
+      </div>
+      <form method="post" th:action="@{/auth/mfa/enroll}" hx-boost="false">
+        <input type="hidden" name="stage" value="verify">
+        <div class="app-login-field">
+          <label for="mfa-enroll-code">6-digit verification code</label>
+          <input id="mfa-enroll-code" type="text" name="code" class="ds-input ds-mono" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s-]{6,12}">
+        </div>
+        <div class="app-mfa-actions">
+          <button type="submit" class="ds-button ds-button-primary">Activate authenticator</button>
+        </div>
+      </form>
+      <form method="post" th:action="@{/auth/mfa/cancel}" hx-boost="false" class="app-mfa-cancel-form">
+        <button type="submit" class="ds-button ds-button-ghost">Cancel sign-in</button>
+      </form>
+    </section>
+  </div>
+</th:block>
+</html>

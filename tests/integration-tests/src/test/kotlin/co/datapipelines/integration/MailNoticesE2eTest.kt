@@ -143,8 +143,8 @@ class MailNoticesE2eTest {
             notice.getHeader("X-PM-Message-Stream").toList() shouldBe listOf(STREAM)
         }
 
-        // The mailed password is the credential: it logs the user in (and the gate engages).
-        val userLogin = postLogin(CREATED_EMAIL, oneTime)
+        // The mailed password is the credential: it logs the user in through forced password change + MFA (#1237).
+        val userLogin = postLogin(CREATED_EMAIL, oneTime, forcedNewPassword = "a-brand-new-user-password")
         userLogin.statusCode shouldBe 302
         userLogin.location shouldBe "/dashboard"
 
@@ -242,10 +242,11 @@ class MailNoticesE2eTest {
         val csrfToken: String get() = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie in $cookies" }
     }
 
-    /** The real browser flow (the LocalAdminSeedE2eTest helper): GET /login for the cookies + token, then POST. */
+    /** The real browser flow: GET /login -> POST /login -> complete pre-session MFA ceremony (#1237). */
     private fun postLogin(
         email: String,
         password: String,
+        forcedNewPassword: String? = null,
     ): LoginResponse {
         val page =
             given()
@@ -271,7 +272,20 @@ class MailNoticesE2eTest {
         val cookies =
             page.detailedCookies().asList().associate { it.name to it.value } +
                 response.detailedCookies().asList().associate { it.name to it.value }
-        return LoginResponse(response.statusCode, response.headers.getValue("Location"), cookies)
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = response.statusCode,
+                location = response.headers.getValue("Location"),
+                cookies = cookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+                forcedCurrentPassword = if (forcedNewPassword != null) password else null,
+                forcedNewPassword = forcedNewPassword,
+            )
+        return LoginResponse(completed.statusCode, completed.location, completed.cookies)
     }
 
     // ------------------------------------------------------------------ the OIDC code flow (the auth-module harness)
@@ -294,7 +308,24 @@ class MailNoticesE2eTest {
         while (next != null && hops < MAX_HOPS) {
             val resp = send("GET", next, jar)
             if (jar.containsKey("dp_session")) return
-            next = if (resp.statusCode() in 300..399) location(resp) else null
+            val target = if (resp.statusCode() in 300..399) location(resp) else null
+            if (target != null && (target.endsWith("/auth/mfa/enroll") || target.endsWith("/auth/mfa/challenge"))) {
+                val path = URI.create(target).path
+                val completed =
+                    E2eMfa.completePreSessionMfa(
+                        port = port,
+                        email = CAROL_EMAIL,
+                        statusCode = resp.statusCode(),
+                        location = path,
+                        cookies = jar.toMap(),
+                        jdbcUrl = postgres.jdbcUrl,
+                        dbUsername = postgres.username,
+                        dbPassword = postgres.password,
+                    )
+                jar.putAll(completed.cookies)
+                if (jar.containsKey("dp_session")) return
+            }
+            next = target
             hops++
         }
         throw AssertionError("The OIDC callback chain never set dp_session after $hops hop(s)")
@@ -653,6 +684,7 @@ class MailNoticesE2eTest {
             registry.add("datapipelines.auth.base-url") { "http://localhost:${origin.originPort}" }
             registry.add("datapipelines.auth.local.enabled") { true }
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
             registry.add("datapipelines.auth.oidc.providers[0].name") { "mail-keycloak" }
             registry.add("datapipelines.auth.oidc.providers[0].client-id") { "dp-client" }
             registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "dp-secret" }

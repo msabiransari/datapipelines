@@ -73,6 +73,11 @@ internal object SharedE2e {
     private const val REDIS_IMAGE = "redis:7-alpine"
     private const val REDIS_PORT = 6379
 
+    @Volatile
+    private var postgresInitialized: Boolean = false
+
+    val isPostgresStarted: Boolean get() = postgresInitialized
+
     /** The shared Postgres, started and reset to an empty database on first touch. */
     val postgres: PostgreSQLContainer<*> by lazy {
         PostgreSQLContainer(PG_IMAGE)
@@ -88,6 +93,7 @@ internal object SharedE2e {
             .withReuse(true)
             .also { container ->
                 container.start()
+                postgresInitialized = true
                 withAdminConnection(container) { statement ->
                     val names =
                         statement

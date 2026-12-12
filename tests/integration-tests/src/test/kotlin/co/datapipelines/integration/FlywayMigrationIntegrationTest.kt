@@ -227,6 +227,8 @@ class FlywayMigrationIntegrationTest {
                 // #1236 (V70) — the application stops owning its own database: the empty schema `customer_auth`, and
                 // grants that leave the runtime login able to read and write rows and no more (metadata-db §7.9).
                 "70|metadata privilege split|true",
+                // #1237 (V71) — management member MFA: authenticators, single-use enrollment authorizations, challenges.
+                "71|member mfa|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -1983,6 +1985,10 @@ class FlywayMigrationIntegrationTest {
                 "lake_tables_managed",
                 "lake_table_definition_versions",
                 "lake_column_semantics",
+                // #1237 (V71) — management member MFA tables (metadata-db §5A, §8.7).
+                "member_authenticators",
+                "member_mfa_challenges",
+                "member_mfa_enrollment_authorizations",
                 "lake_deliveries",
                 "lake_delivery_attempts",
                 // #957 (V60) — the maintenance run rows (metadata-db §4.55).
@@ -2128,6 +2134,16 @@ class FlywayMigrationIntegrationTest {
                 "lake_table_references.lake_table_references_pkey",
                 "lake_tables.lake_tables_pkey",
                 "lake_tables.uq_lake_tables_datasource_namespace_name",
+                // #1237 (V71) — management member MFA PKs, digest UNIQUEs, open partial indexes, and expiry indexes.
+                "member_authenticators.member_authenticators_pkey",
+                "member_mfa_challenges.idx_member_mfa_challenges_expires_at",
+                "member_mfa_challenges.idx_member_mfa_challenges_member_open",
+                "member_mfa_challenges.member_mfa_challenges_pkey",
+                "member_mfa_challenges.uq_member_mfa_challenges_digest",
+                "member_mfa_enrollment_authorizations.idx_member_mfa_enroll_auth_expires_at",
+                "member_mfa_enrollment_authorizations.idx_member_mfa_enroll_auth_member_open",
+                "member_mfa_enrollment_authorizations.member_mfa_enrollment_authorizations_pkey",
+                "member_mfa_enrollment_authorizations.uq_member_mfa_enroll_auth_digest",
                 // #798 (V54) — the four PKs, a namespace / table name each registered once, one DRAFT per table.
                 "lake_deliveries.lake_deliveries_pkey",
                 "lake_deliveries.uq_lake_deliveries_key",
@@ -2465,6 +2481,18 @@ class FlywayMigrationIntegrationTest {
                 "chk_learned_facts_via",
                 // 137 (V27) — mail_sends.kind is the closed welcome | password_reset | new_user list.
                 "chk_mail_sends_kind",
+                // #1237 (V71) — management member MFA state, epoch, step, purpose, method, attempt, expiry, seed checks.
+                "chk_member_authenticators_active_seed",
+                "chk_member_authenticators_epoch",
+                "chk_member_authenticators_last_step",
+                "chk_member_authenticators_status",
+                "chk_member_mfa_challenges_attempts",
+                "chk_member_mfa_challenges_expiry",
+                "chk_member_mfa_challenges_login_method",
+                "chk_member_mfa_challenges_pending_seed",
+                "chk_member_mfa_challenges_purpose",
+                "chk_member_mfa_enroll_auth_expiry",
+                "chk_member_mfa_enroll_auth_via",
                 // #376 (V48) — the evaluation history's state machine, closed lists and the outcomes bound (§4.37/§4.38).
                 "chk_parameter_evaluation_queries_codes",
                 "chk_parameter_evaluation_queries_outcome",

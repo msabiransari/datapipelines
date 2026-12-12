@@ -1,0 +1,157 @@
+package co.datapipelines.auth
+
+import java.security.SecureRandom
+import java.time.Instant
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Real AES-256-GCM test [SecretSealer] and MFA ceremony helpers for `modules/auth` integration
+ * suites that boot [AuthTestApplication] without `modules/web` (#1237).
+ */
+internal object TestMfaSupport {
+    private const val KEY_VERSION: Byte = 1
+    private const val IV_BYTES = 12
+    private const val TAG_BITS = 128
+    private val TEST_KEY = SecretKeySpec(ByteArray(32) { (it * 13 + 7).toByte() }, "AES")
+    private val RANDOM = SecureRandom()
+
+    val sealer: SecretSealer =
+        object : SecretSealer {
+            override fun seal(
+                plaintext: String,
+                aad: String,
+            ): ByteArray {
+                val iv = ByteArray(IV_BYTES).also { RANDOM.nextBytes(it) }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, TEST_KEY, GCMParameterSpec(TAG_BITS, iv))
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                return ByteArray(1 + iv.size + ct.size).apply {
+                    this[0] = KEY_VERSION
+                    System.arraycopy(iv, 0, this, 1, iv.size)
+                    System.arraycopy(ct, 0, this, 1 + iv.size, ct.size)
+                }
+            }
+
+            override fun open(
+                sealed: ByteArray,
+                aad: String,
+            ): String {
+                require(sealed.size > 1 + IV_BYTES && sealed[0] == KEY_VERSION) { "Invalid test sealed payload" }
+                val iv = sealed.copyOfRange(1, 1 + IV_BYTES)
+                val ct = sealed.copyOfRange(1 + IV_BYTES, sealed.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, TEST_KEY, GCMParameterSpec(TAG_BITS, iv))
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                return String(cipher.doFinal(ct), Charsets.UTF_8)
+            }
+
+            override fun currentKeyVersion(): Int = KEY_VERSION.toInt()
+        }
+
+    val permissiveLimiter: AuthAdmissionLimiter = AuthAdmissionLimiter { _, _, _ -> AuthAdmissionLimiter.Decision.Allowed }
+
+    fun seedActiveAuthenticator(
+        mfaRepository: MfaRepository,
+        mfaSealer: MfaSealer,
+        userId: UUID,
+    ): String {
+        val existing = mfaRepository.findAuthenticator(userId)
+        if (existing?.status == MfaFactorStatus.ACTIVE && existing.secretSealed != null && existing.encryptionKeyVersion != null) {
+            return mfaSealer.open(userId, existing.secretSealed, existing.encryptionKeyVersion)
+        }
+        val seed = TotpEngine.generateBase32Seed()
+        val sealed = mfaSealer.seal(userId, seed)
+        val now = Instant.now()
+        val pastStep = (now.epochSecond / TotpEngine.PERIOD_SECONDS) - 2L
+        mfaRepository.activateNewAuthenticator(userId, sealed.ciphertext, sealed.keyVersion, pastStep.coerceAtLeast(0L), now)
+        return seed
+    }
+
+    fun issueAssuredSession(
+        jwtService: JwtService,
+        mfaRepository: MfaRepository,
+        mfaSealer: MfaSealer,
+        user: User,
+        activeWorkspace: String? = null,
+        loginMethod: LoginMethod = LoginMethod.PWD,
+    ): String {
+        seedActiveAuthenticator(mfaRepository, mfaSealer, user.id)
+        val epoch = mfaRepository.findAuthenticator(user.id)?.epoch ?: 1
+        val now = Instant.now().epochSecond
+        return jwtService.issue(
+            user = user,
+            activeWorkspace = activeWorkspace,
+            loginMethod = loginMethod,
+            mfaAtEpochSeconds = now,
+            mfaEpoch = epoch,
+            primaryAtEpochSeconds = now,
+        )
+    }
+
+    /** Completes a pre-session MFA ceremony (`LOGIN_ENROLL` or `LOGIN_CHALLENGE`) and returns the minted `dp_session` JWT. */
+    fun completePreSessionMfa(
+        mfaService: MfaService,
+        mfaRepository: MfaRepository,
+        mfaSealer: MfaSealer,
+        rawTxToken: String,
+    ): String {
+        val challenge =
+            checkNotNull(mfaRepository.findChallengeByDigest(MfaTokens.sha256Hex(rawTxToken))) {
+                "Pre-session MFA challenge missing for token"
+            }
+        val now = Instant.now()
+        return when (challenge.purpose) {
+            MfaChallengePurpose.LOGIN_ENROLL -> {
+                val recovery =
+                    checkNotNull(
+                        mfaService.recoverMember(challenge.memberId, actorUserId = null, issuedVia = MfaService.ISSUED_VIA_HOST_BOOTSTRAP),
+                    )
+                // Recover invalidates open challenges; open a fresh LOGIN_ENROLL transaction for this same primary login.
+                val fresh =
+                    mfaService.beginPrimaryLogin(
+                        user =
+                            User(
+                                id = challenge.memberId,
+                                email = "",
+                                displayName = "",
+                                provider = challenge.provider,
+                                providerSubject = "",
+                                isActive = true,
+                                isAdmin = false,
+                                createdAt = now,
+                                updatedAt = now,
+                            ),
+                        loginMethod = challenge.loginMethod,
+                        provider = challenge.provider,
+                        userCreated = challenge.userCreated,
+                    )
+                val started = mfaService.startEnrollment(fresh.rawToken, recovery.enrollmentToken, "127.0.0.1")
+                val display = (started as MfaService.EnrollStartResult.DisplayOnce).display
+                val step = (now.epochSecond / TotpEngine.PERIOD_SECONDS) - 1L
+                val code = TotpEngine.codeAt(display.manualSecret, step)
+                val verified = mfaService.verifyEnrollment(fresh.rawToken, code, "127.0.0.1", "127.0.0.1", "test")
+                (verified as MfaService.VerifyResult.Verified).session.jwt
+            }
+
+            MfaChallengePurpose.LOGIN_CHALLENGE -> {
+                val factor = checkNotNull(mfaRepository.findAuthenticator(challenge.memberId))
+                val seed = mfaSealer.open(challenge.memberId, factor.secretSealed!!, factor.encryptionKeyVersion!!)
+                val currentStep = now.epochSecond / TotpEngine.PERIOD_SECONDS
+                val nextStep =
+                    maxOf(currentStep - 1L, (factor.lastAcceptedStep ?: (currentStep - 2L)) + 1L)
+                        .coerceAtMost(currentStep + 1L)
+                val code = TotpEngine.codeAt(seed, nextStep)
+                val verified = mfaService.verifyChallenge(rawTxToken, code, null, "127.0.0.1", "127.0.0.1", "test")
+                (verified as MfaService.VerifyResult.Verified).session.jwt
+            }
+
+            else -> {
+                error("Unexpected MFA challenge purpose in OIDC test: ${challenge.purpose}")
+            }
+        }
+    }
+}

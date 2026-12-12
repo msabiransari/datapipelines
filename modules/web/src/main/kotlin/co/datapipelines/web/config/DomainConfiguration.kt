@@ -322,6 +322,8 @@ class DomainConfiguration {
                 sealed: ByteArray,
                 aad: String,
             ): String = encryptor.decrypt(sealed, aad)
+
+            override fun currentKeyVersion(): Int = encryptor.currentKeyVersion
         }
 
     /**

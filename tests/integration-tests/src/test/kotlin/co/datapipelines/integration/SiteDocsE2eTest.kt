@@ -328,20 +328,36 @@ class SiteDocsE2eTest {
         val csrf =
             checkNotNull(CSRF_FIELD.find(page.asString())) { "no _csrf hidden input on the login page" }
                 .groupValues[1]
-        return given()
-            .port(port)
-            .cookies(page.detailedCookies().asList().associate { it.name to it.value })
-            .contentType(ContentType.URLENC)
-            .formParam("_csrf", csrf)
-            .formParam("email", EMAIL)
-            .formParam("password", PASSWORD)
-            .`when`()
-            .post("/login")
-            .then()
-            .statusCode(302)
-            .extract()
-            .detailedCookies()
-            .getValue("dp_session")
+        val response =
+            given()
+                .port(port)
+                .cookies(page.detailedCookies().asList().associate { it.name to it.value })
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("email", EMAIL)
+                .formParam("password", PASSWORD)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .post("/login")
+                .then()
+                .statusCode(302)
+                .extract()
+        val cookies =
+            page.detailedCookies().asList().associate { it.name to it.value } +
+                response.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = EMAIL,
+                statusCode = response.statusCode(),
+                location = response.header("Location"),
+                cookies = cookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+            )
+        return checkNotNull(completed.cookies["dp_session"]) { "no dp_session after MFA completion: $completed" }
     }
 
     companion object {

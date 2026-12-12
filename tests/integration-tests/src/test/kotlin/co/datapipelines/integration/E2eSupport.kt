@@ -3,11 +3,21 @@ package co.datapipelines.integration
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import de.mkammerer.argon2.Argon2Factory
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -96,24 +106,100 @@ object E2eSession {
     private const val SECRET_BYTES = 32
     private const val TOKEN_TTL_SECONDS = 3600L
     private val random = SecureRandom()
+    private val defaultSealedPlaceholder = ByteArray(32).also { it[0] = 1 }
+
+    private data class MetadataTarget(
+        val jdbcUrl: String,
+        val username: String,
+        val password: String,
+    )
+
+    private val metadataTargets = CopyOnWriteArraySet<MetadataTarget>()
+
+    /** Records a metadata DB booted by a test context so [jwt] can ensure an active MFA row for seeded humans. */
+    fun registerMetadataDb(
+        jdbcUrl: String,
+        username: String,
+        password: String,
+    ) {
+        metadataTargets += MetadataTarget(jdbcUrl, username, password)
+    }
+
+    /** Ensures an ACTIVE `public.member_authenticators` row exists for human [userId] without overwriting existing state. */
+    fun seedAuthenticator(
+        jdbcUrl: String,
+        username: String,
+        password: String,
+        userId: String,
+        epoch: Int = 1,
+        secretSealed: ByteArray = defaultSealedPlaceholder,
+        keyVersion: Int = 1,
+        lastAcceptedStep: Long = 0L,
+    ) {
+        val memberId = runCatching { UUID.fromString(userId) }.getOrNull() ?: return
+        runCatching {
+            DriverManager.getConnection(jdbcUrl, username, password).use { connection ->
+                connection
+                    .prepareStatement(
+                        """
+                        INSERT INTO public.member_authenticators (
+                            member_id, status, secret_sealed, encryption_key_version, epoch, last_accepted_step, enrolled_at
+                        )
+                        SELECT ?, 'ACTIVE', ?, ?, ?, ?, NOW()
+                        FROM public.users
+                        WHERE id = ? AND kind = 'human'
+                        ON CONFLICT (member_id) DO NOTHING
+                        """.trimIndent(),
+                    ).use { ps ->
+                        ps.setObject(1, memberId)
+                        ps.setBytes(2, secretSealed)
+                        ps.setInt(3, keyVersion)
+                        ps.setInt(4, epoch)
+                        ps.setLong(5, lastAcceptedStep)
+                        ps.setObject(6, memberId)
+                        ps.executeUpdate()
+                    }
+            }
+        }
+    }
 
     /** A per-run JWT signing secret, Base64 of 32 random bytes — no literal secret in any fixture (HIGH-2). */
     fun newSecret(): String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
 
-    /** A session JWT for [userId] with [workspace] as its active workspace, signed with [secret]. */
+    /**
+     * A session JWT for [userId] with [workspace] as its active workspace, signed with [secret].
+     * Stamps MFA assurance claims (`mfa_at`, `mfa_epoch`, `primary_at`) and ensures an active
+     * `member_authenticators` row exists for seeded human users when [seedAuthenticator] is true.
+     */
     fun jwt(
         secret: String,
         userId: String,
         email: String,
         workspace: String? = "default",
+        mfaAt: Long? = null,
+        mfaEpoch: Int = 1,
+        primaryAt: Long? = null,
+        includeMfaClaims: Boolean = true,
+        seedAuthenticator: Boolean = true,
     ): String {
         val now = Instant.now()
+        val effectiveMfaAt = mfaAt ?: now.epochSecond
+        val effectivePrimaryAt = primaryAt ?: effectiveMfaAt
+        if (seedAuthenticator && includeMfaClaims) {
+            seedInKnownMetadataDbs(userId, mfaEpoch)
+        }
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
+        val mfaClaims =
+            if (includeMfaClaims) {
+                ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
+            } else {
+                ""
+            }
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
-                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active}""",
+                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active$mfaClaims}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {
@@ -121,6 +207,24 @@ object E2eSession {
                 b64(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
             }
         return "$header.$payload.$signature"
+    }
+
+    private fun seedInKnownMetadataDbs(
+        userId: String,
+        epoch: Int,
+    ) {
+        if (SharedE2e.isPostgresStarted) {
+            seedAuthenticator(
+                SharedE2e.postgres.jdbcUrl,
+                SharedE2e.postgres.username,
+                SharedE2e.postgres.password,
+                userId,
+                epoch = epoch,
+            )
+        }
+        metadataTargets.forEach { target ->
+            seedAuthenticator(target.jdbcUrl, target.username, target.password, userId, epoch = epoch)
+        }
     }
 
     /** The session cookie and the CSRF double-submit on a RestAssured request. */
@@ -133,6 +237,408 @@ object E2eSession {
     private fun b64(value: String): String = b64(value.toByteArray(Charsets.UTF_8))
 
     private fun b64(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+}
+
+/**
+ * Shared RFC 6238 TOTP and AES-256-GCM seed helpers for integration tests that drive the real
+ * `/login` -> `/auth/mfa/{password,enroll,challenge}` ceremony (#1237).
+ */
+object E2eMfa {
+    private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    private const val TOTP_PERIOD_SECONDS = 30L
+    private const val TOTP_MODULO = 1_000_000
+    private const val GCM_NONCE_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private val random = SecureRandom()
+    private val lastStepByMember = ConcurrentHashMap<String, Long>()
+    private val secretsByEmail = ConcurrentHashMap<String, String>()
+
+    data class MfaOutcome(
+        val statusCode: Int,
+        val location: String?,
+        val cookies: Map<String, String>,
+    )
+
+    fun rememberSecret(
+        email: String,
+        base32Secret: String,
+    ) {
+        secretsByEmail[email.lowercase()] = base32Secret
+    }
+
+    fun secretFor(email: String): String? = secretsByEmail[email.lowercase()]
+
+    fun grantEnrollmentAuthorization(
+        jdbcUrl: String,
+        username: String,
+        password: String,
+        email: String,
+        minutesValid: Long = 15L,
+    ): String {
+        val rawBytes = ByteArray(32).also { random.nextBytes(it) }
+        val rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(rawBytes)
+        val digest =
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(rawToken.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        val createdOffsetMinutes = if (minutesValid <= 0L) minutesValid - 15L else 0L
+        DriverManager.getConnection(jdbcUrl, username, password).use { connection ->
+            connection
+                .prepareStatement(
+                    """
+                    INSERT INTO public.member_mfa_enrollment_authorizations (
+                        id, token_digest, member_id, issued_by, issued_via, created_at, expires_at
+                    )
+                    SELECT ?, ?, id, NULL, 'host_bootstrap',
+                           NOW() + (? || ' minutes')::INTERVAL,
+                           NOW() + (? || ' minutes')::INTERVAL
+                    FROM public.users
+                    WHERE email = ?
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setObject(1, UUID.randomUUID())
+                    ps.setString(2, digest)
+                    ps.setLong(3, createdOffsetMinutes)
+                    ps.setLong(4, minutesValid)
+                    ps.setString(5, email.lowercase())
+                    ps.executeUpdate()
+                }
+        }
+        return rawToken
+    }
+
+    /**
+     * Completes the real pre-session MFA ceremony (`/auth/mfa/password`, `/auth/mfa/enroll`,
+     * `/auth/mfa/challenge`) for non-MFA integration fixtures that start via `POST /login` or OIDC.
+     */
+    @Suppress("LongParameterList")
+    fun completePreSessionMfa(
+        port: Int,
+        email: String,
+        statusCode: Int,
+        location: String?,
+        cookies: Map<String, String>,
+        jdbcUrl: String,
+        dbUsername: String,
+        dbPassword: String,
+        forcedCurrentPassword: String? = null,
+        forcedNewPassword: String? = null,
+    ): MfaOutcome {
+        val mergedCookies = cookies.toMutableMap()
+        if (statusCode != 302 || location == null) {
+            return MfaOutcome(statusCode, location, mergedCookies)
+        }
+        var current = MfaOutcome(statusCode, location, mergedCookies)
+        if (current.location == "/auth/mfa/password" && forcedCurrentPassword != null && forcedNewPassword != null) {
+            current = submitForcedPassword(port, mergedCookies, forcedCurrentPassword, forcedNewPassword)
+        }
+        return when {
+            current.statusCode == 302 && current.location == "/auth/mfa/enroll" -> {
+                submitEnroll(port, email, mergedCookies, jdbcUrl, dbUsername, dbPassword)
+            }
+
+            current.statusCode == 302 && current.location == "/auth/mfa/challenge" -> {
+                submitChallenge(port, email, mergedCookies, jdbcUrl, dbUsername, dbPassword)
+            }
+
+            else -> {
+                current
+            }
+        }
+    }
+
+    private fun submitForcedPassword(
+        port: Int,
+        cookies: MutableMap<String, String>,
+        currentPassword: String,
+        newPassword: String,
+    ): MfaOutcome {
+        val csrf = ensureCsrfCookie(port, "/auth/mfa/password", cookies)
+        val resp =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .header("Origin", "http://localhost:$port")
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("currentPassword", currentPassword)
+                .formParam("newPassword", newPassword)
+                .formParam("confirmPassword", newPassword)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .post("/auth/mfa/password")
+        cookies.putAll(resp.detailedCookies().asList().associate { it.name to it.value })
+        return MfaOutcome(resp.statusCode, resp.header("Location"), cookies)
+    }
+
+    private fun submitEnroll(
+        port: Int,
+        email: String,
+        cookies: MutableMap<String, String>,
+        jdbcUrl: String,
+        dbUsername: String,
+        dbPassword: String,
+    ): MfaOutcome {
+        val rawToken = grantEnrollmentAuthorization(jdbcUrl, dbUsername, dbPassword, email)
+        val origin = "http://localhost:$port"
+        val csrf = ensureCsrfCookie(port, "/auth/mfa/enroll", cookies)
+        val start =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .header("Origin", origin)
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("stage", "start")
+                .formParam("enrollmentToken", rawToken)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .post("/auth/mfa/enroll")
+        check(start.statusCode == 200) { "MFA enroll start failed: ${start.statusCode} ${start.asString().take(200)}" }
+        cookies.putAll(start.detailedCookies().asList().associate { it.name to it.value })
+        val secret = extractManualSecret(start.asString())
+        rememberSecret(email, secret)
+        val code = totpCode(secret, nextFixtureStep(email, jdbcUrl, dbUsername, dbPassword))
+        val verify =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .header("Origin", origin)
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("stage", "verify")
+                .formParam("code", code)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .post("/auth/mfa/enroll")
+        cookies.putAll(verify.detailedCookies().asList().associate { it.name to it.value })
+        return MfaOutcome(verify.statusCode, verify.header("Location"), cookies)
+    }
+
+    private fun submitChallenge(
+        port: Int,
+        email: String,
+        cookies: MutableMap<String, String>,
+        jdbcUrl: String,
+        dbUsername: String,
+        dbPassword: String,
+    ): MfaOutcome {
+        val secret = checkNotNull(secretFor(email)) { "No remembered MFA secret for $email; enroll first or rememberSecret()" }
+        val csrf = ensureCsrfCookie(port, "/auth/mfa/challenge", cookies)
+        val code = totpCode(secret, nextFixtureStep(email, jdbcUrl, dbUsername, dbPassword))
+        val resp =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .header("Origin", "http://localhost:$port")
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("code", code)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .post("/auth/mfa/challenge")
+        cookies.putAll(resp.detailedCookies().asList().associate { it.name to it.value })
+        return MfaOutcome(resp.statusCode, resp.header("Location"), cookies)
+    }
+
+    private fun ensureCsrfCookie(
+        port: Int,
+        path: String,
+        cookies: MutableMap<String, String>,
+    ): String {
+        cookies["dp_csrf"]?.takeIf { it.isNotBlank() }?.let { return it }
+        val page =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .redirects()
+                .follow(false)
+                .`when`()
+                .get(path)
+        cookies.putAll(page.detailedCookies().asList().associate { it.name to it.value })
+        return cookies["dp_csrf"]
+            ?: Regex("""name="_csrf"\s+value="([^"]+)"""").find(page.asString())?.groupValues?.get(1)
+            ?: E2eSession.CSRF_TOKEN.also { cookies["dp_csrf"] = it }
+    }
+
+    private fun nextFixtureStep(
+        email: String,
+        jdbcUrl: String,
+        dbUsername: String,
+        dbPassword: String,
+    ): Long {
+        val key = email.lowercase()
+        val center = currentStep()
+        val prev = lastStepByMember[key]
+        if (prev != null && prev >= center + 1) {
+            DriverManager.getConnection(jdbcUrl, dbUsername, dbPassword).use { connection ->
+                connection
+                    .prepareStatement(
+                        """
+                        UPDATE public.member_authenticators
+                        SET last_accepted_step = 0
+                        WHERE member_id = (SELECT id FROM public.users WHERE email = ?)
+                        """.trimIndent(),
+                    ).use { ps ->
+                        ps.setString(1, key)
+                        ps.executeUpdate()
+                    }
+            }
+            lastStepByMember[key] = center
+            return center
+        }
+        return nextStep(key)
+    }
+
+    fun generateBase32Secret(): String {
+        val raw = ByteArray(20).also { random.nextBytes(it) }
+        return encodeBase32(raw)
+    }
+
+    fun currentStep(now: Instant = Instant.now()): Long = now.epochSecond / TOTP_PERIOD_SECONDS
+
+    /** Allocates a monotonically increasing valid TOTP step in `[nowStep, nowStep + 1]` for [memberKey]. */
+    fun nextStep(
+        memberKey: String,
+        now: Instant = Instant.now(),
+    ): Long {
+        val center = currentStep(now)
+        return lastStepByMember.compute(memberKey) { _, previous ->
+            val candidate = if (previous == null) center else maxOf(center, previous + 1)
+            minOf(candidate, center + 1)
+        }!!
+    }
+
+    fun totpCode(
+        base32Secret: String,
+        step: Long,
+    ): String {
+        val key = decodeBase32(base32Secret)
+        val counter = ByteBuffer.allocate(8).putLong(step).array()
+        val mac = Mac.getInstance("HmacSHA1")
+        mac.init(SecretKeySpec(key, "HmacSHA1"))
+        val digest = mac.doFinal(counter)
+        val offset = digest[digest.lastIndex].toInt() and 0x0F
+        val binary =
+            ((digest[offset].toInt() and 0x7F) shl 24) or
+                ((digest[offset + 1].toInt() and 0xFF) shl 16) or
+                ((digest[offset + 2].toInt() and 0xFF) shl 8) or
+                (digest[offset + 3].toInt() and 0xFF)
+        return (binary % TOTP_MODULO).toString().padStart(6, '0')
+    }
+
+    /** Seals [base32Secret] using CredentialEncryptor's exact `version || nonce || ciphertext || tag` format with AAD = memberId. */
+    fun sealSeed(
+        encryptionKeyBase64: String,
+        memberId: UUID,
+        base32Secret: String,
+        keyVersion: Int = 1,
+    ): ByteArray {
+        val keyBytes = Base64.getDecoder().decode(encryptionKeyBase64)
+        val nonce = ByteArray(GCM_NONCE_BYTES).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.updateAAD(memberId.toString().toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(base32Secret.toByteArray(Charsets.UTF_8))
+        return ByteArray(1 + nonce.size + encrypted.size).apply {
+            this[0] = keyVersion.toByte()
+            System.arraycopy(nonce, 0, this, 1, nonce.size)
+            System.arraycopy(encrypted, 0, this, 1 + nonce.size, encrypted.size)
+        }
+    }
+
+    /** Seeds a real AES-256-GCM encrypted ACTIVE authenticator row for [email] (returning its Base32 secret). */
+    fun seedActiveFactorForEmail(
+        jdbcUrl: String,
+        username: String,
+        password: String,
+        email: String,
+        encryptionKeyBase64: String,
+        epoch: Int = 1,
+    ): String {
+        val secret = generateBase32Secret()
+        DriverManager.getConnection(jdbcUrl, username, password).use { connection ->
+            val memberId =
+                connection.prepareStatement("SELECT id FROM public.users WHERE email = ?").use { ps ->
+                    ps.setString(1, email.lowercase())
+                    ps.executeQuery().use { rs ->
+                        check(rs.next()) { "No user row found for email $email" }
+                        rs.getObject(1, UUID::class.java)
+                    }
+                }
+            val sealed = sealSeed(encryptionKeyBase64, memberId, secret)
+            connection
+                .prepareStatement(
+                    """
+                    INSERT INTO public.member_authenticators (
+                        member_id, status, secret_sealed, encryption_key_version, epoch, last_accepted_step, enrolled_at
+                    ) VALUES (?, 'ACTIVE', ?, 1, ?, 0, NOW())
+                    ON CONFLICT (member_id) DO UPDATE SET
+                        status = 'ACTIVE',
+                        secret_sealed = EXCLUDED.secret_sealed,
+                        encryption_key_version = EXCLUDED.encryption_key_version,
+                        epoch = EXCLUDED.epoch,
+                        last_accepted_step = 0,
+                        enrolled_at = NOW(),
+                        updated_at = NOW()
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setObject(1, memberId)
+                    ps.setBytes(2, sealed)
+                    ps.setInt(3, epoch)
+                    ps.executeUpdate()
+                }
+        }
+        return secret
+    }
+
+    fun extractManualSecret(html: String): String {
+        val match =
+            Regex("""id="mfa-manual-secret"[^>]*>([A-Z2-7\s]+)<""")
+                .find(html)
+                ?: error("No #mfa-manual-secret found in MFA enrollment HTML")
+        return match.groupValues[1].replace(Regex("\\s+"), "")
+    }
+
+    private fun encodeBase32(bytes: ByteArray): String {
+        val out = StringBuilder()
+        var buffer = 0
+        var bits = 0
+        for (b in bytes) {
+            buffer = (buffer shl 8) or (b.toInt() and 0xFF)
+            bits += 8
+            while (bits >= 5) {
+                bits -= 5
+                out.append(BASE32_ALPHABET[(buffer ushr bits) and 0x1F])
+            }
+        }
+        if (bits > 0) out.append(BASE32_ALPHABET[(buffer shl (5 - bits)) and 0x1F])
+        return out.toString()
+    }
+
+    private fun decodeBase32(encoded: String): ByteArray {
+        val cleaned = encoded.uppercase().replace(Regex("[\\s=-]"), "")
+        val out = ByteArray((cleaned.length * 5) / 8)
+        var buffer = 0
+        var bits = 0
+        var index = 0
+        for (ch in cleaned) {
+            val value = BASE32_ALPHABET.indexOf(ch)
+            require(value >= 0) { "Invalid Base32 char: $ch" }
+            buffer = (buffer shl 5) or value
+            bits += 5
+            if (bits >= 8) {
+                bits -= 8
+                out[index++] = ((buffer ushr bits) and 0xFF).toByte()
+            }
+        }
+        return out.copyOf(index)
+    }
 }
 
 object E2eSse {

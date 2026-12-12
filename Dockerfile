@@ -82,6 +82,10 @@ ENV DATAPIPELINES_SCRIPT_JS_ISOLATE_DIR=/opt/graaljs
 
 COPY modules/app/build/libs/datapipelines-*.jar /app/datapipelines.jar
 COPY modules/app/build/generated/third-party-notices/THIRD-PARTY-NOTICES /app/THIRD-PARTY-NOTICES
+# #1237: host operator CLI (`dp-admin`) for MFA bootstrap, last-admin recovery, and bounded seed rewrap.
+# Installed root-owned 0555 before USER datapipelines; uses PropertiesLauncher without -Dloader.path.
+COPY scripts/dp-admin /usr/local/bin/dp-admin
+RUN chmod 0555 /usr/local/bin/dp-admin
 
 # The JDBC driver drop-in (module-structure.md §5.4.1): the jar's PropertiesLauncher adds
 # every jar in LOADER_PATH to the classpath, so an operator mounts ojdbc11.jar or

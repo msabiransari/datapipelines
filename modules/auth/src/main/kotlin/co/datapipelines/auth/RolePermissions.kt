@@ -4,6 +4,8 @@ import co.datapipelines.auth.Permission.API_KEY_BIND
 import co.datapipelines.auth.Permission.API_KEY_CREATE
 import co.datapipelines.auth.Permission.API_KEY_READ
 import co.datapipelines.auth.Permission.API_KEY_REVOKE
+import co.datapipelines.auth.Permission.AUTH_FACTOR_OWN
+import co.datapipelines.auth.Permission.AUTH_FACTOR_RECOVER
 import co.datapipelines.auth.Permission.CALCULATOR_READ
 import co.datapipelines.auth.Permission.DASHBOARD_CREATE
 import co.datapipelines.auth.Permission.DASHBOARD_DELETE
@@ -165,6 +167,8 @@ object RolePermissions {
             PROFILE_READ,
             PROFILE_PREFERENCE,
             PROFILE_PASSWORD,
+            // #1237: every member role may replace their own authenticator (SESSION_ONLY; all key roles denied).
+            AUTH_FACTOR_OWN,
         )
 
     /** The viewer's column + authoring, release, switch, endpoints, lake tables, facts, row-data probes, promotion page (D4, D8). */
@@ -271,6 +275,8 @@ object RolePermissions {
             PROFILE_READ,
             PROFILE_PREFERENCE,
             PROFILE_PASSWORD,
+            // #1237: every member role may replace their own authenticator (SESSION_ONLY; all key roles denied).
+            AUTH_FACTOR_OWN,
         )
 
     /** Everything in the workspace (D6): the author's column + every execution, datasources, promotion, keys, members. */
@@ -355,7 +361,13 @@ object RolePermissions {
      * `ScopeMatrix` refuses them to every key principal before it asks the resolver. auth.md §7.6 marks every key-role cell
      * of their rows ✗ (`ScopeMatrixSpecDriftTest`).
      */
-    val SESSION_ONLY: Set<Permission> = setOf(EXECUTION_CAPTURE_MANAGE, EXECUTION_CAPTURE_READ)
+    val SESSION_ONLY: Set<Permission> =
+        setOf(
+            EXECUTION_CAPTURE_MANAGE,
+            EXECUTION_CAPTURE_READ,
+            AUTH_FACTOR_OWN,
+            AUTH_FACTOR_RECOVER,
+        )
 
     /**
      * D7: a super admin holds every permission in every workspace — except the [FENCED] ones, which are nobody's, and the
@@ -379,6 +391,7 @@ object RolePermissions {
             WORKSPACE_LIFECYCLE,
             USER_MANAGE,
             USER_IDENTITY_RESET,
+            AUTH_FACTOR_RECOVER,
         )
 
     /** Every permission [role] holds — one column of the table. */
@@ -399,8 +412,8 @@ object RolePermissions {
             KeyRole.API_CALLER -> API_CALLER
             KeyRole.PROMOTION_RECEIVER -> PROMOTION_RECEIVER
             KeyRole.DASHBOARD_VIEWER -> DASHBOARD_VIEWER
-            KeyRole.AUTHOR -> AUTHOR
-            KeyRole.PROMOTER -> PROMOTER
+            KeyRole.AUTHOR -> AUTHOR - SESSION_ONLY
+            KeyRole.PROMOTER -> PROMOTER - SESSION_ONLY
             KeyRole.WORKSPACE_ADMIN -> WORKSPACE_ADMIN - SESSION_ONLY
         }
 

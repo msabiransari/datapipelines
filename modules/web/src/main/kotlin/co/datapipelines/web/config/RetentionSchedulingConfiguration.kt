@@ -4,6 +4,8 @@ import co.datapipelines.application.endpoints.ExecutionCaptureStore
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.AuditProperties
 import co.datapipelines.auth.KeyRetentionPurge
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.BoundedJdbc
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionEventRetention
@@ -138,6 +140,13 @@ class RetentionSchedulingConfiguration {
         meterRegistry: MeterRegistry,
     ): ExecutionCaptureRetention = ExecutionCaptureRetention(ExecutionCaptureStore.purgeOnly(retentionStatements(jdbc)), meterRegistry)
 
+    /** #1237: bounded cleanup of expired/consumed MFA challenges and enrollment authorizations. */
+    @Bean
+    fun mfaRetentionPurge(
+        jdbc: NamedParameterJdbcTemplate,
+        meterRegistry: MeterRegistry,
+    ): MfaRetentionPurge = MfaRetentionPurge(MfaRepository(retentionStatements(jdbc)), meterRegistry)
+
     @Bean
     @Suppress("LongParameterList") // one retention step per collaborator; the tick runs them all in order
     fun executionEventRetentionScheduler(
@@ -149,6 +158,7 @@ class RetentionSchedulingConfiguration {
         evaluationRetention: ParameterEvaluationRetention,
         meterRegistry: MeterRegistry,
         captureRetention: ExecutionCaptureRetention,
+        mfaRetention: MfaRetentionPurge,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
             retention,
@@ -159,6 +169,7 @@ class RetentionSchedulingConfiguration {
             evaluationRetention,
             meterRegistry,
             captureRetention,
+            mfaRetention,
         )
 
     /**
@@ -221,6 +232,8 @@ class ExecutionEventRetentionScheduler(
     metrics: MeterRegistry? = null,
     /** #1043: expired capture detail's purge; null (direct constructions in tests) skips the step. */
     private val captureRetention: ExecutionCaptureRetention? = null,
+    /** #1237: expired MFA challenges and enrollment authorizations purge; null (direct constructions in tests) skips the step. */
+    private val mfaRetention: MfaRetentionPurge? = null,
 ) {
     private val failedTicks: Map<ScheduledJob, Counter> =
         metrics?.let { registry ->
@@ -243,6 +256,8 @@ class ExecutionEventRetentionScheduler(
         step("parameter_evaluations", ScheduledJob.PARAMETER_EVALUATION_RETENTION) { evaluationRetention.retainOnce() }
         // #1043: expired runtime capture detail (reads already refuse it; this reclaims the rows).
         captureRetention?.let { step("capture_detail", ScheduledJob.CAPTURE_RETENTION) { it.retainOnce() } }
+        // #1237: bounded cleanup of expired/consumed MFA challenges and enrollment authorizations.
+        mfaRetention?.let { step("mfa", ScheduledJob.MFA_RETENTION) { it.purgeOnce() } }
         step("keys", ScheduledJob.KEYS_PURGE) { keyPurge.purgeOnce() }
         step("audit_log", ScheduledJob.AUDIT_RETENTION) { auditRetention.purgeOnce() }
     }
@@ -279,6 +294,7 @@ class ExecutionEventRetentionScheduler(
                 ScheduledJob.PARAMETER_EVALUATION_SWEEP,
                 ScheduledJob.PARAMETER_EVALUATION_RETENTION,
                 ScheduledJob.CAPTURE_RETENTION,
+                ScheduledJob.MFA_RETENTION,
                 ScheduledJob.KEYS_PURGE,
                 ScheduledJob.AUDIT_RETENTION,
             )

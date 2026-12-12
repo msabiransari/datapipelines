@@ -123,8 +123,9 @@ class ScopeMatrixSpecDriftTest {
          * with L5), re-derived. 103 since #786 added `endpoint.release` and `endpoint.version.manage` (an API's release
          * and its version lifecycle). 104 since #957 added `lake.maintain` (system only, no route). 106 since #1043 added
          * `execution.capture.manage` and `execution.capture.read` (session-only, workspace admin).
+         * 107 -> 109 with #1237: `auth.factor.own` and `auth.factor.recover` (session-only member MFA).
          */
-        const val PERMISSION_COUNT = 107
+        const val PERMISSION_COUNT = 109
 
         /** Documented rows with no code behind them yet — each one a decision the record made ahead of a surface. */
         val RESERVED_ROWS = listOf("Read the audit log — **reserved** (D12)")

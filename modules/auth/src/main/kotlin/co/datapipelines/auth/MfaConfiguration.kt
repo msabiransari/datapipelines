@@ -1,0 +1,90 @@
+package co.datapipelines.auth
+
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.transaction.PlatformTransactionManager
+
+/**
+ * Bean wiring for management member MFA (#1237, dp-auth-spec §§3–8) — a sibling of
+ * [AuthConfiguration] and [LocalAuthConfiguration].
+ *
+ * Production (`web`/`app`) wires a real AES-256-GCM [SecretSealer] and a Redis-backed
+ * [AuthAdmissionLimiter]. Both optional providers fail closed if absent so an incomplete test
+ * context can never store unencrypted seeds or skip rate limiting silently.
+ */
+@Configuration
+class MfaConfiguration {
+    @Bean
+    fun mfaRepository(jdbc: NamedParameterJdbcTemplate): MfaRepository = MfaRepository(jdbc)
+
+    @Bean
+    fun mfaSealer(secretSealer: ObjectProvider<SecretSealer>): MfaSealer = MfaSealer(secretSealer.getIfAvailable() ?: FAIL_CLOSED_SEALER)
+
+    @Bean
+    fun sameOriginGuard(authProperties: AuthProperties): SameOriginGuard = SameOriginGuard(authProperties)
+
+    @Bean
+    fun mfaLoginCompletion(
+        workspaceService: WorkspaceService,
+        userService: UserService,
+        jwtService: JwtService,
+        auditLogger: AuditLogger,
+        mailNotices: MailNotices,
+    ): MfaLoginCompletion =
+        MfaLoginCompletion(
+            workspaceService = workspaceService,
+            userService = userService,
+            jwtService = jwtService,
+            auditLogger = auditLogger,
+            mailNotices = mailNotices,
+        )
+
+    @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference
+    @Bean
+    fun mfaService(
+        mfaRepository: MfaRepository,
+        userRepository: UserRepository,
+        authCache: AuthCache,
+        localPasswordService: LocalPasswordService,
+        secretHasher: SecretHasher,
+        mfaSealer: MfaSealer,
+        mfaLoginCompletion: MfaLoginCompletion,
+        admissionLimiter: ObjectProvider<AuthAdmissionLimiter>,
+        auditLogger: AuditLogger,
+        authProperties: AuthProperties,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        resetHooks: ObjectProvider<MfaFactorResetHook>,
+    ): MfaService =
+        MfaService(
+            repository = mfaRepository,
+            userRepository = userRepository,
+            authCache = authCache,
+            localPasswordService = localPasswordService,
+            secretHasher = secretHasher,
+            sealer = mfaSealer,
+            loginCompletion = mfaLoginCompletion,
+            admissionLimiter = admissionLimiter.getIfAvailable() ?: AuthAdmissionLimiter.UNAVAILABLE,
+            auditLogger = auditLogger,
+            authProperties = authProperties,
+            transactionManager = transactionManager,
+            resetHooks = resetHooks.orderedStream().toList(),
+        )
+
+    private companion object {
+        private val FAIL_CLOSED_SEALER =
+            object : SecretSealer {
+                override fun seal(
+                    plaintext: String,
+                    aad: String,
+                ): ByteArray = error("SecretSealer bean is required to seal MFA seeds")
+
+                override fun open(
+                    sealed: ByteArray,
+                    aad: String,
+                ): String = error("SecretSealer bean is required to open MFA seeds")
+            }
+    }
+}

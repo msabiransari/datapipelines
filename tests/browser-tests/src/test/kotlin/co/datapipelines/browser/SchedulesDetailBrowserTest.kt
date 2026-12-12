@@ -137,10 +137,7 @@ class SchedulesDetailBrowserTest : SchedulesBrowserSuite() {
         val session = newSession()
         try {
             val v = session.page
-            v.navigate("$baseUrl/login")
-            v.fill("#login-email", viewer.email)
-            v.fill("#login-password", viewer.oneTimePassword)
-            v.click("form button[type=submit]")
+            login(v, viewer.email, viewer.oneTimePassword)
             v.waitForURL("**/dashboard")
             v.navigate("$baseUrl/schedules?id=$id")
             v.locator("#schedule-detail [data-schedule-detail]").waitFor()
@@ -199,10 +196,7 @@ class SchedulesDetailBrowserTest : SchedulesBrowserSuite() {
             val session = newSession()
             try {
                 val p = session.page
-                p.navigate("$baseUrl/login")
-                p.fill("#login-email", user.email)
-                p.fill("#login-password", user.oneTimePassword)
-                p.click("form button[type=submit]")
+                login(p, user.email, user.oneTimePassword)
                 p.waitForURL("**/dashboard")
                 p.navigate("$baseUrl/schedules?id=$id")
                 p.locator("#schedule-list:not([aria-busy])").waitFor()

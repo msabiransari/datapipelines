@@ -24,20 +24,17 @@ import java.util.UUID
  */
 class OidcSuccessHandlerTest {
     private val userService = mockk<UserService>(relaxed = true)
-    private val jwtService = mockk<JwtService>()
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
+    private val mfaService =
+        mockk<MfaService> {
+            every { beginPrimaryLogin(any(), any(), any(), any()) } returns
+                MfaService.PreSessionStarted("the.mfa.tx.token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
+        }
 
     private val userId = UUID.randomUUID()
 
-    private val workspaceService =
-        mockk<WorkspaceService> {
-            every { workspaceForLogin(any(), any(), any()) } returns null
-        }
-
-    private val notices = RecordingNotices()
-
     private fun handler(props: AuthProperties = AuthProperties()) =
-        OidcSuccessHandler(userService, jwtService, auditLogger, props, workspaceService, ClientAddressResolver(emptyList()), notices)
+        OidcSuccessHandler(userService, auditLogger, props, ClientAddressResolver(emptyList()), mfaService)
 
     private fun user(
         email: String = "alice@company.com",
@@ -69,32 +66,31 @@ class OidcSuccessHandlerTest {
         AuthProperties(oidc = AuthProperties.Oidc(providers = listOf(provider)))
 
     @Test
-    fun `a verified login issues dp_session with the documented cookie attributes`() {
+    fun `a verified primary OIDC login clears stale dp_session and issues dp_mfa_tx`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "the.jwt.token"
 
         val response = run(baseClaims(extra = mapOf("email_verified" to true)))
 
-        val cookie = response.getCookie(OidcSuccessHandler.SESSION_COOKIE)
-        cookie.shouldNotBeNull()
-        cookie.value shouldBe "the.jwt.token"
-        cookie.isHttpOnly shouldBe true
-        cookie.secure shouldBe true
-        // Lax, never Strict: Strict breaks the post-IdP landing + its reloads (T33)
-        cookie.getAttribute("SameSite") shouldBe "Lax"
-        cookie.path shouldBe "/"
-        cookie.maxAge shouldBe 8 * 3600
-        response.redirectedUrl shouldBe "/dashboard"
+        val clearedSession = response.getCookie(OidcSuccessHandler.SESSION_COOKIE)
+        clearedSession.shouldNotBeNull()
+        clearedSession.maxAge shouldBe 0
+        val txCookie = response.getCookie(MfaTokens.TRANSACTION_COOKIE)
+        txCookie.shouldNotBeNull()
+        txCookie.value shouldBe "the.mfa.tx.token"
+        txCookie.isHttpOnly shouldBe true
+        txCookie.secure shouldBe true
+        txCookie.getAttribute("SameSite") shouldBe "Lax"
+        txCookie.path shouldBe MfaTokens.TRANSACTION_COOKIE_PATH
+        txCookie.maxAge shouldBe MfaTokens.CHALLENGE_TTL_SECONDS.toInt()
+        response.redirectedUrl shouldBe MfaService.CHALLENGE_PATH
     }
 
     @Test
     fun `an absent email_verified claim is refused by default - the provider has not vouched (#187)`() {
-        // Fail closed: provisioning is keyed on email, so a provider that stays silent about
-        // verification must not hand the account to whoever asserts the address.
         val response = run(baseClaims())
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         response.redirectedUrl shouldBe "/login?error=oidc_error"
         verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
     }
@@ -103,7 +99,6 @@ class OidcSuccessHandlerTest {
     fun `an absent claim is accepted under the provider's trust knob, and the assumption is audited (#187)`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
         val props =
             authPropertiesWithProvider(
                 AuthProperties.Provider(
@@ -117,7 +112,7 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(), props)
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
         verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
     }
 
@@ -126,7 +121,7 @@ class OidcSuccessHandlerTest {
         for (shape in listOf("yes", "0", "", "verified")) {
             val response = run(baseClaims(extra = mapOf("email_verified" to shape)))
 
-            response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+            response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
             response.redirectedUrl shouldBe "/login?error=oidc_error"
         }
         verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
@@ -136,7 +131,6 @@ class OidcSuccessHandlerTest {
     fun `an unrecognized claim shape is accepted only under the knob, and the assumption is audited (#187 review)`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
         val props =
             authPropertiesWithProvider(
                 AuthProperties.Provider(
@@ -150,7 +144,7 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(extra = mapOf("email_verified" to 1)), props)
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
         verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
     }
 
@@ -158,11 +152,10 @@ class OidcSuccessHandlerTest {
     fun `the string true is a verification - no knob needed, nothing assumed (#187 review)`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
 
         val response = run(baseClaims(extra = mapOf("email_verified" to "TRUE")))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
         verify(exactly = 0) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
     }
 
@@ -181,7 +174,7 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(extra = mapOf("email_verified" to false)), props)
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         response.redirectedUrl shouldBe "/login?error=oidc_error"
     }
 
@@ -193,7 +186,7 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(extra = mapOf("email_verified" to true)))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         response.redirectedUrl shouldBe "/login?error=identity_mismatch"
         verify {
             auditLogger.log(
@@ -205,19 +198,18 @@ class OidcSuccessHandlerTest {
                 match {
                     it["stored_provider"] == "google" &&
                         it["incoming_provider"] == "keycloak" &&
-                        // The subject values never appear in the audit.
                         it.keys.none { key -> key.contains("subject") }
                 },
             )
         }
-        verify(exactly = 0) { jwtService.issue(any(), any(), any()) }
+        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any(), any()) }
     }
 
     @Test
-    fun `email_verified false is rejected as an oidc_error with no session cookie`() {
+    fun `email_verified false is rejected as an oidc_error with no pre-session cookie`() {
         val response = run(baseClaims(extra = mapOf("email_verified" to false)))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         response.redirectedUrl shouldBe "/login?error=oidc_error"
         verify { auditLogger.log("auth.login.oidc_error", any(), any(), any(), any(), any()) }
         verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
@@ -226,7 +218,7 @@ class OidcSuccessHandlerTest {
     @Test
     fun `email_verified false as a string is rejected too`() {
         run(baseClaims(extra = mapOf("email_verified" to "false")))
-            .getCookie(OidcSuccessHandler.SESSION_COOKIE)
+            .getCookie(MfaTokens.TRANSACTION_COOKIE)
             .shouldBeNull()
     }
 
@@ -234,7 +226,6 @@ class OidcSuccessHandlerTest {
     fun `the email is lowercased before provisioning so provider case cannot fork a row`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
 
         run(baseClaims(email = "Alice@Company.COM", extra = mapOf("email_verified" to true)))
 
@@ -246,58 +237,53 @@ class OidcSuccessHandlerTest {
         val response = run(mapOf("sub" to "sub-1", "name" to "Alice"))
 
         response.redirectedUrl shouldBe "/login?error=oidc_error"
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
     }
 
     @Test
-    fun `a domain outside the allowlist is rejected and audited, with no session cookie`() {
+    fun `a domain outside the allowlist is rejected and audited, with no pre-session cookie`() {
         val props = AuthProperties(allowlist = AuthProperties.Allowlist(domains = listOf("company.com")))
 
         val response = run(baseClaims(email = "eve@evil.com", extra = mapOf("email_verified" to true)), props)
 
         response.redirectedUrl shouldBe "/login?error=domain_not_allowed"
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         verify { auditLogger.log("auth.login.domain_not_allowed", any(), any(), any(), any(), any()) }
         verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
     }
 
     @Test
-    fun `an inactive user is rejected and audited, with no session cookie`() {
+    fun `an inactive user is rejected and audited, with no pre-session cookie`() {
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(user(active = false), created = false)
 
         val response = run(baseClaims(extra = mapOf("email_verified" to true)))
 
         response.redirectedUrl shouldBe "/login?error=inactive"
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         verify { auditLogger.log("auth.login.user_inactive", any(), any(), any(), any(), any()) }
-        verify(exactly = 0) { jwtService.issue(any(), any(), any()) }
+        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any(), any()) }
     }
 
     @Test
-    fun `a FIRST social login sends the sys-ops new-user notice naming the provider and the workspace`() {
-        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns UserService.Provisioned(user(), created = true)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
-        every { workspaceService.workspaceForLogin(any(), any(), any()) } returns
-            WorkspaceContext(UUID.randomUUID(), "demo")
-
-        run(baseClaims(extra = mapOf("email_verified" to true)))
-
-        val (user, createdBy, workspace) = notices.newUsers.single()
-        user.email shouldBe "alice@company.com"
-        createdBy shouldBe "self-service via keycloak"
-        workspace shouldBe "demo"
-        notices.welcomes.shouldBeEmpty()
-    }
-
-    @Test
-    fun `a returning user's login sends no notice`() {
+    fun `a FIRST social login passes userCreated=true to MfaService so the notice defers until MFA succeeds`() {
+        val createdUser = user()
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
-            UserService.Provisioned(user(), created = false)
-        every { jwtService.issue(any(), any(), any()) } returns "jwt"
+            UserService.Provisioned(createdUser, created = true)
 
         run(baseClaims(extra = mapOf("email_verified" to true)))
 
-        notices.newUsers.shouldBeEmpty()
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(createdUser, LoginMethod.OIDC, "keycloak", userCreated = true) }
+    }
+
+    @Test
+    fun `a returning user's login passes userCreated=false to MfaService`() {
+        val existingUser = user()
+        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
+            UserService.Provisioned(existingUser, created = false)
+
+        run(baseClaims(extra = mapOf("email_verified" to true)))
+
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(existingUser, LoginMethod.OIDC, "keycloak", userCreated = false) }
     }
 }

@@ -32,7 +32,13 @@ object ScopeMatrix {
      * workspaces page and the REST list-own — "which workspaces do I belong to" is a question
      * whose answer may be none.
      */
-    private val NO_CONTEXT_SESSION_PERMISSIONS: Set<Permission> = setOf(Permission.WORKSPACE_READ, Permission.WORKSPACE_SWITCH)
+    private val NO_CONTEXT_SESSION_PERMISSIONS: Set<Permission> =
+        setOf(
+            Permission.WORKSPACE_READ,
+            Permission.WORKSPACE_SWITCH,
+            // #1237: a member with zero workspaces can still replace their own authenticator.
+            Permission.AUTH_FACTOR_OWN,
+        )
 
     /**
      * The verdict of one authorization question (RBAC design §2). A sealed pair rather than a

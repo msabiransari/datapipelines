@@ -457,10 +457,7 @@ class RoleVisibilityBrowserTest : BrowserSuite() {
     private fun openSession(user: LocalUser): RoleSession {
         val email = user.email
         val session = newSession()
-        session.page.navigate("$baseUrl/login")
-        session.page.fill("#login-email", user.email)
-        session.page.fill("#login-password", user.oneTimePassword)
-        session.page.click("form button[type=submit]")
+        login(session.page, user.email, user.oneTimePassword)
         session.page.waitForURL("**/dashboard")
         return RoleSession(session.page, email, session)
     }

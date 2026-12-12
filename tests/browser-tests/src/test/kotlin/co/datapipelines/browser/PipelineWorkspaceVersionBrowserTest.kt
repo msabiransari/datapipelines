@@ -351,10 +351,7 @@ class PipelineWorkspaceVersionBrowserTest : BrowserSuite() {
             )
         seedMembership(workspaceName, user.email, role = "promoter")
         val promoter = newSession()
-        promoter.page.navigate("$baseUrl/login")
-        promoter.page.fill("#login-email", user.email)
-        promoter.page.fill("#login-password", user.oneTimePassword)
-        promoter.page.click("form button[type=submit]")
+        login(promoter.page, user.email, user.oneTimePassword)
         promoter.page.waitForURL("**/dashboard")
         // The seeded `default` membership is the FIRST one, so login lands there — switch
         // to the test workspace (the §2.1 page-route mutation re-stamps the session cookie)

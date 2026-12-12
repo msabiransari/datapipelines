@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Logging configuration for host operator CLI `dp-admin` (#1237, dp-auth-spec §4):
+  routes all framework and application logs strictly to stderr so stdout carries only
+  the single one-time enrollment authorization token (or rewrap summary) and remains
+  empty on any error exit.
+-->
+<configuration>
+    <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+        <target>System.err</target>
+        <encoder>
+            <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%logger{24}] %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <root level="WARN">
+        <appender-ref ref="STDERR"/>
+    </root>
+</configuration>

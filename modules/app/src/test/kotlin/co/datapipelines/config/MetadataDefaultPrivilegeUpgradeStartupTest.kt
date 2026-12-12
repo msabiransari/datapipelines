@@ -115,7 +115,7 @@ class MetadataDefaultPrivilegeUpgradeStartupTest {
 
         SpringApplicationBuilder(DatapipelinesApplication::class.java).run(*settings()).close()
 
-        newestVersion() shouldBe SPLIT
+        newestVersion() shouldBe LATEST
         flyway(login(MIGRATOR))
             .load()
             .info()
@@ -491,6 +491,7 @@ class MetadataDefaultPrivilegeUpgradeStartupTest {
         const val FAR = "defacl_upgrade_far"
         const val BEFORE_SPLIT = 69
         const val SPLIT = 70
+        const val LATEST = 71
         const val INSUFFICIENT_PRIVILEGE = "42501"
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000055"
         const val LEGACY_NAME = "legacy_defacl"

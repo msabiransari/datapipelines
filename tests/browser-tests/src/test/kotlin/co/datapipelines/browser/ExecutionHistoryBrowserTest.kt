@@ -165,7 +165,7 @@ class ExecutionHistoryBrowserTest : BrowserSuite() {
     ): SeededActor {
         val email = uniqueEmail(slug)
         val password = generatedPassword("pw")
-        super.seedLocalUser(email, password, mustChange = false, isAdmin = false, role = role)
+        super.seedLocalUser(email, password, mustChange = false, isAdmin = false, role = role, seedAuthenticator = true)
         val id =
             DriverManager
                 .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)

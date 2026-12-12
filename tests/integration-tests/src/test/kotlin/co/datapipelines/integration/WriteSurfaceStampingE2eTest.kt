@@ -277,26 +277,7 @@ class WriteSurfaceStampingE2eTest {
                 }
 
     /** The JarSmoke shape verbatim: HS256 against the fixed test secret, the app's own claims. */
-    private fun sessionJwt(): String {
-        val now = Instant.now()
-        val header = b64("""{"alg":"HS256","typ":"JWT"}""")
-        val payload =
-            b64(
-                """{"sub":"$ADMIN_USER_ID","email":"e2e-via@datapipelines.test","name":"Via Probe",""" +
-                    """"iss":"datapipelines","iat":${now.epochSecond},""" +
-                    """"exp":${now.plusSeconds(3600).epochSecond},"active_workspace":"default"}""",
-            )
-        val signature =
-            Mac.getInstance("HmacSHA256").run {
-                init(SecretKeySpec(Base64.getDecoder().decode(JWT_SECRET), "HmacSHA256"))
-                b64(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
-            }
-        return "$header.$payload.$signature"
-    }
-
-    private fun b64(raw: String): String = b64(raw.toByteArray(Charsets.UTF_8))
-
-    private fun b64(raw: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
+    private fun sessionJwt(): String = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, "e2e-via@datapipelines.test", workspace = "default")
 
     companion object {
         private val ADMIN_USER_ID: String = UUID.randomUUID().toString()

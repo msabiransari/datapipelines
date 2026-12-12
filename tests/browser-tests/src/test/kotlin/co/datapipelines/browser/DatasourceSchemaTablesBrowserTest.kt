@@ -60,10 +60,7 @@ class DatasourceSchemaTablesBrowserTest : BrowserSuite() {
         // `/dashboard` and the form this test needs would never render (measured: `#login-email`
         // timed out — the admin's own dashboard, not the login form, was already on screen).
         val session = newSession()
-        session.page.navigate("$baseUrl/login")
-        session.page.fill("#login-email", viewer.email)
-        session.page.fill("#login-password", viewer.oneTimePassword)
-        session.page.click("form button[type=submit]")
+        login(session.page, viewer.email, viewer.oneTimePassword)
         session.page.waitForURL("**/dashboard")
 
         walkDiscoveredSchemaDatasource(session.page, sqliteName)

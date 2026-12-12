@@ -140,6 +140,8 @@ Provider-field defaults below describe a new list entry. The shipped YAML declar
 | `datapipelines.auth.local.lockout.duration-minutes` | `15` | Positive integer minutes a locked account refuses local login. An admin unlock or password reset clears the lock early. |
 | `datapipelines.auth.cookie-secure` | (empty) | The `Secure` flag on the cookies this deployment mints (`dp_session`, `dp_oauth2_authz`, `dp_csrf`). **Empty = derived from `base-url`'s scheme**: an explicit `http://` base-url drops the flag so local login works over plain HTTP, anything else keeps it. `true`/`false` pin it. The `hardened` posture ships `true` (§3.23) — a hardened deployment runs https, and a dropped flag there puts the session cookie on the wire |
 | `datapipelines.auth.allow-local-only` | `false` | The operator's explicit acknowledgement that a `hardened` deployment authenticates with local accounts without a complete OIDC/OAuth2 provider. Inert under `development`; under `hardened`, absence of a complete provider requires `true` and logs the acknowledgement (§3.23, §7). This does not enable local accounts: `local.enabled` must still be true to satisfy the at-least-one-authentication-method rule. |
+| `datapipelines.auth.oauth.enabled` | `false` | Enables the customer OAuth 2.0 authorization-server surfaces (off by default, #1237). When `true`, requires `datapipelines.auth.base-url` to be an explicit origin (`https://`, or `http://localhost` / `http://127.0.0.1` only under `development`). |
+| `datapipelines.auth.oauth.mfa-per-account` | `5` | Positive per-account (or per-IP when no pre-session member resolves) 60-second admission budget for MFA verification and enrollment POSTs, enforced across replicas in Redis (`dp:auth:rl:`, #1237). Exceeding it returns `429 auth.rate_limited` with `Retry-After`; Redis unavailability fails closed with `503 auth.authorization_unavailable`. |
 | `datapipelines.auth.oidc.provider-read-timeout-seconds` | `10` | Connect and read timeout in seconds for the code-for-token exchange (both protocols), OAuth2 user-info, emails and OIDC user-info reads. Positive integer, at most 2147483 seconds (the HTTP client stores signed 32-bit milliseconds); zero means infinite in the HTTP client and is refused. The ID-token decoder's JWKS fetch is bounded by the same key through a `JwtDecoderFactory` bean (#686); startup discovery is separate. Mirrored in application.yml, defaults.env, secrets.env.example, compose.yml. |
 | `datapipelines.auth.oidc.providers[].name` | (empty) | Provider registration identifier, required and non-blank for an enabled entry. Appears in `/oauth2/authorization/<name>`, `/login/oauth2/code/<name>` and stored user provider identities. Names `bootstrap`, `local`, `system` and `key` are reserved, case-insensitively. Keep registration identifiers stable for existing users. |
 | `datapipelines.auth.oidc.providers[].client-id` | (empty) | Client/application identifier registered with the identity provider. **Blank disables this provider entry** with a startup warning; its endpoints are not discovered and its picture hosts do not enter the active avatar allowlist. |
@@ -942,6 +944,9 @@ datapipelines:
         duration-minutes: ${DATAPIPELINES_AUTH_LOCAL_LOCKOUT_DURATION_MINUTES:15}
     cookie-secure: ${DATAPIPELINES_AUTH_COOKIE_SECURE:}
     allow-local-only: ${DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY:false}
+    oauth:
+      enabled: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:false}
+      mfa-per-account: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:5}
 
   executor:
     max-parallel-nodes: ${DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES:4}

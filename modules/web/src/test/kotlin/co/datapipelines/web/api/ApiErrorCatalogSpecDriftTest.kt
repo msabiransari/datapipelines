@@ -496,8 +496,10 @@ class ApiErrorCatalogSpecDriftTest {
          * 546 → 547 with #1135: §13.20 gains `parameter.evaluate.end_user_required` (409), landed with its constant.
          *
          * 547 → 548 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
+         *
+         * 556 -> 559 with #1237: `auth.mfa_required` (401), `auth.authorization_unavailable` (503), `auth.rate_limited` (429).
          */
-        const val SECTION_13_ROW_COUNT = 556
+        const val SECTION_13_ROW_COUNT = 559
 
         /**
          * §12's distinct validation codes.

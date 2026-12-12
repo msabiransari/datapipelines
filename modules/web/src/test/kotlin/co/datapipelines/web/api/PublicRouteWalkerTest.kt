@@ -66,12 +66,22 @@ class PublicRouteWalkerTest {
             .sorted()
 
     @Test
+    @Suppress("LongMethod")
     fun `exactly these handlers are reachable without a credential`() {
         publicHandlers shouldContainExactly
             listOf(
                 // The login surface — the pages a caller reaches BEFORE it has a credential.
                 "LocalLoginController#login",
                 "UiController#login",
+                // #1237: pre-session MFA ceremony routes (method-restricted by PROTOCOL_PATH_METHODS;
+                // `/auth/mfa/replace` stays private behind `@RequiredScope(Permission.AUTH_FACTOR_OWN)`).
+                "MfaUiController#cancel",
+                "MfaUiController#challengeForm",
+                "MfaUiController#enrollForm",
+                "MfaUiController#passwordForm",
+                "MfaUiController#submitChallenge",
+                "MfaUiController#submitEnroll",
+                "MfaUiController#submitPasswordChange",
                 // The marketing site (033) and its intent-cluster pages (073, 089).
                 "SiteController#home",
                 "SitePagesController#addToClaudeCode",

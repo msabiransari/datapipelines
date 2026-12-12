@@ -549,7 +549,7 @@ class WorkspacesUiControllerTest {
             )
         every { workspaceService.resolveSwitch(principal, "globex") } returns WorkspaceContext(UUID.randomUUID(), "globex")
         every { userService.snapshot(userId) } returns user
-        every { jwtService.issue(user, "globex") } returns "fresh-jwt"
+        every { jwtService.issue(user, "globex", any(), any(), any(), any(), any()) } returns "fresh-jwt"
         // Keys v2 (A15): a switch mints NO key — the Keys page is the one creation path.
 
         val response = MockHttpServletResponse()
@@ -592,7 +592,7 @@ class WorkspacesUiControllerTest {
                 createdAt = Instant.EPOCH,
                 updatedAt = Instant.EPOCH,
             )
-        every { jwtService.issue(any(), any()) } returns "escalated-jwt"
+        every { jwtService.issue(any(), any(), any(), any(), any(), any(), any()) } returns "escalated-jwt"
 
         val response = MockHttpServletResponse()
         controller.switch(response, "globex") shouldBe "redirect:/workspaces?error=switch_refused"
@@ -600,7 +600,7 @@ class WorkspacesUiControllerTest {
         // The security property, asserted directly: no credential was minted.
         response.getCookie("dp_session") shouldBe null
         // ...and the minting path was never reached at all.
-        verify(exactly = 0) { jwtService.issue(any(), any()) }
+        verify(exactly = 0) { jwtService.issue(any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**

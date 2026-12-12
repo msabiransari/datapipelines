@@ -199,10 +199,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         // The author signs in on a FRESH context (the admin's page cannot reach /login again) and
         // walks there: the reader arm's subject is what a non-promoter sees.
         val readerPage = newSession().page
-        readerPage.navigate("$baseUrl/login")
-        readerPage.fill("#login-email", author.email)
-        readerPage.fill("#login-password", author.oneTimePassword)
-        readerPage.click("form button[type=submit]")
+        login(readerPage, author.email, author.oneTimePassword)
         readerPage.waitForURL("**/dashboard")
 
         val pipeline = createReleasedPipelineFixture(suffix)

@@ -77,20 +77,30 @@ class JwtService(
         // Defaults to the GATED side: a caller that forgets to say how the session was
         // opened gets a password session, never an ungated one.
         loginMethod: LoginMethod = LoginMethod.PWD,
+        mfaAtEpochSeconds: Long? = null,
+        mfaEpoch: Int? = null,
+        primaryAtEpochSeconds: Long? = null,
+        expiresAtMillis: Long? = null,
     ): String {
         val now = System.currentTimeMillis()
+        val exp = expiresAtMillis ?: (now + ttlMillis)
         return Jwts
             .builder()
             .subject(user.id.toString())
             .claim("email", user.email)
             .claim("name", user.displayName)
-            .apply { if (activeWorkspace != null) claim(ACTIVE_WORKSPACE_CLAIM, activeWorkspace) }
+            .apply {
+                if (activeWorkspace != null) claim(ACTIVE_WORKSPACE_CLAIM, activeWorkspace)
+                if (mfaAtEpochSeconds != null) claim(MFA_AT_CLAIM, mfaAtEpochSeconds)
+                if (mfaEpoch != null) claim(MFA_EPOCH_CLAIM, mfaEpoch)
+                if (primaryAtEpochSeconds != null) claim(PRIMARY_AT_CLAIM, primaryAtEpochSeconds)
+            }
             // RFC 8176 `amr`: which credential opened this session. The forced password
             // change gate (§5A.4) reads it — a session Google opened owes no password change.
             .claim(AMR_CLAIM, loginMethod.amr)
             .issuer(ISSUER)
             .issuedAt(Date(now))
-            .expiration(Date(now + ttlMillis))
+            .expiration(Date(exp))
             .signWith(key, Jwts.SIG.HS256)
             .compact()
     }
@@ -162,5 +172,14 @@ class JwtService(
 
         /** RFC 8176 `amr` — which credential opened the session (see [LoginMethod]). Read by the filter. */
         const val AMR_CLAIM = "amr"
+
+        /** #1237: epoch seconds when TOTP MFA was verified for this session. */
+        const val MFA_AT_CLAIM = "mfa_at"
+
+        /** #1237: active authenticator epoch bound into the session JWT. */
+        const val MFA_EPOCH_CLAIM = "mfa_epoch"
+
+        /** #1237: epoch seconds when primary authentication (password or OIDC) succeeded. */
+        const val PRIMARY_AT_CLAIM = "primary_at"
     }
 }

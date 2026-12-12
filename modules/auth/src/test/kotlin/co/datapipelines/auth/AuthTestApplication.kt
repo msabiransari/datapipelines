@@ -24,4 +24,10 @@ import javax.sql.DataSource
 class AuthTestApplication {
     @Bean("metadataTransactionManager")
     fun metadataTransactionManager(dataSource: DataSource): PlatformTransactionManager = DataSourceTransactionManager(dataSource)
+
+    @Bean
+    fun secretSealer(): SecretSealer = TestMfaSupport.sealer
+
+    @Bean
+    fun authAdmissionLimiter(): AuthAdmissionLimiter = TestMfaSupport.permissiveLimiter
 }

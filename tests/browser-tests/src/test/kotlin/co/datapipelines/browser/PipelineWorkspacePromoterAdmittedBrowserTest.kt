@@ -146,10 +146,7 @@ class PipelineWorkspacePromoterAdmittedBrowserTest : BrowserSuite() {
             )
         seedMembership(workspaceName, user.email, role = "promoter")
         val promoter = newSession()
-        promoter.page.navigate("$baseUrl/login")
-        promoter.page.fill("#login-email", user.email)
-        promoter.page.fill("#login-password", user.oneTimePassword)
-        promoter.page.click("form button[type=submit]")
+        login(promoter.page, user.email, user.oneTimePassword)
         promoter.page.waitForURL("**/dashboard")
         promoter.page.evaluate(
             """async (name) => {

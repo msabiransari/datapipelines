@@ -120,6 +120,21 @@ data class AuthenticatedPrincipal(
      * it carries no expiry claim.
      */
     val sessionExpiresAtMillis: Long? = null,
+    /**
+     * #1237 (dp-auth-spec §4): epoch seconds when MFA was verified for this session (`mfa_at`),
+     * null on non-session principals and synthetic test principals that do not carry it.
+     */
+    val mfaAtEpochSeconds: Long? = null,
+    /**
+     * #1237 (dp-auth-spec §4): the member's `member_authenticators.epoch` at session mint
+     * (`mfa_epoch`), verified against primary PostgreSQL on every management request.
+     */
+    val mfaEpoch: Int? = null,
+    /**
+     * #1237 (dp-auth-spec §4): epoch seconds when primary auth (password or OIDC) completed
+     * (`primary_at`), used to enforce freshness on OIDC factor replacement.
+     */
+    val primaryAtEpochSeconds: Long? = null,
 ) {
     /**
      * True when this principal is an `endpoint` key (§7.7): its authority is [KeyRole.API_CALLER]

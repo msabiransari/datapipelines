@@ -116,10 +116,7 @@ class DiscardDialogSchedulesBrowserTest : BrowserSuite() {
         // A fresh session, the promoter's own (the RoleVisibilityBrowserTest pattern).
         val promoterSession = newSession()
         val ppage = promoterSession.page
-        ppage.navigate("$baseUrl/login")
-        ppage.fill("#login-email", promoter.email)
-        ppage.fill("#login-password", promoter.oneTimePassword)
-        ppage.click("form button[type=submit]")
+        login(ppage, promoter.email, promoter.oneTimePassword)
         ppage.waitForURL("**/dashboard")
         // Into the author's workspace through the chrome's switcher; the wait is on the badge's
         // workspace NAME changing, so the next navigation cannot race the re-minted cookie.

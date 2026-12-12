@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/auth :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-center">
+    <section class="app-mfa-card" aria-labelledby="mfa-enroll-title">
+      <p class="app-eyebrow">Authenticator setup</p>
+      <h1 id="mfa-enroll-title">Enroll authenticator app</h1>
+      <p class="app-mfa-subtitle">Enter the one-time enrollment authorization token provided by your administrator or host operator.</p>
+      <p th:if="${accountLabel}" class="app-mfa-account">Account: <bdi th:text="${accountLabel}">Member</bdi></p>
+      <div th:if="${errorMessage}" class="app-alert app-alert-danger u-mb-md" role="alert" th:text="${errorMessage}">Error</div>
+      <form method="post" th:action="@{/auth/mfa/enroll}" hx-boost="false">
+        <input type="hidden" name="stage" value="start">
+        <div class="app-login-field">
+          <label for="mfa-enrollment-token">Enrollment authorization token</label>
+          <input id="mfa-enrollment-token" type="text" name="enrollmentToken" class="ds-input ds-mono" required autocomplete="off" spellcheck="false">
+        </div>
+        <div class="app-mfa-actions">
+          <button type="submit" class="ds-button ds-button-primary">Generate authenticator setup</button>
+        </div>
+      </form>
+      <form method="post" th:action="@{/auth/mfa/cancel}" hx-boost="false" class="app-mfa-cancel-form">
+        <button type="submit" class="ds-button ds-button-ghost">Cancel sign-in</button>
+      </form>
+    </section>
+  </div>
+</th:block>
+</html>
