@@ -42,9 +42,9 @@ import kotlin.system.exitProcess
  *
  * Boots a minimal non-web Spring context with JDBC + Jackson only — no web listener, no Flyway,
  * no schedulers, no seeders, and no Redis — using the deployment's existing restricted runtime
- * database credentials. All framework output and diagnostics are routed strictly to `stderr`;
- * `stdout` carries ONLY the single one-time authorization token (or rewrap summary) on exit 0
- * and zero bytes on any non-zero exit.
+ * database credentials. All framework output and diagnostics go to `stderr`. On exit 0,
+ * `stdout` carries the single one-time authorization token (or rewrap summary). A nonzero
+ * exit means nothing usable was delivered, and callers discard anything on `stdout`.
  *
  * Order of a run (#1237 r2 C3): the action computes its exit code and its one stdout line without
  * writing it; the context is closed in its own `try` (a close failure is one stderr diagnostic and

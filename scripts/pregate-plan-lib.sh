@@ -212,6 +212,7 @@ GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthPropertiesSpecDriftTest"  # inventory 995: reads docs/configuration.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.MailAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
+GUARDS[":modules:auth"]+=" co.datapipelines.auth.MfaAuditEventsSpecDriftTest"  # inventory 995: reads docs/auth.md docs/enums.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityConfigCsrfExemptionParityTest"  # inventory 995: reads docs/auth.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityHeadersTest"  # inventory 995: reads modules/web/src/main/resources/static/vendor/cytoscape/cytoscape.min.js
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityMutationAnchorsTest"  # inventory 995: reads .claude scripts/security-mutations
