@@ -219,7 +219,7 @@ class DpAdminCliE2eTest {
         addDefaultMembership(db, memberId)
         val throwingClose: (Any) -> Unit = { ctx ->
             (ctx as AutoCloseable).close()
-            throw IllegalStateException("synthetic close failure")
+            error("synthetic close failure")
         }
 
         val res =
@@ -595,7 +595,12 @@ class DpAdminCliE2eTest {
             if (!line.endsWith("\\")) break
             i++
         }
-        val tokens = lines.joinToString(" ").split(Regex("\\s+")).filter { it.isNotEmpty() }.drop(1)
+        val tokens =
+            lines
+                .joinToString(" ")
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+                .drop(1)
         tokens.first() shouldBe "java"
         tokens.count { it == "/app/datapipelines.jar" } shouldBe 1
         tokens.last() shouldBe "\"\$@\""

@@ -42,6 +42,7 @@ import java.util.UUID
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 )
+@Suppress("LargeClass") // one MFA acceptance suite over one booted context; a split would boot the app again per piece
 class MemberMfaE2eTest {
     @LocalServerPort
     private var port: Int = 0
