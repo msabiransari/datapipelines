@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import jakarta.servlet.http.HttpServletRequest
+import org.slf4j.LoggerFactory
 import java.net.URI
 
 /**
@@ -8,17 +9,34 @@ import java.net.URI
  *
  * Layered on top of Spring Security's `dp_csrf` double-submit (`DP-CSRF-Token` / `_csrf`):
  * - If `Sec-Fetch-Site` is present, only `same-origin` is admitted.
- * - If `Origin` is present, it must parse as a valid origin matching either the request's own
- *   effective origin or the deployment's configured `datapipelines.auth.base-url` origin.
+ * - If `Origin` is present, it must parse as a valid origin matching the request's own effective
+ *   origin, the deployment's configured `datapipelines.auth.base-url` origin, or — only when the
+ *   direct peer (`remoteAddr`) is inside `datapipelines.auth.trusted-proxies` — the `https` origin
+ *   of the request's own host and port (a TLS-terminating edge, deployment.md §6.2). No forwarded
+ *   header is read: the peer comes from the connection, the host from the request line / `Host`.
  * - If `Origin` is absent and `Referer` is present, its origin must match the same rule.
+ *
+ * Every refusal is logged once, here, in the shape of [AuthAccessDeniedHandler]'s CSRF line; the
+ * `Origin` / `Referer` values are never logged.
  */
 @Suppress("ReturnCount")
 class SameOriginGuard(
     private val authProperties: AuthProperties,
+    private val clientAddressResolver: ClientAddressResolver,
 ) {
+    private val log = LoggerFactory.getLogger(SameOriginGuard::class.java)
+
     /** Throws [CsrfInvalidException] if the request carries cross-origin or cross-site headers. */
     fun requireSameOrigin(request: HttpServletRequest) {
-        violationReason(request)?.let { throw CsrfInvalidException(it) }
+        val reason = violationReason(request) ?: return
+        log.info(
+            "CSRF rejected reason={} method={} path={} client={}",
+            reason,
+            request.method,
+            request.requestURI,
+            clientAddressResolver.clientAddressOf(request),
+        )
+        throw CsrfInvalidException(reason)
     }
 
     private fun violationReason(request: HttpServletRequest): String? {
@@ -43,12 +61,24 @@ class SameOriginGuard(
     private fun allowedOrigins(request: HttpServletRequest): Set<String> =
         buildSet {
             add(canonicalOrigin(request.scheme, request.serverName, request.serverPort))
+            if (clientAddressResolver.isTrustedPeer(request)) add(edgeOrigin(request))
             authProperties.baseUrl
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?.let(::normalizeOrigin)
                 ?.let(::add)
         }
+
+    /**
+     * The `https` origin a TLS-terminating edge presents for this request: the request's own host,
+     * with its port only when the `Host` header carried a non-default one (the container reports the
+     * scheme's default port for a portless `Host`).
+     */
+    private fun edgeOrigin(request: HttpServletRequest): String {
+        val defaultPort = if (request.scheme.equals("https", ignoreCase = true)) HTTPS_PORT else HTTP_PORT
+        val port = if (request.serverPort == defaultPort) NO_PORT else request.serverPort
+        return canonicalOrigin("https", request.serverName, port)
+    }
 
     private fun normalizeOrigin(raw: String): String? {
         if (raw.equals("null", ignoreCase = true)) return null
@@ -82,5 +112,6 @@ class SameOriginGuard(
         const val REFERER = "Referer"
         const val HTTP_PORT = 80
         const val HTTPS_PORT = 443
+        const val NO_PORT = -1
     }
 }

@@ -180,7 +180,16 @@ class MailNoticesE2eTest {
     @Test
     fun `a FIRST social login notifies ops once - the same user's second login not at all`() {
         val jar = mutableMapOf<String, String>()
-        runOidcFlow("carol", "carol-password", jar)
+        var checkedBeforeMfa = false
+        runOidcFlow("carol", "carol-password", jar) {
+            // #1237 r2 C9: the primary OIDC login has succeeded and MFA has not — nothing is sent
+            // or claimed yet. Settled first, so a notice the primary login had queued would be here.
+            settle()
+            messages(OPS_EMAIL).count { it.subject.startsWith("New user:") && it.subject.contains(CAROL_EMAIL) } shouldBe 0
+            sql("SELECT COUNT(*) FROM mail_sends m JOIN users u ON u.id = m.user_id WHERE u.email = '$CAROL_EMAIL'") shouldBe "0"
+            checkedBeforeMfa = true
+        }
+        checkedBeforeMfa shouldBe true
         jar["dp_session"].shouldNotBeNull()
 
         val notice =
@@ -294,6 +303,7 @@ class MailNoticesE2eTest {
         username: String,
         password: String,
         jar: MutableMap<String, String>,
+        beforeMfaCompletion: () -> Unit = {},
     ) {
         val base = "http://localhost:$port"
         val start = send("GET", "$base/oauth2/authorization/mail-keycloak", jar)
@@ -311,6 +321,7 @@ class MailNoticesE2eTest {
             val target = if (resp.statusCode() in 300..399) location(resp) else null
             if (target != null && (target.endsWith("/auth/mfa/enroll") || target.endsWith("/auth/mfa/challenge"))) {
                 val path = URI.create(target).path
+                beforeMfaCompletion()
                 val completed =
                     E2eMfa.completePreSessionMfa(
                         port = port,

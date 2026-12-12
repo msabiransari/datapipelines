@@ -44,6 +44,16 @@ class ClientAddressResolver(
                     )
             }
 
+    /**
+     * Whether the direct peer of [request] (`remoteAddr`, the connection — never a header) is inside
+     * `datapipelines.auth.trusted-proxies`. False when the list is empty or the peer does not parse.
+     * [SameOriginGuard] asks this before admitting the `https` origin of a TLS-terminating edge (#1237).
+     */
+    fun isTrustedPeer(request: HttpServletRequest): Boolean {
+        val peerIp = request.remoteAddr.orEmpty().toInetAddress() ?: return false
+        return trusted.any { it.contains(peerIp) }
+    }
+
     /** The client address for [request], per the class KDoc's three rules. */
     fun clientAddressOf(request: HttpServletRequest): String = forwarded(request) ?: request.remoteAddr.orEmpty()
 
@@ -52,9 +62,7 @@ class ClientAddressResolver(
      * unparseable or untrusted peer, or a header that resolves nothing usable.
      */
     private fun forwarded(request: HttpServletRequest): String? {
-        val peer = request.remoteAddr.orEmpty()
-        val peerIp = peer.toInetAddress() ?: return null
-        if (trusted.isEmpty() || trusted.none { it.contains(peerIp) }) return null
+        if (!isTrustedPeer(request)) return null
         return request.getHeader(XFF_HEADER)?.let { forwardedClient(it) }
     }
 

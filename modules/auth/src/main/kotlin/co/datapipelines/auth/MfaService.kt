@@ -37,7 +37,9 @@ class MfaService(
         val rawToken: String,
         val purpose: MfaChallengePurpose,
         val redirectPath: String,
-    )
+    ) {
+        override fun toString(): String = "PreSessionStarted(purpose=$purpose, redirectPath=$redirectPath, token=[REDACTED])"
+    }
 
     data class EnrollmentDisplay(
         val manualSecret: String,
@@ -125,7 +127,9 @@ class MfaService(
         data class DisplayOnce(
             val rawTxToken: String,
             val display: EnrollmentDisplay,
-        ) : ReplaceStartResult
+        ) : ReplaceStartResult {
+            override fun toString(): String = "DisplayOnce(display=$display, txToken=[REDACTED])"
+        }
 
         data object FreshPrimaryRequired : ReplaceStartResult
 
@@ -416,8 +420,9 @@ class MfaService(
             tx.execute {
                 val target = userRepository.findById(targetMemberId)
                 if (target == null || !target.isHuman) return@execute null
-                val newEpoch = repository.resetAuthenticator(targetMemberId, now)
+                // Lock order (C6): challenge rows, then the authenticator row, then enrollment authorizations.
                 repository.invalidateOpenChallenges(targetMemberId, now)
+                val newEpoch = repository.resetAuthenticator(targetMemberId, now)
                 repository.revokeOpenEnrollmentAuthorizations(targetMemberId, now)
                 resetHooks.forEach { it.onFactorReset(targetMemberId, newEpoch) }
                 repository.insertEnrollmentAuthorization(
@@ -621,6 +626,7 @@ class MfaService(
         authDigest: String,
         now: Instant,
     ): EnrollStartResult {
+        // Lock order (C6): challenge row, then the authenticator row, then the enrollment authorization.
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return EnrollStartResult.MissingOrExpired
         if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.LOGIN_ENROLL) {
             return EnrollStartResult.MissingOrExpired
@@ -677,6 +683,7 @@ class MfaService(
         submittedCode: String,
         now: Instant,
     ): EnrollmentTxOutcome {
+        // Lock order (C6): challenge row, then the authenticator row (the activating upsert).
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return EnrollmentTxOutcome.MissingOrExpired
         if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.LOGIN_ENROLL) {
             return EnrollmentTxOutcome.MissingOrExpired
@@ -757,6 +764,7 @@ class MfaService(
         authenticatedUserId: UUID?,
         now: Instant,
     ): ChallengeTxOutcome {
+        // Lock order (C6): challenge row, then the authenticator row (activeFactorOrNull's FOR UPDATE).
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return ChallengeTxOutcome.MissingOrExpired
         if (!isOpen(challenge, now) || !isChallengeVerifiableBy(challenge, authenticatedUserId)) {
             return ChallengeTxOutcome.MissingOrExpired
@@ -868,6 +876,8 @@ class MfaService(
         txDigest: String,
         now: Instant,
     ): ReplaceStartResult? {
+        // Lock order (C6): the authenticator row only; the REPLACE challenge is a new row no other
+        // transaction can hold, so the challenge-then-authenticator order is not inverted here.
         val factor = repository.findAuthenticatorForUpdate(user.id) ?: return ReplaceStartResult.NoActiveFactor
         if (factor.status != MfaFactorStatus.ACTIVE || factor.secretSealed == null || factor.encryptionKeyVersion == null) {
             return ReplaceStartResult.NoActiveFactor
@@ -923,6 +933,7 @@ class MfaService(
         submittedCode: String,
         now: Instant,
     ): ReplaceVerifyTxOutcome {
+        // Lock order (C6): challenge row, then the authenticator row (the replacing update).
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return ReplaceVerifyTxOutcome.MissingOrExpired
         if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.REPLACE || challenge.memberId != memberId) {
             return ReplaceVerifyTxOutcome.MissingOrExpired

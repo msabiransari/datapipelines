@@ -284,6 +284,120 @@ class MemberMfaE2eTest {
         fifth.header("Location") shouldBe "/login?error=mfa_failed"
     }
 
+    /**
+     * C1 (#1237 r2): behind a TLS-terminating edge the app sees plain http while the browser sends
+     * `Origin: https://<host>`. With no `base-url` and the edge (loopback here) declared in
+     * `trusted-proxies`, the challenge POST in that exact shape — portless `Host`, `https` Origin,
+     * `Sec-Fetch-Site: same-origin` — reaches the challenge; a foreign `https` origin does not.
+     */
+    @Test
+    fun `challenge behind a TLS edge - trusted peer admits the https origin of its own Host and refuses a foreign one`() {
+        val email = "mfa-edge-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val primary = primaryLogin(email, CHOSEN_PASSWORD)
+        primary.header("Location") shouldBe "/auth/mfa/challenge"
+
+        val foreign =
+            postForm(
+                "/auth/mfa/challenge",
+                primary.cookies,
+                mapOf("code" to "123456"),
+                origin = "https://evil.example.test",
+                host = EDGE_HOST,
+            )
+        foreign.statusCode shouldBe 403
+        foreign.asString() shouldContain "auth.csrf.invalid"
+
+        val edgeOrigin = "https://$EDGE_HOST"
+        val wrong = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to "000000"), origin = edgeOrigin, host = EDGE_HOST)
+        wrong.statusCode shouldBe 400
+        wrong.asString() shouldNotContain "auth.csrf.invalid"
+
+        val code = E2eMfa.totpCode(secret, E2eMfa.currentStep())
+        val admitted = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to code), origin = edgeOrigin, host = EDGE_HOST)
+        admitted.statusCode shouldBe 302
+        admitted.header("Location") shouldBe "/dashboard"
+        admitted.cookie("dp_session").shouldNotBeNull()
+    }
+
+    /** C5 (#1237 r2): the attributes of the `dp_session` cookie minted when the MFA ceremony completes. */
+    @Test
+    fun `completed challenge mints dp_session HttpOnly, Secure per posture, SameSite Lax, Path root, host-only, Max-Age of the JWT ttl`() {
+        val email = "mfa-cookie-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val primary = primaryLogin(email, CHOSEN_PASSWORD)
+        val completed =
+            postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to E2eMfa.totpCode(secret, E2eMfa.currentStep())))
+        completed.statusCode shouldBe 302
+
+        val raw = completed.headers.getValues("Set-Cookie").single { it.startsWith("dp_session=") && !it.startsWith("dp_session=;") }
+        val attributes = raw.split(";").drop(1).map { it.trim() }
+        val names = attributes.map { it.substringBefore("=").lowercase() }
+        // The auth module is not on this module's compile classpath (app depends on it as
+        // implementation), so the context's own AuthProperties bean is read reflectively.
+        val authProperties = context.getBean(Class.forName("co.datapipelines.auth.AuthProperties"))
+        val secure = authProperties.javaClass.getMethod("secureCookies").invoke(authProperties) as Boolean
+        val jwt = authProperties.javaClass.getMethod("getJwt").invoke(authProperties)
+        val ttlHours = jwt.javaClass.getMethod("getTtlHours").invoke(jwt) as Long
+        ("httponly" in names) shouldBe true
+        ("secure" in names) shouldBe secure
+        attributes.single { it.startsWith("SameSite=", ignoreCase = true) }.substringAfter("=") shouldBe "Lax"
+        attributes.single { it.startsWith("Path=", ignoreCase = true) }.substringAfter("=") shouldBe "/"
+        ("domain" in names) shouldBe false
+        attributes.single { it.startsWith("Max-Age=", ignoreCase = true) }.substringAfter("=").toLong() shouldBe
+            ttlHours * SECONDS_PER_HOUR
+    }
+
+    /**
+     * C6 (#1237 r2): every MFA transaction takes its locks in one order — challenge rows, then the
+     * authenticator row, then enrollment authorizations. A code verification holds its challenge and
+     * then asks for the authenticator; assisted recovery must not hold the authenticator while it
+     * waits for that challenge. Driven deterministically: the "verifier" connection takes the two
+     * locks a verify takes, in the verify's order, with recovery parked on the challenge in between
+     * (synchronised on `pg_stat_activity`, never on time). Under the reversed recovery order this
+     * is a deadlock (SQLSTATE 40P01) and recovery is its victim.
+     */
+    @Test
+    fun `assisted recovery racing a code verification takes the challenge lock first and never deadlocks`() {
+        val email = "mfa-lock-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        primaryLogin(email, CHOSEN_PASSWORD).header("Location") shouldBe "/auth/mfa/challenge"
+        val challengeId =
+            sqlNullable("SELECT id::text FROM public.member_mfa_challenges WHERE member_id = '$userId' AND consumed_at IS NULL")
+                .shouldNotBeNull()
+
+        val outcome =
+            E2eLockRace.holdThenRace(
+                jdbcUrl = postgres.jdbcUrl,
+                username = postgres.username,
+                password = postgres.password,
+                firstLock = "SELECT id FROM public.member_mfa_challenges WHERE id = '$challengeId' FOR UPDATE",
+                secondLock = "SELECT member_id FROM public.member_authenticators WHERE member_id = '$userId' FOR UPDATE",
+                waitingOnTable = "member_mfa_challenges",
+            ) { recoverViaService(UUID.fromString(userId)) }
+
+        outcome.secondLockFailure.shouldBeNull()
+        outcome.racerFailure.shouldBeNull()
+        sqlInt("SELECT epoch FROM public.member_authenticators WHERE member_id = '$userId'") shouldBe 2
+        sqlNullable("SELECT status FROM public.member_authenticators WHERE member_id = '$userId'") shouldBe "INACTIVE"
+        sqlInt("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = '$userId' AND consumed_at IS NULL") shouldBe 0
+    }
+
+    /** `MfaService.recoverMember` on this context's bean (the auth module is not on this module's compile classpath). */
+    private fun recoverViaService(memberId: UUID) {
+        val serviceType = Class.forName("co.datapipelines.auth.MfaService")
+        val service = context.getBean(serviceType)
+        val recover = serviceType.getMethod("recoverMember", UUID::class.java, UUID::class.java, String::class.java)
+        try {
+            recover.invoke(service, memberId, UUID.fromString(SUPER_ADMIN_ID), "admin_recovery").shouldNotBeNull()
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw e.targetException
+        }
+    }
+
     @Test
     fun `voluntary replacement works for local zero-workspace member and rejects old factor and activating step replay`() {
         val zeroWsEmail = "mfa-zerows-${UUID.randomUUID().toString().take(8)}@e2e.test"
@@ -586,6 +700,7 @@ class MemberMfaE2eTest {
         params: Map<String, String>,
         origin: String = "http://localhost:$port",
         fetchSite: String = "same-origin",
+        host: String? = null,
     ): Response {
         val csrf = cookies["dp_csrf"] ?: E2eSession.CSRF_TOKEN
         val spec =
@@ -598,6 +713,8 @@ class MemberMfaE2eTest {
                 .formParam("_csrf", csrf)
                 .redirects()
                 .follow(false)
+        // An edge passes the browser's portless Host through unchanged (deployment.md §6.2).
+        host?.let { spec.header("Host", it) }
         params.forEach { (k, v) -> spec.formParam(k, v) }
         return spec.post(path)
     }
@@ -696,6 +813,8 @@ class MemberMfaE2eTest {
         private const val MCP_KEY_IDENTITY = "fa123700-0000-0000-0000-000000000012"
         private const val INITIAL_PASSWORD = "Initial-Temp-Password-1237!"
         private const val CHOSEN_PASSWORD = "Chosen-Strong-Password-1237!"
+        private const val EDGE_HOST = "dp.example.test"
+        private const val SECONDS_PER_HOUR = 3600L
 
         private val JWT_SECRET = E2eSession.newSecret()
         private val ENCRYPTION_KEY = E2eSession.newSecret()
@@ -756,6 +875,8 @@ class MemberMfaE2eTest {
             registry.add("datapipelines.auth.oauth.enabled") { false }
             registry.add("datapipelines.auth.oauth.mfa-per-account") { 5 }
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
+            // C1: the test client is the "edge"; it may connect over either loopback family.
+            registry.add("datapipelines.auth.trusted-proxies") { "127.0.0.1/32,::1/128" }
         }
     }
 }

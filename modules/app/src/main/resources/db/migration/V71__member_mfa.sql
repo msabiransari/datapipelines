@@ -115,6 +115,10 @@ CREATE INDEX idx_member_mfa_challenges_member_open
 CREATE INDEX idx_member_mfa_challenges_expires_at
     ON public.member_mfa_challenges (expires_at);
 
+-- The authorization purge's NOT EXISTS probes this foreign key once per candidate (#1237 r2 C7).
+CREATE INDEX idx_member_mfa_challenges_enrollment_auth
+    ON public.member_mfa_challenges (enrollment_auth_id);
+
 -- Explicit least-privilege DML grants for the runtime login (#1236).
 REVOKE ALL ON TABLE
     public.member_authenticators,

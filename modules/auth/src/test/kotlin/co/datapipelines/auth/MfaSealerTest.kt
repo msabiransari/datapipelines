@@ -47,50 +47,112 @@ class MfaSealerTest {
     }
 
     @Test
-    fun `rewrapBatch rewraps old key versions to current version and refuses corrupt rows`() {
+    fun `rewrapBatch rewraps old key versions to the current version, one row per transaction`() {
         val v1Sealer = MfaSealer(versionedSealer(currentVersion = 1))
         val v2Sealer = MfaSealer(versionedSealer(currentVersion = 2))
         val memberId = UUID.randomUUID()
         val seed = TotpEngine.generateBase32Seed()
-        val sealedV1 = v1Sealer.seal(memberId, seed)
-        val now = Instant.parse("2026-12-11T12:00:00Z")
-        val row =
-            MemberAuthenticator(
-                memberId = memberId,
-                status = MfaFactorStatus.ACTIVE,
-                epoch = 1,
-                secretSealed = sealedV1.ciphertext,
-                encryptionKeyVersion = 1,
-                lastAcceptedStep = 0L,
-                enrolledAt = now,
-                resetAt = null,
-                createdAt = now,
-                updatedAt = now,
-            )
+        val row = activeRow(memberId, v1Sealer.seal(memberId, seed).ciphertext)
 
         val repo = mockk<MfaRepository>()
         val captured = mutableListOf<ByteArray>()
-        every { repo.findActiveFactorsForRewrap(2, 10) } returns listOf(row)
-        every { repo.updateRewrappedSeed(memberId, any(), 2, now) } answers {
+        every { repo.lockNextActiveFactorForRewrap(2, null) } returns row
+        every { repo.lockNextActiveFactorForRewrap(2, memberId) } returns null
+        every { repo.updateRewrappedSeed(memberId, any(), 2, NOW) } answers {
             captured += secondArg<ByteArray>()
             true
         }
         every { repo.countActiveFactorsNeedingRewrap(2) } returns 0
+        val tx = CountingTx()
 
-        val summary = v2Sealer.rewrapBatch(repo, immediateTx(), batchLimit = 10, clock = { now })
+        val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
 
         summary shouldBe MfaSealer.RewrapSummary(rewrapped = 1, remaining = 0, currentKeyVersion = 2)
         captured.size shouldBe 1
         (captured.single()[0].toInt() and 0xFF) shouldBe 2
         v2Sealer.open(memberId, captured.single(), 2) shouldBe seed
-
-        val corrupt = row.copy(secretSealed = sealedV1.ciphertext.copyOf().also { it[0] = 9 })
-        every { repo.findActiveFactorsForRewrap(2, 10) } returns listOf(corrupt)
-        shouldThrow<MfaSeedVersionMismatchException> {
-            v2Sealer.rewrapBatch(repo, immediateTx(), batchLimit = 10, clock = { now })
-        }
-        verify(exactly = 1) { repo.updateRewrappedSeed(memberId, any(), 2, now) }
+        tx.transactions shouldBe 2
+        tx.rollbacks shouldBe 0
     }
+
+    @Test
+    fun `rewrapBatch passes over a corrupt first row, rolls it back alone and rewraps the rows after it`() {
+        val v1Sealer = MfaSealer(versionedSealer(currentVersion = 1))
+        val v2Sealer = MfaSealer(versionedSealer(currentVersion = 2))
+        val (corruptId, goodB, goodC) = List(3) { UUID.randomUUID() }.sorted()
+        val seedB = TotpEngine.generateBase32Seed()
+        val seedC = TotpEngine.generateBase32Seed()
+        val corrupt = activeRow(corruptId, v1Sealer.seal(corruptId, seedB).ciphertext.also { it[0] = 9 })
+
+        val repo = mockk<MfaRepository>()
+        val written = mutableMapOf<UUID, ByteArray>()
+        every { repo.lockNextActiveFactorForRewrap(2, null) } returns corrupt
+        every { repo.lockNextActiveFactorForRewrap(2, corruptId) } returns activeRow(goodB, v1Sealer.seal(goodB, seedB).ciphertext)
+        every { repo.lockNextActiveFactorForRewrap(2, goodB) } returns activeRow(goodC, v1Sealer.seal(goodC, seedC).ciphertext)
+        every { repo.lockNextActiveFactorForRewrap(2, goodC) } returns null
+        every { repo.updateRewrappedSeed(any(), any(), 2, NOW) } answers {
+            written[firstArg()] = secondArg()
+            true
+        }
+        every { repo.countActiveFactorsNeedingRewrap(2) } returns 1
+        val tx = CountingTx()
+
+        val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
+
+        summary.rewrapped shouldBe 2
+        summary.remaining shouldBe 1
+        summary.failures shouldBe listOf(MfaSealer.RewrapFailure(corruptId, "MfaSeedVersionMismatchException"))
+        written.keys shouldBe setOf(goodB, goodC)
+        v2Sealer.open(goodB, written.getValue(goodB), 2) shouldBe seedB
+        v2Sealer.open(goodC, written.getValue(goodC), 2) shouldBe seedC
+        verify(exactly = 0) { repo.updateRewrappedSeed(corruptId, any(), any(), any()) }
+        tx.rollbacks shouldBe 1
+    }
+
+    @Test
+    fun `rewrapBatch stops after batchLimit rewrapped rows or batchLimit failed rows`() {
+        val v1Sealer = MfaSealer(versionedSealer(currentVersion = 1))
+        val v2Sealer = MfaSealer(versionedSealer(currentVersion = 2))
+        val ids = List(4) { UUID.randomUUID() }.sorted()
+        val good = ids.associateWith { activeRow(it, v1Sealer.seal(it, TotpEngine.generateBase32Seed()).ciphertext) }
+        val bad = ids.associateWith { activeRow(it, byteArrayOf(9, 1, 2)) }
+
+        fun walk(rows: Map<UUID, MemberAuthenticator>): Pair<MfaSealer.RewrapSummary, MfaRepository> {
+            val repo = mockk<MfaRepository>()
+            every { repo.lockNextActiveFactorForRewrap(2, null) } returns rows.getValue(ids[0])
+            ids.zipWithNext().forEach { (prev, next) ->
+                every { repo.lockNextActiveFactorForRewrap(2, prev) } returns rows.getValue(next)
+            }
+            every { repo.updateRewrappedSeed(any(), any(), 2, NOW) } returns true
+            every { repo.countActiveFactorsNeedingRewrap(2) } returns 2
+            return v2Sealer.rewrapBatch(repo, CountingTx(), batchLimit = 2, clock = { NOW }) to repo
+        }
+
+        val (okSummary, okRepo) = walk(good)
+        okSummary.rewrapped shouldBe 2
+        verify(exactly = 0) { okRepo.lockNextActiveFactorForRewrap(2, ids[1]) }
+
+        val (badSummary, badRepo) = walk(bad)
+        badSummary.rewrapped shouldBe 0
+        badSummary.failures.map { it.memberId } shouldBe ids.take(2)
+        verify(exactly = 0) { badRepo.lockNextActiveFactorForRewrap(2, ids[1]) }
+    }
+
+    private fun activeRow(
+        memberId: UUID,
+        sealed: ByteArray,
+    ) = MemberAuthenticator(
+        memberId = memberId,
+        status = MfaFactorStatus.ACTIVE,
+        epoch = 1,
+        secretSealed = sealed,
+        encryptionKeyVersion = 1,
+        lastAcceptedStep = 0L,
+        enrolledAt = NOW,
+        resetAt = null,
+        createdAt = NOW,
+        updatedAt = NOW,
+    )
 
     private fun versionedSealer(currentVersion: Int): SecretSealer =
         object : SecretSealer {
@@ -130,10 +192,20 @@ class MfaSealerTest {
             }
         }
 
-    private fun immediateTx(): TransactionTemplate {
-        val status = mockk<TransactionStatus>(relaxed = true)
-        return object : TransactionTemplate() {
-            override fun <T> execute(action: TransactionCallback<T>): T? = action.doInTransaction(status)
+    /** Runs each callback at once, counting transactions and rollback-only marks. */
+    private class CountingTx : TransactionTemplate() {
+        var transactions = 0
+        var rollbacks = 0
+
+        override fun <T> execute(action: TransactionCallback<T>): T? {
+            transactions++
+            val status = mockk<TransactionStatus>(relaxed = true)
+            every { status.setRollbackOnly() } answers { rollbacks++ }
+            return action.doInTransaction(status)
         }
+    }
+
+    private companion object {
+        val NOW: Instant = Instant.parse("2026-12-11T12:00:00Z")
     }
 }

@@ -22,11 +22,38 @@ class MfaSealer(
         override fun toString(): String = "SealedSeed(keyVersion=$keyVersion, bytes=${ciphertext.size})"
     }
 
+    /**
+     * One rewrap run (#1237 r2 C4). [failures] names each row that could not be opened, resealed or
+     * verified; it was rolled back alone and passed over. Rows counted in [rewrapped] stay rewrapped.
+     */
     data class RewrapSummary(
         val rewrapped: Int,
         val remaining: Int,
         val currentKeyVersion: Int,
+        val failures: List<RewrapFailure> = emptyList(),
     )
+
+    /** A row the run passed over: its member and the failure's class name — never a seed, ciphertext or key. */
+    data class RewrapFailure(
+        val memberId: UUID,
+        val failureClass: String,
+    )
+
+    private sealed interface RowOutcome {
+        data class Rewrapped(
+            val memberId: UUID,
+        ) : RowOutcome
+
+        data class Unchanged(
+            val memberId: UUID,
+        ) : RowOutcome
+
+        data class Failed(
+            val failure: RewrapFailure,
+        ) : RowOutcome
+
+        data object NoCandidate : RowOutcome
+    }
 
     /** Seals [base32Seed] with `AAD = memberId.toString()` and verifies the leading version byte. */
     fun seal(
@@ -60,9 +87,16 @@ class MfaSealer(
     }
 
     /**
-     * Bounded operator maintenance operation: rewraps up to [batchLimit] active MFA seeds whose
-     * stored version differs from [SecretSealer.currentKeyVersion], verifying both version bytes
-     * and round-trip decryptability before committing each row.
+     * Bounded operator maintenance operation (#1237 r2 C4): rewraps active MFA seeds whose stored
+     * version differs from [SecretSealer.currentKeyVersion], ONE TRANSACTION PER ROW. Each row is
+     * locked, re-checked (still `ACTIVE`, still on an old version), opened, resealed, verified by a
+     * round-trip decrypt and updated. A row whose open, seal or verification fails is rolled back
+     * alone, recorded in [RewrapSummary.failures] and passed over: the walk is a keyset in
+     * `member_id` order, so a failed row is not selected again in the same run. A database failure
+     * is not a row failure — it propagates and aborts the run.
+     *
+     * The run stops after [batchLimit] rewrapped rows, [batchLimit] failed rows, or when no
+     * candidate is left.
      */
     fun rewrapBatch(
         repository: MfaRepository,
@@ -74,26 +108,61 @@ class MfaSealer(
             "batchLimit must be in 1..$MAX_REWRAP_BATCH (got $batchLimit)"
         }
         val currentVersion = secretSealer.currentKeyVersion()
-        val rewrapped =
-            tx.execute {
-                val rows = repository.findActiveFactorsForRewrap(currentVersion, batchLimit)
-                var count = 0
-                val now = clock()
-                for (row in rows) {
-                    val existingSealed = checkNotNull(row.secretSealed) { "Active authenticator missing sealed seed" }
-                    val existingVersion = checkNotNull(row.encryptionKeyVersion) { "Active authenticator missing key version" }
-                    val plaintext = open(row.memberId, existingSealed, existingVersion)
-                    val fresh = seal(row.memberId, plaintext)
-                    val verified = open(row.memberId, fresh.ciphertext, fresh.keyVersion)
-                    check(verified == plaintext) { "Rewrapped MFA seed failed round-trip decrypt verification" }
-                    if (repository.updateRewrappedSeed(row.memberId, fresh.ciphertext, fresh.keyVersion, now)) {
-                        count++
-                    }
+        var rewrapped = 0
+        val failures = mutableListOf<RewrapFailure>()
+        var after: UUID? = null
+        while (rewrapped < batchLimit && failures.size < batchLimit) {
+            val cursor = after
+            val outcome =
+                tx.execute { status ->
+                    rewrapNextRow(repository, currentVersion, cursor, clock()) { status.setRollbackOnly() }
+                } ?: RowOutcome.NoCandidate
+            after =
+                when (outcome) {
+                    RowOutcome.NoCandidate -> break
+                    is RowOutcome.Rewrapped -> outcome.memberId.also { rewrapped++ }
+                    is RowOutcome.Unchanged -> outcome.memberId
+                    is RowOutcome.Failed -> outcome.failure.memberId.also { failures += outcome.failure }
                 }
-                count
-            } ?: 0
+        }
         val remaining = repository.countActiveFactorsNeedingRewrap(currentVersion)
-        return RewrapSummary(rewrapped = rewrapped, remaining = remaining, currentKeyVersion = currentVersion)
+        return RewrapSummary(rewrapped = rewrapped, remaining = remaining, currentKeyVersion = currentVersion, failures = failures)
+    }
+
+    // A row's open/seal/verify can fail with a version mismatch, an AEAD tag failure, a missing
+    // column or a round-trip mismatch; each is that row's failure (C4). Database access is outside
+    // the catch, so a DataAccessException still aborts the run.
+    @Suppress("TooGenericExceptionCaught")
+    private fun rewrapNextRow(
+        repository: MfaRepository,
+        currentVersion: Int,
+        after: UUID?,
+        now: Instant,
+        rollback: () -> Unit,
+    ): RowOutcome {
+        val row = repository.lockNextActiveFactorForRewrap(currentVersion, after) ?: return RowOutcome.NoCandidate
+        val fresh =
+            try {
+                rewrapSeed(row)
+            } catch (e: Exception) {
+                rollback()
+                return RowOutcome.Failed(RewrapFailure(row.memberId, e.javaClass.simpleName))
+            }
+        return if (repository.updateRewrappedSeed(row.memberId, fresh.ciphertext, fresh.keyVersion, now)) {
+            RowOutcome.Rewrapped(row.memberId)
+        } else {
+            RowOutcome.Unchanged(row.memberId)
+        }
+    }
+
+    private fun rewrapSeed(row: MemberAuthenticator): SealedSeed {
+        val existingSealed = checkNotNull(row.secretSealed) { "Active authenticator missing sealed seed" }
+        val existingVersion = checkNotNull(row.encryptionKeyVersion) { "Active authenticator missing key version" }
+        val plaintext = open(row.memberId, existingSealed, existingVersion)
+        val fresh = seal(row.memberId, plaintext)
+        val verified = open(row.memberId, fresh.ciphertext, fresh.keyVersion)
+        check(verified == plaintext) { "Rewrapped MFA seed failed round-trip decrypt verification" }
+        return fresh
     }
 
     private fun extractLeadingVersion(sealed: ByteArray): Int {

@@ -462,27 +462,36 @@ class MfaRepository(
                 .addValue("now", Timestamp.from(now)),
         ) == 1
 
-    /** Locks up to [limit] active authenticators whose stored key version differs from [currentVersion]. */
-    fun findActiveFactorsForRewrap(
+    /**
+     * Locks the next active authenticator, in `member_id` order after [afterMemberId] (null = from the
+     * start), whose stored key version differs from [currentVersion] — the keyset step of the per-row
+     * rewrap walk (#1237 r2 C4). `FOR UPDATE` re-evaluates the `WHERE` on the locked row version, so a
+     * row reset or rewrapped meanwhile is not returned. A row another transaction holds is skipped.
+     */
+    fun lockNextActiveFactorForRewrap(
         currentVersion: Int,
-        limit: Int,
-    ): List<MemberAuthenticator> =
-        jdbc.query(
-            """
-            SELECT member_id, status, epoch, secret_sealed, encryption_key_version,
-                   last_accepted_step, enrolled_at, reset_at, created_at, updated_at
-              FROM public.member_authenticators
-             WHERE status = 'ACTIVE'
-               AND encryption_key_version <> :currentVersion
-             ORDER BY member_id
-             LIMIT :limit
-               FOR UPDATE SKIP LOCKED
-            """.trimIndent(),
-            MapSqlParameterSource()
-                .addValue("currentVersion", currentVersion)
-                .addValue("limit", limit),
-            AUTHENTICATOR_MAPPER,
-        )
+        afterMemberId: UUID?,
+    ): MemberAuthenticator? {
+        val after = if (afterMemberId == null) "" else "AND member_id > :after"
+        return jdbc
+            .query(
+                """
+                SELECT member_id, status, epoch, secret_sealed, encryption_key_version,
+                       last_accepted_step, enrolled_at, reset_at, created_at, updated_at
+                  FROM public.member_authenticators
+                 WHERE status = 'ACTIVE'
+                   AND encryption_key_version <> :currentVersion
+                   $after
+                 ORDER BY member_id
+                 LIMIT 1
+                   FOR UPDATE SKIP LOCKED
+                """.trimIndent(),
+                MapSqlParameterSource()
+                    .addValue("currentVersion", currentVersion)
+                    .addValue("after", afterMemberId),
+                AUTHENTICATOR_MAPPER,
+            ).firstOrNull()
+    }
 
     fun updateRewrappedSeed(
         memberId: UUID,

@@ -22,7 +22,9 @@ class MfaLoginCompletion(
         val jwt: String,
         val activeWorkspace: String?,
         val returnTo: String,
-    )
+    ) {
+        override fun toString(): String = "CompletedSession(activeWorkspace=$activeWorkspace, returnTo=$returnTo, jwt=[REDACTED])"
+    }
 
     /**
      * Resolves [requested] against the server-owned allowlist. Staged `/auth/oauth/consent`

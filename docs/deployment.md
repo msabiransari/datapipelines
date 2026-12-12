@@ -340,7 +340,8 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
    - **First admin (local password):** after the seeded bootstrap admin starts and changes their temporary password at `/auth/mfa/password`, issue the token from the host using the existing app service and `/usr/local/bin/dp-admin`: `docker compose -f deploy/compose.yml exec -T datapipelines dp-admin mfa-bootstrap --bootstrap-admin` (stdout emits only the single-use token; diagnostics go to stderr).
    - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users.
    - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`.
-   - **Encryption key rotation rewrap:** after rotating `datapipelines.db.encryption-keys`, run `dp-admin mfa-rewrap --batch-size 100` until `remaining=0`.
+   - **Encryption key rotation rewrap:** after rotating `datapipelines.db.encryption-keys`, run `dp-admin mfa-rewrap --batch-size 100` until `remaining=0`. Each member's seed is rewrapped in its own transaction. A seed that cannot be opened, resealed or verified is left as it was and passed over; the run then exits `1` with nothing on stdout, and stderr names each such member (`dp-admin: rewrap failed member=<uuid> failure=<class>`) and ends with `dp-admin: rewrap incomplete rewrapped=<n> failed=<n> remaining=<n> current_key_version=<v>`. Seeds rewrapped in that run stay rewrapped. A failed seed keeps `remaining` above `0`, so the old key cannot be retired yet: reset that member's factor with assisted recovery or `dp-admin mfa-bootstrap --member <uuid>` (an inactive factor is no longer counted), then run the rewrap again.
+   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, or the rewrap summary) as its last step, and only on exit `0`. A nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). A failure while the command shuts down after its result is one stderr line and does not change the exit code.
 
 Everything else has a default and is optional. One optional key adds a startup requirement of its own: `datapipelines.scheduler.notifications.enabled=true` (scheduler notification mail, off by default — [Scheduler §2.3](scheduler.md#23-notification-settings-442), #442b) refuses to start, naming the keys, unless the shared mail transport (`datapipelines.mail.host` and `.from`, [Configuration §3.27](configuration.md#327-mail)) and `datapipelines.auth.base-url` (the link every notice carries) are set; under the `development` posture it also sends nothing until `datapipelines.scheduler.notifications.recipient-domains` lists a domain.
 
@@ -467,6 +468,24 @@ front of it:
   forms, mixed content for htmx requests.)
 - Forward the client address (`X-Forwarded-For`) and declare the edge in
   `datapipelines.auth.trusted-proxies` — the paragraph above.
+- **Pass `Host` through unchanged, and either declare the edge or set the public origin
+  (#1237).** Every sign-in step under `/auth/mfa/*` (and the recovery API) refuses a request
+  whose `Origin` (or, without one, `Referer`) is not the app's own. Behind the edge the app
+  sees `http` while the browser sends `Origin: https://<host>`, so the app needs one of two
+  things to recognise its own page:
+  - the edge's address in `datapipelines.auth.trusted-proxies` — then, for a request whose
+    direct peer is that edge, `https://<the request's own Host>` counts as the app's origin
+    (with the port only when `Host` carries a non-default one). The app reads the peer from
+    the connection and the host from `Host`; it reads no `X-Forwarded-Proto` or
+    `X-Forwarded-Host` for this; or
+  - `datapipelines.auth.base-url` set to the public `https` origin.
+
+  **With neither, nobody can complete sign-in**: every MFA step answers 403
+  `auth.csrf.invalid`. Each refusal logs one INFO line from `SameOriginGuard` such as
+  `CSRF rejected reason=origin_mismatch method=POST path=/auth/mfa/challenge client=203.0.113.7`
+  (the reason, method, path and resolved client; never the `Origin` value). An edge that
+  rewrites `Host` to an internal name needs `base-url`, because the request's own host is then
+  not the one the browser sees.
 
 The reference edge for datapipelines.co lives in its own repository by design; this
 section is the contract it implements, not its configuration.
@@ -2005,6 +2024,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.87 | 1237 (#1237, management member MFA, round 2) | **§6.2, "What the edge sets":** new item — the edge passes `Host` through unchanged and the operator either declares it in `datapipelines.auth.trusted-proxies` or sets `datapipelines.auth.base-url` to the public `https` origin; with neither, no one can complete sign-in, and the refusal's log line is shown; an edge that rewrites `Host` needs `base-url`. **§5.1, MFA bootstrap:** `dp-admin` writes stdout last and only on exit 0 (a nonzero exit means nothing usable was delivered; run it again); `mfa-rewrap` runs one transaction per member, passes over a seed it cannot rewrap, names it on stderr and exits 1, and the remedy (reset that member's factor). |
 | 2026-12-11 | v1.86 | 1236 (#1236, the metadata database's logins) | New **§4.1.1**: the runtime, migration and administrator logins, the provisioning step, the sample loader's own login (and the sample step's required variables and pre-mutation identity/database refusals). **§5.1 item 1:** the migration login is required. **§8.3:** the one-time upgrade step (steps 6–9 renumbered 7–10). **§8.4:** rolling back V70. **Appendix A:** the sketch has both logins and `postgres-roles`. |
 | 2026-11-25 | v1.85 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution whose `--max-time 10` bound is curl's own (not an external `timeout`), so the status and MIME survive a stream still open at the ten-second mark, and which classifies a refusal, a transport failure, a missing status line, a zero-frame answer or an immediate burst that then closes as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-12-04 | v1.84 | promotion-tree-walk, APIs as rows | **§6.3A:** an API travels only to a level-2 target; a sender lists no API against a level-1 target. |

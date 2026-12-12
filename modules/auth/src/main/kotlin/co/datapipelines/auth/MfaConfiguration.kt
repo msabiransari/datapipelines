@@ -24,7 +24,10 @@ class MfaConfiguration {
     fun mfaSealer(secretSealer: ObjectProvider<SecretSealer>): MfaSealer = MfaSealer(secretSealer.getIfAvailable() ?: FAIL_CLOSED_SEALER)
 
     @Bean
-    fun sameOriginGuard(authProperties: AuthProperties): SameOriginGuard = SameOriginGuard(authProperties)
+    fun sameOriginGuard(
+        authProperties: AuthProperties,
+        clientAddressResolver: ClientAddressResolver,
+    ): SameOriginGuard = SameOriginGuard(authProperties, clientAddressResolver)
 
     @Bean
     fun mfaLoginCompletion(

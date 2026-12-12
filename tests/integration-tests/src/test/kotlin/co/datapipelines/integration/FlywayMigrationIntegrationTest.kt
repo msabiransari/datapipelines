@@ -2134,8 +2134,10 @@ class FlywayMigrationIntegrationTest {
                 "lake_table_references.lake_table_references_pkey",
                 "lake_tables.lake_tables_pkey",
                 "lake_tables.uq_lake_tables_datasource_namespace_name",
-                // #1237 (V71) — management member MFA PKs, digest UNIQUEs, open partial indexes, and expiry indexes.
+                // #1237 (V71) — management member MFA PKs, digest UNIQUEs, open partial indexes, expiry indexes, and
+                // the challenge → enrollment-authorization FK index the authorization purge probes (r2 C7).
                 "member_authenticators.member_authenticators_pkey",
+                "member_mfa_challenges.idx_member_mfa_challenges_enrollment_auth",
                 "member_mfa_challenges.idx_member_mfa_challenges_expires_at",
                 "member_mfa_challenges.idx_member_mfa_challenges_member_open",
                 "member_mfa_challenges.member_mfa_challenges_pkey",

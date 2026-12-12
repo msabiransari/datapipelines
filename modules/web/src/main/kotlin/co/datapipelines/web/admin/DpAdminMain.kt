@@ -45,6 +45,13 @@ import kotlin.system.exitProcess
  * database credentials. All framework output and diagnostics are routed strictly to `stderr`;
  * `stdout` carries ONLY the single one-time authorization token (or rewrap summary) on exit 0
  * and zero bytes on any non-zero exit.
+ *
+ * Order of a run (#1237 r2 C3): the action computes its exit code and its one stdout line without
+ * writing it; the context is closed in its own `try` (a close failure is one stderr diagnostic and
+ * never changes the exit code); only then, and only for exit 0, the line is written to stdout,
+ * flushed and checked with `checkError()`. A failed write is a stderr diagnostic and exit 1. So a
+ * nonzero exit means no usable output was delivered: anything that reached stdout is discarded and
+ * the operator runs the command again (a second bootstrap revokes the first authorization).
  */
 object DpAdminMain {
     private const val EXIT_OK = 0
@@ -63,6 +70,8 @@ object DpAdminMain {
     /**
      * Parses [args], runs the requested host operator action against a minimal non-web context,
      * writes the machine output to [out] and diagnostics to [err], and returns the process exit code.
+     * [closeContext] is a test seam: it closes the context after the action (the framework swallows
+     * bean-destroy errors, so a close failure cannot be produced with a throwing bean).
      */
     fun execute(
         args: Array<String>,
@@ -70,19 +79,49 @@ object DpAdminMain {
         err: PrintStream,
         propertyOverrides: Map<String, Any> = emptyMap(),
         clock: () -> Instant = Instant::now,
+        closeContext: (ConfigurableApplicationContext) -> Unit = { it.close() },
     ): Int {
         val command =
             parseCommand(args) ?: run {
                 printUsage(err)
                 return EXIT_USAGE
             }
-        return runWithContext(propertyOverrides, err) { ctx ->
-            when (command) {
-                is Command.BootstrapByMember -> runBootstrapByMember(ctx, command.memberId, out, err, clock)
-                Command.BootstrapAdmin -> runBootstrapAdmin(ctx, out, err, clock)
-                is Command.Rewrap -> runRewrap(ctx, command.batchSize, out, err, clock)
+        val outcome =
+            runWithContext(propertyOverrides, err, closeContext) { ctx ->
+                when (command) {
+                    is Command.BootstrapByMember -> runBootstrapByMember(ctx, command.memberId, err, clock)
+                    Command.BootstrapAdmin -> runBootstrapAdmin(ctx, err, clock)
+                    is Command.Rewrap -> runRewrap(ctx, command.batchSize, err, clock)
+                }
             }
+        return deliver(outcome, out, err)
+    }
+
+    /** An action's exit code and the one stdout line it would deliver on exit 0 (never written by the action). */
+    private data class Outcome(
+        val exitCode: Int,
+        val stdoutLine: String? = null,
+    ) {
+        override fun toString(): String = "Outcome(exitCode=$exitCode, stdoutLine=${if (stdoutLine == null) "none" else "[REDACTED]"})"
+    }
+
+    private val FAILED = Outcome(EXIT_ERROR)
+
+    /** The last step of a run: write the line for exit 0 only, flush, and prove it was delivered. */
+    private fun deliver(
+        outcome: Outcome,
+        out: PrintStream,
+        err: PrintStream,
+    ): Int {
+        val line = outcome.stdoutLine
+        if (outcome.exitCode != EXIT_OK || line == null) return outcome.exitCode
+        out.println(line)
+        out.flush()
+        if (out.checkError()) {
+            err.println("dp-admin: failed to write the result to stdout; nothing usable was delivered. Run the command again.")
+            return EXIT_ERROR
         }
+        return EXIT_OK
     }
 
     private sealed interface Command {
@@ -130,54 +169,81 @@ object DpAdminMain {
         return null
     }
 
+    // A CLI's outermost boundary: any failure of startup or the action is one stderr line and
+    // exit 1; any failure of the close is one stderr line and changes nothing (C3).
     @Suppress("TooGenericExceptionCaught")
     private fun runWithContext(
         propertyOverrides: Map<String, Any>,
         err: PrintStream,
-        block: (ConfigurableApplicationContext) -> Int,
-    ): Int {
+        closeContext: (ConfigurableApplicationContext) -> Unit,
+        block: (ConfigurableApplicationContext) -> Outcome,
+    ): Outcome {
+        val ctx =
+            try {
+                buildContext(propertyOverrides).run()
+            } catch (e: Exception) {
+                reportFailure(err, e)
+                return FAILED
+            }
+        val outcome =
+            try {
+                block(ctx)
+            } catch (e: Exception) {
+                reportFailure(err, e)
+                FAILED
+            }
+        try {
+            closeContext(ctx)
+        } catch (e: Exception) {
+            err.println("dp-admin: closing the context failed (${e.javaClass.simpleName}); the result above stands.")
+        }
+        return outcome
+    }
+
+    private fun buildContext(propertyOverrides: Map<String, Any>): SpringApplicationBuilder {
         val defaults =
             mapOf<String, Any>(
                 "spring.flyway.enabled" to "false",
                 "spring.main.register-shutdown-hook" to "false",
             )
-        return try {
-            val builder =
-                SpringApplicationBuilder(DpAdminContext::class.java)
-                    .web(WebApplicationType.NONE)
-                    .bannerMode(Banner.Mode.OFF)
-                    .logStartupInfo(false)
-                    .properties(defaults)
-            if (propertyOverrides.isNotEmpty()) {
-                builder.initializers(
-                    ApplicationContextInitializer<ConfigurableApplicationContext> { ctx ->
-                        ctx.environment.propertySources.addFirst(MapPropertySource("dp-admin-overrides", propertyOverrides))
-                    },
-                )
-            }
-            builder.run().use(block)
-        } catch (e: Exception) {
-            err.println("dp-admin: failed (${e.javaClass.simpleName}): ${e.message ?: "unexpected error"}")
-            EXIT_ERROR
+        val builder =
+            SpringApplicationBuilder(DpAdminContext::class.java)
+                .web(WebApplicationType.NONE)
+                .bannerMode(Banner.Mode.OFF)
+                .logStartupInfo(false)
+                .properties(defaults)
+        if (propertyOverrides.isNotEmpty()) {
+            builder.initializers(
+                ApplicationContextInitializer<ConfigurableApplicationContext> { ctx ->
+                    ctx.environment.propertySources.addFirst(MapPropertySource("dp-admin-overrides", propertyOverrides))
+                },
+            )
         }
+        return builder
+    }
+
+    private fun reportFailure(
+        err: PrintStream,
+        e: Exception,
+    ) {
+        err.println("dp-admin: failed (${e.javaClass.simpleName}): ${e.message ?: "unexpected error"}")
     }
 
     private fun runBootstrapByMember(
         ctx: ConfigurableApplicationContext,
         memberId: UUID,
-        out: PrintStream,
         err: PrintStream,
         clock: () -> Instant,
-    ): Int {
+    ): Outcome {
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val userRepo = UserRepository(jdbc)
         val mfaRepo = MfaRepository(jdbc)
         val user = userRepo.findById(memberId)
         if (user == null || !isEligibleBootstrapTarget(user, mfaRepo)) {
             err.println("dp-admin: member '$memberId' is missing, inactive, non-human, or not eligible for MFA bootstrap.")
-            return EXIT_ERROR
+            return FAILED
         }
-        return issueHostBootstrapToken(ctx, user, mfaRepo, out, err, clock)
+        return issueHostBootstrapToken(ctx, user, mfaRepo, err, clock)
     }
 
     private fun isEligibleBootstrapTarget(
@@ -188,10 +254,9 @@ object DpAdminMain {
     @Suppress("ReturnCount")
     private fun runBootstrapAdmin(
         ctx: ConfigurableApplicationContext,
-        out: PrintStream,
         err: PrintStream,
         clock: () -> Instant,
-    ): Int {
+    ): Outcome {
         val email =
             ctx.environment
                 .getProperty(BOOTSTRAP_ADMIN_EMAIL_PROPERTY)
@@ -199,31 +264,30 @@ object DpAdminMain {
                 ?.lowercase()
         if (email.isNullOrEmpty()) {
             err.println("dp-admin: $BOOTSTRAP_ADMIN_EMAIL_PROPERTY is not configured.")
-            return EXIT_ERROR
+            return FAILED
         }
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val matches = findHumanByEmail(jdbc, email)
         if (matches.size != 1) {
             val detail = if (matches.isEmpty()) "not found" else "ambiguous (${matches.size} rows)"
             err.println("dp-admin: configured bootstrap admin is $detail; refusing to create or guess a user.")
-            return EXIT_ERROR
+            return FAILED
         }
         val admin = matches.single()
         if (!admin.isActive || !admin.isAdmin) {
             err.println("dp-admin: configured bootstrap admin '${admin.id}' must already be an active super admin.")
-            return EXIT_ERROR
+            return FAILED
         }
-        return issueHostBootstrapToken(ctx, admin, MfaRepository(jdbc), out, err, clock)
+        return issueHostBootstrapToken(ctx, admin, MfaRepository(jdbc), err, clock)
     }
 
     private fun issueHostBootstrapToken(
         ctx: ConfigurableApplicationContext,
         member: User,
         mfaRepo: MfaRepository,
-        out: PrintStream,
         err: PrintStream,
         clock: () -> Instant,
-    ): Int {
+    ): Outcome {
         val dataSource = ctx.getBean(DataSource::class.java)
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val objectMapper = ctx.getBean(ObjectMapper::class.java)
@@ -235,8 +299,10 @@ object DpAdminMain {
         val expiresAt = now.plusSeconds(MfaTokens.ENROLLMENT_AUTH_TTL_SECONDS)
         val newEpoch =
             tx.execute {
-                val epoch = mfaRepo.resetAuthenticator(member.id, now)
+                // Lock order (#1237 r2 C6, one order for every MFA transaction): challenge rows,
+                // then the authenticator row, then enrollment-authorization rows.
                 mfaRepo.invalidateOpenChallenges(member.id, now)
+                val epoch = mfaRepo.resetAuthenticator(member.id, now)
                 mfaRepo.revokeOpenEnrollmentAuthorizations(member.id, now)
                 mfaRepo.insertEnrollmentAuthorization(
                     id = UUID.randomUUID(),
@@ -260,17 +326,15 @@ object DpAdminMain {
                 epoch
             } ?: error("Bootstrap transaction returned no epoch")
         err.println("dp-admin: issued 15-minute enrollment token for member=${member.id} epoch=$newEpoch expires_at=$expiresAt")
-        out.println(rawToken)
-        return EXIT_OK
+        return Outcome(EXIT_OK, rawToken)
     }
 
     private fun runRewrap(
         ctx: ConfigurableApplicationContext,
         batchSize: Int,
-        out: PrintStream,
         err: PrintStream,
         clock: () -> Instant,
-    ): Int {
+    ): Outcome {
         val dataSource = ctx.getBean(DataSource::class.java)
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val env = ctx.environment
@@ -296,11 +360,18 @@ object DpAdminMain {
             )
         val tx = TransactionTemplate(DataSourceTransactionManager(dataSource))
         val summary = sealer.rewrapBatch(MfaRepository(jdbc), tx, batchSize, clock)
+        val counts = "rewrapped=${summary.rewrapped} remaining=${summary.remaining} current_key_version=${summary.currentKeyVersion}"
+        if (summary.failures.isNotEmpty()) {
+            // C4: a failed row is named by member and failure class only — never a seed, ciphertext or key.
+            summary.failures.forEach { err.println("dp-admin: rewrap failed member=${it.memberId} failure=${it.failureClass}") }
+            err.println(
+                "dp-admin: rewrap incomplete rewrapped=${summary.rewrapped} failed=${summary.failures.size} " +
+                    "remaining=${summary.remaining} current_key_version=${summary.currentKeyVersion}",
+            )
+            return FAILED
+        }
         err.println("dp-admin: rewrap batch completed")
-        out.println(
-            "rewrapped=${summary.rewrapped} remaining=${summary.remaining} current_key_version=${summary.currentKeyVersion}",
-        )
-        return EXIT_OK
+        return Outcome(EXIT_OK, counts)
     }
 
     private fun findHumanByEmail(
