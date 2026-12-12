@@ -108,7 +108,7 @@ class CompactionStatementTest {
                     consume: (ResultSet) -> Unit,
                 ): Long {
                     calls++
-                    return 0
+                    error("COPY ran before rejecting the input in the output scope")
                 }
 
                 override fun diskBytes(): Long = 0
