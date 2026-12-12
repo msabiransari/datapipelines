@@ -247,7 +247,9 @@ class ManagedLakeCompactionE2eTest {
         val before = snapshot(LITERAL_KEY)
         measure() shouldContain tableId(LITERAL_KEY).toString()
 
-        val run = compact(LITERAL_KEY)
+        // Four rows need more than one input-sized grant just to open DuckDB's scratch file.
+        val worker = deadlineWorker(PortObserver(PortMode.PASS), factor = LITERAL_SCRATCH_FACTOR, timeout = AMPLE)
+        val run = compact(LITERAL_KEY, worker)
 
         withClue("the part: ${run.part}") { run.part.path("outcome").asText() shouldBe "done" }
         run.state shouldBe "finished"
@@ -1186,6 +1188,7 @@ class ManagedLakeCompactionE2eTest {
         private const val TIMING = "timing"
         private const val DEADLINE = "deadline_sort"
         private const val LITERAL_KEY = "literal_key"
+        private const val LITERAL_SCRATCH_FACTOR = 512
         private const val DEADLINE_DELIVERIES = 8
         private const val DEADLINE_ROWS = 8_000_000L
         private const val MIN_ROW_GROUP_BYTES = 64 * 1024L
@@ -1231,7 +1234,7 @@ class ManagedLakeCompactionE2eTest {
                     TWO_GROUPS to TWO_GROUPS_FIELDS,
                     SPILLS to SPILLS_FIELDS,
                     MISSING to MISSING_FIELDS,
-                    TIMING to MISSING_FIELDS,
+                    TIMING to DEADLINE_FIELDS,
                     DEADLINE to DEADLINE_FIELDS,
                     LITERAL_KEY to TWO_GROUPS_FIELDS,
                 )
@@ -1247,13 +1250,11 @@ class ManagedLakeCompactionE2eTest {
             "SELECT i::BIGINT AS id, CASE WHEN i % 2 = 0 THEN 'eu' ELSE 'us' END AS region, ((i * 7919) % 1009)::INTEGER AS k, " +
                 "md5(i::VARCHAR) || md5((i * 31)::VARCHAR) AS payload FROM range($start, ${start + rows}) t(i)"
 
-        /** The timing table's rows: a one-letter payload, so thousands of listed entries sort within the memory limit. */
+        /** A single BIGINT lets the repeated TIMING inputs spill and write within this suite's 128 MiB scratch engine. */
         private fun narrowRows(
             start: Long,
             rows: Long,
-        ): String =
-            "SELECT i::BIGINT AS id, CASE WHEN i % 2 = 0 THEN 'eu' ELSE 'us' END AS region, ((i * 7919) % 1009)::INTEGER AS k, " +
-                "'p' AS payload FROM range($start, ${start + rows}) t(i)"
+        ): String = "SELECT i::BIGINT AS k FROM range($start, ${start + rows}) t(i)"
 
         /**
          * The stored deadline case's table: one integer column, its sort key. The engine's sort costs about the same per
