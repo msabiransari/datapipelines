@@ -56,14 +56,15 @@ class AppendOrder private constructor(
         /**
          * #968 D2: the scan key of each sort field, in the sort order's order: the 1-based staged position from the
          * binding of its source field id, and for a string field [LakeOrderKey.binaryText], so the scan compares code
-         * points (Iceberg's string order) whatever collation the staged column carries (round 2 correction C1). A sort
-         * column the delivery does not supply (an optional column left out, its binding without a source position) is
-         * skipped: all its values are null, so the order by the others is the table's order.
+         * points (Iceberg's string order) whatever collation the staged column carries (round 2 correction C1). A
+         * `FLOAT` or `DOUBLE` field sets [LakeOrderKey.signedZeroTieBreak] (#971), so the scan orders `-0.0` before
+         * `+0.0` as Iceberg does; the pinned engine keeps the sign of zero in a sort (`FloatingSortKeyTripwireTest`). A
+         * sort column the delivery does not supply (an optional column left out, its binding without a source position)
+         * is skipped: all its values are null, so the order by the others is the table's order.
          *
-         * An order the definition body cannot spell (descending, nulls last, a transform; #968 D6) and a floating sort
-         * column (D5: DuckDB's sort loses the sign of zero, duckdb/duckdb#25417; brief 935 refuses such a table until
-         * #971) fail with [IllegalStateException] naming the field: the definition rule keeps such a table from
-         * existing, so reaching here is a defect, not a delivery's refusal.
+         * An order the definition body cannot spell (descending, nulls last, a transform; #968 D6) fails with
+         * [IllegalStateException] naming the field: the definition rule keeps such a table from existing, so reaching
+         * here is a defect, not a delivery's refusal.
          */
         fun keys(
             order: SortOrder,
@@ -80,10 +81,13 @@ class AppendOrder private constructor(
                 }
                 checkNotNull(binding) { "The sort column '$name' is not a top-level column of the table." }
                 val type = binding.field.type().typeId()
-                check(type != Type.TypeID.FLOAT && type != Type.TypeID.DOUBLE) {
-                    "The sort column '$name' is a floating-point column; an append never orders by one (#971)."
+                binding.sourceIndex?.let {
+                    LakeOrderKey(
+                        it,
+                        binaryText = type == Type.TypeID.STRING,
+                        signedZeroTieBreak = type == Type.TypeID.FLOAT || type == Type.TypeID.DOUBLE,
+                    )
                 }
-                binding.sourceIndex?.let { LakeOrderKey(it, binaryText = type == Type.TypeID.STRING) }
             }
         }
     }

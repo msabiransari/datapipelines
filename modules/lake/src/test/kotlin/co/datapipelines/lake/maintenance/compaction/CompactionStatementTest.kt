@@ -65,9 +65,11 @@ class CompactionStatementTest {
     }
 
     @Test
-    fun `a floating sort column is refused by 968's order, and a type outside the vocabulary is a defect`() {
-        val floating = shouldThrow<IllegalStateException> { CompactionStatement.of(schema, SortOrder.builderFor(schema).asc("d").build()) }
-        floating.message.orEmpty() shouldContain "floating-point"
+    fun `a floating sort column orders with the signed-zero tie-breaker, and a type outside the vocabulary is a defect`() {
+        val double = CompactionStatement.of(schema, SortOrder.builderFor(schema).asc("d").build())
+        double.sql shouldEndWith "hive_partitioning = false) ORDER BY #6 ASC NULLS FIRST, (#6 = 0.0 AND NOT signbit(#6)) ASC"
+        val float = CompactionStatement.of(schema, SortOrder.builderFor(schema).asc("f").build())
+        float.sql shouldEndWith "hive_partitioning = false) ORDER BY #5 ASC NULLS FIRST, (#5 = 0.0 AND NOT signbit(#5)) ASC"
         val error = shouldThrow<IllegalStateException> { CompactionStatement.duckDbType(Types.UUIDType.get()) }
         error.message.orEmpty() shouldContain "cannot be compacted"
         shouldThrow<IllegalStateException> {

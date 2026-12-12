@@ -9,8 +9,10 @@ import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.multiset
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.record
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Fixture
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -28,7 +30,7 @@ import java.time.OffsetDateTime
 import java.util.Random
 
 /**
- * #969 B, the rewrite over Postgres and MinIO (C1, C2, C5–C10): real managed tables, real Parquet written by Iceberg's
+ * #969 B, the rewrite over Postgres and MinIO (C1, C2, C5–C10; #971 C11): real managed tables, real Parquet written by Iceberg's
  * writer, a real maintenance run through 957's worker with 959's measurement before it. The oracle is Iceberg's reader
  * and `SortOrderComparators`, never DuckDB. C3 and C4 (earlier schemas and specs) are [CompactionEvolutionIntegrationTest].
  */
@@ -75,6 +77,51 @@ class CompactionRewriteIntegrationTest {
         }
         multiset(h.rows(table)) shouldBe before
         // Convergence (M12): measured again, nothing is due; a further run commits nothing.
+        val snapshot = t.currentSnapshot().snapshotId()
+        h.measure()
+        h.run(table, listOf(h.part())).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.NOTHING_TO_DO.wire
+        h.load(table).currentSnapshot().snapshotId() shouldBe snapshot
+    }
+
+    /**
+     * #971 (design record 2026-12-11 R1, A2), the positional clause against the real `read_parquet` map and projection:
+     * schema order `(id, approx)`, sort `(approx, id)`, so the floating key is the statement's column 2 and the
+     * tie-breaker's nested `#2` must name it too. Several unsorted input files hold NULL, both infinities, finite values,
+     * NaN and zeros alternating `+0.0`, `-0.0` by ascending id; a rewrite that ranks the zeros equal orders them by id
+     * and puts a `+0.0` first.
+     */
+    @Test
+    fun `C11 - an approximate DECIMAL sort key - rewritten in Iceberg's order, -0_0 before +0_0, every bit kept, converges`() {
+        val table = h.table("c11", FLOATING)
+        val schema = h.load(table).schema()
+        val rows = floatingRows(schema)
+        val shuffled = rows.shuffled(Random(11))
+        h.append(table, *shuffled.chunked(FLOATING_ROWS / 3 + 1).map { Fixture(it, sorted = false) }.toTypedArray())
+        h.files(table).size shouldBeGreaterThanOrEqual 3
+        val before = multiset(h.rows(table))
+        h.measure()
+
+        h.run(table, listOf(h.part())).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+
+        val t = h.load(table)
+        val outputs = h.files(table).map { file -> file.also { it.sortOrderId() shouldBe t.sortOrder().orderId() } }
+        val read = outputs.map { h.fileRows(t, it) }
+        println("(C11) ${outputs.size} output files of ${read.map { it.size }} rows")
+        read.forEach { h.outOfOrder(t, it) shouldBe 0 }
+        SortOrderFirstColumn(t).overlapsInside(read) shouldBe 0
+        val fileBits = read.map { file -> file.map { (it.getField("approx") as Double?)?.let(java.lang.Double::doubleToRawLongBits) } }
+        withClue("non-vacuity: some output file holds both zeros") {
+            fileBits.count { NEGATIVE_ZERO in it && 0L in it } shouldBeGreaterThanOrEqual 1
+        }
+        fileBits.filter { NEGATIVE_ZERO in it && 0L in it }.forEach { bits ->
+            withClue("every -0.0 strictly before every +0.0") { bits.lastIndexOf(NEGATIVE_ZERO) shouldBeLessThan bits.indexOf(0L) }
+        }
+        multiset(h.rows(table)) shouldBe before
+        val all = h.rows(table).map { it.getField("approx") as Double? }
+        val bits = all.filterNotNull().map(java.lang.Double::doubleToRawLongBits)
+        Triple(bits.count { it == NEGATIVE_ZERO }, bits.count { it == 0L }, all.count { it != null && it.isNaN() }) shouldBe
+            Triple(FLOATING_ROWS / 8, FLOATING_ROWS / 8, FLOATING_ROWS / 8)
+
         val snapshot = t.currentSnapshot().snapshotId()
         h.measure()
         h.run(table, listOf(h.part())).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.NOTHING_TO_DO.wire
@@ -280,6 +327,30 @@ class CompactionRewriteIntegrationTest {
                 ),
                 sort = listOf(1, 11),
             )
+
+        const val FLOATING_ROWS = 96
+        val NEGATIVE_ZERO = java.lang.Double.doubleToRawLongBits(-0.0)
+
+        /** #971: schema order id, approx; sorted by the approximate `DECIMAL` approx, then id. */
+        val FLOATING: String =
+            body(listOf(field(1, "id", "BIGINTEGER", "required" to true), field(2, "approx", "DECIMAL")), sort = listOf(2, 1))
+
+        /** One of each eight values in turn by id: `+0.0`, `-0.0`, NULL, `-inf`, `+inf`, NaN, a negative, a positive. */
+        fun floatingRows(schema: org.apache.iceberg.Schema) =
+            List(FLOATING_ROWS) { i ->
+                val approx =
+                    when (i % 8) {
+                        0 -> 0.0
+                        1 -> -0.0
+                        2 -> null
+                        3 -> Double.NEGATIVE_INFINITY
+                        4 -> Double.POSITIVE_INFINITY
+                        5 -> Double.NaN
+                        6 -> -1.5 - i
+                        else -> 1.5 + i
+                    }
+                record(schema, i.toLong(), approx)
+            }
 
         /** A string key and incompressible padding (sizes are the padding's). */
         val KEYED: String = body(listOf(field(1, "k", "STRING"), field(2, "pad", "BINARY")))

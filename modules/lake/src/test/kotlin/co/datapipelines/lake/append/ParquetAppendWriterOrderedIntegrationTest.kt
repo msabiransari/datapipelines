@@ -2,6 +2,8 @@ package co.datapipelines.lake.append
 
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.profiles.LakeProfileFixtures
+import co.datapipelines.pipeline.LakeAppendColumn
+import co.datapipelines.pipeline.LakeAppendInput
 import co.datapipelines.pipeline.LakeOrderKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
@@ -211,8 +213,8 @@ class ParquetAppendWriterOrderedIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["boolean", "int", "long", "decimal", "string", "date", "time", "timestamptz"])
-    fun `O7 - every sort type 935 admits - file order equals the comparator's`(type: String) {
+    @ValueSource(strings = ["boolean", "int", "long", "decimal", "double", "string", "date", "time", "timestamptz"])
+    fun `O7 - every admitted sort type - file order equals the comparator's`(type: String) {
         val (icebergType, values) = O7_TYPES.getValue(type)
         val schema =
             Schema(
@@ -233,8 +235,110 @@ class ParquetAppendWriterOrderedIntegrationTest {
                         read.indexOf("～") shouldBeLessThan read.indexOf("😀")
                     }
                 }
+                if (type == "double") {
+                    withClue("#971: Iceberg's double order, every value bit for bit (-0.0 before +0.0, NaN last)") {
+                        h.read(table, written.files).map { raw(it.getField("v")) } shouldBe O7_DOUBLE_ORDER.map { raw(it) }
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * #971 (design record 2026-12-11 R1, A2): one file holds several thousand rows of a floating first key (NULL, both
+     * infinities, finite values, both zeros, NaN) and a second key `id`; at a one-byte target the writer rolls at least
+     * three files. The zeros alternate `+0.0`, `-0.0` by ascending id, so a scan that ranks the two zeros equal orders
+     * them by id and puts a `+0.0` first, which Iceberg's comparator refuses. Every file is in order, the files' first
+     * columns overlap in at most one boundary value, and the zero signs and NaNs come back as staged, by raw bits.
+     */
+    @Test
+    fun `F1 - a floating first key over three or more files - Iceberg's order inside and across files, signs and NaNs kept`() {
+        val small = PROFILE.copy(targetFileBytes = 1, rowGroupBytes = SMALL_ROW_GROUP)
+        h.withTable(F1_SCHEMA, PartitionSpec.unpartitioned(), F1_ORDER) { table ->
+            h.withInput(F1_ROWS) { input ->
+                withClue("non-vacuity: the staged arrival order is not the table's") { arrivalSorted(table, input) shouldBe false }
+                val written = writer.write(table, input, UUID.randomUUID(), 1, small) {}
+                println("(F1) ${written.files.size} files; statements ${input.statements}")
+                input.orders.last() shouldBe listOf(LakeOrderKey(1, signedZeroTieBreak = true), LakeOrderKey(2))
+                written.rows shouldBe F1_ROW_COUNT.toLong()
+                written.files.size shouldBeGreaterThanOrEqual 3
+                assertInTableOrder(table, written.files)
+                val files = written.files.map { h.read(table, listOf(it)) }
+                withClue("the files, by their first rows, read as one stream in the comparator's order") {
+                    inversions(table, files.sortedWith { a, b -> compare(table, a.first(), b.first()) }.flatten()) shouldBe 0
+                }
+                val firsts = files.map { rows -> rows.map { it.getField("approx") as Double? } }
+                val ranges = firsts.map { it.first() to it.last() }.sortedWith { a, b -> nullsFirstDouble(a.first, b.first) }
+                ranges.zipWithNext().forEach { (left, right) ->
+                    withClue("$left then $right overlap in more than one boundary value") {
+                        (nullsFirstDouble(left.second, right.first) <= 0) shouldBe true
+                    }
+                }
+                val all = files.flatten().map { it.getField("approx") as Double? }
+                withClue("(negative zeros, positive zeros, NaNs) by raw bits") { zerosAndNaNs(all) shouldBe F1_ZEROS_AND_NANS }
+                withClue("non-vacuity: every negative zero precedes every positive zero in the stream") {
+                    val ordered = files.sortedWith { a, b -> compare(table, a.first(), b.first()) }.flatten()
+                    val bits = ordered.map { (it.getField("approx") as Double?)?.let(java.lang.Double::doubleToRawLongBits) }
+                    bits.lastIndexOf(NEGATIVE_ZERO_BITS) shouldBeLessThan bits.indexOf(0L)
+                }
+                withClue("the write scan's text, last: the order assertions above are the ones a missing tie-breaker trips") {
+                    input.statements.last() shouldBe
+                        "SELECT * FROM append_input799 ORDER BY #1 ASC NULLS FIRST, (#1 = 0.0 AND NOT signbit(#1)) ASC, 2 ASC NULLS FIRST"
+                }
+            }
+        }
+    }
+
+    /**
+     * #971 brief B.4: a staged `REAL` is promoted to the table's `double` key with both zero signs, and an optional
+     * floating key is supplied as a bare `NULL` (the materializer records its original type as SQL NULL). The order and
+     * every value survive the read-back.
+     */
+    @Test
+    fun `F2 - a staged REAL promoted to a double key and a bare NULL floating key - order and values kept`() {
+        h.withTable(F2_SCHEMA, PartitionSpec.unpartitioned(), F2_ORDER) { table ->
+            h.withInput(F2_ROWS) { native ->
+                val input =
+                    object : LakeAppendInput by native {
+                        override val originalColumns =
+                            listOf(
+                                LakeAppendColumn("id", "BIGINT", 0, 0),
+                                LakeAppendColumn("v", "FLOAT", 0, 0),
+                                LakeAppendColumn("w", "SQLNULL", 0, 0),
+                            )
+                    }
+                val written = writer.write(table, input, UUID.randomUUID(), 1, PROFILE) {}
+                println("(F2) statements ${native.statements}")
+                native.orders.last() shouldBe listOf(LakeOrderKey(3, signedZeroTieBreak = true), LakeOrderKey(2, signedZeroTieBreak = true))
+                written.rows shouldBe F2_ORDER_READ.size.toLong()
+                assertInTableOrder(table, written.files)
+                val rows = h.read(table, written.files)
+                rows.all { it.getField("w") == null } shouldBe true
+                withClue("the REAL values widened to double, in Iceberg's order, bit for bit") {
+                    rows.map { raw(it.getField("v")) } shouldBe F2_ORDER_READ.map { raw(it) }
+                }
+            }
+        }
+    }
+
+    private fun compare(
+        table: Table,
+        a: Record,
+        b: Record,
+    ): Int =
+        SortOrderComparators
+            .forSchema(table.schema(), table.sortOrder())
+            .compare(InternalRecordWrapper(table.schema().asStruct()).wrap(a), InternalRecordWrapper(table.schema().asStruct()).wrap(b))
+
+    /** Iceberg's order of a nullable double sort value: null first, then [Double.compare] (-0.0 before 0.0, NaN last). */
+    private fun nullsFirstDouble(
+        a: Double?,
+        b: Double?,
+    ): Int = nullsFirst<Double>(Comparator { x, y -> java.lang.Double.compare(x, y) }).compare(a, b)
+
+    private fun zerosAndNaNs(values: List<Double?>): Triple<Int, Int, Int> {
+        val bits = values.filterNotNull().map(java.lang.Double::doubleToRawLongBits)
+        return Triple(bits.count { it == NEGATIVE_ZERO_BITS }, bits.count { it == 0L }, values.count { it != null && it.isNaN() })
     }
 
     /**
@@ -478,7 +582,51 @@ class ParquetAppendWriterOrderedIntegrationTest {
             ) t(id, large, amount, approx, "text", payload, "day", clock, "at", flag, small)
             """.trimIndent()
 
-        /** One column per type 935 admits as a sort column (not BINARY, not floating): staged values, unsorted, with null. */
+        val NEGATIVE_ZERO_BITS = java.lang.Double.doubleToRawLongBits(-0.0)
+
+        /** F1: the floating key first, the id second, so the zeros' ties are broken by id. */
+        val F1_SCHEMA =
+            Schema(
+                Types.NestedField.optional(5, "approx", Types.DoubleType.get()),
+                Types.NestedField.required(6, "id", Types.LongType.get()),
+            )
+        val F1_ORDER: SortOrder =
+            SortOrder
+                .builderFor(F1_SCHEMA)
+                .asc("approx", NullOrder.NULLS_FIRST)
+                .asc("id", NullOrder.NULLS_FIRST)
+                .build()
+        const val F1_ROW_COUNT = 4000
+
+        /** One of each eight values in turn by id: `+0.0`, `-0.0`, NULL, `-inf`, `+inf`, NaN, a negative, a positive. */
+        const val F1_ROWS =
+            "SELECT CASE i % 8 WHEN 0 THEN '0.0'::DOUBLE WHEN 1 THEN '-0.0'::DOUBLE WHEN 2 THEN NULL " +
+                "WHEN 3 THEN '-Infinity'::DOUBLE WHEN 4 THEN 'Infinity'::DOUBLE WHEN 5 THEN 'NaN'::DOUBLE " +
+                "WHEN 6 THEN -1.5 - (i % 97) ELSE 1.5 + (i % 89) END AS approx, i::BIGINT AS id FROM range($F1_ROW_COUNT) t(i)"
+        val F1_ZEROS_AND_NANS = Triple(F1_ROW_COUNT / 8, F1_ROW_COUNT / 8, F1_ROW_COUNT / 8)
+
+        /** F2: `w` (a floating key supplied as a bare NULL) first, then `v` (a staged REAL), then nothing else. */
+        val F2_SCHEMA =
+            Schema(
+                Types.NestedField.required(2, "id", Types.LongType.get()),
+                Types.NestedField.optional(5, "v", Types.DoubleType.get()),
+                Types.NestedField.optional(7, "w", Types.DoubleType.get()),
+            )
+        val F2_ORDER: SortOrder =
+            SortOrder
+                .builderFor(F2_SCHEMA)
+                .asc("w", NullOrder.NULLS_FIRST)
+                .asc("v", NullOrder.NULLS_FIRST)
+                .build()
+        const val F2_ROWS =
+            "SELECT id, v, NULL AS w FROM (VALUES (1::BIGINT, '0.0'::REAL), (2::BIGINT, (-2.5)::REAL), (3::BIGINT, '-0.0'::REAL), " +
+                "(4::BIGINT, NULL::REAL), (5::BIGINT, 'NaN'::REAL), (6::BIGINT, 0.5::REAL), (7::BIGINT, '-Infinity'::REAL)) t(id, v)"
+        val F2_ORDER_READ = listOf(null, Double.NEGATIVE_INFINITY, -2.5, -0.0, 0.0, 0.5, Double.NaN)
+
+        /** O7's double values in Iceberg's order (NULL first, -0.0 before 0.0, NaN last). */
+        val O7_DOUBLE_ORDER = listOf(null, Double.NEGATIVE_INFINITY, -1.5, -0.0, 0.0, 1.5, Double.POSITIVE_INFINITY, Double.NaN)
+
+        /** One column per admitted sort type (not BINARY): staged values, unsorted, with null. */
         val O7_TYPES: Map<String, Pair<Type.PrimitiveType, List<String>>> =
             mapOf(
                 "boolean" to (Types.BooleanType.get() to listOf("true", "false", "NULL::BOOLEAN", "true", "false")),
@@ -515,6 +663,20 @@ class ParquetAppendWriterOrderedIntegrationTest {
                                 "NULL::DECIMAL(12,3)",
                                 "0.000::DECIMAL(12,3)",
                                 "(-0.001)::DECIMAL(12,3)",
+                            )
+                    ),
+                "double" to
+                    (
+                        Types.DoubleType.get() to
+                            listOf(
+                                "1.5::DOUBLE",
+                                "'0.0'::DOUBLE",
+                                "'NaN'::DOUBLE",
+                                "NULL::DOUBLE",
+                                "'-0.0'::DOUBLE",
+                                "'Infinity'::DOUBLE",
+                                "(-1.5)::DOUBLE",
+                                "'-Infinity'::DOUBLE",
                             )
                     ),
                 "string" to
