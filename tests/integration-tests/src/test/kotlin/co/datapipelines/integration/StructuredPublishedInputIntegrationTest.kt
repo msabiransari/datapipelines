@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.core.JsonFactory
 import com.fasterxml.jackson.core.JsonParser
@@ -16,22 +15,17 @@ import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeoutPreemptively
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.StringWriter
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Duration
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -50,11 +44,13 @@ import java.util.UUID
  * as a different request.
  */
 @Suppress("LargeClass") // one production-seam contract over one shared fixture family
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.endpoints.body-max-bytes=4096",
+        "datapipelines.endpoints.body-max-depth=12",
+    ],
 )
-class StructuredPublishedInputIntegrationTest {
+class StructuredPublishedInputIntegrationTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1801,49 +1797,14 @@ class StructuredPublishedInputIntegrationTest {
         private val KEY_IDENTITY: String = UUID.randomUUID().toString()
         private const val ADMIN_EMAIL = "e2e-body1038@datapipelines.test"
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, ADMIN_EMAIL)
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val MCP_KEY = E2eAuth.generateKey("e2e-1038-body-key")
 
         private val postgres get() = SharedE2e.postgres
         private val db = SharedE2e.scratchDatabase("body1038")
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
         private val createdTemplates = mutableSetOf<String>()
         private val createdPipelines = mutableMapOf<String, String>()
         private var mcpCounter = 1
-
-        private fun randomSecret(): String = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            // A small byte cap so the over-cap refusal is cheap; framework execute and pipelines_execute read it.
-            registry.add("datapipelines.endpoints.body-max-bytes") { BODY_MAX_BYTES.toString() }
-            // An operator-adjusted depth: framework execute, pipelines_execute and every authored surface must read it.
-            registry.add("datapipelines.endpoints.body-max-depth") { BODY_MAX_DEPTH.toString() }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

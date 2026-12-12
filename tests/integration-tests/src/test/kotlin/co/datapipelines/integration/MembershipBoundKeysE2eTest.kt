@@ -13,14 +13,10 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import java.security.SecureRandom
+import org.springframework.test.context.TestPropertySource
 import java.sql.DriverManager
 import java.sql.ResultSet
-import java.util.Base64
 
 /**
  * **A member's CREATED key ends with the membership it is pinned to — and a workspace admin
@@ -52,12 +48,13 @@ import java.util.Base64
  * JVM run; the suite creates its world through the app (the creation IS the subject), so it
  * cleans its OWN rows rather than truncating (the `ApiKeyMintingTest` discipline).
  */
-@SpringBootTest(
-    classes = [co.datapipelines.DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class MembershipBoundKeysE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.rate-limit.login-per-minute=100000",
+    ],
+)
+class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -907,13 +904,9 @@ class MembershipBoundKeysE2eTest {
         /** #389 A.3: a row the hand-back must remove, read back with the fixture's userRow SQL. */
         private const val MARKER_EMAIL = "kbound-marker@datapipelines.test"
 
-        private val random = SecureRandom()
-
         private val postgres get() = SharedE2e.postgres
         private val source = SharedE2e.scratchDatabase("kbound_source")
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String = Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) })
 
         /**
          * The admin as a settled LOCAL account — created here, not by the boot seeder: a
@@ -941,27 +934,6 @@ class MembershipBoundKeysE2eTest {
         fun tearDown() {
             SharedE2e.postgres // first touch boots the container the slate runs against
             runCleanSlate() // #389 A.3: the hand-back ALWAYS runs; `cleaned` guards set-up only
-        }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { randomSecret() }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            // Local-only deployment (no OIDC at all); the admin account is the slate's own
-            // INSERT, so no bootstrap seeder state is consulted (a reused container may hold
-            // another suite's bootstrap actor and the seeder rightly refuses to re-seed).
-            registry.add("datapipelines.auth.local.enabled") { true }
-            // This suite logs in CONSTANTLY; the per-IP login limit would 429 the later
-            // tests for the earlier ones' traffic.
-            registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100000 }
         }
     }
 }

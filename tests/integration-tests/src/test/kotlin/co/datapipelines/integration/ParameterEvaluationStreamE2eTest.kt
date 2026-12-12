@@ -1,7 +1,6 @@
 package co.datapipelines.integration
 
 import ch.qos.logback.classic.Logger
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
@@ -22,12 +21,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.File
 import java.net.Socket
 import java.sql.DriverManager
@@ -47,15 +44,23 @@ import java.util.concurrent.TimeUnit
  * evaluation runs on; and the owner's §11.7 ruling — a client that closes its stream after `evaluation_started` has
  * its evaluation ABORTED once the 1 s grace elapses, the registry emptied and the pool's permits back, all well inside
  * the 20 s evaluate deadline (the abort, not the deadline, ended it).
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: holds raw SSE sockets and exercises live parameter-evaluation stream admission caps and grace timers.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions") // one walk over one fixture, as the sibling E2Es are
-class ParameterEvaluationStreamE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.parameters.evaluate-timeout-seconds=20",
+        "datapipelines.parameters.selector-query-timeout-seconds=20",
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.sse.disconnect-grace-seconds=1",
+        "datapipelines.sse.heartbeat-interval-seconds=1",
+        "datapipelines.sse.max-streams-per-user=1",
+    ],
+)
+class ParameterEvaluationStreamE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -711,7 +716,7 @@ class ParameterEvaluationStreamE2eTest {
         var cascadeSetId: String = ""
         var slowSetId: String = ""
 
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "pe375-admin@e2e.test", WORKSPACE)
         private val VIEWER get() = E2eSession.jwt(JWT_SECRET, VIEWER_ID, "pe375-viewer@e2e.test", WORKSPACE)
         private val MEMBER get() = E2eSession.jwt(JWT_SECRET, MEMBER_ID, "pe375-member@e2e.test", WORKSPACE)
@@ -723,29 +728,5 @@ class ParameterEvaluationStreamE2eTest {
                 "co.datapipelines.web.parameters.stream.ParameterEvaluationStreamRegistry",
                 "co.datapipelines.parameters.StoredParameterEvaluationRecorder",
             )
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The §11.7 abort, made observable: a 1 s grace noticed by a 1 s tick, against a 20 s evaluate deadline (and a
-            // 20 s statement bound, so the slow selector outlives the grace by far).
-            registry.add("datapipelines.sse.disconnect-grace-seconds") { "1" }
-            registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
-            registry.add("datapipelines.parameters.evaluate-timeout-seconds") { "20" }
-            registry.add("datapipelines.parameters.selector-query-timeout-seconds") { "20" }
-            // The one cap (D7) at its smallest, so one open evaluation stream reaches it.
-            registry.add("datapipelines.sse.max-streams-per-user") { "1" }
-        }
     }
 }

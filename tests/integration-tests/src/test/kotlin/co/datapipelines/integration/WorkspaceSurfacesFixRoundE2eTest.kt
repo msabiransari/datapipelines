@@ -1,19 +1,12 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.hamcrest.Matchers
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -42,11 +35,7 @@ import javax.crypto.spec.SecretKeySpec
  * - **below-cap**: a missing member email is the generic bad-parameter 400, not the
  *   datasource domain's code.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class WorkspaceSurfacesFixRoundE2eTest {
+class WorkspaceSurfacesFixRoundE2eTest : SharedTwoProviderMemberDatasourcesE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -349,7 +338,6 @@ class WorkspaceSurfacesFixRoundE2eTest {
         private const val FIX_ROUND_CSRF = "fix-round-csrf"
         private const val CSRF_COOKIE = "dp_csrf"
         private const val CSRF_HEADER = "DP-CSRF-Token"
-        private const val SECRET_BYTES = 32
 
         private const val ALICE = "aaa00000-0000-0000-0000-000000000001"
         private const val BOB = "bbb00000-0000-0000-0000-000000000002"
@@ -368,9 +356,7 @@ class WorkspaceSurfacesFixRoundE2eTest {
         private const val H2_GLOBEX_URL = "jdbc:h2:mem:fixround_globex;DB_CLOSE_DELAY=-1"
         private const val H2_GLOBAL_URL = "jdbc:h2:mem:fixround_global;DB_CLOSE_DELAY=-1"
 
-        private val random = SecureRandom()
-
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         private fun sessionJwt(
             userId: String,
@@ -441,56 +427,5 @@ class WorkspaceSurfacesFixRoundE2eTest {
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            // The application.yml OIDC defaults read env vars a test context does not
-            // carry; the sibling suites override the provider list against the discovery
-            // stub, and so does this one (the login flow itself is not under test here).
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-
-            // The suite's D8 premise: workspace admins MAY register datasources (the 186
-            // default is now false). The in-process engines stay super-admin-only regardless —
-            // this context's H2 rows are registered through the root session.
-            registry.add("datapipelines.workspaces.member-datasources-enabled") { "true" }
-
-            // design §7: the open-join self-service row runs against the FULL app in this
-            // suite — bob (a globex owner, not an acme member) joins acme with his own email.
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

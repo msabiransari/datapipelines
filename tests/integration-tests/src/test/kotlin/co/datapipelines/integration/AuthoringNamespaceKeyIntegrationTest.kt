@@ -20,14 +20,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.boot.builder.SpringApplicationBuilder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
 import java.sql.SQLException
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -41,15 +37,10 @@ import java.util.UUID
  * mutations withheld. Every effect claim is a row count in the target or the metadata database read on this suite's
  * own JDBC connections — never inferred from an answer.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["datapipelines.endpoints.mutations-enabled=true"],
-)
 @Suppress("LargeClass") // one ordered operator story over one seed; splitting it would re-seed and re-boot per part
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class AuthoringNamespaceKeyIntegrationTest {
+class AuthoringNamespaceKeyIntegrationTest : SharedLocalAuthMutationsKeyBudgetE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1410,31 +1401,13 @@ class AuthoringNamespaceKeyIntegrationTest {
         private const val ADMIN_EMAIL = "ns1111-admin@datapipelines.test"
         private val AUTHOR_USER: String = UUID.randomUUID().toString()
         private const val AUTHOR_EMAIL = "ns1111-author@datapipelines.test"
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, ADMIN_EMAIL)
         private val AUTHOR_SESSION get() = E2eSession.jwt(JWT_SECRET, AUTHOR_USER, AUTHOR_EMAIL)
 
         private val target = SharedE2e.scratchDatabase("namespace1111_target")
 
         /** One key for every context: a datasource password one context encrypted must decrypt on the others. */
-        private val ENCRYPTION_KEY: String =
-            Base64.getEncoder().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            // One dev key drives the whole story; the serve path's per-key budget would refuse it mid-suite.
-            registry.add("datapipelines.endpoints.key-request-budget.max-requests") { KEY_BUDGET }
-        }
+        private val ENCRYPTION_KEY: String get() = SharedApp.encryptionKey
     }
 }

@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -12,15 +11,10 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -78,15 +72,7 @@ import javax.crypto.spec.SecretKeySpec
  *   enforced upstream by `PromotionServerKeyFilter` (auth.md §7.7), which refuses a session
  *   before the matrix is asked; the matrix rows those handlers declare are the second gate.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    // #194 lane D grew the walked surface by 16 routes; the walk sends ~190 per role and the
-    // §12 per-user limiter (100/s) would answer some with a 429 — neither a refusal nor a
-    // reach (the PermissionSeamE2eTest precedent).
-    properties = ["datapipelines.rate-limit.requests-per-second=100000", "datapipelines.rate-limit.requests-per-minute=1000000"],
-)
-class RoleWalkE2eTest {
+class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -609,7 +595,6 @@ class RoleWalkE2eTest {
         private const val CSRF_HEADER = "DP-CSRF-Token"
         private const val CSRF = "rolewalk-csrf"
         private const val API_KEY_HEADER = "DP-API-Key"
-        private const val SECRET_BYTES = 32
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_OK = 200
         private const val HTTP_BAD_REQUEST = 400
@@ -798,8 +783,7 @@ class RoleWalkE2eTest {
         private const val DASHBOARD_IDENTITY = "5e000000-0000-0000-0000-000000000179"
         private val DASHBOARD_KEY = E2eAuth.generateKey("rolewalk-dashboard", ownerId = DASHBOARD_IDENTITY)
 
-        private val random = SecureRandom()
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         private fun sessionJwt(
             userId: String,
@@ -920,37 +904,5 @@ class RoleWalkE2eTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

@@ -6,21 +6,16 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
-import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -44,18 +39,19 @@ import javax.crypto.spec.SecretKeySpec
  * Also pins D4's half: a RELEASE stamps nothing new — the released row keeps the surface its
  * draft was written on, asserted by releasing the MCP-written draft and re-reading the row.
  */
-@SpringBootTest(
-    classes = [co.datapipelines.DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class WriteSurfaceStampingE2eTest {
+class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
     private val mapper = ObjectMapper()
 
     private val http: HttpClient = HttpClient.newHttpClient()
+
+    @BeforeEach
+    fun ensureSeeded() {
+        seedAuthRows()
+    }
 
     /**
      * A calculator-only body: valid with no datasource and no template, so the write legs
@@ -306,49 +302,19 @@ class WriteSurfaceStampingE2eTest {
 
         private val ADMIN_KEY = E2eAuth.generateKey("e2e-via-stamping-key")
 
-        /** FIXED, not random: the session leg mints its own JWT against this secret. */
-        private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LWZvci12aWEtc3RhbXBpbmctMzI="
+        /** Shared per-worker-JVM JWT secret matching the shared application context. */
+        private val JWT_SECRET get() = SharedApp.jwtSecret
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
 
-        private val random = SecureRandom()
+        private var seededAtEpoch = -1L
 
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) })
-            }
-
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @BeforeAll
-        fun seedAuthRows() {
+        /** Idempotent, run from `@BeforeEach` after Spring Boot and Flyway have migrated the database. */
+        private fun seedAuthRows() {
+            if (seededAtEpoch == E2eClean.cleanEpoch) return
             // The default workspace is V4-seeded ('default', id …0001 — E2eClean's pinned
             // literal); the key pins it, the session JWT names it, and the user is made a
             // member so the session's workspace resolution has something to resolve.
@@ -359,23 +325,26 @@ class WriteSurfaceStampingE2eTest {
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                         VALUES ('$ADMIN_USER_ID', 'e2e-via@datapipelines.test', 'Via Probe',
                                 'test', 'e2e-via-sub', TRUE, TRUE)
+                        ON CONFLICT (id) DO NOTHING
                         """.trimIndent(),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +
-                            " VALUES ('defa0000-0000-0000-0000-000000000001', '$ADMIN_USER_ID', 'workspace_admin')",
+                            " VALUES ('defa0000-0000-0000-0000-000000000001', '$ADMIN_USER_ID', 'workspace_admin')" +
+                            " ON CONFLICT DO NOTHING",
                     )
                     // The key's own identity (keys v2 A13).
                     statement.execute(
                         "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
                             "('$KEY_IDENTITY', '${ADMIN_KEY.id.lowercase()}@keys.invalid', '${ADMIN_KEY.name}', 'key', " +
-                            "'${ADMIN_KEY.id}', TRUE, FALSE, 'service')",
+                            "'${ADMIN_KEY.id}', TRUE, FALSE, 'service') ON CONFLICT (id) DO NOTHING",
                     )
                 }
                 connection
                     .prepareStatement(
                         "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role)" +
-                            " VALUES (?, ?, ?, ?, ?, 'defa0000-0000-0000-0000-000000000001', 'mcp', 'workspace_admin')",
+                            " VALUES (?, ?, ?, ?, ?, 'defa0000-0000-0000-0000-000000000001', 'mcp', 'workspace_admin')" +
+                            " ON CONFLICT (id) DO NOTHING",
                     ).use { ps ->
                         ps.setString(1, ADMIN_KEY.id)
                         ps.setObject(2, UUID.fromString(KEY_IDENTITY))
@@ -385,12 +354,7 @@ class WriteSurfaceStampingE2eTest {
                         ps.executeUpdate()
                     }
             }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
+            seededAtEpoch = E2eClean.cleanEpoch
         }
     }
 }

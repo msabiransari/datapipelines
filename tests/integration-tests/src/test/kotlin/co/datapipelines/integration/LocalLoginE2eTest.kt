@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.logcapture.capturingLogEvents
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
@@ -8,18 +7,13 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
+import org.springframework.test.context.TestPropertySource
 import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -35,11 +29,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - the password never reaches a log line (the 021 captured-log pattern: expected
  *    event lines asserted PRESENT so the grep cannot pass vacuously).
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.local.enabled=true",
+        "datapipelines.auth.local.lockout.max-failures=3",
+        "datapipelines.auth.rate-limit.login-per-minute=100",
+    ],
 )
-class LocalLoginE2eTest {
+class LocalLoginE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -548,7 +545,6 @@ class LocalLoginE2eTest {
         }
 
     companion object {
-        private const val SECRET_BYTES = 32
         private const val LOCKOUT_MAX_FAILURES = 3
         private const val BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -569,12 +565,7 @@ class LocalLoginE2eTest {
 
         private val redis get() = SharedE2e.redis
 
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        private val oidc = OidcDiscoveryStub()
+        private val oidc get() = SharedApp.oidc
 
         private val seeded = AtomicBoolean(false)
 
@@ -600,46 +591,6 @@ class LocalLoginE2eTest {
                     )
                 }
             }
-        }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            // Generated per run — no literal secret in any test fixture (HIGH-2).
-            registry.add("datapipelines.jwt.secret") { randomSecret() }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-
-            // The feature under test. The rate limit is raised so the FLOW tests are not
-            // fighting the per-IP limiter; POST /login metering is pinned by
-            // AuthHttpBoundaryTest and LoginRateLimitFilterTest instead.
-            registry.add("datapipelines.auth.local.enabled") { true }
-            registry.add("datapipelines.auth.local.lockout.max-failures") { LOCKOUT_MAX_FAILURES }
-            registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
         }
     }
 }

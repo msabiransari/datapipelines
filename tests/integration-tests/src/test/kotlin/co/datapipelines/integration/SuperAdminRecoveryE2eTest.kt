@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.hamcrest.Matchers
@@ -9,11 +8,7 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -40,12 +35,8 @@ import javax.crypto.spec.SecretKeySpec
  * halves are green on BOTH trees: workspace-scoped operations stay the D-R5 404, a non-admin
  * with no memberships is refused the same way, and an API key gets no exception at all.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class SuperAdminRecoveryE2eTest {
+class SuperAdminRecoveryE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -287,15 +278,12 @@ class SuperAdminRecoveryE2eTest {
         private const val SESSION_COOKIE = "dp_session"
         private const val CSRF_COOKIE = "dp_csrf"
         private const val CSRF_HEADER = "DP-CSRF-Token"
-        private const val SECRET_BYTES = 32
 
         private const val ROOT = "ddd00000-0000-0000-0000-000000000004"
         private const val NOBODY = "eee00000-0000-0000-0000-000000000005"
         private const val WS_DEFAULT = "defa0000-0000-0000-0000-000000000001"
 
-        private val random = SecureRandom()
-
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         /** Pinned to `default` — the proof that a key gets no null-context exception. */
         private val ROOT_KEY = E2eAuth.generateKey("root-key", ownerId = ROOT_KEY_IDENTITY)
@@ -379,47 +367,9 @@ class SuperAdminRecoveryE2eTest {
 
         private val redis get() = SharedE2e.redis
 
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            // The application.yml OIDC defaults read env vars a test context does not
-            // carry; the sibling suites override the provider list against the discovery
-            // stub, and so does this one (the login flow itself is not under test here).
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
         @JvmStatic
         @AfterAll
         fun tearDown() {
-            oidc.close()
             if (seeded) restoreDefaultWorkspace()
         }
 

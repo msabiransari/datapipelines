@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import de.mkammerer.argon2.Argon2Factory
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -8,15 +7,9 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
 import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 033, at the wire against the FULL application: the public/private split of the new
@@ -36,11 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    Markdown, and every site-relative link in the served Markdown walks to a 200 — the
  *    sweep that makes the agent surface trustworthy the way the sitemap sweep does the HTML.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class SiteDocsE2eTest {
+class SiteDocsE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -366,7 +355,6 @@ class SiteDocsE2eTest {
         private const val MIN_DOC_LINKS = 15
         private const val MIN_WALKED = 15
 
-        private const val SECRET_BYTES = 32
         private const val BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
         private const val EMAIL = "site-docs@datapipelines.test"
 
@@ -378,21 +366,21 @@ class SiteDocsE2eTest {
 
         private val argon2 = Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)
 
-        private val seeded = AtomicBoolean(false)
+        private var seededAtEpoch = -1L
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
 
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        /** Seed-in-first-test (TracerBullet pattern): Flyway must have migrated first. */
+        /**
+         * Seed-in-first-test (TracerBullet pattern): Flyway must have migrated first. Re-seeds if an
+         * earlier suite truncated tables via [E2eClean] and grants `default` workspace viewer
+         * membership directly so login does not depend on boot-time `demo` workspace rows surviving
+         * an earlier suite's truncation.
+         */
         private fun seedUser() {
-            if (!seeded.compareAndSet(false, true)) return
+            if (seededAtEpoch == E2eClean.cleanEpoch) return
             val chars = PASSWORD.toCharArray()
             val hash =
                 try {
@@ -406,26 +394,20 @@ class SiteDocsE2eTest {
                         """
                         INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
                         VALUES ('$EMAIL', 'Site Docs', 'local', '$EMAIL', TRUE, '$hash')
+                        ON CONFLICT (email) DO NOTHING
+                        """.trimIndent(),
+                    )
+                    statement.execute(
+                        """
+                        INSERT INTO workspace_members (workspace_id, user_id, role)
+                        SELECT 'defa0000-0000-0000-0000-000000000001', id, 'viewer'
+                        FROM users WHERE email = '$EMAIL'
+                        ON CONFLICT DO NOTHING
                         """.trimIndent(),
                     )
                 }
             }
-        }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            // Generated per run — no literal secret in any test fixture (HIGH-2).
-            registry.add("datapipelines.jwt.secret") { randomSecret() }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            registry.add("datapipelines.auth.local.enabled") { true }
+            seededAtEpoch = E2eClean.cleanEpoch
         }
     }
 }

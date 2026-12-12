@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.integration.ScreenshotUploadTransportTest.ScreenshotUploadTransport
 import com.fasterxml.jackson.databind.JsonNode
@@ -19,7 +18,6 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import io.restassured.specification.RequestSpecification
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.RepeatedTest
@@ -27,11 +25,8 @@ import org.junit.jupiter.api.RepetitionInfo
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -62,14 +57,16 @@ import kotlin.time.TimeSource
  * Refusal bodies are compared WHOLE (the envelope minus its per-request correlation id; the preview page byte for
  * byte), never by status alone — "no oracle" is a claim about bytes.
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class VisualizationTestSurfacesE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+        "datapipelines.scheduler.enabled=false",
+    ],
+)
+class VisualizationTestSurfacesE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -812,8 +809,8 @@ class VisualizationTestSurfacesE2eTest {
         val VIEWER_ID = UUID.randomUUID().toString()
         val B_AUTHOR_ID = UUID.randomUUID().toString()
 
-        val JWT_SECRET = E2eSession.newSecret()
-        val ENCRYPTION_KEY = E2eSession.newSecret()
+        val JWT_SECRET get() = SharedApp.jwtSecret
+        val ENCRYPTION_KEY get() = SharedApp.encryptionKey
         val ADMIN get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "ts-admin@e2e.test", WORKSPACE)
         val AUTHOR get() = E2eSession.jwt(JWT_SECRET, AUTHOR_ID, "ts-author@e2e.test", WORKSPACE)
         val DEMOTEE get() = E2eSession.jwt(JWT_SECRET, DEMOTEE_ID, "ts-demotee@e2e.test", WORKSPACE)
@@ -822,36 +819,5 @@ class VisualizationTestSurfacesE2eTest {
 
         val postgres get() = SharedE2e.postgres
         val redis get() = SharedE2e.redis
-        val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The walk sends many requests per role; the per-user limiter must not answer with a 429.
-            registry.add("datapipelines.rate-limit.requests-per-second") { "100000" }
-            registry.add("datapipelines.rate-limit.requests-per-minute") { "1000000" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun closeOidc() {
-            oidc.close()
-        }
     }
 }

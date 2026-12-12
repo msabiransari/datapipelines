@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
@@ -16,12 +15,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.Socket
 import java.sql.DriverManager
 import java.util.UUID
@@ -45,16 +42,24 @@ import java.util.concurrent.TimeUnit
  *
  * The cap is exercised SEQUENTIALLY: the check-then-open admission is non-atomic and this suite
  * makes no concurrent-admission claim (rest-api §12.1 documents the bounded overshoot).
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: holds raw SSE sockets and exercises live cross-family stream admission caps and disconnect-grace timers.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions") // one walk over one fixture, as the sibling E2Es are
-class CrossFamilySseCapE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.parameters.evaluate-timeout-seconds=40",
+        "datapipelines.parameters.selector-query-timeout-seconds=40",
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.sse.disconnect-grace-seconds=1",
+        "datapipelines.sse.heartbeat-interval-seconds=1",
+        "datapipelines.sse.max-streams-per-user=2",
+    ],
+)
+class CrossFamilySseCapE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -564,33 +569,8 @@ class CrossFamilySseCapE2eTest {
 
         val DASHBOARD: String = UUID.randomUUID().toString()
 
-        private val JWT_SECRET = E2eSession.newSecret()
-
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         val ADMIN: String get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, ADMIN_EMAIL, WORKSPACE)
         val OTHER: String get() = E2eSession.jwt(JWT_SECRET, OTHER_ID, OTHER_EMAIL, WORKSPACE)
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The one shared cap at its smallest useful value: two streams saturate, one is below.
-            registry.add("datapipelines.sse.max-streams-per-user") { "2" }
-            // A 1 s grace noticed by a 1 s tick, so a closed hold is dropped promptly.
-            registry.add("datapipelines.sse.disconnect-grace-seconds") { "1" }
-            registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
-            // The slow evaluation's 25 s statement fits inside both budgets.
-            registry.add("datapipelines.parameters.evaluate-timeout-seconds") { "40" }
-            registry.add("datapipelines.parameters.selector-query-timeout-seconds") { "40" }
-        }
     }
 }

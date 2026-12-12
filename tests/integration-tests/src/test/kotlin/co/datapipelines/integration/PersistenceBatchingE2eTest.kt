@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -10,18 +9,15 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.hamcrest.Matchers.equalTo
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -29,7 +25,6 @@ import java.net.http.HttpResponse
 import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
@@ -66,14 +61,20 @@ import java.util.concurrent.atomic.AtomicInteger
  *   record and the replay.
  * - **D.9 no duplicate**: over the whole E2E database, no `(execution_id, event_id)` pair twice.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // one fixture, the acceptance list's cases share it
-class PersistenceBatchingE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.endpoints.key-request-budget.max-requests=0",
+        "datapipelines.executor.max-concurrent-executions-per-user=100",
+        "datapipelines.persistence.audit.enabled=true",
+        "datapipelines.rate-limit.requests-per-minute=10000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+        "management.endpoints.web.exposure.include=health,metrics",
+    ],
+)
+class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -879,47 +880,7 @@ class PersistenceBatchingE2eTest {
         private val ADMIN_UUID: UUID = UUID.randomUUID()
         private val KEY_IDENTITY: UUID = UUID.randomUUID()
         private val MCP_KEY = E2eAuth.generateKey("e2e-266-mcp-key-$RUN_ID")
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_UUID.toString(), "e2e-266-$RUN_ID@datapipelines.test")
-        private val random = SecureRandom()
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            // #266b: the audit writer ships OFF (configuration §3.32); D.2's read-your-own-write cases
-            // prove the BATCHED audit path, so this suite switches it on — explicitly, never by default.
-            registry.add("datapipelines.persistence.audit.enabled") { "true" }
-            // This suite reads the persistence meters; health stays exposed as in production.
-            registry.add("management.endpoints.web.exposure.include") { "health,metrics" }
-            // The load is the point: the per-user budgets would refuse it before persistence saw it.
-            registry.add("datapipelines.rate-limit.requests-per-second") { "100000" }
-            registry.add("datapipelines.rate-limit.requests-per-minute") { "10000000" }
-            registry.add("datapipelines.executor.max-concurrent-executions-per-user") { "100" }
-            registry.add("datapipelines.endpoints.key-request-budget.max-requests") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add(
-                "datapipelines.db.encryption-key",
-            ) { Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) }) }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

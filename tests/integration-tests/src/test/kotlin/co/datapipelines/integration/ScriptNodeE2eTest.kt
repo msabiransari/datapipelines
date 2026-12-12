@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -16,10 +15,8 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import software.amazon.awssdk.services.s3.S3Client
 import java.net.URI
 import java.net.http.HttpClient
@@ -27,10 +24,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Duration
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -49,13 +44,18 @@ import java.util.UUID
  *
  * REST legs run as a signed-in session (#215 B2); only `/mcp` legs use the seeded MCP key.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // One ordered lake/staging fixture shared by the two language walks.
-class ScriptNodeE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.script.evaluate-timeout-seconds=2",
+        "datapipelines.script.js.max-input-mb=1",
+        "datapipelines.script.js.max-result-mb=1",
+        "datapipelines.script.pool-queue=1",
+        "datapipelines.script.pool-size=1",
+    ],
+)
+class ScriptNodeE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1128,12 +1128,10 @@ class ScriptNodeE2eTest {
         /** The key's own `service` identity (keys v2 A13). */
         private const val KEY_IDENTITY = "a11e0000-0000-0000-0000-000000000008"
 
-        private val random = SecureRandom()
-        private val SECRET = E2eSession.newSecret()
+        private val SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(SECRET, ADMIN_USER_ID, "e2e-script@datapipelines.test")
         private val ADMIN_KEY = E2eAuth.generateKey("e2e-7c-script-key")
 
-        private val oidc = OidcDiscoveryStub()
         private var s3: S3Client? = null
         private var stagingDir: Path? = null
         private var mcpCounter = 60
@@ -1147,36 +1145,6 @@ class ScriptNodeE2eTest {
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
         private val scratch = SharedE2e.scratchDatabase("script_it")
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("datapipelines.script.pool-size") { "1" }
-            registry.add("datapipelines.script.pool-queue") { "1" }
-            registry.add("datapipelines.script.evaluate-timeout-seconds") { "2" }
-            registry.add("datapipelines.script.js.max-input-mb") { "1" }
-            registry.add("datapipelines.script.js.max-result-mb") { "1" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { SECRET }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) })
-            }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
 
         /** The whole seed — called from Order(1), when a context (and Flyway) exists. */
         @Suppress("LongMethod") // the seed IS the fixture: identities, keys, datasources, scratch tables in one block
@@ -1275,7 +1243,6 @@ class ScriptNodeE2eTest {
         fun tearDown() {
             s3?.close()
             stagingDir?.toFile()?.deleteRecursively()
-            oidc.close()
         }
     }
 }

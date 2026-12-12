@@ -1,13 +1,11 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.ApplicationContext
 import java.io.File
 import java.net.ServerSocket
@@ -53,11 +51,7 @@ import java.time.Duration
  * The counts per family are printed (`event=entry.inventory …`) and floored; a family whose
  * discovery found nothing fails rather than agreeing with an empty table.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class EntryInventoryE2eTest : EntryAssuranceE2eBase() {
+class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext
 
@@ -184,7 +178,7 @@ class EntryInventoryE2eTest : EntryAssuranceE2eBase() {
                 )
             }
         }
-        return E2eSession.jwt(jwtSecret, OBSERVER_ID, OBSERVER_EMAIL, workspace = null)
+        return E2eSession.jwt(SharedApp.jwtSecret, OBSERVER_ID, OBSERVER_EMAIL, workspace = null)
     }
 
     // ------------------------------------------------------------------ the packaged application, as a process
@@ -336,13 +330,13 @@ class EntryInventoryE2eTest : EntryAssuranceE2eBase() {
                         "SPRING_DATASOURCE_PASSWORD" to SharedE2e.postgres.password,
                         "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
                         "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
-                        "DATAPIPELINES_JWT_SECRET" to EntryAssuranceE2eBase.jwtSecret,
-                        "DATAPIPELINES_DB_ENCRYPTION_KEY" to EntryAssuranceE2eBase.encryptionKey,
+                        "DATAPIPELINES_JWT_SECRET" to SharedApp.jwtSecret,
+                        "DATAPIPELINES_DB_ENCRYPTION_KEY" to SharedApp.encryptionKey,
                         "DATAPIPELINES_AUTH_BASE_URL" to "http://127.0.0.1:$appPort",
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_NAME" to "google",
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "inventory",
                         "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "inventory",
-                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to EntryAssuranceE2eBase.oidc.issuer,
+                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to SharedApp.oidc.issuer,
                     ),
                 )
                 val app = PackagedApp(builder.start(), log, appPort, managementPort)

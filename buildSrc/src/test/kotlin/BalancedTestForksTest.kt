@@ -89,4 +89,128 @@ class BalancedTestForksTest {
         )
         assertThrows<IllegalArgumentException> { BalancedTestForks.parseSeconds("co.x.ATest 12.5") }
     }
+
+    @Test
+    fun `orderGrouped splits three equal-weight pairs on two forks with exactly one slot-pressure split`() {
+        val names = listOf("co.x.A1Test", "co.x.A2Test", "co.x.B1Test", "co.x.B2Test", "co.x.C1Test", "co.x.C2Test")
+        val seconds = names.associateWith { 10.0 }
+        val groups =
+            mapOf(
+                "co.x.A1Test" to BalancedTestForks.GroupMember("G1", false),
+                "co.x.A2Test" to BalancedTestForks.GroupMember("G1", false),
+                "co.x.B1Test" to BalancedTestForks.GroupMember("G2", false),
+                "co.x.B2Test" to BalancedTestForks.GroupMember("G2", false),
+                "co.x.C1Test" to BalancedTestForks.GroupMember("G3", false),
+                "co.x.C2Test" to BalancedTestForks.GroupMember("G3", false),
+            )
+        val ordered = BalancedTestForks.orderGrouped(names.shuffled(), seconds, groups, forks = 2, forkEvery = 64)
+        assertEquals(names, ordered.sorted())
+        val perFork = dealt(ordered, 2)
+        assertEquals(listOf(3, 3), perFork.map { it.size })
+        val forkCountByGroup =
+            listOf("G1", "G2", "G3").associateWith { g ->
+                perFork.count { fork -> fork.any { groups[it]?.group == g } }
+            }
+        assertEquals(mapOf("G1" to 1, "G2" to 1, "G3" to 2), forkCountByGroup)
+    }
+
+    @Test
+    fun `orderGrouped pre-splits oversized groups into balanced contiguous chunks across forks`() {
+        val g01 = (1..23).map { "co.x.G01_%02dTest".format(it) }
+        val g02 = (1..21).map { "co.x.G02_%02dTest".format(it) }
+        val g03 = (1..16).map { "co.x.G03_%02dTest".format(it) }
+        val singles = (1..141).map { "co.x.S%03dTest".format(it) }
+        val names = g01 + g02 + g03 + singles
+        assertEquals(201, names.size)
+        val groups =
+            g01.associateWith { BalancedTestForks.GroupMember("G01", false) } +
+                g02.associateWith { BalancedTestForks.GroupMember("G02", false) } +
+                g03.associateWith { BalancedTestForks.GroupMember("G03", false) }
+        val seconds = names.associateWith { 15.0 }
+        val ordered = BalancedTestForks.orderGrouped(names, seconds, groups, forks = 12, forkEvery = 64)
+        assertEquals(names.sorted(), ordered.sorted())
+        val perFork = dealt(ordered, 12)
+        val g01Counts = perFork.map { f -> f.count { it in g01 } }.filter { it > 0 }.sortedDescending()
+        val g02Counts = perFork.map { f -> f.count { it in g02 } }.filter { it > 0 }.sortedDescending()
+        val g03Counts = perFork.map { f -> f.count { it in g03 } }.filter { it > 0 }.sortedDescending()
+        assertEquals(listOf(12, 11), g01Counts)
+        assertEquals(listOf(11, 10), g02Counts)
+        assertEquals(listOf(16), g03Counts)
+        for (fork in perFork) {
+            for (g in listOf("G01", "G02", "G03")) {
+                val idxs = fork.withIndex().filter { groups[it.value]?.group == g }.map { it.index }
+                if (idxs.isNotEmpty()) assertEquals((idxs.first()..idxs.last()).toList(), idxs)
+            }
+        }
+    }
+
+    @Test
+    fun `orderGrouped uses median fallback for classes missing from seconds`() {
+        val names = listOf("co.x.ATest", "co.x.BTest", "co.x.CTest", "co.x.NewTest")
+        val seconds = mapOf("co.x.ATest" to 1.0, "co.x.BTest" to 50.0, "co.x.CTest" to 100.0)
+        // On 2 forks: CTest(100) -> f0; BTest(50) -> f1; NewTest(median=50) -> f1; ATest(1) -> f0.
+        val ordered = BalancedTestForks.orderGrouped(names, seconds, emptyMap(), forks = 2, forkEvery = 64)
+        val perFork = dealt(ordered, 2).map { it.toSet() }
+        assertEquals(setOf("co.x.CTest", "co.x.ATest"), perFork[0])
+        assertEquals(setOf("co.x.BTest", "co.x.NewTest"), perFork[1])
+    }
+
+    @Test
+    fun `orderGrouped at one fork keeps groups unbroken across the forkEvery 64-class boundary`() {
+        // Alphabetically, 56 A-singletons followed by 15 M-group classes would straddle index 63/64.
+        val singlesA = (1..56).map { "co.x.A%02dTest".format(it) }
+        val groupM = (1..15).map { "co.x.M%02dTest".format(it) }
+        val singlesZ = (1..10).map { "co.x.Z%02dTest".format(it) }
+        val names = singlesA + groupM + singlesZ
+        val groups = groupM.associateWith { BalancedTestForks.GroupMember("SharedTwoProviderOidcE2eBase", false) }
+        val ordered = BalancedTestForks.orderGrouped(names, emptyMap(), groups, forks = 1, forkEvery = 64)
+        assertEquals(names.sorted(), ordered.sorted())
+        val batches = ordered.chunked(64)
+        assertEquals(2, batches.size)
+        val batchesContainingM = batches.count { batch -> batch.any { it in groupM } }
+        assertEquals(1, batchesContainingM, "group M must stay inside a single 64-class worker batch")
+        val batchWithM = batches.single { batch -> batch.any { it in groupM } }
+        val idxs = batchWithM.withIndex().filter { it.value in groupM }.map { it.index }
+        assertEquals((idxs.first()..idxs.last()).toList(), idxs)
+    }
+
+    @Test
+    fun `orderGrouped sorts clean members before dirty members inside a group`() {
+        val names = listOf("co.x.ATest", "co.x.BTest", "co.x.CTest")
+        val groups =
+            mapOf(
+                "co.x.ATest" to BalancedTestForks.GroupMember("G1", isDirty = true),
+                "co.x.BTest" to BalancedTestForks.GroupMember("G1", isDirty = false),
+                "co.x.CTest" to BalancedTestForks.GroupMember("G1", isDirty = false),
+            )
+        val ordered = BalancedTestForks.orderGrouped(names, emptyMap(), groups, forks = 1, forkEvery = 64)
+        assertEquals(listOf("co.x.BTest", "co.x.CTest", "co.x.ATest"), ordered)
+    }
+
+    @Test
+    fun `extractGroups parses shared bases, ignores KDoc mentions, and resolves inherited DirtiesContext`(
+        @TempDir root: File,
+    ) {
+        fun write(
+            name: String,
+            body: String,
+        ) = root.resolve("co/x/$name").apply { parentFile.mkdirs() }.writeText("package co.x\n\n$body\n")
+        write("HelperBase.kt", "@DirtiesContext\nabstract class HelperBase : SharedLocalAuthE2eBase()")
+        write("GroupedTest.kt", "/** Not @TestPropertySource or @DirtiesContext */\nclass GroupedTest : SharedTwoProviderOidcE2eBase()")
+        write("DirtyGroupedTest.kt", "@DirtiesContext\nclass DirtyGroupedTest : SharedOneProviderNoSchedulerE2eBase()")
+        write("SingletonTest.kt", "@TestPropertySource(properties = [\"a=1\"])\nclass SingletonTest : SharedTwoProviderOidcE2eBase()")
+        write("InheritedDirtyTest.kt", "@TestPropertySource(properties = [\"b=2\"])\nclass InheritedDirtyTest : HelperBase()")
+        write("PlainTest.kt", "class PlainTest")
+        val map = BalancedTestForks.extractGroups(root)
+        assertEquals(
+            mapOf(
+                "co.x.GroupedTest" to BalancedTestForks.GroupMember("SharedTwoProviderOidcE2eBase", false),
+                "co.x.DirtyGroupedTest" to BalancedTestForks.GroupMember("SharedOneProviderNoSchedulerE2eBase", true),
+                "co.x.SingletonTest" to BalancedTestForks.GroupMember(null, false),
+                "co.x.InheritedDirtyTest" to BalancedTestForks.GroupMember(null, true),
+                "co.x.PlainTest" to BalancedTestForks.GroupMember(null, false),
+            ),
+            map,
+        )
+    }
 }
