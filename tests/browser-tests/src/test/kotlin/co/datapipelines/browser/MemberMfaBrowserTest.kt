@@ -79,13 +79,15 @@ class MemberMfaBrowserTest : BrowserSuite() {
         assertDisplayedQr(email, secret)
 
         // Wrong code retry screen never re-displays the secret or QR.
+        assertBrowserCodePattern(page, "#mfa-enroll-code")
         page.fill("#mfa-enroll-code", codeRejectedAt(Instant.now().epochSecond / 30L, secret))
         page.click("form[action='/auth/mfa/enroll'] button[type=submit]")
         page.locator("[role='alert']").waitFor()
         page.locator("#mfa-manual-secret").count() shouldBe 0
         page.locator(".app-mfa-qr").count() shouldBe 0
 
-        val enrollStep = Instant.now().epochSecond / 30L
+        assertBrowserCodePattern(page, "#mfa-enroll-retry-code")
+        val enrollStep = Instant.now().epochSecond / 30L - 1L
         page.fill("#mfa-enroll-retry-code", totpCode(secret, enrollStep))
         page.click("form[action='/auth/mfa/enroll'] button[type=submit]")
         landOnDashboard()
@@ -130,10 +132,22 @@ class MemberMfaBrowserTest : BrowserSuite() {
         password: String,
         oldSecret: String,
     ): String {
+        // C6 + C13: start replacement, click Cancel to land on /settings, then start again,
+        // hit the retry screen with one derived wrong code, and complete.
         page.navigate("$baseUrl/settings")
         page.locator("a[href='/auth/mfa/replace']").click()
         page.waitForURL("**/auth/mfa/replace")
+        assertBrowserCodePattern(page, "#mfa-replace-current-code")
         val nowStep = Instant.now().epochSecond / 30L
+        page.fill("input[name='currentPassword']", password)
+        page.fill("input[name='currentCode']", totpCode(oldSecret, nowStep))
+        page.click("form[action='/auth/mfa/replace'] button[type=submit]")
+        page.locator("#mfa-manual-secret").waitFor()
+        page.click("form.app-mfa-cancel-form button[type=submit]")
+        page.waitForURL("**/settings")
+
+        page.locator("a[href='/auth/mfa/replace']").click()
+        page.waitForURL("**/auth/mfa/replace")
         page.fill("input[name='currentPassword']", password)
         page.fill("input[name='currentCode']", totpCode(oldSecret, nowStep + 1L))
         page.click("form[action='/auth/mfa/replace'] button[type=submit]")
@@ -141,8 +155,16 @@ class MemberMfaBrowserTest : BrowserSuite() {
         val newSecret = page.locator("#mfa-manual-secret").innerText().replace(Regex("\\s+"), "")
         (newSecret != oldSecret) shouldBe true
         assertDisplayedQr(email, newSecret)
-        page.fill("input[name='code']", totpCode(newSecret, nowStep))
-        page.click("form[action='/auth/mfa/replace'] button[type=submit]")
+        assertBrowserCodePattern(page, "#mfa-replace-new-code")
+
+        page.fill("#mfa-replace-new-code", codeRejectedAt(nowStep, newSecret))
+        page.click("form[action='/auth/mfa/replace'] button.ds-button-primary")
+        page.locator("[role='alert']").waitFor()
+        assertBrowserCodePattern(page, "#mfa-replace-retry-code")
+        page.locator("form.app-mfa-cancel-form input[name='stage'][value='cancel']").count() shouldBe 1
+
+        page.fill("#mfa-replace-retry-code", totpCode(newSecret, nowStep))
+        page.click("form[action='/auth/mfa/replace'] button.ds-button-primary")
         page.waitForURL("**/settings?ok=mfa_replaced")
         return newSecret
     }
@@ -207,7 +229,9 @@ class MemberMfaBrowserTest : BrowserSuite() {
             fresh.page.waitForURL("**/auth/mfa/challenge")
 
             val step = Instant.now().epochSecond / 30L + 1L
-            fresh.page.fill("#mfa-challenge-code", totpCode(oldSecret, step))
+            assertBrowserCodePattern(fresh.page, "#mfa-challenge-code")
+            val oldCode = oldFactorCodeRejectedByNew(step, oldSecret, newSecret)
+            fresh.page.fill("#mfa-challenge-code", oldCode)
             fresh.page.click("form[action='/auth/mfa/challenge'] button[type=submit]")
             fresh.page.locator("[role='alert']").waitFor()
             fresh.page.content() shouldContain "Invalid verification code"
@@ -217,6 +241,50 @@ class MemberMfaBrowserTest : BrowserSuite() {
             landOnDashboard(fresh.page)
         } finally {
             fresh.close()
+        }
+    }
+
+    /** #1237 r9 C13: verifies browser v-flag compilation and native constraint validity for one code input. */
+    private fun assertBrowserCodePattern(
+        targetPage: com.microsoft.playwright.Page,
+        selector: String,
+    ) {
+        val report =
+            targetPage.evaluate(
+                """
+                (sel) => {
+                  const input = document.querySelector(sel);
+                  if (!input) return { found: false };
+                  let vFlagOk = true;
+                  try { new RegExp(input.pattern, 'v'); } catch (e) { vFlagOk = false; }
+                  const prev = input.value;
+                  const check = (val) => {
+                    input.value = val;
+                    return { valid: input.validity.valid, patternMismatch: input.validity.patternMismatch };
+                  };
+                  const results = {
+                    found: true,
+                    vFlagOk,
+                    okPlain: check('123456'),
+                    okSpace: check('123 456'),
+                    badAlpha: check('12345a'),
+                    badDash: check('12-3456'),
+                    badSeven: check('1234567'),
+                  };
+                  input.value = prev;
+                  return results;
+                }
+                """.trimIndent(),
+                selector,
+            ) as Map<*, *>
+        withClue("browser pattern validation for $selector") {
+            report["found"] shouldBe true
+            report["vFlagOk"] shouldBe true
+            (report["okPlain"] as Map<*, *>)["valid"] shouldBe true
+            (report["okSpace"] as Map<*, *>)["valid"] shouldBe true
+            (report["badAlpha"] as Map<*, *>)["patternMismatch"] shouldBe true
+            (report["badDash"] as Map<*, *>)["patternMismatch"] shouldBe true
+            (report["badSeven"] as Map<*, *>)["patternMismatch"] shouldBe true
         }
     }
 

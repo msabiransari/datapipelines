@@ -317,7 +317,7 @@ class DpAdminCliE2eTest {
             openSeed(keyV2, id, readSealed(db, id)) shouldBe secrets.getValue(id)
         }
         readKeyVersion(db, corruptId) shouldBe 1
-        secrets.values.forEach { run.stderr shouldNotContain it }
+        secrets.values.forEach { E2eMfa.assertRedactedDoesNotContain(run.stderr, it, "dp-admin rewrap stderr") }
     }
 
     /** C3: a failure while closing the context comes after the result; it is one stderr line and changes nothing. */
@@ -343,7 +343,7 @@ class DpAdminCliE2eTest {
         res.exitCode shouldBe 0
         res.stdout shouldMatch Regex("[^\\s]+\n")
         res.stderr shouldContain "dp-admin: closing the context failed (IllegalStateException)"
-        res.stderr shouldNotContain res.stdout.trim()
+        E2eMfa.assertRedactedDoesNotContain(res.stderr, res.stdout.trim(), "dp-admin close-failure stderr")
         countOpenAuthorizations(db, memberId) shouldBe 1
     }
 
@@ -390,7 +390,7 @@ class DpAdminCliE2eTest {
         val token = ok.stdout.trimEnd('\n')
         sha256Hex(token) shouldBe newestAuthorizationDigest(db, memberId)
         ok.stderr shouldContain "dp-admin: issued"
-        ok.stderr shouldNotContain token
+        E2eMfa.assertRedactedDoesNotContain(ok.stderr, token, "packaged dp-admin stderr")
 
         val refused = runPackaged(db, "mfa-bootstrap", "--member", UUID.randomUUID().toString())
         refused.exitCode shouldBe 1

@@ -992,6 +992,23 @@ abstract class BrowserSuite {
             return (0 until TOTP_MODULO).asSequence().map { it.toString().padStart(6, '0') }.first { it !in accepted }
         }
 
+        /**
+         * Picks a valid code of [oldSecret] from `{step, step - 1, step + 1}` that [newSecret] does
+         * not accept in its verification window around [step] (#1237 r9 C14). Fails loudly if all
+         * three steps collide.
+         */
+        internal fun oldFactorCodeRejectedByNew(
+            step: Long,
+            oldSecret: String,
+            newSecret: String,
+        ): String {
+            val newAccepted = (step - 2L..step + 2L).map { totpCode(newSecret, it) }.toSet()
+            return listOf(step, step - 1L, step + 1L)
+                .map { totpCode(oldSecret, it) }
+                .firstOrNull { it !in newAccepted }
+                ?: error("All three old-factor TOTP steps collided with the new factor's window")
+        }
+
         internal fun nextTotpStep(email: String): Long {
             val key = email.lowercase()
             val center = Instant.now().epochSecond / TOTP_PERIOD_SECONDS

@@ -96,6 +96,88 @@ class MemberMfaTwoReplicaE2eTest {
     }
 
     @Test
+    fun `assisted recovery on replica A cuts an open execution stream on replica B without aborting the run (#1237 r9 C1)`() {
+        val email = "stream-reset-${UUID.randomUUID().toString().take(8)}@replica.test"
+        val memberId = insertLocalUser(email, PASSWORD)
+        E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, memberId)
+        val wsId = UUID.randomUUID().toString()
+        val wsName = "mfa-sse-${UUID.randomUUID().toString().take(6)}"
+        seedWorkspaceAndAuthor(wsId, wsName, memberId)
+        val adminSession = E2eSession.jwt(JWT_SECRET, SUPER_ADMIN_ID, SUPER_ADMIN_EMAIL, workspace = wsName, seedAuthenticator = false)
+        val memberSession = E2eSession.jwt(JWT_SECRET, memberId, email, workspace = wsName, seedAuthenticator = false)
+        val pipelineId = createSlowPipeline(portB, adminSession, wsName)
+
+        val streamBody = arrayOfNulls<String>(1)
+        val streamError = arrayOfNulls<Throwable>(1)
+        val reader = Thread { collectExecutionStream(portB, pipelineId, memberSession, streamBody, streamError) }.apply { start() }
+
+        // Reset member's factor on Replica A while the slow pipeline sits in pg_sleep(6) on Replica B.
+        Thread.sleep(1_500L)
+        given()
+            .port(portA)
+            .asSession(adminSession)
+            .header("Origin", "http://localhost:$portA")
+            .post("/api/v1/auth/mfa/members/$memberId/recovery")
+            .statusCode shouldBe 200
+
+        reader.join(60_000L)
+        if (reader.isAlive) throw AssertionError("member execution stream on replica B never ended")
+        streamError[0]?.let { throw it }
+        val body = checkNotNull(streamBody[0])
+
+        body shouldContain ":revoked"
+        body.contains("event:pipeline_completed") shouldBe false
+        body.contains("event:data_ready") shouldBe false
+
+        val executionId =
+            E2eSse
+                .parseEvents(
+                    body,
+                    com.fasterxml.jackson.databind
+                        .ObjectMapper(),
+                ).firstOrNull()
+                ?.second
+                ?.get("execution_id")
+                ?.asText()
+        check(executionId != null) { "stream carried no execution_id: ${body.take(400)}" }
+        awaitExecutionSuccess(portB, adminSession, executionId)
+    }
+
+    private fun collectExecutionStream(
+        port: Int,
+        pipelineId: String,
+        memberSession: String,
+        streamBody: Array<String?>,
+        streamError: Array<Throwable?>,
+    ) {
+        try {
+            val req =
+                java.net.http.HttpRequest
+                    .newBuilder(java.net.URI.create("http://localhost:$port/api/v1/pipelines/$pipelineId/execute"))
+                    .header("Cookie", E2eSession.cookieHeader(memberSession))
+                    .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .POST(
+                        java.net.http.HttpRequest.BodyPublishers
+                            .ofString("""{"parameters": {}}"""),
+                    ).build()
+            val resp =
+                java.net.http.HttpClient
+                    .newHttpClient()
+                    .send(
+                        req,
+                        java.net.http.HttpResponse.BodyHandlers
+                            .ofString(),
+                    )
+            check(resp.statusCode() == 200) { "execute answered ${resp.statusCode()}: ${resp.body().take(300)}" }
+            streamBody[0] = resp.body()
+        } catch (e: Throwable) {
+            streamError[0] = e
+        }
+    }
+
+    @Test
     fun `shared Redis MFA admission budget holds across both replicas`() {
         val email = "budget-${UUID.randomUUID().toString().take(8)}@replica.test"
         insertLocalUser(email, PASSWORD)
@@ -130,29 +212,111 @@ class MemberMfaTwoReplicaE2eTest {
         recovered.statusCode shouldBe 302
         recovered.header("Location") shouldBe "/dashboard"
 
-        // 2. Primary PostgreSQL paused -> live session assurance fails closed 503 WITHOUT clearing dp_session; unpaused -> 200.
+        // 2. Primary PostgreSQL paused -> live session assurance, recovery API and replacement verify
+        // all fail closed 503 WITHOUT clearing dp_session or dp_mfa_tx; unpaused -> succeed (#1237 r9 C11).
+        val pwdSession = E2eSession.jwt(JWT_SECRET, memberId, email, workspace = null, seedAuthenticator = false, loginMethod = "pwd")
+        val adminSession = E2eSession.jwt(JWT_SECRET, SUPER_ADMIN_ID, SUPER_ADMIN_EMAIL, workspace = null, seedAuthenticator = false)
+        val repTargetId = insertLocalUser("outage-rec-${UUID.randomUUID().toString().take(8)}@replica.test", PASSWORD)
+        val (newRepSecret, repTxCookie) = startReplacementForOutage(pwdSession, secret)
+
         given()
             .port(portA)
             .cookie("dp_session", session)
             .get("/api/v1/auth/me")
             .statusCode shouldBe 200
         withContainerPaused(pg.containerId) {
-            val down =
-                given()
-                    .port(portA)
-                    .cookie("dp_session", session)
-                    .accept("application/json")
-                    .get("/api/v1/auth/me")
-            down.statusCode shouldBe 503
-            down.asString() shouldContain "auth.authorization_unavailable"
-            down.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
+            assertOutageResponses(session, adminSession, repTargetId, pwdSession, repTxCookie, newRepSecret)
         }
         given()
             .port(portA)
             .cookie("dp_session", session)
             .get("/api/v1/auth/me")
             .statusCode shouldBe 200
+        given()
+            .port(portA)
+            .asSession(adminSession)
+            .header("Origin", "http://localhost:$portA")
+            .post("/api/v1/auth/mfa/members/$repTargetId/recovery")
+            .statusCode shouldBe 200
+        postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep())).statusCode shouldBe 302
     }
+
+    private fun startReplacementForOutage(
+        pwdSession: String,
+        secret: String,
+    ): Pair<String, String> {
+        val repStart =
+            given()
+                .port(portA)
+                .cookies(mapOf("dp_session" to pwdSession, "dp_csrf" to E2eSession.CSRF_TOKEN))
+                .header("Origin", "http://localhost:$portA")
+                .header("Sec-Fetch-Site", "same-origin")
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", E2eSession.CSRF_TOKEN)
+                .formParam("stage", "start")
+                .formParam("currentPassword", PASSWORD)
+                .formParam("currentCode", E2eMfa.totpCode(secret, E2eMfa.currentStep() + 1L))
+                .post("/auth/mfa/replace")
+        repStart.statusCode shouldBe 200
+        return E2eMfa.extractManualSecret(repStart.asString()) to repStart.cookie("dp_mfa_tx")!!
+    }
+
+    @Suppress("LongParameterList")
+    private fun assertOutageResponses(
+        session: String,
+        adminSession: String,
+        repTargetId: String,
+        pwdSession: String,
+        repTxCookie: String,
+        newRepSecret: String,
+    ) {
+        val down =
+            given()
+                .port(portA)
+                .cookie("dp_session", session)
+                .accept("application/json")
+                .get("/api/v1/auth/me")
+        down.statusCode shouldBe 503
+        down.asString() shouldContain "auth.authorization_unavailable"
+        down.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
+
+        val downRecovery =
+            given()
+                .port(portA)
+                .asSession(adminSession)
+                .header("Origin", "http://localhost:$portA")
+                .accept("application/json")
+                .post("/api/v1/auth/mfa/members/$repTargetId/recovery")
+        downRecovery.statusCode shouldBe 503
+        downRecovery.asString() shouldContain "auth.authorization_unavailable"
+        downRecovery.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
+
+        val downReplaceVerify = postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep()))
+        downReplaceVerify.statusCode shouldBe 503
+        downReplaceVerify.asString() shouldContain "auth.authorization_unavailable"
+        downReplaceVerify.headers
+            .getValues("Set-Cookie")
+            .none { it.startsWith("dp_session=") || it.startsWith("dp_mfa_tx=") } shouldBe true
+    }
+
+    private fun postReplaceVerify(
+        pwdSession: String,
+        repTxCookie: String,
+        code: String,
+    ): Response =
+        given()
+            .port(portA)
+            .cookies(mapOf("dp_session" to pwdSession, "dp_mfa_tx" to repTxCookie, "dp_csrf" to E2eSession.CSRF_TOKEN))
+            .header("Origin", "http://localhost:$portA")
+            .header("Sec-Fetch-Site", "same-origin")
+            .accept("application/json")
+            .contentType(ContentType.URLENC)
+            .formParam("_csrf", E2eSession.CSRF_TOKEN)
+            .formParam("stage", "verify")
+            .formParam("code", code)
+            .redirects()
+            .follow(false)
+            .post("/auth/mfa/replace")
 
     private fun raceChallenge(
         port: Int,
@@ -295,7 +459,103 @@ class MemberMfaTwoReplicaE2eTest {
                 "--datapipelines.auth.oauth.enabled=false",
                 "--datapipelines.auth.oauth.mfa-per-account=5",
                 "--datapipelines.auth.rate-limit.login-per-minute=100",
+                "--datapipelines.sse.heartbeat-interval-seconds=1",
+                "--datapipelines.sse.disconnect-grace-seconds=2",
             )
+        }
+
+        private fun seedWorkspaceAndAuthor(
+            wsId: String,
+            wsName: String,
+            memberId: String,
+        ) {
+            DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { c ->
+                c.createStatement().use { s ->
+                    s.execute("INSERT INTO public.workspaces (id, name, display_name) VALUES ('$wsId', '$wsName', 'MFA SSE')")
+                    s.execute(
+                        "INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES " +
+                            "('$wsId', '$SUPER_ADMIN_ID', 'workspace_admin'), ('$wsId', '$memberId', 'author')",
+                    )
+                }
+            }
+        }
+
+        private fun createSlowPipeline(
+            port: Int,
+            adminSession: String,
+            wsName: String,
+        ): String {
+            val dsName = "mfa-sse-pg-${UUID.randomUUID().toString().take(6)}"
+            val tplId = "test/mfa_sse_slow_${UUID.randomUUID().toString().take(6)}.sql"
+            val pipeId = "test/mfa_sse_pipe_${UUID.randomUUID().toString().take(6)}"
+            val mapper =
+                com.fasterxml.jackson.databind
+                    .ObjectMapper()
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession)
+                .body(
+                    """
+                    {"name": "$dsName", "display_name": "MFA SSE source", "dialect": "POSTGRES",
+                     "jdbc_url": "${MetadataLogins.businessDatabase(pg)}",
+                     "username": "${pg.username}", "password": "${pg.password}",
+                     "workspace": "$wsName"}
+                    """.trimIndent(),
+                ).post("/api/v1/datasources")
+                .statusCode shouldBe 201
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession)
+                .body(
+                    """
+                    {"id": "$tplId", "dialect": "POSTGRES", "display_name": "$tplId",
+                     "description": "mfa sse reset fixture", "imports": [],
+                     "body": ${mapper.writeValueAsString("SELECT pg_sleep(6) AS waited, 1 AS n")}}
+                    """.trimIndent(),
+                ).post("/api/v1/templates")
+                .statusCode shouldBe 201
+            val nodes =
+                """[
+                  { "id": "slow_read", "type": "DQL", "source": "$dsName", "template": { "id": "$tplId", "version": 1 },
+                    "output": { "target": "caller" }, "depends_on": [] }
+                ]"""
+            val created =
+                given()
+                    .port(port)
+                    .contentType(ContentType.JSON)
+                    .asSession(adminSession)
+                    .body("""{"name": "$pipeId", "nodes": $nodes}""")
+                    .post("/api/v1/pipelines")
+            created.statusCode shouldBe 201
+            return created.jsonPath().getString("data.id")
+        }
+
+        private fun awaitExecutionSuccess(
+            port: Int,
+            adminSession: String,
+            executionId: String,
+        ) {
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (System.currentTimeMillis() < deadline) {
+                val status =
+                    given()
+                        .port(port)
+                        .asSession(adminSession)
+                        .get("/api/v1/executions/$executionId")
+                        .then()
+                        .statusCode(200)
+                        .extract()
+                        .jsonPath()
+                        .getString("data.status")
+                if (status == "SUCCESS") return
+                if (status == "ABORTED" || status == "FAILED") {
+                    throw AssertionError("execution $executionId ended $status after stream factor reset")
+                }
+                Thread.sleep(500L)
+            }
+            throw AssertionError("execution $executionId did not reach SUCCESS within 60 s")
         }
 
         private fun seedSuperAdmin() {

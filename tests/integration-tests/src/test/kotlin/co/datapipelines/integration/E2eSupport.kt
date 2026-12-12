@@ -181,6 +181,7 @@ object E2eSession {
         primaryAt: Long? = null,
         includeMfaClaims: Boolean = true,
         seedAuthenticator: Boolean = true,
+        loginMethod: String? = null,
     ): String {
         val now = Instant.now()
         val effectiveMfaAt = mfaAt ?: now.epochSecond
@@ -190,6 +191,7 @@ object E2eSession {
         }
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
+        val amr = loginMethod?.let { ""","amr":"$it"""" }.orEmpty()
         val mfaClaims =
             if (includeMfaClaims) {
                 ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
@@ -199,7 +201,7 @@ object E2eSession {
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
-                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active$mfaClaims}""",
+                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active$amr$mfaClaims}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {
@@ -546,6 +548,44 @@ object E2eMfa {
         val accepted =
             secrets.flatMap { secret -> (step - REJECT_RADIUS..step + REJECT_RADIUS).map { totpCode(secret, it) } }.toSet()
         return (0 until TOTP_MODULO).asSequence().map { it.toString().padStart(6, '0') }.first { it !in accepted }
+    }
+
+    /**
+     * Picks a valid code of [oldSecret] from `{step, step - 1, step + 1}` that [newSecret] does not
+     * accept anywhere in its verification window around [step] (#1237 r9 C14). Fails loudly if all
+     * three steps collide so an old-factor rejection assertion can never pass or fail by luck.
+     */
+    fun oldFactorCodeRejectedByNew(
+        step: Long,
+        oldSecret: String,
+        newSecret: String,
+    ): String {
+        val newAccepted = (step - REJECT_RADIUS..step + REJECT_RADIUS).map { totpCode(newSecret, it) }.toSet()
+        return listOf(step, step - 1L, step + 1L)
+            .map { totpCode(oldSecret, it) }
+            .firstOrNull { it !in newAccepted }
+            ?: error("All three old-factor TOTP steps collided with the new factor's window")
+    }
+
+    /** Asserts [value] is null without ever rendering [value] in the failure message (#1237 r9 C12). */
+    fun assertRedactedAbsent(
+        value: Any?,
+        what: String,
+    ) {
+        if (value != null) {
+            throw AssertionError("Expected $what to be absent, but a value was present (redacted)")
+        }
+    }
+
+    /** Asserts [haystack] does not contain [secret] without rendering either string on failure (#1237 r9 C12). */
+    fun assertRedactedDoesNotContain(
+        haystack: String,
+        secret: String,
+        what: String,
+    ) {
+        if (secret.isNotEmpty() && haystack.contains(secret)) {
+            throw AssertionError("Expected $what not to contain sensitive material (value redacted)")
+        }
     }
 
     private const val REJECT_RADIUS = 2L

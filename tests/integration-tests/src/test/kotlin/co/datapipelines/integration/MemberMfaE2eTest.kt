@@ -120,7 +120,7 @@ class MemberMfaE2eTest {
         enrolledRows(abandonId, "start") shouldBe 1
 
         // Abandoned: the member never verifies. The start stays on record; no session was issued.
-        started.cookie("dp_session").shouldBeNull()
+        E2eMfa.assertRedactedAbsent(started.cookie("dp_session"), "dp_session after abandoned enroll start")
         enrolledRows(abandonId, "start") shouldBe 1
         enrolledRows(abandonId, "verified") shouldBe 0
 
@@ -204,7 +204,7 @@ class MemberMfaE2eTest {
         val refusedStart =
             postForm("/auth/mfa/enroll", refused.jar.present(), mapOf("stage" to "start", "enrollmentToken" to "not-an-authorization"))
         refusedStart.statusCode shouldBe 400
-        SetCookie.find(refusedStart, "dp_mfa_tx").shouldBeNull()
+        E2eMfa.assertRedactedAbsent(SetCookie.find(refusedStart, "dp_mfa_tx"), "dp_mfa_tx on refused start")
         refused.jar.absorb(refusedStart)
         challengeDeadline(refused.userId) shouldBe deadlineBefore
         refused.advance(61)
@@ -290,7 +290,7 @@ class MemberMfaE2eTest {
             )
         pwResp.statusCode shouldBe 302
         pwResp.header("Location") shouldBe "/auth/mfa/enroll"
-        pwResp.cookie("dp_session").shouldBeNull()
+        E2eMfa.assertRedactedAbsent(pwResp.cookie("dp_session"), "dp_session after forced password change")
         val rotatedTx = pwResp.cookie("dp_mfa_tx").shouldNotBeNull()
         (rotatedTx != firstTx) shouldBe true
         given()
@@ -358,7 +358,7 @@ class MemberMfaE2eTest {
                 val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), manualSecret)
                 val wrongVerify = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to wrongCode))
                 wrongVerify.statusCode shouldBe 400
-                wrongVerify.asString() shouldNotContain manualSecret
+                E2eMfa.assertRedactedDoesNotContain(wrongVerify.asString(), manualSecret, "enroll retry body")
                 wrongVerify.asString() shouldNotContain "data:image/svg+xml"
 
                 activatingCode = E2eMfa.totpCode(manualSecret, E2eMfa.currentStep())
@@ -370,8 +370,8 @@ class MemberMfaE2eTest {
 
         val auditBlob = sqlNullable("SELECT string_agg(details_json::text, ' ') FROM public.audit_log WHERE user_id = '$userId'").orEmpty()
         listOf(rawAuthToken, manualSecret, activatingCode, "otpauth://").forEach { secret ->
-            logLines.forEach { it shouldNotContain secret }
-            auditBlob shouldNotContain secret
+            logLines.forEach { E2eMfa.assertRedactedDoesNotContain(it, secret, "application log line") }
+            E2eMfa.assertRedactedDoesNotContain(auditBlob, secret, "audit_log details")
         }
         return EnrollOutcome(verifiedCookies, activatingCode)
     }
@@ -588,7 +588,7 @@ class MemberMfaE2eTest {
         val zeroWsEmail = "mfa-zerows-${UUID.randomUUID().toString().take(8)}@e2e.test"
         val zeroWsId = insertLocalUser(zeroWsEmail, CHOSEN_PASSWORD, mustChange = false)
         val oldSecret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, zeroWsEmail, ENCRYPTION_KEY)
-        val session = E2eSession.jwt(JWT_SECRET, zeroWsId, zeroWsEmail, workspace = null, seedAuthenticator = false)
+        val session = E2eSession.jwt(JWT_SECRET, zeroWsId, zeroWsEmail, workspace = null, seedAuthenticator = false, loginMethod = "pwd")
         val cookies = mapOf("dp_session" to session, "dp_csrf" to E2eSession.CSRF_TOKEN)
 
         given()
@@ -630,12 +630,13 @@ class MemberMfaE2eTest {
             .statusCode shouldBe 200
 
         val next = primaryLogin(zeroWsEmail, CHOSEN_PASSWORD)
-        postForm("/auth/mfa/challenge", next.cookies, mapOf("code" to E2eMfa.totpCode(oldSecret, currentStep))).statusCode shouldBe 400
+        val oldCode = E2eMfa.oldFactorCodeRejectedByNew(currentStep, oldSecret, newSecret)
+        postForm("/auth/mfa/challenge", next.cookies, mapOf("code" to oldCode)).statusCode shouldBe 400
         postForm("/auth/mfa/challenge", next.cookies, mapOf("code" to activatingCode)).statusCode shouldBe 400
     }
 
     @Test
-    fun `voluntary replacement for OIDC sessions requires fresh primary_at within 15 minutes`() {
+    fun `voluntary replacement for OIDC sessions requires fresh primary_at within 5 minutes`() {
         val oidcEmail = "mfa-oidc-rep-${UUID.randomUUID().toString().take(8)}@e2e.test"
         val oidcId = insertOidcUser(oidcEmail)
         val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, oidcEmail, ENCRYPTION_KEY)
@@ -643,7 +644,16 @@ class MemberMfaE2eTest {
         val step = E2eMfa.currentStep()
 
         val staleSession =
-            E2eSession.jwt(JWT_SECRET, oidcId, oidcEmail, workspace = null, mfaAt = now, primaryAt = now - 1200, seedAuthenticator = false)
+            E2eSession.jwt(
+                JWT_SECRET,
+                oidcId,
+                oidcEmail,
+                workspace = null,
+                mfaAt = now,
+                primaryAt = now - 310,
+                seedAuthenticator = false,
+                loginMethod = "oidc",
+            )
         val staleStart =
             postForm(
                 "/auth/mfa/replace",
@@ -653,7 +663,16 @@ class MemberMfaE2eTest {
         staleStart.statusCode shouldBe 400
 
         val freshSession =
-            E2eSession.jwt(JWT_SECRET, oidcId, oidcEmail, workspace = null, mfaAt = now, primaryAt = now, seedAuthenticator = false)
+            E2eSession.jwt(
+                JWT_SECRET,
+                oidcId,
+                oidcEmail,
+                workspace = null,
+                mfaAt = now,
+                primaryAt = now - 290,
+                seedAuthenticator = false,
+                loginMethod = "oidc",
+            )
         val freshStart =
             postForm(
                 "/auth/mfa/replace",
@@ -807,6 +826,408 @@ class MemberMfaE2eTest {
         sqlInt("SELECT COUNT(*) FROM public.member_mfa_enrollment_authorizations WHERE id = '$liveConsumedAuthId'") shouldBe 1
         sqlInt("SELECT COUNT(*) FROM public.member_authenticators WHERE member_id = '$purgeUser'") shouldBe 1
     }
+
+    private data class CsrfCase(
+        val name: String,
+        val userId: String,
+        val path: String,
+        val cookies: Map<String, String>,
+        val params: Map<String, String>,
+    )
+
+    @Test
+    fun `every MFA POST enforces CSRF double-submit regardless of DP-API-Key header (#1237 r9 C2)`() {
+        val carriers =
+            listOf(
+                "none" to null,
+                "garbage" to "garbage",
+                "unknown-shape" to "dpk_AAAAAAAAAAAA.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "valid-mcp" to MCP_KEY.plaintext,
+            )
+        val tokenModes = listOf("absent" to null, "wrong" to "wrong-csrf-token")
+        val (pwId, pwHashBefore, cases) = buildPreSessionCsrfCases()
+
+        cases.forEach { c ->
+            val snapshotBefore = challengeSnapshot(c.userId)
+            carriers.forEach { (carrierName, keyHeader) ->
+                tokenModes.forEach { (tokenMode, csrfParam) ->
+                    val resp = postWithoutValidCsrf(c.path, c.cookies, c.params, csrfParam, keyHeader)
+                    io.kotest.assertions.withClue("route=${c.name} carrier=$carrierName token=$tokenMode") {
+                        resp.statusCode shouldBe 403
+                        resp.asString() shouldContain "auth.csrf.invalid"
+                        challengeSnapshot(c.userId) shouldBe snapshotBefore
+                    }
+                }
+            }
+        }
+        sqlNullable("SELECT password_hash FROM public.users WHERE id = '$pwId'") shouldBe pwHashBefore
+        assertReplaceCsrfWithKeyHeaders(carriers)
+    }
+
+    private fun buildPreSessionCsrfCases(): Triple<String, String, List<CsrfCase>> {
+        val pwEmail = "mfa-csrf-pw-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val pwId = insertLocalUser(pwEmail, INITIAL_PASSWORD, mustChange = true)
+        val pwHashBefore = sqlNullable("SELECT password_hash FROM public.users WHERE id = '$pwId'").shouldNotBeNull()
+        val pwLogin = primaryLogin(pwEmail, INITIAL_PASSWORD)
+
+        val enrollStartEmail = "mfa-csrf-es-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val enrollStartId = insertLocalUser(enrollStartEmail, CHOSEN_PASSWORD, mustChange = false)
+        val enrollStartLogin = primaryLogin(enrollStartEmail, CHOSEN_PASSWORD)
+        val enrollStartAuth = grantFor(enrollStartEmail)
+
+        val enrollVerifyEmail = "mfa-csrf-ev-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val enrollVerifyId = insertLocalUser(enrollVerifyEmail, CHOSEN_PASSWORD, mustChange = false)
+        val enrollVerifyLogin = primaryLogin(enrollVerifyEmail, CHOSEN_PASSWORD)
+        val evStarted =
+            postForm(
+                "/auth/mfa/enroll",
+                enrollVerifyLogin.cookies,
+                mapOf("stage" to "start", "enrollmentToken" to grantFor(enrollVerifyEmail)),
+            )
+        evStarted.statusCode shouldBe 200
+        val evCode = E2eMfa.totpCode(E2eMfa.extractManualSecret(evStarted.asString()), E2eMfa.currentStep())
+
+        val chalEmail = "mfa-csrf-ch-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val chalId = insertLocalUser(chalEmail, CHOSEN_PASSWORD, mustChange = false)
+        val chalSecret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, chalEmail, ENCRYPTION_KEY)
+        val chalLogin = primaryLogin(chalEmail, CHOSEN_PASSWORD)
+        val chalCode = E2eMfa.totpCode(chalSecret, E2eMfa.currentStep())
+
+        val cancelEmail = "mfa-csrf-ca-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val cancelId = insertLocalUser(cancelEmail, CHOSEN_PASSWORD, mustChange = false)
+        val cancelLogin = primaryLogin(cancelEmail, CHOSEN_PASSWORD)
+
+        val cases =
+            listOf(
+                CsrfCase(
+                    "password",
+                    pwId,
+                    "/auth/mfa/password",
+                    pwLogin.cookies,
+                    mapOf("currentPassword" to INITIAL_PASSWORD, "newPassword" to CHOSEN_PASSWORD, "confirmPassword" to CHOSEN_PASSWORD),
+                ),
+                CsrfCase(
+                    "enroll-start",
+                    enrollStartId,
+                    "/auth/mfa/enroll",
+                    enrollStartLogin.cookies,
+                    mapOf("stage" to "start", "enrollmentToken" to enrollStartAuth),
+                ),
+                CsrfCase(
+                    "enroll-verify",
+                    enrollVerifyId,
+                    "/auth/mfa/enroll",
+                    enrollVerifyLogin.cookies,
+                    mapOf("stage" to "verify", "code" to evCode),
+                ),
+                CsrfCase("challenge", chalId, "/auth/mfa/challenge", chalLogin.cookies, mapOf("code" to chalCode)),
+                CsrfCase("cancel", cancelId, "/auth/mfa/cancel", cancelLogin.cookies, emptyMap()),
+            )
+        return Triple(pwId, pwHashBefore, cases)
+    }
+
+    private fun assertReplaceCsrfWithKeyHeaders(carriers: List<Pair<String, String?>>) {
+        val repEmail = "mfa-csrf-rep-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val repId = insertLocalUser(repEmail, CHOSEN_PASSWORD, mustChange = false)
+        val repSecret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, repEmail, ENCRYPTION_KEY)
+        val repSession = E2eSession.jwt(JWT_SECRET, repId, repEmail, workspace = null, seedAuthenticator = false, loginMethod = "pwd")
+        val repCode = E2eMfa.totpCode(repSecret, E2eMfa.currentStep())
+        carriers.filter { it.second != null }.forEach { (carrierName, keyHeader) ->
+            val resp =
+                postWithoutValidCsrf(
+                    "/auth/mfa/replace",
+                    mapOf("dp_session" to repSession, "dp_csrf" to E2eSession.CSRF_TOKEN),
+                    mapOf("stage" to "start", "currentPassword" to CHOSEN_PASSWORD, "currentCode" to repCode),
+                    csrfParam = null,
+                    apiKeyHeader = keyHeader,
+                )
+            io.kotest.assertions.withClue("replace carrier=$carrierName") {
+                resp.statusCode shouldBe 403
+                resp.asString() shouldContain "auth.csrf.invalid"
+                sqlInt("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = '$repId'") shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `GET enroll after start preserves the pending seed without re-displaying it and second start replaces it (#1237 r9 C6a)`() {
+        val email = "mfa-c6-get-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        val login = primaryLogin(email, CHOSEN_PASSWORD)
+        val firstStart = postForm("/auth/mfa/enroll", login.cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email)))
+        firstStart.statusCode shouldBe 200
+        val firstSecret = E2eMfa.extractManualSecret(firstStart.asString())
+
+        // Second GET with same cookie: 200 blank page, no secret/QR/URI, pending seed preserved in DB.
+        val secondGet =
+            given()
+                .port(port)
+                .cookies(login.cookies)
+                .redirects()
+                .follow(false)
+                .get("/auth/mfa/enroll")
+        secondGet.statusCode shouldBe 200
+        secondGet.asString() shouldNotContain "mfa-manual-secret"
+        secondGet.asString() shouldNotContain "otpauth://"
+        secondGet.asString() shouldNotContain "data:image/svg+xml"
+        E2eMfa.assertRedactedDoesNotContain(secondGet.asString(), firstSecret, "second GET enroll body")
+        sqlBool(
+            "SELECT pending_secret_sealed IS NOT NULL FROM public.member_mfa_challenges " +
+                "WHERE member_id = '$userId' AND consumed_at IS NULL",
+        ) shouldBe true
+
+        // Verify with the first seed still succeeds and mints the session.
+        val verified =
+            postForm(
+                "/auth/mfa/enroll",
+                login.cookies,
+                mapOf("stage" to "verify", "code" to E2eMfa.totpCode(firstSecret, E2eMfa.currentStep())),
+            )
+        verified.statusCode shouldBe 302
+        verified.header("Location") shouldBe "/dashboard"
+        verified.cookie("dp_session").shouldNotBeNull()
+
+        // Second start in same pre-session with a second authorization replaces the pending seed.
+        val email2 = "mfa-c6-restart-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        insertLocalUser(email2, CHOSEN_PASSWORD, mustChange = false)
+        val login2 = primaryLogin(email2, CHOSEN_PASSWORD)
+        val start1 = postForm("/auth/mfa/enroll", login2.cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email2)))
+        start1.statusCode shouldBe 200
+        val seed1 = E2eMfa.extractManualSecret(start1.asString())
+        val start2 = postForm("/auth/mfa/enroll", login2.cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email2)))
+        start2.statusCode shouldBe 200
+        val seed2 = E2eMfa.extractManualSecret(start2.asString())
+        val step = E2eMfa.currentStep()
+        val staleCode = E2eMfa.oldFactorCodeRejectedByNew(step, seed1, seed2)
+        postForm("/auth/mfa/enroll", login2.cookies, mapOf("stage" to "verify", "code" to staleCode)).statusCode shouldBe 400
+        val done2 = postForm("/auth/mfa/enroll", login2.cookies, mapOf("stage" to "verify", "code" to E2eMfa.totpCode(seed2, step)))
+        done2.statusCode shouldBe 302
+        done2.header("Location") shouldBe "/dashboard"
+    }
+
+    @Test
+    fun `replacement cancel consumes pending setup, clears cookie, requires CSRF, and retry screen carries cancel form (#1237 r9 C6b)`() {
+        val email = "mfa-c6-repcan-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        addWorkspaceMember(WORKSPACE_ID, userId, "author")
+        val oldSecret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val session = E2eSession.jwt(JWT_SECRET, userId, email, workspace = WORKSPACE_NAME, seedAuthenticator = false, loginMethod = "pwd")
+        val cookies = mapOf("dp_session" to session, "dp_csrf" to E2eSession.CSRF_TOKEN)
+        val step = E2eMfa.currentStep()
+
+        val started =
+            postForm(
+                "/auth/mfa/replace",
+                cookies,
+                mapOf("stage" to "start", "currentPassword" to CHOSEN_PASSWORD, "currentCode" to E2eMfa.totpCode(oldSecret, step - 1L)),
+            )
+        started.statusCode shouldBe 200
+        val newSecret = E2eMfa.extractManualSecret(started.asString())
+        val txCookies = cookies + started.detailedCookies().asList().associate { it.name to it.value }
+
+        // Wrong code on replacement -> retry page contains the cancel form too.
+        val wrongRetry =
+            postForm("/auth/mfa/replace", txCookies, mapOf("stage" to "verify", "code" to E2eMfa.codeRejectedAt(step, newSecret)))
+        wrongRetry.statusCode shouldBe 400
+        wrongRetry.asString() shouldContain """name="stage" value="cancel""""
+
+        // stage=cancel without CSRF token -> 403, row untouched.
+        val snapshotBefore = challengeSnapshot(userId)
+        val noCsrf = postWithoutValidCsrf("/auth/mfa/replace", txCookies, mapOf("stage" to "cancel"), csrfParam = null, apiKeyHeader = null)
+        noCsrf.statusCode shouldBe 403
+        challengeSnapshot(userId) shouldBe snapshotBefore
+
+        // stage=cancel with CSRF -> 302 /settings, dp_mfa_tx cleared, row consumed, seed NULL.
+        val cancelled = postForm("/auth/mfa/replace", txCookies, mapOf("stage" to "cancel"))
+        cancelled.statusCode shouldBe 302
+        cancelled.header("Location") shouldBe "/settings"
+        val clearedCookie = SetCookie.find(cancelled, "dp_mfa_tx").shouldNotBeNull()
+        clearedCookie.attributes["max-age"] shouldBe "0"
+        sqlBool(
+            "SELECT consumed_at IS NOT NULL AND pending_secret_sealed IS NULL " +
+                "FROM public.member_mfa_challenges WHERE member_id = '$userId' ORDER BY created_at DESC LIMIT 1",
+        ) shouldBe true
+
+        // Verifying with the cancelled new seed's right code -> expired path, epoch unchanged.
+        val afterCancelVerify =
+            postForm("/auth/mfa/replace", txCookies, mapOf("stage" to "verify", "code" to E2eMfa.totpCode(newSecret, step)))
+        afterCancelVerify.statusCode shouldBe 302
+        afterCancelVerify.header("Location") shouldBe "/auth/mfa/replace?error=expired"
+        sqlInt("SELECT epoch FROM public.member_authenticators WHERE member_id = '$userId'") shouldBe 1
+
+        // Old authenticator still signs in cleanly.
+        val signIn = primaryLogin(email, CHOSEN_PASSWORD)
+        val verifiedOld = postForm("/auth/mfa/challenge", signIn.cookies, mapOf("code" to E2eMfa.totpCode(oldSecret, step)))
+        verifiedOld.statusCode shouldBe 302
+        verifiedOld.header("Location") shouldBe "/dashboard"
+    }
+
+    @Test
+    fun `mid-sign-in state changes restart sign-in in one hop to login mfa_required and consume the old transaction (#1237 r9 C7)`() {
+        // 1-3: must_change_password set after LOGIN_ENROLL pre-session began (GET, POST stage=start, POST stage=verify).
+        assertSingleHopRestart("c7-en-pw-get", mustChange = false, withFactor = false, mutate = { id, _ ->
+            sqlExec("UPDATE public.users SET must_change_password = TRUE WHERE id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/password") { cookies, _, _ ->
+            getNoFollow("/auth/mfa/enroll", cookies)
+        }
+
+        assertSingleHopRestart("c7-en-pw-start", mustChange = false, withFactor = false, mutate = { id, _ ->
+            sqlExec("UPDATE public.users SET must_change_password = TRUE WHERE id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/password") { cookies, email, _ ->
+            postForm("/auth/mfa/enroll", cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email)))
+        }
+
+        assertSingleHopRestart("c7-en-pw-verify", mustChange = false, withFactor = false, prepare = { cookies, email ->
+            val st = postForm("/auth/mfa/enroll", cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email)))
+            st.statusCode shouldBe 200
+            E2eMfa.extractManualSecret(st.asString())
+        }, mutate = { id, _ ->
+            sqlExec("UPDATE public.users SET must_change_password = TRUE WHERE id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/password") { cookies, _, secret ->
+            postForm("/auth/mfa/enroll", cookies, mapOf("stage" to "verify", "code" to E2eMfa.totpCode(secret!!, E2eMfa.currentStep())))
+        }
+
+        // 4-5: must_change_password set after LOGIN_CHALLENGE pre-session began (GET, POST).
+        assertSingleHopRestart("c7-ch-pw-get", mustChange = false, withFactor = true, mutate = { id, _ ->
+            sqlExec("UPDATE public.users SET must_change_password = TRUE WHERE id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/password") { cookies, _, _ ->
+            getNoFollow("/auth/mfa/challenge", cookies)
+        }
+
+        assertSingleHopRestart("c7-ch-pw-post", mustChange = false, withFactor = true, mutate = { id, _ ->
+            sqlExec("UPDATE public.users SET must_change_password = TRUE WHERE id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/password") { cookies, _, secret ->
+            postForm("/auth/mfa/challenge", cookies, mapOf("code" to E2eMfa.totpCode(secret!!, E2eMfa.currentStep())))
+        }
+
+        // 6-7: factor activated behind LOGIN_ENROLL pre-session (GET, POST stage=start).
+        assertSingleHopRestart("c7-en-act-get", mustChange = false, withFactor = false, mutate = { _, email ->
+            E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        }, expectedNewLanding = "/auth/mfa/challenge") { cookies, _, _ ->
+            getNoFollow("/auth/mfa/enroll", cookies)
+        }
+
+        assertSingleHopRestart("c7-en-act-start", mustChange = false, withFactor = false, mutate = { _, email ->
+            E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        }, expectedNewLanding = "/auth/mfa/challenge") { cookies, email, _ ->
+            postForm("/auth/mfa/enroll", cookies, mapOf("stage" to "start", "enrollmentToken" to grantFor(email)))
+        }
+
+        // 8: factor made inactive behind LOGIN_CHALLENGE pre-session (GET).
+        assertSingleHopRestart("c7-ch-inact-get", mustChange = false, withFactor = true, mutate = { id, _ ->
+            sqlExec("UPDATE public.member_authenticators SET status = 'INACTIVE', secret_sealed = NULL WHERE member_id = '$id'")
+        }, expectedNewLanding = "/auth/mfa/enroll") { cookies, _, _ ->
+            getNoFollow("/auth/mfa/challenge", cookies)
+        }
+    }
+
+    @Test
+    fun `redaction assertion helpers never include the guarded sentinel in their failure message (#1237 r9 C12)`() {
+        val sentinel = "SENTINEL-SECRET-VALUE-991237"
+        val errAbsent =
+            io.kotest.assertions.throwables.shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedAbsent(sentinel, "synthetic cookie")
+            }
+        errAbsent.message.shouldNotBeNull() shouldNotContain sentinel
+
+        val errContains =
+            io.kotest.assertions.throwables.shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedDoesNotContain("prefix $sentinel suffix", sentinel, "synthetic body")
+            }
+        errContains.message.shouldNotBeNull() shouldNotContain sentinel
+    }
+
+    @Suppress("LongParameterList")
+    private fun assertSingleHopRestart(
+        prefix: String,
+        mustChange: Boolean,
+        withFactor: Boolean,
+        prepare: (Map<String, String>, String) -> String? = { _, _ -> null },
+        mutate: (String, String) -> Unit,
+        expectedNewLanding: String,
+        action: (Map<String, String>, String, String?) -> Response,
+    ) {
+        val email = "$prefix-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = mustChange)
+        val factorSecret =
+            if (withFactor) {
+                E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+            } else {
+                null
+            }
+        val login = primaryLogin(email, CHOSEN_PASSWORD)
+        val preparedSecret = prepare(login.cookies, email) ?: factorSecret
+        mutate(userId, email)
+
+        val first = action(login.cookies, email, preparedSecret)
+        io.kotest.assertions.withClue("$prefix first response") {
+            first.statusCode shouldBe 302
+            first.header("Location") shouldBe "/login?error=mfa_required"
+            E2eMfa.assertRedactedAbsent(first.cookie("dp_session"), "$prefix dp_session")
+            val cleared = SetCookie.find(first, "dp_mfa_tx").shouldNotBeNull()
+            cleared.attributes["max-age"] shouldBe "0"
+            sqlInt("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = '$userId' AND consumed_at IS NULL") shouldBe 0
+        }
+        // Follow Location: must land directly on 200 (exactly one redirect hop).
+        val landing = getNoFollow(first.header("Location")!!, login.cookies - "dp_mfa_tx")
+        landing.statusCode shouldBe 200
+
+        // A fresh primary login lands on the page for the new state.
+        val nextLogin = primaryLogin(email, CHOSEN_PASSWORD)
+        nextLogin.statusCode shouldBe 302
+        nextLogin.header("Location") shouldBe expectedNewLanding
+    }
+
+    private fun getNoFollow(
+        path: String,
+        cookies: Map<String, String>,
+    ): Response =
+        given()
+            .port(port)
+            .cookies(cookies)
+            .redirects()
+            .follow(false)
+            .get(path)
+
+    private fun postWithoutValidCsrf(
+        path: String,
+        cookies: Map<String, String>,
+        params: Map<String, String>,
+        csrfParam: String?,
+        apiKeyHeader: String?,
+    ): Response {
+        val spec =
+            given()
+                .port(port)
+                .cookies(cookies)
+                .header("Origin", "http://localhost:$port")
+                .header("Sec-Fetch-Site", "same-origin")
+                .accept("application/json")
+                .contentType(ContentType.URLENC)
+                .redirects()
+                .follow(false)
+        apiKeyHeader?.let { spec.header("DP-API-Key", it) }
+        csrfParam?.let { spec.formParam("_csrf", it) }
+        params.forEach { (k, v) -> spec.formParam(k, v) }
+        return spec.post(path)
+    }
+
+    private fun challengeSnapshot(userId: String): String =
+        sqlNullable(
+            "SELECT COALESCE(consumed_at::text, 'NULL') || '|' || failed_attempts || '|' || expires_at::text || '|' || " +
+                "(pending_secret_sealed IS NOT NULL)::text " +
+                "FROM public.member_mfa_challenges WHERE member_id = '$userId' ORDER BY created_at DESC LIMIT 1",
+        ).shouldNotBeNull()
+
+    private fun sqlBool(sql: String): Boolean =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
+            c.createStatement().use { s ->
+                s.executeQuery(sql).use { rs ->
+                    rs.next()
+                    rs.getBoolean(1)
+                }
+            }
+        }
 
     // ------------------------------------------------------------------ helpers
 

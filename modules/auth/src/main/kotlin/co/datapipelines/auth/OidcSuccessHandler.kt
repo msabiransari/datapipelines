@@ -10,22 +10,23 @@ import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler
 
 /**
- * Provider login callback (auth.md §5.5). Fully provider-agnostic — reads
+ * Provider login callback (auth.md §5.5, §5B). Fully provider-agnostic — reads
  * `authorizedClientRegistrationId` (whatever the deployment named the provider) and
  * the login's identity claims — the ID token of an OIDC login, or the user-info attributes
  * [OAuth2IdentityUserService] shaped for an OAuth 2.0 login (#655) — provisions/links the
- * user, issues the internal JWT, and sets the `dp_session` cookie (HttpOnly, Secure,
- * **SameSite=Lax**, §5.5/§8).
+ * user, clears any stale `dp_session`, opens a 5-minute MFA pre-session (`dp_mfa_tx`,
+ * HttpOnly, Secure, **SameSite=Lax**, path `/auth/mfa`), and redirects into the authenticator
+ * step (`/auth/mfa/enroll` or `/auth/mfa/challenge`). It never issues `dp_session` directly:
+ * workspace resolution, invitation materialisation, the first-login ops notice, `last_login_at`,
+ * `auth.login.success`, and assured `dp_session` minting wait for verified TOTP completion in
+ * [MfaLoginCompletion] (#1237).
  *
- * Lax, not Strict, and deliberately so (T33, observed live 2026-08-28): the post-login
- * landing arrives over the cross-site redirect chain from the IdP, where Strict withholds
- * the cookie — and a reload of that landing re-uses the cross-site initiator, so the user
- * stays logged out forever. The full reasoning is at [sessionCookie]. This KDoc and
- * auth.md §8.4 both claimed Strict until 096 §F while the code had set Lax since T33;
- * two texts leaning on a defence the code does not provide is worse than the weaker
- * defence, because the CSRF argument in §8.4 was written on top of them.
+ * `SameSite=Lax`, not Strict, stays on both `dp_mfa_tx` and the post-MFA `dp_session` (T33,
+ * observed live 2026-08-28): the callback arrives over the cross-site redirect chain from the IdP,
+ * where Strict withholds the cookie — and a reload of that landing re-uses the cross-site
+ * initiator, so the user stays logged out forever. The full reasoning is at [sessionCookie].
  *
- * ## Rejection paths (§4.2/§4.3) — each audited, each issuing NO session cookie
+ * ## Rejection paths (§4.2/§4.3) — each audited, each issuing NO session or pre-session cookie
  * | Condition | Audit event | Redirect |
  * |---|---|---|
  * | no `email` claim | `auth.login.oidc_error` | `/login?error=oidc_error` |

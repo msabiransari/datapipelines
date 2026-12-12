@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.106 (revised — see Change Log)
+**Status:** v3.107 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-12
@@ -11,7 +11,7 @@
 
 This spec defines **how users authenticate** (OIDC via any provider — Google, Microsoft, Okta, Auth0, Keycloak, etc.), **how sessions work** (internal JWT after OIDC login), **how agents authenticate** (API keys), **what authenticated principals can do** (roles — a member's, or a key's own, §7.5), and the **Spring Security wiring** that ties it all together.
 
-The product is self-hosted, internal-users-only. Identity is delegated to **any OIDC-compliant provider** via OpenID Connect **by default**; deployments without an IdP may additionally enable optional local password accounts (§5A), stored as Argon2id hashes. After any login, the server issues its own JWT for stateless session management.
+The product is self-hosted, internal-users-only. Identity is delegated to **any OIDC-compliant provider** via OpenID Connect **by default**; deployments without an IdP may additionally enable optional local password accounts (§5A), stored as Argon2id hashes. After primary authentication and verified TOTP authenticator completion (§5B), the server issues its own assured JWT for session management.
 
 ---
 
@@ -20,7 +20,7 @@ The product is self-hosted, internal-users-only. Identity is delegated to **any 
 1. **Identity is delegated by default; local accounts are the narrow exception.** The server never sees or stores OIDC user passwords — identity belongs to the external provider. The one exception (§5A): a deployment with no IdP at all would otherwise be unusable — evaluating the product required registering an OAuth client before seeing a single screen, the biggest adoption barrier the product had. For that deployment shape, optional local accounts exist: admin-created only (no self-registration), stored as Argon2id hashes (never plaintext, never in config beyond the one-time first-admin seed), forced to rotate seeded/reset credentials at first login, and off unless explicitly enabled. An OIDC-only deployment behaves exactly as before.
 2. **Generic OIDC, not provider-specific.** Any OIDC-compliant provider works — Google, Microsoft, Okta, Auth0, Keycloak, Ping, AWS Cognito, etc. The deployment configures which provider(s) to enable; the code is provider-agnostic.
 3. **OIDC for humans, API keys for agents.** Users log in via browser (OIDC redirect flow). Agents (Claude, GLM, Copilot) authenticate via API keys issued from the UI.
-4. **Internal JWT after OIDC.** Once OIDC validates the user, the server issues its own JWT (8h TTL). The JWT is the session — any instance can validate it statelessly. OIDC tokens are NOT used for ongoing session management.
+4. **Internal JWT after primary login and MFA (§5B).** Once OIDC (or local password) validates the user, the server opens a 5-minute MFA pre-session (`dp_mfa_tx`); only after the authenticator step succeeds (enrollment or TOTP challenge) does the server issue its own assured JWT (8h TTL) in `dp_session`. Any instance can validate the JWT with one uncached primary-PostgreSQL factor-epoch check (§6.3). OIDC tokens are NOT used for ongoing session management.
 5. **API keys per agent, not global.** A user generates one key per agent. Compromised keys are individually revocable. Per-agent usage visible in audit logs.
 6. **Keys hashed at rest.** Same protection as passwords would be. A database leak does not expose working credentials.
 7. **Roles decide, and every credential has exactly one.** A session holds its membership's role; every key its OWN role (§7.5) — an `mcp` key the member role chosen at creation under the subset rule, an API or server key its transport role. There are no scopes (#215 slice (b)).
@@ -44,9 +44,14 @@ The product is self-hosted, internal-users-only. Identity is delegated to **any 
 │  7. Server exchanges code for OIDC tokens                     │
 │  8. Server validates ID token, extracts user identity         │
 │  9. Server creates/updates user record in Postgres            │
-│ 10. Server issues internal JWT (8h TTL)                       │
-│ 11. Server sets HttpOnly cookie: dp_session=<JWT>             │
-│ 12. Redirect to /                                               │
+│ 10. Server clears any stale dp_session and opens a 5-minute   │
+│     MFA pre-session cookie: dp_mfa_tx (path /auth/mfa)        │
+│ 11. Redirect to /auth/mfa/enroll or /auth/mfa/challenge       │
+│ 12. User completes authorized TOTP setup or enters TOTP code  │
+│ 13. Server runs deferred login completion (workspace, invites,│
+│     first-login ops notice, last_login_at, auth.login.success)│
+│ 14. Server mints assured internal JWT (8h TTL) in HttpOnly    │
+│     dp_session cookie and redirects to /dashboard             │
 └──────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────┐
@@ -103,46 +108,21 @@ The `provider` field stores the **OIDC registration name** as configured by the 
 1. Server extracts `email`, `name`, `sub`, `picture` from the OIDC ID token — for a `protocol: oauth2` provider, from its user-info and emails endpoints instead (§5.5, #655). The email is **normalized to lowercase** before every lookup and store — provider case differences must not fork one human into two rows (or mint a second bootstrap admin, §4.4). If the ID token carries `email_verified: false`, the login is **rejected** (`auth.login.oidc_error`, audited) — an unverified self-registered account at a provider must never reach the email-keyed linking step below, or it takes over the existing account with that email. A provider **omitting** the claim is now also treated as NOT vouching for the address (2026-09-21, #187 — fail closed): the login is rejected the same way. An IdP that never emits the claim must be trusted explicitly, per provider, with `datapipelines.auth.oidc.providers[].trust-email-without-verified-claim: true` (§5.1); each acceptance under the knob is audited (`auth.login.email_verified_assumed`). A claim that is present and `false` is refused whatever the knob says.
 2. Checks if a user with that `email` already exists.
    - **Yes:** the stored identity is compared with the incoming one (2026-09-21, #187 — an identity is linked ONCE, never silently re-linked):
-     - the row is the `provider = 'bootstrap'` placeholder — this login **completes** it (the §4.4 pre-provisioned admin's first sign-in); `provider`, `provider_subject`, `last_login_at`, `profile_picture_url` and `display_name` update (the `display_name` refresh is owner-ratified 2026-08-28: there is no profile-edit feature, so a stored name has no user-chosen referent to protect, and freezing it would leave an IdP rename unrepresentable; revisit if a profile surface ever ships);
-     - the stored `(provider, provider_subject)` equals the incoming pair — the same person signing in again; the same refresh runs;
+     - the row is the `provider = 'bootstrap'` placeholder — this login **completes** it (the §4.4 pre-provisioned admin's first sign-in); `provider`, `provider_subject`, `profile_picture_url` and `display_name` update at primary sign-in, while `last_login_at` updates only after verified MFA completion (the `display_name` refresh is owner-ratified 2026-08-28: there is no profile-edit feature, so a stored name has no user-chosen referent to protect, and freezing it would leave an IdP rename unrepresentable; revisit if a profile surface ever ships);
+     - the stored `(provider, provider_subject)` equals the incoming pair — the same person signing in again; the same profile refresh runs at primary sign-in, and `last_login_at` waits for verified MFA completion;
      - anything else — a different provider, a different subject under the same provider, or a `local`/`system` row — the login is **refused**: nothing is updated, the event is `auth.login.identity_mismatch` (naming the two providers, never the subjects), and the redirect is `/login?error=identity_mismatch` ("This email is already linked to a different sign-in identity. Ask an administrator to reset it."). Re-linking an account is the super admin's explicit **identity reset** on the admin users screen (`user.identity_reset`, §7.6, audited `auth.user.identity_reset`), which returns the row to the bootstrap placeholder so the NEXT sign-in with that email claims it.
      Grant-wise this step changes nothing: `is_admin` is decided at row creation and nowhere else (§4.4).
-   - **No:** Creates a new user record. Default `is_active: true`, `is_admin: false`.
-   2a. **Materialises every pending invitation for that email** (§4.6) into real
-       memberships, with their roles, in the same act — and DELETES the invitations. The
-       materialise runs in `WorkspaceService.workspaceForLogin` (step 4), the one resolution
-       both credential paths reach, so it happens before any workspace is stamped: the
-       first login lands an invited user in the invited workspace with the invited role,
-       and the `demo` join below never fires for them (D-R11 — the invited workspace
-       REPLACES the default, it is not added beside it). Each materialisation is audited
-       (`workspace.invitation_materialised`) with the inviter.
-3. Checks the email domain allowlist (if configured — see §4.3).
+   - **No:** Creates a new user record (marking `new_user_notice_pending = TRUE` so the first verified MFA completion sends the §5A.8 ops notice). Default `is_active: true`, `is_admin: false`.
+3. Checks the email domain allowlist (if configured — see §4.3) and `is_active`.
    - Domain not allowlisted: reject login with `auth.login.domain_not_allowed`.
-4. **Workspace resolution (§5.1, §12):** determines the active workspace the JWT stamps
-   — the user's **last-used** workspace when it still resolves to a live, ACTIVE membership,
-   else their **first active membership**, else — this is the D-R11 rule — a fresh **viewer
-   membership of `demo`**, the one workspace the product ships (created by `DemoWorkspaceSeeder`
-   at first boot, with the example content, and never recreated once deactivated — O-3). The demo join fires only for a
-   user with NO membership at all, so somebody removed from `demo` on purpose is not re-added
-   by their next login. It lives in `WorkspaceService.workspaceForLogin`, shared by both
-   credential paths: the owner's rule is about logging in, not about which provider did it.
-   All three stamps — last-used, first membership, the demo join — are built by the one
-   super-admin-aware helper `resolveForSession` uses (#262, #271): a super admin's login
-   response keeps the instance authority whichever fallback stamped it.
+   - Inactive user: reject login with `auth.login.user_inactive` and redirect to `/login?error=inactive`.
+4. **MFA pre-session handoff (§5B):** clears any stale `dp_session`, opens a 5-minute `dp_mfa_tx` pre-session transaction in `public.member_mfa_challenges`, and redirects to `/auth/mfa/enroll` (no active factor) or `/auth/mfa/challenge` (active factor). No `dp_session` is minted yet, and workspace resolution, invitation materialisation, the first-login ops notice, `last_login_at`, and `auth.login.success` all wait until TOTP verification succeeds.
+5. **Verified MFA completion (`MfaLoginCompletion`, §5B):** once TOTP verification succeeds:
+   - **Materialises every pending invitation for that email** (§4.6) into real memberships, with their roles, and deletes the invitations — running inside `WorkspaceService.workspaceForLogin` before any workspace is stamped, so the first completed sign-in lands an invited user in the invited workspace with the invited role and the `demo` join below never fires for them (D-R11). Each materialisation is audited (`workspace.invitation_materialised`) with the inviter.
+   - **Workspace resolution (§5.1, §12):** determines the active workspace the JWT stamps — the user's **last-used** workspace when it still resolves to a live, ACTIVE membership, else their **first active membership**, else — this is the D-R11 rule — a fresh **viewer membership of `demo`**, the one workspace the product ships (created by `DemoWorkspaceSeeder` at first boot, with the example content, and never recreated once deactivated — O-3). The demo join fires only for a user with NO membership at all, so somebody removed from `demo` on purpose is not re-added by their next login. It lives in `WorkspaceService.workspaceForLogin`, shared by both credential paths. All three stamps — last-used, first membership, the demo join — are built by the one super-admin-aware helper `resolveForSession` uses (#262, #271): a super admin's login response keeps the instance authority whichever fallback stamped it. A user still with nothing selectable — `demo` deactivated, or never seeded — stamps nothing; they authenticate fine and every workspace-scoped operation is refused. (**The provisioning modes are gone**, D-R11: `auto-per-user`, `self-serve`, `closed`, and `open-join` were removed in RBAC round 1 and refused BY NAME at startup, [Configuration §3.17](configuration.md#317-workspaces).)
+   - **Deferred completion side effects:** takes any pending first-login ops notice (`new_user_notice_pending`), updates `last_login_at`, writes `auth.login.success`, mints the assured internal JWT (stamping `active_workspace` when resolved, plus `mfa_at`, `mfa_epoch`, `primary_at`, and `amr`), sets `dp_session` (clearing `dp_mfa_tx`), and redirects to `/dashboard`.
 
-   A user still with nothing selectable — `demo` deactivated, or never seeded — stamps
-   nothing. They authenticate fine and every workspace-scoped operation is refused; round 2
-   draws the "no workspace" page.
-
-   **The provisioning modes are gone** (D-R11). `auto-per-user` (a personal workspace per
-   first login), `self-serve` (anyone creates) and `closed` (admin only) were removed with
-   `open-join` in RBAC round 1, and both config keys are refused BY NAME at startup
-   ([Configuration §3.17](configuration.md#317-workspaces)). Workspaces are created by super
-   admins. Existing personal workspaces stay as ordinary workspaces, with their sole member as
-   the workspace admin (D-R14).
-5. Issues internal JWT (stamping `active_workspace` when step 4 resolved one), sets cookie, redirects to `/`.
-
-**Subsequent logins:** Same flow — user record updated, JWT reissued.
+**Subsequent logins:** Same flow — primary login verifies identity and opens `dp_mfa_tx`; verified TOTP runs completion and mints a fresh assured `dp_session`.
 
 **Account deactivation:** Admin marks user `is_active: false` via UI. Subsequent OIDC logins are rejected with `auth.login.user_inactive`. Existing sessions and API keys stop working within the liveness-cache TTL (~60s): every authenticated request re-checks `is_active` through the cache (`PrincipalLiveness`, [§11A.3](#11a3-deactivation)), so a deactivated user's JWT and keys are dead within a minute, not at the 8h JWT expiry — refused with `auth.principal_deactivated` (401; a page navigation lands on `/login?error=inactive`). Nothing is revoked: reactivation restores them. API keys additionally remain individually revocable.
 
@@ -646,7 +626,7 @@ Passwords are compared only through `SecretHasher.verify` (constant-time-ish at 
 
 `POST /login` (form fields `email`, `password`, plus the `_csrf` double-submit token — Spring's field name; the COOKIE is `dp_csrf` and the header `DP-CSRF-Token`, §8.4) is public (§8.3) and metered by the same per-IP `LoginRateLimitFilter` as the OIDC paths (`/login` prefix). It is deliberately **not** under a scope-governed path: it is the authentication ceremony itself, so no principal exists for the ScopeInterceptor to check yet — exactly like the OIDC callback it mirrors.
 
-On success the flow converges with OIDC: the same `JwtService.issue` mints the same `dp_session` cookie, the same §4.2-step-4 workspace resolution runs (`workspaceForLogin`: last-used, else first active membership, else the D-R11 `demo` join — the pre-113 `auto-per-user` clause no longer exists), the same `auth.login.success` audit event is written (with `provider: "local"` in the details), and `is_active` is re-checked exactly as on the OIDC path (a deactivated account with the correct password gets the `inactive` banner — safe to reveal because the caller just proved the password). The `must_change_password` flag does not block the login; it engages the §5A.4 gate after it.
+On success the flow converges with OIDC into the §5B MFA pre-session: `is_active` is re-checked (a deactivated account with the correct password gets the `inactive` banner — safe to reveal because the caller just proved the password), any stale `dp_session` is cleared, and `MfaService.beginPrimaryLogin` opens a 5-minute `dp_mfa_tx` transaction. When `must_change_password` is TRUE, the browser lands on `/auth/mfa/password` BEFORE enrollment or challenge; completing the change updates the password, clears `must_change_password`, consumes the old pre-session, and rotates `dp_mfa_tx` into enrollment or challenge in one PostgreSQL transaction without issuing `dp_session`. Workspace resolution (`workspaceForLogin` — last-used, first active membership, or the D-R11 `demo` join), invitation materialisation, `last_login_at`, `auth.login.success` (`provider: "local"`), and assured `dp_session` minting (`JwtService.issue`) all run only after verified TOTP completion (§5B). If `must_change_password` is later set on an already-signed-in password session, the §5A.4 `ForcedPasswordChangeInterceptor` still gates it.
 
 ### 5A.7 Credential minting is session-only
 
@@ -693,18 +673,18 @@ Two notices, owned here because they are outbound adapters of this module's own 
 
 Every human management sign-in (local password and OIDC/OAuth 2.0) requires an enrolled TOTP authenticator app (RFC 6238, SHA-1, 6 digits, 30-second step, ±1 step window, 160-bit random seed sealed with AES-256-GCM under `CredentialEncryptor` with `AAD = member_id`). Machine credentials (MCP, API, dashboard, and server keys) are unaffected.
 
-1. **Deferred session minting:** verified primary password or OIDC sign-in clears any stale `dp_session`, opens a 5-minute server-side pre-session transaction (`dp_mfa_tx`, HttpOnly, Secure, SameSite=Lax, path `/auth/mfa`, SHA-256 digest in `public.member_mfa_challenges`), and defers `workspaceForLogin`, invitation materialization, new-user notices, `last_login_at`, `auth.login.success`, and `dp_session` minting until TOTP verification succeeds.
-2. **Forced password change before MFA:** local accounts with `must_change_password = TRUE` complete their password change at `/auth/mfa/password`, which rotates `dp_mfa_tx` into enrollment or challenge without ever issuing `dp_session`.
-3. **Authorized first enrollment and recovery:** Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes. `GET /auth/mfa/enroll` renders a blank form with no secret. `POST /auth/mfa/enroll` (`stage=start`) consumes a single-use 15-minute enrollment authorization token (issued by a super admin via `POST /api/v1/auth/mfa/members/{id}/recovery` or by a host operator via `dp-admin mfa-bootstrap`) and displays the QR code, manual secret, and `otpauth://` URI once (`Cache-Control: no-store`). A successful start gives the setup five minutes from that moment and sends the browser's `dp_mfa_tx` cookie again, with the same token and attributes, for the same five minutes; a refused start extends neither. If the address is too long for a QR code, use the displayed manual key or provisioning URI. `POST /auth/mfa/enroll` (`stage=verify`) verifies the first code, atomically records `last_accepted_step` (preventing immediate replay), and completes deferred login.
-4. **Live session assurance gate:** assured `dp_session` JWTs carry `mfa_at`, `mfa_epoch`, and `primary_at`. Every management request validates those claims and performs an uncached primary-PostgreSQL check of `users` + `member_authenticators` (active human, ACTIVE factor, matching `epoch`). Legacy/unassured/reset-epoch sessions fail closed with `401 auth.mfa_required` (browser HTML navigation redirects to `/login?error=mfa_required`; htmx carries `HX-Redirect`). Primary PostgreSQL or shared Redis limiter unavailability fails closed with `503 auth.authorization_unavailable` without clearing `dp_session`.
-5. **Voluntary replacement (`auth.factor.own`):** signed-in members (including zero-workspace members) can replace their own authenticator at `GET`/`POST /auth/mfa/replace` after confirming fresh primary authentication (current password for local sessions, or `primary_at` within 5 minutes for OIDC sessions) and a valid current TOTP code. Each replacement transaction records the authorizing authenticator's `epoch` and verifies it atomically when activating the replacement; if another replacement or an assisted recovery completes first, the stale completion is refused and closed (wiping its pending seed) and the member starts again. Activating the new factor increments `epoch` and rotates `dp_session`. Shared-key rotation and retirement for MFA seeds (including setups in progress) are described in [Datasources §7.3](datasources.md#73-key-rotation) and [Deployment §5.1](deployment.md#51-what-the-app-requires-to-start).
-6. **Assisted and last-admin recovery:** super admins call `POST /api/v1/auth/mfa/members/{id}/recovery` (`auth.factor.recover`, session-only, `Cache-Control: no-store`) to reset any human member's factor and issue a 15-minute single-use enrollment token. For first-admin bootstrap (local or OIDC-only) or last-admin recovery, host operators run `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>` inside the app container under the restricted runtime database login (stdout emits only the one-time token; stderr carries diagnostics). Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
+1. **Deferred session minting:** verified primary password or OIDC sign-in clears any stale `dp_session`, opens a 5-minute server-side pre-session transaction (`dp_mfa_tx`, HttpOnly, Secure, SameSite=Lax, path `/auth/mfa`, SHA-256 digest in `public.member_mfa_challenges`), and defers `workspaceForLogin`, invitation materialization, new-user notices, `last_login_at`, `auth.login.success`, and `dp_session` minting until TOTP verification succeeds. If `must_change_password` or factor status changes mid-sign-in, the MFA step consumes the stale pre-session, clears `dp_mfa_tx`, and restarts sign-in in one hop (`/login?error=mfa_required`).
+2. **Forced password change before MFA:** local accounts with `must_change_password = TRUE` complete their password change at `/auth/mfa/password`, which locks the `LOGIN_PASSWORD` transaction, updates the password and clears the flag, consumes the transaction, and creates the successor `dp_mfa_tx` in one PostgreSQL transaction without ever issuing `dp_session`.
+3. **Authorized first enrollment and recovery:** Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes. `GET /auth/mfa/enroll` renders a blank form with no secret and writes nothing (it never wipes an in-flight pending seed; a pending seed ends only when another authorized start replaces it, on cancel, on consume, on recovery, or at expiry). `POST /auth/mfa/enroll` (`stage=start`) consumes a single-use 15-minute enrollment authorization token (issued by a super admin via `POST /api/v1/auth/mfa/members/{id}/recovery` or by a host operator via `dp-admin mfa-bootstrap`) and displays the QR code, manual secret, and `otpauth://` URI once (`Cache-Control: no-store`). A successful start gives the setup five minutes from that moment and sends the browser's `dp_mfa_tx` cookie again, with the same token and attributes, for the same five minutes; a refused start extends neither. If the address is too long for a QR code, use the displayed manual key or provisioning URI. `POST /auth/mfa/enroll` (`stage=verify`) verifies the first code, atomically records `last_accepted_step` (preventing immediate replay), and completes deferred login.
+4. **Live session assurance gate:** assured `dp_session` JWTs carry `mfa_at`, `mfa_epoch`, and `primary_at`. Every management HTTP request and every write or heartbeat judgement of an open human session stream (`ExecutionStreamAuthority`, `ParameterEvaluationStreamAuthority`, `RefreshStreamAuthority`) validates the live factor through one uncached primary-PostgreSQL check of `users` + `member_authenticators` (active human, ACTIVE factor, matching `epoch`). Legacy/unassured/reset-epoch sessions fail closed with `401 auth.mfa_required` (browser HTML navigation redirects to `/login?error=mfa_required`; htmx carries `HX-Redirect`; open session streams end with `: revoked`). Primary PostgreSQL or shared Redis limiter unavailability fails closed with `503 auth.authorization_unavailable` without clearing `dp_session` or `dp_mfa_tx` (and cuts open session streams fail-closed).
+5. **Voluntary replacement (`auth.factor.own`):** signed-in members (including zero-workspace members) can replace their own authenticator at `GET`/`POST /auth/mfa/replace` after confirming fresh primary authentication and a valid current TOTP code. Proof selection strictly follows the session's authenticated login method (`amr`): a password session requires the current password (and is refused if local access was removed); a provider session requires `primary_at` at most five minutes old by DP's clock at the callback — DP does not ask the provider to prompt again and does not read `auth_time`, so the provider may have answered from its own session, with the old authenticator's TOTP code providing the second proof; a session with no login method is refused. Cancel on the replacement verification and retry screens is a CSRF-protected `POST /auth/mfa/replace` (`stage=cancel`) that consumes the member's open `REPLACE` transaction, wipes its pending seed, clears `dp_mfa_tx`, and leaves the active authenticator, its epoch, and the session untouched. Each replacement transaction records the authorizing authenticator's `epoch` and verifies it atomically when activating the replacement; if another replacement or an assisted recovery completes first, the stale completion is refused and closed (wiping its pending seed) and the member starts again. Activating the new factor increments `epoch` and rotates `dp_session`. Shared-key rotation and retirement for MFA seeds (including setups in progress) are described in [Datasources §7.3](datasources.md#73-key-rotation) and [Deployment §5.1](deployment.md#51-what-the-app-requires-to-start).
+6. **Assisted and last-admin recovery:** super admins call `POST /api/v1/auth/mfa/members/{id}/recovery` (`auth.factor.recover`, session-only, `Cache-Control: no-store`) to reset any human member's factor and issue a 15-minute single-use enrollment token. For first-admin bootstrap (local or OIDC-only) or last-admin recovery, host operators run `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>` inside the app container under the restricted runtime database login (stdout emits only the one-time token; stderr carries diagnostics). Both issuers execute the same transaction-scoped reset step and shared `MfaFactorResetHook` list, and `dp-admin` revalidates target eligibility inside that transaction. Issuing the token ends every open sign-in for that member and every setup carrying a pending seed (either already committed or blocked on the challenge row lock recovery waits for). A bare pre-session with no bound seed proves only that the member completed primary sign-in within the last five minutes; every subsequent use still checks the live factor, the single-use enrollment authorization, and the TOTP code, so recovery does not block issuing bare pre-sessions and an administrator may complete enrollment either from a pending browser sign-in or from a fresh primary login.
 
 ## 6. Session Tokens (Internal JWT)
 
 ### 6.1 JWT format
 
-After OIDC login, the server issues its own JWT:
+After primary authentication and verified TOTP completion (§5B), the server mints its own assured JWT:
 
 - **Algorithm:** HS256 (HMAC-SHA256, symmetric).
 - **TTL:** 8 hours (configurable via `DATAPIPELINES_AUTH_JWT_TTL_HOURS`).
@@ -715,13 +695,20 @@ After OIDC login, the server issues its own JWT:
     "email": "alice@company.com",
     "name": "Alice Wang",
     "active_workspace": "acme",
+    "amr": "oidc",
+    "mfa_at": 1691234567,
+    "mfa_epoch": 1,
+    "primary_at": 1691234560,
     "iat": 1691234567,
     "exp": 1691263367,
     "iss": "datapipelines"
   }
   ```
-  `active_workspace` is present only when login resolved one (§4.2 step 4); it is the
-  workspace *name*, the same value `DP-Workspace` carries (§5.6).
+  `active_workspace` is present only when login resolved one (§4.2 step 5); it is the
+  workspace *name*, the same value `DP-Workspace` carries (§5.6). `amr` records the primary
+  login method (`pwd` | `oidc`), `mfa_at` is the TOTP verification timestamp (must not be in
+  the future and must be within the JWT TTL), `mfa_epoch` is the active authenticator's epoch
+  (>= 1), and `primary_at` is the primary authentication callback/login timestamp.
 - **Signing secret:** `DATAPIPELINES_JWT_SECRET` env var (≥ 32 bytes random, base64). Required at startup.
 
 **No authority rides the token.** What a session may do is its membership's role in the active workspace, resolved per request (§11A), plus the user row's `is_admin` re-read through the §11.4 cache — never a claim, so a demotion or a revoked super admin takes effect within one TTL rather than at token expiry. A `scopes` claim a pre-round-1 token may still carry is ignored (scopes were removed entirely in #215).
@@ -743,11 +730,14 @@ surfaces, so each is also a second line behind the kind confinement, §7.7.)
 - **Stateless validation.** Our JWT is validated with a local HMAC secret. OIDC token validation requires fetching the provider's JWKS (network call).
 - **No vendor lock-in.** Whichever provider authenticated the user — an OIDC one, or GitHub over OAuth 2.0 (shipped, #655) — the internal JWT is identical.
 
-### 6.3 JWT validation (on every request)
+### 6.3 JWT validation (on every request and open session stream)
+
+Every management HTTP request (`JwtAuthenticationFilter`) and every write or heartbeat judgement of an open human session stream (`ExecutionStreamAuthority`, `ParameterEvaluationStreamAuthority`, and `RefreshStreamAuthority` for session subscribers; transport-key streams do not read it) checks the live factor epoch through the shared `LiveSessionAssurance.check` over an uncached primary-PostgreSQL primary-key read (`MfaRepository.readLiveSessionAuthority`): active human user, `ACTIVE` authenticator, and stored `epoch == mfa_epoch`.
 
 ```kotlin
 class JwtAuthenticationFilter(
-    private val jwtService: JwtService
+    private val jwtService: JwtService,
+    private val mfaRepository: MfaRepository,
 ) : OncePerRequestFilter() {
 
     override fun doFilterInternal(
@@ -755,35 +745,28 @@ class JwtAuthenticationFilter(
         response: HttpServletResponse,
         filterChain: FilterChain
     ) {
-        // Extract JWT from cookie
-        val cookie = request.cookies?.firstOrNull { it.name == "dp_session" }
-        val jwt = cookie?.value
-
-        if (jwt != null) {
+        val jwt = request.cookies?.firstOrNull { it.name == "dp_session" }?.value
+        if (!jwt.isNullOrBlank()) {
             try {
                 val claims = jwtService.validate(jwt)
                 val userId = UUID.fromString(claims.subject)
-
-                // Liveness re-check through the ONE predicate (§11A.3): cached (60s TTL,
-                // same cache infra as §7.3) lookup of users.is_active. Deactivation kills
-                // the session within ~1 min — `auth.principal_deactivated`.
-                principalLiveness.require(userId, pin = null)
-
-                val principal = AuthenticatedPrincipal(
-                    userId = userId,
-                    email = claims["email"] as String,
-                    displayName = claims["name"] as String,
-                    authMethod = AuthMethod.OIDC,
-                    keyId = null
-                )
+                val assurance = requireAssuranceClaims(claims) // mfa_at, mfa_epoch >= 1, primary_at
+                // Uncached primary-PostgreSQL read of users + member_authenticators (§5B):
+                // inactive/missing user -> 401 auth.principal_deactivated (clears cookie);
+                // inactive factor or mismatched epoch -> 401 auth.mfa_required (clears cookie);
+                // DB failure -> 503 auth.authorization_unavailable (keeps cookie).
+                val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
+                val principal = buildPrincipal(userId, claims, authority, assurance)
                 SecurityContextHolder.getContext().authentication =
                     UsernamePasswordAuthenticationToken(principal, null, emptyList())
-            } catch (e: Exception) {
-                // Invalid/expired JWT or deactivated user — clear cookie, proceed unauthenticated
-                response.addCookie(Cookie("dp_session", "").apply { maxAge = 0 })
+            } catch (e: DataAccessException) {
+                // Transient DB outage: fail closed 503 without clearing dp_session.
+                failUnavailable(request, userId, e)
+            } catch (e: AuthException) {
+                // Invalid/expired/deactivated/unassured session: clear cookie and stash refusal.
+                reject(request, response, e)
             }
         }
-
         filterChain.doFilter(request, response)
     }
 }
@@ -1353,7 +1336,7 @@ Two things are deliberately **not** rows in this table:
 | `/auth/mfa/enroll` | Pre-session TOTP enrollment (GET blank form, POST stage=start/verify): bound LOGIN_ENROLL transaction and single-use authorization. | 1237 |
 | `/auth/mfa/cancel` | Pre-session cancellation (POST only): consumes the bound transaction, clears its cookie and returns to /login; CSRF and same-origin. | 1237 |
 
-**The same-origin rule on the `/auth/mfa/*` POSTs** (and on `POST /api/v1/auth/mfa/members/{id}/recovery`; `SameOriginGuard`, #1237) is layered on the `dp_csrf` double-submit, which still applies to every one of these requests. A `Sec-Fetch-Site` header other than `same-origin` is refused (`cross_site`). An `Origin` header — or, when there is none, the `Referer`'s origin — must be one of: the request's own `scheme://host:port`; the origin of `datapipelines.auth.base-url`; or, **only when the direct peer (`remoteAddr`, read from the connection) is inside `datapipelines.auth.trusted-proxies`**, the `https` origin of the request's own host, with its port only when `Host` carried a non-default one. That last case is a TLS-terminating edge, which forwards `Host` unchanged and talks plain `http` to the app ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)). No `X-Forwarded-Proto` or `X-Forwarded-Host` is read; a foreign host, an untrusted peer or a `null` / malformed origin is refused (`origin_mismatch`, `referer_mismatch`, `invalid_origin`, `invalid_referer`). A request carrying neither `Origin` nor `Referer` is admitted on the double-submit alone. A refusal is 403 `auth.csrf.invalid` and logs one INFO line, `CSRF rejected reason=<reason> method=<method> path=<path> client=<resolved client>`, never the header's value.
+**The same-origin rule on the `/auth/mfa/*` POSTs** (and on `POST /api/v1/auth/mfa/members/{id}/recovery`; `SameOriginGuard`, #1237) is layered on the `dp_csrf` double-submit, which still applies to every one of these requests: `ApiKeyCredentialMatcher` excludes `/auth/mfa/` by path so a `DP-API-Key` header never exempts any MFA route from the CSRF token check. A `Sec-Fetch-Site` header other than `same-origin` is refused (`cross_site`). A supplied `Origin` header (present, even empty or blank) must be an exact serialized `scheme://host` or `scheme://host:port` (`http` or `https`, with no path including `/`, no query, no fragment, and no userinfo — anything else, including `null` or blank, is refused as `invalid_origin`); when `Origin` is absent, a supplied `Referer` is parsed as a URL to extract its origin (a blank or unparseable `Referer` is refused as `invalid_referer`). The resulting origin must be one of: the request's own `scheme://host:port`; the origin of `datapipelines.auth.base-url`; or, **only when the direct peer (`remoteAddr`, read from the connection) is inside `datapipelines.auth.trusted-proxies`**, the `https` origin of the request's own host, with its port only when `Host` carried a non-default one. That last case is a TLS-terminating edge, which forwards `Host` unchanged and talks plain `http` to the app ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)). No `X-Forwarded-Proto` or `X-Forwarded-Host` is read; a foreign host, an untrusted peer or a `null` / malformed origin is refused (`origin_mismatch`, `referer_mismatch`, `invalid_origin`, `invalid_referer`). A request carrying neither `Origin` nor `Referer` is admitted on the double-submit alone. A refusal is 403 `auth.csrf.invalid` and logs one INFO line, `CSRF rejected reason=<reason> method=<method> path=<path> client=<resolved client>`, never the header's value.
 
 
 ### 8.4 API endpoints (auth via API key OR JWT)
@@ -1421,7 +1404,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | security-chain | `chain 1 #07` | `PromotionServerKeyFilter` | `any request` | `/api/v1/promotion/**` only: the promotion credential gate (§7.7, §10.6); inert elsewhere. | yes | Constant per request; key and session checks read the §11.4 cache. |
 | security-chain | `chain 1 #08` | `LoginRateLimitFilter` | `any request` | `/login` and `/oauth2/` only: the per-client-IP damper (§11.5). | yes | Constant per request; key and session checks read the §11.4 cache. |
 | security-chain | `chain 1 #09` | `ApiKeyFilter` | `any request` | `DP-API-Key` (or `Bearer dpk_` on `/mcp`): validates the key and sets the principal (§7.3). | yes | Constant per request; key and session checks read the §11.4 cache. |
-| security-chain | `chain 1 #10` | `JwtAuthenticationFilter` | `any request` | The `dp_session` cookie: validates the session and sets the principal (§6.3). | yes | Constant per request; key and session checks read the §11.4 cache. |
+| security-chain | `chain 1 #10` | `JwtAuthenticationFilter` | `any request` | The `dp_session` cookie: validates the session JWT, MFA assurance claims (`mfa_at`, `mfa_epoch`, `primary_at`), and live factor epoch, and sets the principal (§6.3). | yes | One uncached primary-PostgreSQL primary-key read (`users` + `member_authenticators`) per session request (not served from the §11.4 cache); open session streams run the same live read per judgement (§5B, §6.3). |
 | security-chain | `chain 1 #11` | `WorkspaceResolutionFilter` | `any request` | Resolves the active workspace onto the principal (§5.6). | yes | Constant per request; key and session checks read the §11.4 cache. |
 | security-chain | `chain 1 #12` | `LogoutFilter` | `any request` | `POST /logout`: clears the session cookie and audits (§6.5). | yes | Constant per request; key and session checks read the §11.4 cache. |
 | security-chain | `chain 1 #13` | `OidcSignedInBounceFilter` | `any request` | A signed-in visitor never starts a new authorization ceremony at `/oauth2/authorization/*`. | yes | Constant per request; key and session checks read the §11.4 cache. |
@@ -1445,7 +1428,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | scheduled | `DatasourcePoolReaperScheduler#reap` | `fixedDelay` | `every PT5S` | Retires managed lake generations past `datapipelines.lake.reads.max-generation-age-seconds` (#818c), then closes retired datasource pools once drained or past their ceiling ([Datasources §5.2](datasources.md#52-pool-lifecycle), [§8C.10](datasources.md#8c10-the-managed-lake-datasource)). | no | Walks the live pool map and one in-memory queue, usually empty, and issues no statement; retires at most one generation per managed datasource per pass; on `dp-reaper`. |
 | scheduled | `ManagedLakeFreshnessScheduler#tick` | `fixedDelay` | `every PT1M, first after PT1M` | The managed lake's freshness tick (#818, `datapipelines.lake.reads.freshness-tick-seconds`): retires a managed reader generation whose catalog rows changed, then grants the managed lake datasource to workspaces created since the last tick ([Datasources §8C.10](datasources.md#8c10-the-managed-lake-datasource)). | no | One catalog read per live managed generation, none without one, with a 5 s statement timeout of its own (the tick's own template, not the shared one); then the grant repair in one transaction: the datasource's writer lock (prerequisite key, lacking workspaces' rows; #841) and one grant `INSERT`, every wait in it sharing ONE 5 s budget (busy `55P03` or cancelled `57014`, rolled back, repaired next tick; #841 R4); the boot-time system actor is reused; at most the stale generations retired, the count logged; a failed step is one WARN and the next step still runs; on `dp-scheduled`. |
 | scheduled | `ReaderLeaseKeeper#heartbeat` | `fixedDelay` | `every PT5S` | Renews the metadata-location pins of managed generations while any physical reader handle remains; lost protection retires the generation ([Lake §9](lake.md#9-reads)). | no | One holder-scoped bulk statement per round; 5 s statement and socket-read timeouts plus the metadata pool's actual acquisition timeout; rounds never overlap; on dedicated `dp-reader-lease`. Pins release only after physical closure. |
-| scheduled | `ExecutionEventRetentionScheduler#retain` | `fixedDelay` | `every PT1H` | The retention sweep, seven isolated steps in order: deletes `execution_events` rows older than their retention window ([Metadata DB §8.1](metadata-db.md#81-execution-event-cleanup)), deletes finished `dashboard_refreshes` on the same cutoff (#10 L2), closes `parameter_evaluations` left `RUNNING` past the evaluate deadline plus one minute as `INCOMPLETE` (#376, [Metadata DB §8.5](metadata-db.md#85-stale-parameter-evaluation-sweep)), deletes finished `parameter_evaluations` on the event cutoff (#376), purges revoked keys nothing references (§11C), deletes `audit_log` rows older than `datapipelines.audit.retention-days` (§10.3, [Metadata DB §8.2](metadata-db.md#82-audit-log-retention)), and deletes expired `member_mfa_challenges` and `member_mfa_enrollment_authorizations` rows in bounded batches (#1237, [Metadata DB §8.7](metadata-db.md#87-management-mfa-challenges-and-enrollment-authorizations-1237)). | no | One `DELETE` for the events and one for the finished dashboard refreshes; one guarded `UPDATE` for the stale evaluations and one `DELETE` of at most 5,000 finished evaluation records (their query rows cascade); one transaction for the key purge; the audit step at most 50 batches of 5,000 rows or 2 s; the MFA step at most 20 batches of 1,000 rows per table or 2 s, cutoffs from the database's clock; on `dp-scheduled`. |
+| scheduled | `ExecutionEventRetentionScheduler#retain` | `fixedDelay` | `every PT1H` | The retention sweep, eight isolated steps in order: deletes `execution_events` rows older than their retention window ([Metadata DB §8.1](metadata-db.md#81-execution-event-cleanup)), deletes finished `dashboard_refreshes` on the same cutoff (#10 L2), closes `parameter_evaluations` left `RUNNING` past the evaluate deadline plus one minute as `INCOMPLETE` (#376, [Metadata DB §8.5](metadata-db.md#85-stale-parameter-evaluation-sweep)), deletes finished `parameter_evaluations` on the event cutoff (#376), deletes expired `execution_capture_detail` rows (#1043), deletes expired `member_mfa_challenges` and `member_mfa_enrollment_authorizations` rows in bounded batches (#1237, [Metadata DB §8.7](metadata-db.md#87-management-mfa-challenges-and-enrollment-authorizations-1237)), purges revoked keys nothing references (§11C), and deletes `audit_log` rows older than `datapipelines.audit.retention-days` (§10.3, [Metadata DB §8.2](metadata-db.md#82-audit-log-retention)). | no | One `DELETE` for the events and one for the finished dashboard refreshes; one guarded `UPDATE` for the stale evaluations and one `DELETE` of at most 5,000 finished evaluation records (their query rows cascade); bounded batch `DELETE` for capture detail; the MFA step uses the application's clock (`clock()`) and runs at most 20 batches of 500 rows per table per tick (no separate elapsed-time bound on the tick; each batch is one bounded `DELETE` statement, and `purgeExpiredChallengesBatch` uses `FOR UPDATE SKIP LOCKED` so any held row is skipped until the next tick); one transaction for the key purge; the audit step at most 50 batches of 5,000 rows or 2 s; on `dp-scheduled`. |
 | scheduler-task | `schedule-dispatcher` | `recurring` | `every PT10S` | #9's ONE dispatcher ([Scheduler](scheduler.md)): records due occurrences and enqueues their run task in one transaction. A db-scheduler task, not an `@Scheduled` job — one instance cluster-wide, only on an instance with `datapipelines.scheduler.enabled`. | no | At most 100 due schedules per tick, `FOR UPDATE SKIP LOCKED`; one run and one missed summary per schedule however long the outage. |
 | scheduler-task | `schedule-reconciler` | `recurring` | `every PT10S` | Maps each watched run's execution outcome onto the run (R6) — the executor's standardized outcome, never a pipeline table. | no | At most 500 watched runs per tick; one conditional UPDATE per changed run. |
 | scheduler-task | `schedule-notifier` | `recurring` | `every PT10S` | #442b: sends the schedule notices the run transitions queued (`schedule_notification_deliveries`, [Scheduler §2.3](scheduler.md#23-notification-settings-442)) through the shared SMTP transport, one message per recipient, re-checking the enable flag and the recipient-domain allowlist at send. Never changes a run. | no | At most `notifications.batch-size` (20) deliveries per tick, one `FOR UPDATE SKIP LOCKED` claim each, every statement bounded (30 s); the SMTP timeouts bound each send. |
@@ -1553,7 +1536,7 @@ Codes follow the `{domain}.{entity}.{failure}` convention; the registry of recor
 | `auth.promotion.key_invalid` | 401 | The promotion peer's pre-shared server key was absent, malformed, or did not match — and the same code when the receiver has no key configured, so promotion-disabled is indistinguishable from wrong-key ([Versioning §10.6](versioning.md#106-the-promotion-peer-credential--a-shared-server-key-ratified-2026-09-01)) |
 | `auth.secret_verification.unavailable` | 503 | The native Argon2id verification of a password or key secret failed for a reason that is not a mismatch (memory allocation; a stored hash that does not decode) (#847). Fail closed and no attempt: nothing authenticates, nothing is cached, no failure is counted or audited as a rejection; one ERROR log line carries the native code. Answered on every surface that verifies a secret — the API surfaces and `/mcp` as the envelope, the promotion route, and `POST /login` and the password change as the 503 error page (never a `/login` redirect), the unknown-email path included (§5A.5). The envelope's message is fixed; the library's text stays in the log. A stored hash that does not decode is data corruption and now answers this 503 rather than "invalid credentials", on purpose |
 | `auth.mfa_required` | 401 | Human management session lacks valid live TOTP MFA assurance (missing/partial claims, legacy token, future or stale `mfa_at`, inactive factor, or reset `mfa_epoch`) (#1237). Clears `dp_session`; HTML navigation redirects to `/login?error=mfa_required`, htmx carries `HX-Redirect`, API routes return the 401 envelope |
-| `auth.authorization_unavailable` | 503 | Authoritative primary PostgreSQL session-authority read or shared Redis MFA/OAuth admission limiter is unavailable (#1237). Fails closed without clearing an existing `dp_session` cookie |
+| `auth.authorization_unavailable` | 503 | Authoritative primary PostgreSQL session-authority read, MFA/recovery database or transaction start failure (`DataAccessException` or `TransactionException`), or shared Redis MFA/OAuth admission limiter is unavailable (#1237). Fails closed with `Cache-Control: no-store` without clearing `dp_session` or `dp_mfa_tx` |
 | `auth.rate_limited` | 429 | Shared Redis MFA/OAuth admission rate limit exceeded (`datapipelines.auth.oauth.mfa-per-account`, #1237). Carries `Retry-After` and holds across replicas |
 
 Rate limiting uses the single system-wide `rate_limit.exceeded` code ([Pipeline Contract §13.11](pipeline-contract.md#1311-rate-limiting--idempotency)) — there is no separate auth-layer rate-limit code. The two limiters answer with DIFFERENT user messages (#232): the login damper says "Too many sign-in attempts. Wait a minute and try again." (what it counts — sign-in attempts), while the per-user API limiter and every API surface answer with the error catalog's request-volume sentence, "You're sending requests faster than we allow. Wait a moment and try again." (§13.11 carries both). The login damper is **in-process** (per instance, no Redis), so it never raises the companion `rate_limit.unavailable`: that code belongs to the shared per-user limiter, whose counters live in Redis and which fails closed when they cannot be read ([REST API §12.3](rest-api.md#123-when-the-limiter-itself-is-unavailable)). The login rate limit is `datapipelines.auth.rate-limit.login-per-minute` ([Configuration §3.4](configuration.md#34-auth)), and **the address it buckets by — like every audit `source_ip` — is resolved through `datapipelines.auth.trusted-proxies`** ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)): behind a load balancer, without that list every request shares the LB's address and the per-IP limiter becomes a global one. Empty (the default) means `X-Forwarded-For` is ignored entirely and the direct peer is the client, so a bare deployment is unaffected.
@@ -2005,7 +1988,6 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 - **Group/role sync from provider** — map OIDC groups to internal roles automatically.
 - **Per-datasource ACLs** — fine-grained access beyond roles.
 - **Service accounts** — non-human principals for CI/CD.
-- **MFA** — if provider enforces it (Google/Microsoft MFA is provider-side, transparent to us).
 
 ---
 
@@ -2013,6 +1995,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v3.107 | 1237 (#1237, management member MFA, round 9) | **§§1–4.2, §5A.6, §5B, §§6.1–6.3, §8.3, §8.6.1, §9, §15:** reconcile introductory flow, diagram, provisioning/success steps, local login flow, JWT format/validation, filter inventory row (`JwtAuthenticationFilter` uncached primary read), and future-work list with shipped management MFA (§5B) and open-stream live MFA authority rechecks; document strict `Origin` parsing and `/auth/mfa/` CSRF exclusion from `ApiKeyCredentialMatcher` (§8.3), read-only `GET /auth/mfa/enroll`, CSRF-protected replacement cancel (`stage=cancel`), single-hop mid-sign-in restart, single-transaction forced password change, replacement proof selection and callback-freshness semantics, what bare pre-sessions prove vs what recovery closes, `TransactionException` 503 mapping (§9), and accurate eight-step retention scheduler row (MFA before keys and audit, application clock, at most 20 batches of 500 per table, `FOR UPDATE SKIP LOCKED` on challenge purge). |
 | 2026-12-12 | v3.106 | 1237 (#1237, management member MFA, round 8) | **§5B item 3:** a successful enrollment start renews the browser's `dp_mfa_tx` cookie for the five minutes the server grants from that moment, with the same token and attributes; a refused start extends neither. |
 | 2026-12-12 | v3.105 | 1237 (#1237, management member MFA, round 7) | **§5B item 5:** voluntary replacement binds each transaction to the authorizing authenticator's `epoch` and closes stale completions; link to [Datasources §7.3](datasources.md#73-key-rotation) and [Deployment §5.1](deployment.md#51-what-the-app-requires-to-start) for MFA key retirement. |
 | 2026-12-12 | v3.104 | 1237 (#1237, management member MFA, round 6) | **§5.4–5.5, §5A.8, §5B:** document deferred login and the once-only operations notice after verified completion, fresh sign-in after token issuance and manual setup for an address too long to encode. |

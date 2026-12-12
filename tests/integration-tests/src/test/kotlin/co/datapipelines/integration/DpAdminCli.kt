@@ -23,6 +23,8 @@ internal object DpAdminCli {
         extraProps: Map<String, Any>,
         out: PrintStream? = null,
         closeContext: (Any) -> Unit = { (it as AutoCloseable).close() },
+        extraInitializers: List<Any> = emptyList(),
+        beforeIssue: () -> Unit = {},
     ): Result {
         val outBuf = ByteArrayOutputStream()
         val errBuf = ByteArrayOutputStream()
@@ -39,13 +41,15 @@ internal object DpAdminCli {
         val instance = mainType.getField("INSTANCE").get(null)
         val method =
             mainType.getMethod(
-                "execute",
+                "executeWithSeams",
                 Array<String>::class.java,
                 PrintStream::class.java,
                 PrintStream::class.java,
                 Map::class.java,
                 Function0::class.java,
                 Function1::class.java,
+                List::class.java,
+                Function0::class.java,
             )
         val code =
             method.invoke(
@@ -56,6 +60,8 @@ internal object DpAdminCli {
                 props,
                 { java.time.Instant.now() },
                 closeContext,
+                extraInitializers,
+                beforeIssue,
             ) as Int
         return Result(code, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8))
     }
