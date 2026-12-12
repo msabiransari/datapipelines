@@ -191,6 +191,9 @@ const NOCLOSE = surgeryAll("no-upstream-close", [
 // - PLANT_R10_UPSTREAM_CLOSE_DELAY_MS delays closing the trickle upstream socket after downstream
 //   `res.destroy()`, forcing `runTrickle()` to observe `rec.closedMono === null` on its initial
 //   `pollRecords()` and poll `waitRecord` until upstream closure settles.
+// - PLANT_R10_STREAM_CLOSE_DELAY_MS does the same for the three stream timer-cut cases (R9.no-headers,
+//   R10.stream-idle, R10.idle-reset; ids 31, 21, 34): the relay cuts on time and the browser sees the
+//   end first, while the upstream close reaches the stand-in later (#1195).
 // - PLANT_R10_PREWARM_MS opens the trickle upstream TCP connection immediately after reading the
 //   browser request body (post-dispatch) and waits before entering `relayUpstream` (where the R10
 //   `answerTimer` starts), exercising pre-warmed socket acceptance before timer start.
@@ -205,7 +208,7 @@ const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
   ],
   [
     "    const destroyUpstream = () => {\n      if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n      if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n    };",
-    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
+    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : /aaaaaaaaaa(21|31|34)/.test(path) ? Number(process.env.PLANT_R10_STREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
   ],
   [
     "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {",
@@ -213,7 +216,7 @@ const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
   ],
   [
     "        for await (const chunk of upstreamRes) {\n          if (finished || finalized) return;",
-    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
+    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            if (/aaaaaaaaaa(21|31|34)/.test(path) && Number(process.env.PLANT_R10_STREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
   ],
   [
     "  await relayUpstream(req, res, {\n    path: relPath,",
@@ -3901,6 +3904,34 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m);
         assert.match(out, /^  PASS R10\.stream-idle /m);
         assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    // #1195: a relay that cuts on time but whose upstream close reaches the stand-in after the browser
+    // has seen the end. The rows wait for the close, so they pass; judged on the first snapshot they
+    // printed "cut at ? ms" and failed.
+    () => round("A.4 R9/R10 stream upstream close lands after the browser's end", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_STREAM_CLOSE_DELAY_MS: "40" },
+      args: ["--only", "R9,R10"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.doesNotMatch(out, /\? ms/, "a timer-cut row judged before the upstream close settled");
+        assert.match(out, /^  PASS R9\.no-headers /m);
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    // #1195, the other half: a relay that never closes upstream after those cuts still fails all three.
+    () => round("A.4 R9/R10 stream upstream never closed", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_STREAM_CLOSE_DELAY_MS: "600000" },
+      args: ["--only", "R9,R10"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.no-headers .*the relay cut at \? ms/m);
+        assert.match(out, /^  FAIL R10\.stream-idle .*at \? ms after the headers/m);
+        assert.match(out, /^  FAIL R10\.idle-reset .*at \? ms after the last write/m);
       },
     }),
     () => round("A.4 R10 post-dispatch prewarmed socket early cut", {

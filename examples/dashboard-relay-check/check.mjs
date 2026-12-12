@@ -587,6 +587,20 @@ async function waitRecord(id, pred, timeoutMs) {
   }
 }
 
+// #1195: the bound on waiting for a timer-cut record's upstream close (runTrickle's original 5 s).
+const CLOSE_SETTLE_MS = 5000;
+// The newest record for one id, with its upstream close settled. The stand-in stamps closedMono
+// when the relay's upstream request closes, and that can reach it AFTER the browser has seen the
+// end of the answer: the relay document (§5, end()) does not order the two. A timer-cut row that
+// judged the first snapshot passed only relays that close upstream first. So it waits, bounded,
+// for the close; a relay that never closes upstream still has none and is judged without it.
+async function settledClose(id) {
+  const rec = (await recordsFor(id)).at(-1);
+  if (!rec || rec.closedMono != null) return rec;
+  const targetSeq = rec.seq;
+  return (await waitRecord(id, (r) => r.seq === targetSeq && r.closedMono != null, CLOSE_SETTLE_MS)) || (await recordsFor(id)).at(-1);
+}
+
 // -------------------------------------------------------------------------------------------------- main
 
 // C4: the cooperative pending-connect fixture, hosted by this tool for --expect-pending-connect.
@@ -1240,7 +1254,7 @@ async function main() {
     const s = openStream("visualizations", ID.noHeaders, { body: "{}", timeoutMs: T.headersMs + T.late + 10000 });
     await s.promise;
     await pollRecords();
-    const rec = (await recordsFor(ID.noHeaders)).at(-1);
+    const rec = await settledClose(ID.noHeaders);
     let code = null;
     try { code = JSON.parse(Buffer.concat(s.chunks).toString("utf8")).error.code; } catch { /* not an envelope */ }
     // C4: the browser-side clock includes the answer's travel back; the stand-in's post-connect
@@ -1263,16 +1277,7 @@ async function main() {
   async function runTrickle() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
     await pollRecords();
-    let rec = (await recordsFor(ID.trickle)).at(-1);
-    if (rec && rec.closedMono === null) {
-      const targetSeq = rec.seq;
-      rec =
-        (await waitRecord(
-          ID.trickle,
-          (r) => r.seq === targetSeq && r.closedMono !== null,
-          5000,
-        )) || (await recordsFor(ID.trickle)).at(-1);
-    }
+    const rec = await settledClose(ID.trickle);
     const startMono = rec ? (rec.mono ?? rec.acceptMono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
@@ -1421,7 +1426,7 @@ async function main() {
     const s = openStream("visualizations", ID.silent, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
     await s.promise;
     await pollRecords();
-    const rec = (await recordsFor(ID.silent)).at(-1);
+    const rec = await settledClose(ID.silent);
     const cutAt = rec && rec.headersMono != null && rec.closedMono != null ? rec.closedMono - rec.headersMono : null;
     const inWindow = cutAt !== null && cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
     const ok = s.ended === "error" && inWindow;
@@ -1434,7 +1439,7 @@ async function main() {
     const s = openStream("visualizations", ID.idleReset, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
     await s.promise;
     await pollRecords();
-    const rec = (await recordsFor(ID.idleReset)).at(-1);
+    const rec = await settledClose(ID.idleReset);
     const cutAt = rec && rec.lastWriteMono != null && rec.closedMono != null ? rec.closedMono - rec.lastWriteMono : null;
     const inWindow = cutAt !== null && cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
     const ok = s.ended === "error" && inWindow;
