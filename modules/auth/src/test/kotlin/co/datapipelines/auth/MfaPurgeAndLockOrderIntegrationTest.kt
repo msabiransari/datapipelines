@@ -116,20 +116,27 @@ class MfaPurgeAndLockOrderIntegrationTest {
                 newExpiresAt = now.plusSeconds(300),
             ) shouldBe true
 
+            // Only the held renewing row exists: purge returns 0 without waiting.
             pool.submit(Callable { repository.purgeExpiredChallengesBatch(now, 100) }).get(3, TimeUnit.SECONDS) shouldBe 0
 
+            // Insert a committed unheld expired row on a separate connection; purge deletes it while still skipping renewedId.
             val unheldId =
-                TestMfaSupport.insertSeededChallenge(
-                    repository,
-                    memberId,
-                    MfaChallengePurpose.LOGIN_ENROLL,
-                    null,
-                    null,
-                    now.minusSeconds(400),
-                    now.minusSeconds(10),
-                )
+                pool
+                    .submit(
+                        Callable {
+                            TestMfaSupport.insertSeededChallenge(
+                                repository,
+                                memberId,
+                                MfaChallengePurpose.LOGIN_ENROLL,
+                                null,
+                                null,
+                                now.minusSeconds(400),
+                                now.minusSeconds(10),
+                            )
+                        },
+                    ).get(3, TimeUnit.SECONDS)
             pool.submit(Callable { repository.purgeExpiredChallengesBatch(now, 100) }).get(3, TimeUnit.SECONDS) shouldBe 1
-            challengeExists(unheldId) shouldBe false
+            pool.submit(Callable { challengeExists(unheldId) }).get(3, TimeUnit.SECONDS) shouldBe false
         }
     }
 

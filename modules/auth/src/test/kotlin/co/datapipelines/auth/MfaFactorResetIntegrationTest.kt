@@ -34,7 +34,12 @@ class MfaFactorResetIntegrationTest {
     fun `shared reset invokes hooks inside the transaction and rolls everything back when a hook throws`(issuedVia: String) {
         val suffix = UUID.randomUUID().toString().take(8)
         val member = users.insert("reset-hook-$suffix@example.test", "Member", null, "local", "reset-$suffix", isAdmin = false)
-        val actorId = if (issuedVia == MfaService.ISSUED_VIA_ADMIN_RECOVERY) UUID.randomUUID() else null
+        val actor =
+            if (issuedVia == MfaService.ISSUED_VIA_ADMIN_RECOVERY) {
+                users.insert("reset-admin-$suffix@example.test", "Admin", null, "local", "reset-admin-$suffix", isAdmin = true)
+            } else {
+                null
+            }
         try {
             val now = Instant.parse("2026-12-12T12:00:00Z")
             val sealed = sealer.seal(member.id, TotpEngine.generateBase32Seed())
@@ -60,10 +65,11 @@ class MfaFactorResetIntegrationTest {
                     now.plusSeconds(300),
                 )
 
-            assertThrowingHookRollsBack(member.id, actorId, issuedVia, now, openChallengeId, suffix)
-            assertRecordingHookCommits(member.id, actorId, issuedVia, now, openChallengeId, suffix)
+            assertThrowingHookRollsBack(member.id, actor?.id, issuedVia, now, openChallengeId, suffix)
+            assertRecordingHookCommits(member.id, actor?.id, issuedVia, now, openChallengeId, suffix)
         } finally {
             cleanupMember(member.id)
+            actor?.let { cleanupMember(it.id) }
         }
     }
 

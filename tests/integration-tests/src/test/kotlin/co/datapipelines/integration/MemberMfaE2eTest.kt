@@ -1115,7 +1115,11 @@ class MemberMfaE2eTest {
 
         // 8: factor made inactive behind LOGIN_CHALLENGE pre-session (GET).
         assertSingleHopRestart("c7-ch-inact-get", mustChange = false, withFactor = true, mutate = { id, _ ->
-            sqlExec("UPDATE public.member_authenticators SET status = 'INACTIVE', secret_sealed = NULL WHERE member_id = '$id'")
+            sqlExec(
+                "UPDATE public.member_authenticators " +
+                    "SET status = 'INACTIVE', secret_sealed = NULL, encryption_key_version = NULL " +
+                    "WHERE member_id = '$id'",
+            )
         }, expectedNewLanding = "/auth/mfa/enroll") { cookies, _, _ ->
             getNoFollow("/auth/mfa/challenge", cookies)
         }
