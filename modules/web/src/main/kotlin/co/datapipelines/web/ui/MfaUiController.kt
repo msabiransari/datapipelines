@@ -26,6 +26,7 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Controller
+import org.springframework.transaction.TransactionException
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
@@ -120,12 +121,10 @@ class MfaUiController(
                 view("mfa/enroll", request, mapOf("accountLabel" to accountLabel(state.user.displayName, state.user.email)))
             }
 
-            MfaService.PreSessionState.PasswordChangeRequired -> {
-                ModelAndView("redirect:${MfaService.PASSWORD_PATH}")
-            }
-
-            MfaService.PreSessionState.AlreadyEnrolled -> {
-                ModelAndView("redirect:${MfaService.CHALLENGE_PATH}")
+            MfaService.PreSessionState.PasswordChangeRequired,
+            MfaService.PreSessionState.AlreadyEnrolled,
+            -> {
+                restartSignIn(request, response)
             }
 
             MfaService.PreSessionState.UserInactive -> {
@@ -168,12 +167,10 @@ class MfaUiController(
                 view("mfa/challenge", request, mapOf("accountLabel" to accountLabel(state.user.displayName, state.user.email)))
             }
 
-            MfaService.PreSessionState.PasswordChangeRequired -> {
-                ModelAndView("redirect:${MfaService.PASSWORD_PATH}")
-            }
-
-            MfaService.PreSessionState.NoActiveFactor -> {
-                ModelAndView("redirect:${MfaService.ENROLL_PATH}")
+            MfaService.PreSessionState.PasswordChangeRequired,
+            MfaService.PreSessionState.NoActiveFactor,
+            -> {
+                restartSignIn(request, response)
             }
 
             MfaService.PreSessionState.UserInactive -> {
@@ -212,7 +209,7 @@ class MfaUiController(
             }
 
             MfaService.VerifyResult.PasswordChangeRequired -> {
-                ModelAndView("redirect:${MfaService.PASSWORD_PATH}")
+                clearTxAndRedirect(response, "/login?error=mfa_required")
             }
 
             MfaService.VerifyResult.UserInactive -> {
@@ -288,6 +285,10 @@ class MfaUiController(
                 handleReplaceVerify(principal, code, request, response)
             }
 
+            STAGE_CANCEL -> {
+                handleReplaceCancel(principal, request, response)
+            }
+
             else -> {
                 view(
                     "mfa/replace",
@@ -317,12 +318,10 @@ class MfaUiController(
                 view("mfa/enroll-verify", request, displayModel(result.display))
             }
 
-            MfaService.EnrollStartResult.PasswordChangeRequired -> {
-                ModelAndView("redirect:${MfaService.PASSWORD_PATH}")
-            }
-
-            MfaService.EnrollStartResult.AlreadyEnrolled -> {
-                ModelAndView("redirect:${MfaService.CHALLENGE_PATH}")
+            MfaService.EnrollStartResult.PasswordChangeRequired,
+            MfaService.EnrollStartResult.AlreadyEnrolled,
+            -> {
+                clearTxAndRedirect(response, "/login?error=mfa_required")
             }
 
             is MfaService.EnrollStartResult.Rejected -> {
@@ -361,7 +360,7 @@ class MfaUiController(
             }
 
             MfaService.VerifyResult.PasswordChangeRequired -> {
-                ModelAndView("redirect:${MfaService.PASSWORD_PATH}")
+                clearTxAndRedirect(response, "/login?error=mfa_required")
             }
 
             MfaService.VerifyResult.UserInactive -> {
@@ -472,6 +471,16 @@ class MfaUiController(
         }
     }
 
+    private fun handleReplaceCancel(
+        principal: AuthenticatedPrincipal,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): ModelAndView {
+        mfaService.cancelReplacement(principal.userId, txToken(request))
+        val target = if (principal.workspace != null) "/settings" else "/workspaces"
+        return clearTxAndRedirect(response, target)
+    }
+
     // ------------------------------------------------------------------ error boundaries
 
     @ExceptionHandler(AuthRateLimitedException::class)
@@ -505,9 +514,9 @@ class MfaUiController(
         response: HttpServletResponse,
     ): ModelAndView? = writeUnavailable(error, request, response)
 
-    @ExceptionHandler(DataAccessException::class)
-    fun onDataAccess(
-        error: DataAccessException,
+    @ExceptionHandler(DataAccessException::class, TransactionException::class)
+    fun onStorageUnavailable(
+        error: RuntimeException,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): ModelAndView? {
@@ -556,7 +565,8 @@ class MfaUiController(
     }
 
     private fun wantsHtml(request: HttpServletRequest): Boolean =
-        request.getHeader(HttpHeaders.ACCEPT)?.contains("text/html", ignoreCase = true) == true
+        request.getHeader(HX_REQUEST_HEADER) == null &&
+            request.getHeader(HttpHeaders.ACCEPT)?.contains("text/html", ignoreCase = true) == true
 
     private fun replaceFormModel(
         principal: AuthenticatedPrincipal,
@@ -593,6 +603,14 @@ class MfaUiController(
             status,
         )
 
+    private fun restartSignIn(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): ModelAndView {
+        mfaService.cancelPreSession(txToken(request))
+        return clearTxAndRedirect(response, "/login?error=mfa_required")
+    }
+
     private fun clearTxAndRedirect(
         response: HttpServletResponse,
         target: String,
@@ -627,7 +645,9 @@ class MfaUiController(
     private companion object {
         const val STAGE_START = "start"
         const val STAGE_VERIFY = "verify"
+        const val STAGE_CANCEL = "cancel"
         const val NO_STORE = "no-store"
+        const val HX_REQUEST_HEADER = "HX-Request"
         const val INVALID_CODE_MESSAGE = "Invalid verification code. Please try again."
         const val INVALID_AUTH_TOKEN_MESSAGE = "Invalid or expired enrollment authorization token."
         private val log = LoggerFactory.getLogger(MfaUiController::class.java)

@@ -12,12 +12,15 @@
         <input type="hidden" name="stage" value="verify">
         <div class="app-login-field">
           <label for="mfa-replace-retry-code">New 6-digit verification code</label>
-          <input id="mfa-replace-retry-code" type="text" name="code" class="ds-input ds-mono" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s-]{6,12}">
+          <input id="mfa-replace-retry-code" type="text" name="code" class="ds-input ds-mono" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*[0-9]{3} ?[0-9]{3}\s*">
         </div>
         <div class="app-mfa-actions">
           <button type="submit" class="ds-button ds-button-primary">Confirm replacement</button>
-          <a th:href="@{/settings}" hx-boost="false" class="ds-button ds-button-ghost">Cancel</a>
         </div>
+      </form>
+      <form method="post" th:action="@{/auth/mfa/replace}" hx-boost="false" class="app-mfa-cancel-form">
+        <input type="hidden" name="stage" value="cancel">
+        <button type="submit" class="ds-button ds-button-ghost">Cancel</button>
       </form>
     </section>
   </div>

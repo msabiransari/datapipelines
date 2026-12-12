@@ -1,9 +1,12 @@
 package co.datapipelines.web.ui
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.jsoup.Jsoup
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.mock.web.MockServletContext
@@ -34,6 +37,23 @@ class MfaSetupPageRenderTest {
     @ValueSource(booleans = [true, false])
     fun `replacement renders the QR or manual setup instructions`(hasImage: Boolean) {
         assertSetupPage("mfa/replace-verify", hasImage)
+    }
+
+    @Test
+    fun `every code and currentCode input across MFA templates carries the browser-valid six-digit pattern (#1237 r9 C13)`() {
+        val resources = PathMatchingResourcePatternResolver().getResources("classpath*:templates/mfa/*.html")
+        val checked = mutableListOf<String>()
+        resources.sortedBy { it.filename }.forEach { resource ->
+            val doc = Jsoup.parse(resource.inputStream.bufferedReader().readText())
+            doc.select("input[name=code], input[name=currentCode]").forEach { input ->
+                val label = "${resource.filename}#${input.id()}"
+                checked += label
+                withClue(label) {
+                    input.attr("pattern") shouldBe CODE_PATTERN
+                }
+            }
+        }
+        checked.size shouldBe 6
     }
 
     private fun assertSetupPage(
@@ -68,5 +88,6 @@ class MfaSetupPageRenderTest {
         const val PROVISIONING_LABEL = "Sample provisioning URI"
         const val IMAGE = "data:image/svg+xml;base64,PHN2Zy8+"
         const val FALLBACK = "This address is too long for a QR code. Enter the manual key in your authenticator app."
+        const val CODE_PATTERN = """\s*[0-9]{3} ?[0-9]{3}\s*"""
     }
 }
