@@ -184,11 +184,14 @@ class McpServerAutoConfiguration {
         // #1038 — the bounded structured-body decoder `web` publishes from `datapipelines.endpoints.body-max-*`, so
         // `pipelines_execute`'s `request_body` obeys the configured limits; a provider, as a module slice has none.
         bodyDecoder: ObjectProvider<StructuredBodyDecoder>,
+        // #1245 — the deployment's org tier (declared by `web`'s OrgConfiguration): what `pipelines_execute_node` resolves
+        // against and what `calculators_list` lists. Required: a default would answer for another deployment.
+        org: co.datapipelines.pipeline.OrgContext,
         dashboardRuntime: ObjectProvider<DashboardMcpRuntime>? = null,
         dashboardCancellations: DashboardTestCancellationRegistry = DashboardTestCancellationRegistry(),
     ): List<McpTool> {
         val runtime =
-            inlineRuntime(pipelines, templates, templateEngines, datasources, introspector, jdbc)
+            inlineRuntime(pipelines, templates, templateEngines, datasources, introspector, jdbc, org)
         // The authoring capability (versioning §5.5), read from the same property web's guard
         // bean reads — immutable config, so two instances cannot disagree. The template tools
         // still take it, until slice B.
@@ -236,6 +239,7 @@ class McpServerAutoConfiguration {
                 executorConfig,
                 cancellationService,
                 mcpCallAudit,
+                org,
             ) +
             EndpointsTools.all(endpointPublishService) +
             LakeTableTools.all(datasources, lakeTableRegistryService) +
@@ -281,6 +285,7 @@ class McpServerAutoConfiguration {
         executorConfig: ExecutorConfig,
         cancellationService: ExecutionCancellationService,
         mcpCallAudit: McpCallAudit,
+        org: co.datapipelines.pipeline.OrgContext,
     ): List<McpTool> =
         listOf(
             DatasourcesListTool(datasources, factEnrichment, lens),
@@ -303,9 +308,9 @@ class McpServerAutoConfiguration {
             ExecutionsGetTool(executions),
             ExecutionsGetResultTool(executions, resultStore, resultUrls, executorConfig.result),
             ExecutionsCancelTool(executions, cancellationService, mcpCallAudit),
-            // 072: no collaborators at all — the catalog is a compile-time constant, which is
-            // exactly why these two need no workspace, no repository and no registry.
-            CalculatorsListTool(),
+            // 072: the catalog is a compile-time constant, which is exactly why these two need no
+            // workspace, no repository and no registry; the list also names the deployment's org keys.
+            CalculatorsListTool(org),
             CalculatorsGetTool(),
         )
 
@@ -369,11 +374,12 @@ class McpServerAutoConfiguration {
         datasources: DatasourceRegistry,
         introspector: SchemaIntrospector,
         jdbc: org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate,
+        org: co.datapipelines.pipeline.OrgContext,
     ): InlineRuntime {
         val checks = entryPointChecks(jdbc, templates, introspector, datasources)
         return InlineRuntime(
             sqlRunner = co.datapipelines.datasources.SqlRunner(datasources),
-            nodeResolver = co.datapipelines.templates.NodeSqlResolver(pipelines, templates, templateEngines),
+            nodeResolver = co.datapipelines.templates.NodeSqlResolver(pipelines, templates, templateEngines, org),
             usage = co.datapipelines.templates.TemplateUsageService(templates, pipelines),
             tableLearning = checks.first,
             renderFreshness = checks.second,

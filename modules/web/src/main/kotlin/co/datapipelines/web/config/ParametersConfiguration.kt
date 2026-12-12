@@ -76,7 +76,9 @@ class ParametersConfiguration {
         probe: SelectorRunner,
         // #737 — the restore recheck's entity question: PipelineLifecycleConfiguration's templateIds bean, by type.
         templateIds: TemplateIds,
-    ): ParameterSetValidator = ParameterSetValidator(config, registry, statuses, datasources, probe, templateIds = templateIds)
+        // #1245 — the deployment's own org keys are the ones a selector may bind (P30).
+        org: co.datapipelines.pipeline.OrgContext,
+    ): ParameterSetValidator = ParameterSetValidator(config, registry, statuses, datasources, probe, org, templateIds)
 
     @Bean
     @Suppress("LongParameterList") // one collaborator per seam; #517 added the writer guard
@@ -159,6 +161,7 @@ class ParametersConfiguration {
         probe: co.datapipelines.parameters.SelectorProbe,
         config: ParametersConfig,
         templateValidator: co.datapipelines.templates.TemplateValidator,
+        org: co.datapipelines.pipeline.OrgContext,
     ): co.datapipelines.web.parameters.ParameterSetTransferService =
         co.datapipelines.web.parameters
             .ParameterSetTransferService(
@@ -168,7 +171,7 @@ class ParametersConfiguration {
                 templateImport,
                 // #1135 r5 F3 — the same overlay the promotion receive validates over (the envelope's templates first).
                 co.datapipelines.web.parameters
-                    .ParameterSetReceiveValidation(engines, renderer, statuses, datasources, probe, config, templateValidator),
+                    .ParameterSetReceiveValidation(engines, renderer, statuses, datasources, probe, config, templateValidator, org),
             )
 
     /**

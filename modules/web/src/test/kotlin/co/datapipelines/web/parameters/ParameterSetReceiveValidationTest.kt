@@ -8,6 +8,7 @@ import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.SelectorProbe
 import co.datapipelines.parameters.SelectorProbeOutcome
 import co.datapipelines.pipeline.DatasourceFacts
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateLookup
 import co.datapipelines.pipeline.TemplateRef
@@ -24,6 +25,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.mockk.Called
 import io.mockk.every
 import io.mockk.mockk
@@ -50,7 +52,9 @@ class ParameterSetReceiveValidationTest {
     private val workspaceId = UUID.randomUUID()
 
     private val engines = WorkspaceTemplateEngines(repository, 16, 5_000, 64L * 1024 * 1024)
-    private val validation =
+    private val validation = validationFor(OrgContext.DEFAULTS)
+
+    private fun validationFor(org: OrgContext) =
         ParameterSetReceiveValidation(
             engines,
             renderer,
@@ -69,6 +73,7 @@ class ParameterSetReceiveValidationTest {
                     mapOf(co.datapipelines.scripting.ScriptLanguage.JSONATA to co.datapipelines.scripting.JsonataEngine()),
                 libraryResolver = LibraryResolver { engines.registryFor(it) },
             ),
+            org,
         )
 
     init {
@@ -107,6 +112,33 @@ class ParameterSetReceiveValidationTest {
         )
         verify { renderer wasNot Called }
         verify { statuses wasNot Called }
+    }
+
+    /**
+     * #1245 — a selector may bind the org keys of the RECEIVER (P30): accepted where this deployment defines the key, and
+     * refused before any probe where it does not. The overlay's validator used to judge every receiver by the shipped keys.
+     */
+    @Test
+    fun `a selector binding an org key is judged by the receiver's own org tier`() {
+        val body = SELECT_BODY.replace(" ORDER BY", " AND currency = :org_currency_code AND locale = :org_locale ORDER BY")
+        val binds = slot<Map<String, Any?>>()
+        every { probe.probe(any(), DATASOURCE, any(), capture(binds), any()) } returns SELECT_PROBED
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+
+        val accepted = validationFor(configured).validate(workspaceId, listOf(templatePayload(body)), listOf(entry(DOCUMENT)))
+
+        accepted.single().bound.name shouldBe SET_NAME
+        binds.captured["org_currency_code"] shouldBe "AED"
+        binds.captured["org_locale"] shouldBe "ar-AE"
+
+        val refusal =
+            shouldThrow<ParameterSetValidationException> {
+                validation.validate(workspaceId, listOf(templatePayload(body)), listOf(entry(DOCUMENT)))
+            }
+        val failure = refusal.result.failures.single()
+        failure.message shouldContain "org_currency_code"
+        failure.code shouldBe ParameterErrorCodes.BIND_UNDECLARED
+        verify(exactly = 1) { probe.probe(any(), any(), any(), any(), any()) }
     }
 
     @Test

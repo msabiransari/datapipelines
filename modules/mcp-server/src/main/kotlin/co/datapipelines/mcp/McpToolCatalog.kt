@@ -98,8 +98,9 @@ object McpToolCatalog {
             // 107 — cancellation IS a write (it ends a running execution), and the same-credential
             // rule makes the `mcp.tool.write` row the trace of WHOSE key stopped it.
             Entry("executions_cancel", mutating = true, permission = Permission.EXECUTION_CANCEL),
-            // 072 — the calculator catalog. Read, and read in the strongest sense: they return a
-            // property of the BUILD, identical for every caller and every workspace.
+            // 072 — the calculator catalog. Read, and read in the strongest sense: the kinds are a
+            // property of the BUILD and the org key names of the DEPLOYMENT (#1245), identical for
+            // every caller and every workspace.
             Entry("calculators_list", mutating = false, permission = Permission.CALCULATOR_READ),
             Entry("calculators_get", mutating = false, permission = Permission.CALCULATOR_READ),
             // 074 — published endpoints. `endpoints_create` and `endpoints_delete` write the

@@ -11,6 +11,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
@@ -132,6 +133,77 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(2)
+    fun `a configured currency selects the lake table indexed on release`() {
+        createTemplate(
+            REGIONAL_TEMPLATE,
+            "SELECT id FROM <#if (org_currency_code!\"\") == \"AED\">lk.events<#else>lk.uncoded</#if> " +
+                "WHERE CAST(:org_locale AS VARCHAR) IS NOT NULL AND CAST(:current_date AS DATE) IS NOT NULL",
+        )
+        val (id, hash) = createPipeline(REGIONAL_PIPELINE, listOf("read_regional" to REGIONAL_TEMPLATE))
+        releaseTemplate(REGIONAL_TEMPLATE)
+        val (released, body) = release(id, hash)
+
+        withClue("the release must index and land: $body") { released shouldBe 200 }
+        withClue(sourceJdbc.rows("SELECT status, reasons_json::text AS reasons FROM lake_reference_scans WHERE entity_id = '$id'")) {
+            sourceJdbc.rows(
+                "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                    "WHERE entity_id = '$id' AND resolved",
+            ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "events"))
+        }
+    }
+
+    @Test
+    @Order(2)
+    fun `a lake node binding a key an upstream calculator writes releases and indexes its table`() {
+        val template = "lk$RUN/events_writer_bind.sql"
+        val name = "lk$RUN/lake/events_read_writer_bind"
+        createTemplate(template, "SELECT id FROM lk.events WHERE id = :run_fiscal_quarter")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "run_fiscal_quarter"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("release response: $body") { status shouldBe 200 }
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
+    @Order(2)
+    fun `a calculator shadowing org_locale releases and indexes its lake table from the writer sample`() {
+        val template = "lk$RUN/events_writer_shadow_org_locale.sql"
+        val name = "lk$RUN/lake/events_read_writer_shadow_org_locale"
+        // Multiplying by 2 in a guarded assignment directive verifies the INTEGER writer sample (1) beat the
+        // deployment's STRING org_locale ("ar-AE"), which would fail arithmetic rendering.
+        createTemplate(template, "<#assign _locale = (org_locale!0) * 2>SELECT id FROM lk.events WHERE id = :org_locale")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "org_locale"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-shadow release response: $body") { status shouldBe 200 }
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
+    @Order(2)
+    fun `a lake node reading a calculator-written key in a bare directive releases and scans partial`() {
+        val template = "lk$RUN/events_writer_directive.sql"
+        val name = "lk$RUN/lake/events_read_writer_directive"
+        // A bare directive read inside a called macro stays legal under 078 A1 while classifying as partial;
+        // without writer-key sampling it fails to render and records unscannable.
+        createTemplate(template, "<#macro read_quarter><#local q = run_fiscal_quarter></#macro><@read_quarter/>SELECT id FROM lk.events")
+        val (id, hash) = createPipeline(writerPipelineDocument(name, template, "run_fiscal_quarter"))
+        releaseTemplate(template)
+
+        val (status, body) = release(id, hash)
+
+        withClue("writer-directive release response: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "partial"
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
     @Order(3)
     fun `a scanner that throws rolls the release back - the version stays DRAFT and no scan row exists`() {
         val (id, hash) = createPipeline(FAILING_PIPELINE, listOf("read_exact" to EXACT_TEMPLATE))
@@ -167,6 +239,22 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(4)
+    fun `importing the calculator-bind pipeline indexes its lake table`() {
+        val name = "lk$RUN/lake/events_read_writer_bind"
+        val id = pipelineId(name)
+        sourceJdbc.execute("DELETE FROM lake_reference_scans WHERE entity_id = '$id'")
+        val payload = pipelinePayload(name)
+        // GET /export uses PipelineResponses.full, which merges DerivedInputs into parameters (#1261); strip derived
+        // entries so the portable body matches the stored version's body_hash on re-import.
+        (payload.get("parameters") as? ObjectNode)?.remove("run_fiscal_quarter")
+        val (status, body) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(payload))
+        withClue("the writer-bind import must answer 200: $body") { status shouldBe 200 }
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "exact"
+        assertWriterTableIndexed(id)
+    }
+
+    @Test
     @Order(5)
     fun `the boot backfill indexes a released version with no scan row once - the second pass is a no-op`() {
         val id = pipelineId(PIPELINE)
@@ -176,6 +264,41 @@ class LakeReferenceIndexE2eTest {
         withClue("non-vacuity: the pass must scan the version it lacks") { scanned shouldBeGreaterThanOrEqual 1 }
         failed shouldBe 0
         sourceJdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$id' AND resolved") shouldBe "2"
+
+        backfillPass() shouldBe (0 to 0)
+    }
+
+    @Test
+    @Order(5)
+    fun `the boot backfill re-scans a row an older scanner stored unscannable - the org-key reader is indexed`() {
+        val id = pipelineId(REGIONAL_PIPELINE)
+        // What version 2 stored for the org-key reader: its references gone, its row unscannable for a render the
+        // deployment's own org values now satisfy.
+        sourceJdbc.execute("DELETE FROM lake_table_references WHERE entity_id = '$id'")
+        sourceJdbc.execute(
+            "UPDATE lake_reference_scans SET scanner_version = 2, status = 'unscannable', " +
+                "reasons_json = '[{\"site\":\"node:read_regional\",\"kind\":\"render_failed\"," +
+                "\"detail\":\"$REGIONAL_TEMPLATE@1\"}]'::jsonb WHERE entity_id = '$id'",
+        )
+        val stored =
+            sourceJdbc.rows(
+                "SELECT scanner_version::text AS scanner_version, status FROM lake_reference_scans WHERE entity_id = '$id'",
+            )
+        withClue("the plant must be one row of what version 2 stored: $stored") {
+            stored.size shouldBe 1
+            stored.first()["scanner_version"] shouldBe "2"
+            stored.first()["status"] shouldBe "unscannable"
+        }
+
+        val (scanned, failed) = backfillPass()
+        withClue("non-vacuity: the pass must re-scan the row the older scanner stored") { scanned shouldBeGreaterThanOrEqual 1 }
+        failed shouldBe 0
+        sourceJdbc.scalar("SELECT scanner_version::text FROM lake_reference_scans WHERE entity_id = '$id'") shouldBe SCANNER_VERSION
+        sourceJdbc.scalar("SELECT status FROM lake_reference_scans WHERE entity_id = '$id'") shouldNotBe "unscannable"
+        sourceJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "events"))
 
         backfillPass() shouldBe (0 to 0)
     }
@@ -440,6 +563,89 @@ class LakeReferenceIndexE2eTest {
         println("#791 kind (a) rows: source=${sourceJdbc.scalar(kindA)} receiver=${receiverJdbc.scalar(kindA)}")
         sourceJdbc.scalar(kindA) shouldBe "0"
         receiverJdbc.scalar(kindA) shouldBe "0"
+    }
+
+    @Test
+    @Order(14)
+    fun `the receiver with no currency code indexes the guarded fallback table`() {
+        registerEventsTableOn(receiverPort, table = "uncoded")
+        landPinnedTemplates(REGIONAL_PIPELINE)
+
+        val (status, body) = pushStep(pipelineStep(REGIONAL_PIPELINE))
+        withClue(body) { status shouldBe 200 }
+        val id = pipelineId(REGIONAL_PIPELINE)
+        receiverJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_regional", "ns" to "lk", "table_name" to "uncoded"))
+    }
+
+    @Test
+    @Order(15)
+    fun `a mandatory currency bind imports on the configured deployment and is refused by promotion receive`() {
+        val template = "lk$RUN/events_currency.sql"
+        val name = "lk$RUN/lake/events_read_currency"
+        createTemplate(template, "SELECT id FROM lk.events WHERE CAST(:org_currency_code AS VARCHAR) = 'AED'")
+        val (id, hash) = createPipeline(name, listOf("read_currency" to template))
+        releaseTemplate(template)
+        release(id, hash).first shouldBe 200
+        val (imported, importedBody) = rest("POST", "/api/v1/pipelines/import", mapper.writeValueAsString(pipelinePayload(name)))
+        withClue(importedBody) { imported shouldBe 200 }
+
+        landPinnedTemplates(name)
+        val before = receiverFingerprint()
+        val (refused, body) = pushStep(pipelineStep(name))
+        withClue(body) { refused shouldBe 409 }
+        val error = body.path("error")
+        error.path("code").asText() shouldBe "pipeline.import.context_key_missing"
+        error.path("details").path("missing_context_keys").map { it.asText() } shouldBe listOf("org_currency_code")
+        receiverFingerprint() shouldBe before
+    }
+
+    @Test
+    @Order(16)
+    fun `live calculator discovery shows the locale on both servers and the code only where configured`() {
+        val always =
+            listOf("org_currency_name", "org_currency_symbol", "org_fiscal_start_date", "org_week_start", "org_timezone", "org_locale")
+
+        orgKeysViaMcp(port) shouldBe always + "org_currency_code"
+        orgKeysViaMcp(receiverPort) shouldBe always
+    }
+
+    private fun orgKeysViaMcp(target: Int): List<String> {
+        val (status, minted) =
+            rest("POST", "/api/v1/auth/api-keys", """{"name":"locale-discovery","kind":"mcp","role":"promoter"}""", target = target)
+        status shouldBe 201
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$target/mcp"))
+                .header("DP-API-Key", minted.path("data").path("key").asText())
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .POST(
+                    HttpRequest.BodyPublishers.ofString(
+                        """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"calculators_list","arguments":{}}}""",
+                    ),
+                ).build()
+        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
+        response.statusCode() shouldBe 200
+        val envelope =
+            response
+                .body()
+                .lineSequence()
+                .map { it.removePrefix("data:").trim() }
+                .first { it.startsWith("{\"jsonrpc\"") }
+        val result = mapper.readTree(envelope).path("result")
+        result.path("isError").asBoolean(false) shouldBe false
+        val payload =
+            mapper.readTree(
+                result
+                    .path("content")
+                    .path(0)
+                    .path("text")
+                    .asText(),
+            )
+        return payload.path("context_keys").path("org").map { it.asText() }
     }
 
     // ---- #791 helpers ----------------------------------------------------------------------------
@@ -726,14 +932,16 @@ class LakeReferenceIndexE2eTest {
         nodes: List<Pair<String, String>>,
         source: String = DATASOURCE,
         extraNodes: List<Map<String, Any?>> = emptyList(),
-    ): Pair<String, String> {
+    ): Pair<String, String> = createPipeline(pipelineDocument(name, nodes, source, extraNodes))
+
+    private fun createPipeline(document: ObjectNode): Pair<String, String> {
         val (status, created) =
             rest(
                 "POST",
                 "/api/v1/pipelines",
-                mapper.writeValueAsString(pipelineDocument(name, nodes, source, extraNodes)),
+                mapper.writeValueAsString(document),
             )
-        withClue("pipeline $name must create: $created") { status shouldBe 201 }
+        withClue("pipeline ${document.path("name").asText()} must create: $created") { status shouldBe 201 }
         val data = created.path("data")
         return data.path("id").asText() to data.path("draft").path("body_hash").asText()
     }
@@ -767,6 +975,37 @@ class LakeReferenceIndexE2eTest {
         }
         extraNodes.forEach { array.add(mapper.valueToTree<JsonNode>(it)) }
         return document
+    }
+
+    private fun writerPipelineDocument(
+        name: String,
+        template: String,
+        contextKey: String,
+    ): ObjectNode {
+        val calculator =
+            mapOf(
+                "id" to "quarter",
+                "description" to "Calculate the fiscal quarter of a fixed date",
+                "type" to "CALCULATOR",
+                "kind" to "fiscal_quarter",
+                "inputs" to mapOf("date" to "2026-12-11", "fiscal_start" to "09-15"),
+                "context_key" to contextKey,
+                "depends_on" to emptyList<String>(),
+            )
+        val document = pipelineDocument(name, listOf("read_events" to template), DATASOURCE, extraNodes = listOf(calculator))
+        document
+            .path("nodes")
+            .first()
+            .withArrayProperty("depends_on")
+            .add("quarter")
+        return document
+    }
+
+    private fun assertWriterTableIndexed(id: String) {
+        sourceJdbc.rows(
+            "SELECT node_id, array_to_string(namespace, '.') AS ns, table_name FROM lake_table_references " +
+                "WHERE entity_id = '$id' AND resolved",
+        ) shouldBe listOf(mapOf("node_id" to "read_events", "ns" to "lk", "table_name" to "events"))
     }
 
     /** Releases the DRAFT template [id] v1 through its own route, at its stored hash (the legacy cascade flag is gone, #876 r3). */
@@ -922,6 +1161,8 @@ class LakeReferenceIndexE2eTest {
         private val BRANCHING_TEMPLATE = "lk$RUN/events_branching.sql"
         private val PIPELINE = "lk$RUN/lake/events_read"
         private val FAILING_PIPELINE = "lk$RUN/lake/events_read_failing"
+        private val REGIONAL_TEMPLATE = "lk$RUN/events_regional.sql"
+        private val REGIONAL_PIPELINE = "lk$RUN/lake/events_read_regional"
         private val FILE_DATASOURCE = "lk790_$RUN"
 
         /** #792 — #791's cases 9 and 10, each set up once per run (by tag). */
@@ -942,7 +1183,7 @@ class LakeReferenceIndexE2eTest {
             )
 
         /** `LakeReferenceScanService.SCANNER_VERSION` — spelled here, since this module cannot import it. */
-        private const val SCANNER_VERSION = "2"
+        private const val SCANNER_VERSION = "3"
 
         private val sourceDb = SharedE2e.scratchDatabase("lake_reference_778_src")
         private val receiverDb = SharedE2e.scratchDatabase("lake_reference_778_recv")
@@ -974,6 +1215,9 @@ class LakeReferenceIndexE2eTest {
             registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
             registry.add("datapipelines.auth.local.enabled") { "true" }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            registry.add("datapipelines.org.locale") { "AR-ae" }
+            registry.add("datapipelines.org.timezone") { "Asia/Dubai" }
+            registry.add("datapipelines.org.currency.code") { "AED" }
             // #791 — this context is the SENDER of cases 9 to 11: its target is the receiver, booted in [bootReceiver]
             // before these suppliers are read (the two keys `PromotionTwoDeploymentE2eTest` passes its dev deployment).
             registry.add("datapipelines.deployment.promotion.target.base-url") { "http://localhost:$receiverPort" }

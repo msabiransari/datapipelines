@@ -568,8 +568,23 @@ class ParameterEvaluatorTest {
             store.binds[ContextKeys.CURRENT_DATE] shouldBe LocalDate.parse("2026-09-28")
             store.binds[ContextKeys.CURRENT_TIMESTAMP] shouldBe CLOCK.instant()
             store.binds[OrgContext.TIMEZONE] shouldBe "Pacific/Auckland"
+            store.binds[OrgContext.LOCALE] shouldBe "en-US"
+            store.binds.containsKey(OrgContext.CURRENCY_CODE) shouldBe false
+            store.context.containsKey(OrgContext.CURRENCY_CODE) shouldBe false
             (ContextKeys.EXECUTION_ID in store.binds) shouldBe false
             selectors.resolvers.get() shouldBe 1
+        }
+
+        @Test
+        fun `selector evaluation can render and bind both configured organization settings`() {
+            val org = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+            evaluate(twenty, "regions" to listOf("EAST", "WEST"), with = evaluator(org = org))
+
+            val store = selectors.requestsFor("acme/sales/store.sql").single()
+            store.binds[OrgContext.LOCALE] shouldBe "ar-AE"
+            store.binds[OrgContext.CURRENCY_CODE] shouldBe "AED"
+            store.context[OrgContext.LOCALE] shouldBe "ar-AE"
+            store.context[OrgContext.CURRENCY_CODE] shouldBe "AED"
         }
 
         @Test

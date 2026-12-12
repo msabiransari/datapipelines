@@ -1,6 +1,6 @@
 # Datasources Specification
 
-**Status:** v2.90 (frozen contract — additive-only changes after this point)
+**Status:** v2.92 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
 **Last updated:** 2026-12-11
@@ -1636,7 +1636,10 @@ On boot, a backfill scans each released version that has no row, or a row from a
 
 - **A site** is a pipeline node whose `source` is a LAKE datasource, or a parameter-set
   selector whose `source.datasource` is LAKE. Each one is rendered the way the editor renders
-  it: the §12.6 sample values, and for a selector the org tier plus a type sample per parent.
+  it: the §12.6 sample values over the deployment's org and platform values, and for a selector the
+  same values plus a type sample per parent. A key another node of the pipeline writes is rendered
+  from its §12.6 sample (never the deployment's value), so such a node is indexed and never blocks
+  the release.
   The rendered SQL is then handed to the engine's OWN parser (`json_serialize_sql`, on a
   parse-only in-memory connection with `enable_external_access = false`). Regex never decides
   what a table is: the parser sees CTE names, quoted identifiers, comments and table functions
@@ -1937,6 +1940,8 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v2.92 | #1255 | §8C.9: scanner version 3. A site renders over the deployment's org and platform values (#1245) and a key another node writes takes its sample (#1256), so the boot backfill re-scans what is indexed. No wire change. |
+| 2026-12-11 | v2.91 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |
 | 2026-12-11 | v2.90 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |
 | 2026-12-11 | v2.89 | 1229 (#1229) | **§5.8:** the standing part of the author-SQL guard also refuses statements: `ATTACH`, `IMPORT DATABASE`, and two kinds new in DuckDB 2.0. **§3.2 and §4.2A:** what a lake's `attach` location may be, refused at save and at pool build. **§5.9:** the dated compatibility entry. |
 | 2026-12-11 | v2.88 | 1229 (#1229) | **§4.2A and §5.6–§5.8:** lake startup closes implicit cloud credential fallback and custom extension trust. The author-SQL guard has temporary and standing refusals, and the reviewed table-function inventory is checked on each upgrade. |
