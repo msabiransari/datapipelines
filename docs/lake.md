@@ -1234,6 +1234,11 @@ aggregate deliveries reserve from) and the part's scratch database.
   fails compaction before the scratch database opens, leaving the table as it was. The second secret goes away once the
   pinned DuckDB carries the fix.
 
+  **Very wide rows (#1272).** With a 512 MiB file and row-group profile (8 MiB effective row groups), a sorted rewrite
+  of 600,000 rows with about 1,950 characters of text each completed within the 1 GiB DuckDB limit. At 900,000 rows of the
+  same data, DuckDB ran out of memory. When this happens the run fails, the failed group commits nothing, and its input
+  files stay in the table. Appends and reads continue as before.
+
 - **The limits, and what `capacity` means.** The *whole-run limit* is the smallest of the profile's cap (source `cap`),
   the most scratch any run can be granted ÷ the factor (`scratch`) and a whole `job-timeout` at
   `compaction-bytes-per-second` (`time`); the *limit now* is the smallest of that, this run's grant ÷ the factor and the
@@ -1276,7 +1281,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. The append writer is unchanged. |
+| 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
 | 2026-12-10 | v1.40 | 1229 (#1229) | §7, *Files are written in the table's order*: the sentence about a scan that ended short is removed with #994's guard. On the pinned driver (2.0.1.0) an engine error during a scan throws and fails the append. §9: the egress end-by bound states what DuckDB 2.0's retries of a throttled request do to it. |
 | 2026-11-16 | v1.39 | 997 (#997, dp-lake P6 evidence, round 4) | **§6 Deliveries** gains *The shipped largest delivery and its scratch*: `max-delivery-bytes` 2GB → 1GB (owner ruling 2026-11-16), what a delivery reserves whatever its size, the compaction ceiling at the shipped values (10 GiB, 0 before) and what #997's control observed beside two deliveries, the refusal of a delivery above the limit (code, stage, timing), raising `max-delivery-bytes` with `scratch-bytes` (the measured 2 GiB example, #1013, #1021), and #1024. |
