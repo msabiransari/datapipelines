@@ -5,6 +5,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Test
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.TransactionCallback
@@ -19,6 +20,8 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Unit tests for [MfaSealer] (#1237, dp-auth-spec §4): AES-256-GCM sealing with `AAD = memberId`,
  * version-byte mismatch refusal, cross-member AAD tamper refusal, and bounded `rewrapBatch`.
+ * Every `rewrapBatch` case pins the run's order (#1237 r8 D5): close expired older-key setups,
+ * then walk, then count, the count taking no clock.
  */
 class MfaSealerTest {
     private val keyV1 = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -62,17 +65,25 @@ class MfaSealerTest {
             captured += secondArg<ByteArray>()
             true
         }
-        every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 0, pendingSetups = 0)
+        every { repo.closeExpiredOldKeySetups(2, NOW) } returns 1
+        every { repo.countSeedsNeedingRewrap(2) } returns MfaRepository.RewrapCounts(activeRemaining = 0, pendingSetups = 0)
         val tx = CountingTx()
 
         val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
 
-        summary shouldBe MfaSealer.RewrapSummary(rewrapped = 1, remaining = 0, pendingSetups = 0, currentKeyVersion = 2)
+        summary shouldBe
+            MfaSealer.RewrapSummary(rewrapped = 1, remaining = 0, pendingSetups = 0, currentKeyVersion = 2, closedSetups = 1)
         captured.size shouldBe 1
         (captured.single()[0].toInt() and 0xFF) shouldBe 2
         v2Sealer.open(memberId, captured.single(), 2) shouldBe seed
-        tx.transactions shouldBe 2
+        // One transaction for the close step, one per row, one that found no candidate.
+        tx.transactions shouldBe 3
         tx.rollbacks shouldBe 0
+        verifyOrder {
+            repo.closeExpiredOldKeySetups(2, NOW)
+            repo.lockNextActiveFactorForRewrap(2, null)
+            repo.countSeedsNeedingRewrap(2)
+        }
     }
 
     @Test
@@ -94,7 +105,8 @@ class MfaSealerTest {
             written[firstArg()] = secondArg()
             true
         }
-        every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 1, pendingSetups = 2)
+        every { repo.closeExpiredOldKeySetups(2, NOW) } returns 0
+        every { repo.countSeedsNeedingRewrap(2) } returns MfaRepository.RewrapCounts(activeRemaining = 1, pendingSetups = 2)
         val tx = CountingTx()
 
         val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
@@ -102,6 +114,12 @@ class MfaSealerTest {
         summary.rewrapped shouldBe 2
         summary.remaining shouldBe 1
         summary.pendingSetups shouldBe 2
+        summary.closedSetups shouldBe 0
+        verifyOrder {
+            repo.closeExpiredOldKeySetups(2, NOW)
+            repo.lockNextActiveFactorForRewrap(2, null)
+            repo.countSeedsNeedingRewrap(2)
+        }
         summary.failures shouldBe listOf(MfaSealer.RewrapFailure(corruptId, "MfaSeedVersionMismatchException"))
         written.keys shouldBe setOf(goodB, goodC)
         v2Sealer.open(goodB, written.getValue(goodB), 2) shouldBe seedB
@@ -125,13 +143,20 @@ class MfaSealerTest {
                 every { repo.lockNextActiveFactorForRewrap(2, prev) } returns rows.getValue(next)
             }
             every { repo.updateRewrappedSeed(any(), any(), 2, NOW) } returns true
-            every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 2, pendingSetups = 0)
+            every { repo.closeExpiredOldKeySetups(2, NOW) } returns 3
+            every { repo.countSeedsNeedingRewrap(2) } returns MfaRepository.RewrapCounts(activeRemaining = 2, pendingSetups = 0)
             return v2Sealer.rewrapBatch(repo, CountingTx(), batchLimit = 2, clock = { NOW }) to repo
         }
 
         val (okSummary, okRepo) = walk(good)
         okSummary.rewrapped shouldBe 2
+        okSummary.closedSetups shouldBe 3
         verify(exactly = 0) { okRepo.lockNextActiveFactorForRewrap(2, ids[1]) }
+        verifyOrder {
+            okRepo.closeExpiredOldKeySetups(2, NOW)
+            okRepo.lockNextActiveFactorForRewrap(2, null)
+            okRepo.countSeedsNeedingRewrap(2)
+        }
 
         val (badSummary, badRepo) = walk(bad)
         badSummary.rewrapped shouldBe 0

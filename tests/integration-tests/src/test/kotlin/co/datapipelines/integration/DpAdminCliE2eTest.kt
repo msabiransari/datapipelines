@@ -45,7 +45,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin mfa-bootstrap succeeds for local admin, OIDC admin, and workspace member under dp_runtime`() {
         val db = SharedE2e.scratchDatabase("dp_admin_bootstrap_ok_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
 
         val localAdminId = insertUser(db, "local-admin@cli.test", provider = "bootstrap", isAdmin = true, isActive = true)
         val oidcAdminId = insertUser(db, "oidc-admin@cli.test", provider = "google", isAdmin = true, isActive = true)
@@ -54,7 +54,7 @@ class DpAdminCliE2eTest {
         val encKey = E2eSession.newSecret()
 
         val localRes =
-            runCli(
+            DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--bootstrap-admin"),
                 db = db,
                 extraProps =
@@ -72,7 +72,7 @@ class DpAdminCliE2eTest {
         countOpenAuthorizations(db, localAdminId) shouldBe 1
 
         val oidcRes =
-            runCli(
+            DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--bootstrap-admin"),
                 db = db,
                 extraProps =
@@ -86,7 +86,7 @@ class DpAdminCliE2eTest {
         countOpenAuthorizations(db, oidcAdminId) shouldBe 1
 
         val memberRes =
-            runCli(
+            DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
                 db = db,
                 extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
@@ -99,7 +99,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin mfa-bootstrap leaves an unannounced social member's notice pending`() {
         val db = SharedE2e.scratchDatabase("dp_admin_bootstrap_pending_notice_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val memberId = insertUser(db, "pending-notice@cli.test", provider = "google", isAdmin = false, isActive = true)
         addDefaultMembership(db, memberId)
         DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { connection ->
@@ -109,7 +109,7 @@ class DpAdminCliE2eTest {
             }
 
             val result =
-                runCli(
+                DpAdminCli.run(
                     args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
                     db = db,
                     extraProps = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret()),
@@ -129,7 +129,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin mfa-bootstrap refuses ineligible, unprivileged, inactive, and non-human targets with zero stdout`() {
         val db = SharedE2e.scratchDatabase("dp_admin_bootstrap_refuse_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
 
         val unaffiliatedId = insertUser(db, "unaffiliated@cli.test", provider = "local", isAdmin = false, isActive = true)
         val inactiveId = insertUser(db, "inactive@cli.test", provider = "local", isAdmin = true, isActive = false)
@@ -139,7 +139,7 @@ class DpAdminCliE2eTest {
         // --bootstrap-admin refuses non-admin (never elevates), inactive, and missing email with zero stdout.
         listOf("unaffiliated@cli.test", "inactive@cli.test", "nobody@cli.test").forEach { badEmail ->
             val bad =
-                runCli(
+                DpAdminCli.run(
                     args = arrayOf("mfa-bootstrap", "--bootstrap-admin"),
                     db = db,
                     extraProps =
@@ -156,7 +156,7 @@ class DpAdminCliE2eTest {
         // --member refuses unaffiliated (no workspace/invite/admin), inactive, service (non-human), and unknown UUID.
         listOf(unaffiliatedId, inactiveId, serviceId, UUID.randomUUID()).forEach { badId ->
             val bad =
-                runCli(
+                DpAdminCli.run(
                     args = arrayOf("mfa-bootstrap", "--member", badId.toString()),
                     db = db,
                     extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
@@ -165,7 +165,12 @@ class DpAdminCliE2eTest {
             bad.stdout.shouldBeEmpty()
         }
 
-        val usage = runCli(args = arrayOf("mfa-bootstrap"), db = db, extraProps = mapOf("datapipelines.db.encryption-key" to encKey))
+        val usage =
+            DpAdminCli.run(
+                args = arrayOf("mfa-bootstrap"),
+                db = db,
+                extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
+            )
         usage.exitCode shouldBe 2
         usage.stdout.shouldBeEmpty()
     }
@@ -188,14 +193,14 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin mfa-rewrap rotates v1 seeds to v2 under dp_runtime with an unchanged stdout line`() {
         val db = SharedE2e.scratchDatabase("dp_admin_rewrap_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
 
         val memberId = insertUser(db, "rewrap@cli.test", provider = "local", isAdmin = false, isActive = true)
         val keyV1 = E2eSession.newSecret()
         val keyV2 = E2eSession.newSecret()
         val secret = E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, "rewrap@cli.test", keyV1)
 
-        val rewrapped = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        val rewrapped = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         rewrapped.exitCode shouldBe 0
         rewrapped.stdout shouldBe "rewrapped=1 remaining=0 pending=0 current_key_version=2\n"
         readKeyVersion(db, memberId) shouldBe 2
@@ -203,9 +208,9 @@ class DpAdminCliE2eTest {
     }
 
     @Test
-    fun `dp-admin mfa-rewrap reports pending setups on an old key until more than one minute after expiry`() {
+    fun `dp-admin mfa-rewrap reports pending setups on an old key and closes them more than one minute after expiry`() {
         val db = SharedE2e.scratchDatabase("dp_admin_rewrap_pending_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
 
         val activeMemberId = insertUser(db, "rewrap-active@cli.test", provider = "local", isAdmin = false, isActive = true)
         val pendingMemberId = insertUser(db, "rewrap-pending@cli.test", provider = "local", isAdmin = false, isActive = true)
@@ -214,7 +219,7 @@ class DpAdminCliE2eTest {
         val activeSecret = E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, "rewrap-active@cli.test", keyV1)
         val pendingChallengeId = insertPendingEnrollmentOnKey(db, pendingMemberId, keyV1, keyVersion = 1)
 
-        val firstRun = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        val firstRun = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         firstRun.exitCode shouldBe 0
         firstRun.stdout shouldBe "rewrapped=1 remaining=0 pending=1 current_key_version=2\n"
         readKeyVersion(db, activeMemberId) shouldBe 2
@@ -227,9 +232,25 @@ class DpAdminCliE2eTest {
                 "WHERE id = '$pendingChallengeId'",
         )
 
-        val secondRun = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        val secondRun = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         secondRun.exitCode shouldBe 0
         secondRun.stdout shouldBe "rewrapped=0 remaining=0 pending=0 current_key_version=2\n"
+        // #1237 r8 D2: the run closed the expired older-key setup under its row lock, as a consume does.
+        val closed =
+            DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { c ->
+                c
+                    .prepareStatement(
+                        "SELECT consumed_at IS NOT NULL, pending_secret_sealed IS NULL, pending_encryption_key_version IS NULL " +
+                            "FROM public.member_mfa_challenges WHERE id = ?",
+                    ).use { ps ->
+                        ps.setObject(1, pendingChallengeId)
+                        ps.executeQuery().use { rs ->
+                            rs.next() shouldBe true
+                            listOf(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3))
+                        }
+                    }
+            }
+        closed shouldBe listOf(true, true, true)
     }
 
     private fun insertPendingEnrollmentOnKey(
@@ -270,7 +291,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin mfa-rewrap passes over a corrupt first row, rewraps the rows after it and exits 1 with empty stdout`() {
         val db = SharedE2e.scratchDatabase("dp_admin_rewrap_partial_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val keyV1 = E2eSession.newSecret()
         val keyV2 = E2eSession.newSecret()
         val corruptId = UUID.fromString("10000000-0000-4000-8000-000000001237")
@@ -284,7 +305,7 @@ class DpAdminCliE2eTest {
             }
         sql(db, "UPDATE public.member_authenticators SET secret_sealed = set_byte(secret_sealed, 0, 2) WHERE member_id = '$corruptId'")
 
-        val run = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        val run = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
 
         run.exitCode shouldBe 1
         run.stdout.shouldBeEmpty()
@@ -303,7 +324,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin context close failure keeps exit 0 and exactly the one token line on stdout`() {
         val db = SharedE2e.scratchDatabase("dp_admin_close_fail_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val memberId = insertUser(db, "close@cli.test", provider = "local", isAdmin = false, isActive = true)
         addDefaultMembership(db, memberId)
         val throwingClose: (Any) -> Unit = { ctx ->
@@ -312,7 +333,7 @@ class DpAdminCliE2eTest {
         }
 
         val res =
-            runCli(
+            DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
                 db = db,
                 extraProps = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret()),
@@ -330,7 +351,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin failed stdout write exits 1 with a stderr diagnostic`() {
         val db = SharedE2e.scratchDatabase("dp_admin_write_fail_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val memberId = insertUser(db, "write@cli.test", provider = "local", isAdmin = false, isActive = true)
         addDefaultMembership(db, memberId)
         val broken =
@@ -339,7 +360,7 @@ class DpAdminCliE2eTest {
             }
 
         val res =
-            runCli(
+            DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
                 db = db,
                 extraProps = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret()),
@@ -359,7 +380,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `packaged dp-admin wrapper prints exactly one token line on stdout and nothing on refusal`() {
         val db = SharedE2e.scratchDatabase("dp_admin_wrapper_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val memberId = insertUser(db, "wrapper@cli.test", provider = "local", isAdmin = false, isActive = true)
         addDefaultMembership(db, memberId)
 
@@ -385,7 +406,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `dp-admin bootstrap racing a code verification takes the challenge lock first and never deadlocks`() {
         val db = SharedE2e.scratchDatabase("dp_admin_lock_order_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
         val memberId = insertUser(db, "lock@cli.test", provider = "local", isAdmin = false, isActive = true)
         addDefaultMembership(db, memberId)
         E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, "lock@cli.test", E2eSession.newSecret())
@@ -407,7 +428,7 @@ class DpAdminCliE2eTest {
                 waitingOnTable = "member_mfa_challenges",
             ) {
                 val res =
-                    runCli(
+                    DpAdminCli.run(
                         args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
                         db = db,
                         extraProps = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret()),
@@ -423,7 +444,7 @@ class DpAdminCliE2eTest {
     @Test
     fun `V71 DDL rehearsal applies cleanly with least-privilege runtime grants and drops cleanly without harming prior tables`() {
         val db = SharedE2e.scratchDatabase("v71_rehearsal_1237")
-        migrateWithSplitLogins(db)
+        DpAdminCli.migrateWithSplitLogins(db)
 
         // Verify dp_runtime has SELECT/INSERT/UPDATE/DELETE on all 3 tables, and NO TRUNCATE/DDL privileges.
         DriverManager.getConnection(db.jdbcUrl, MetadataLogins.RUNTIME, db.password).use { c ->
@@ -445,72 +466,6 @@ class DpAdminCliE2eTest {
                 }
             }
         }
-    }
-
-    private data class CliResult(
-        val exitCode: Int,
-        val stdout: String,
-        val stderr: String,
-    )
-
-    private fun runCli(
-        args: Array<String>,
-        db: SharedE2e.SharedPostgresRef,
-        extraProps: Map<String, Any>,
-        out: PrintStream? = null,
-        closeContext: (Any) -> Unit = { (it as AutoCloseable).close() },
-    ): CliResult {
-        val outBuf = ByteArrayOutputStream()
-        val errBuf = ByteArrayOutputStream()
-        val props =
-            buildMap<String, Any> {
-                put("spring.datasource.url", db.jdbcUrl)
-                put("spring.datasource.username", MetadataLogins.RUNTIME)
-                put("spring.datasource.password", db.password)
-                // dp-admin never runs Flyway; prevent test MetadataLoginsInitializer from trying to provision roles as dp_runtime.
-                put("spring.flyway.user", MetadataLogins.MIGRATOR)
-                putAll(extraProps)
-            }
-        val mainType = Class.forName("co.datapipelines.web.admin.DpAdminMain")
-        val instance = mainType.getField("INSTANCE").get(null)
-        val method =
-            mainType.getMethod(
-                "execute",
-                Array<String>::class.java,
-                PrintStream::class.java,
-                PrintStream::class.java,
-                Map::class.java,
-                Function0::class.java,
-                Function1::class.java,
-            )
-        val code =
-            method.invoke(
-                instance,
-                args,
-                out ?: PrintStream(outBuf, true, StandardCharsets.UTF_8),
-                PrintStream(errBuf, true, StandardCharsets.UTF_8),
-                props,
-                { java.time.Instant.now() },
-                closeContext,
-            ) as Int
-        return CliResult(code, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8))
-    }
-
-    private fun migrateWithSplitLogins(db: SharedE2e.SharedPostgresRef) {
-        synchronized(MetadataLogins) { MetadataLogins.provision(db.jdbcUrl, db.username, db.password) }
-        val flywayClass = Class.forName("org.flywaydb.core.Flyway")
-        val cfg = flywayClass.getMethod("configure").invoke(null)
-        cfg.javaClass
-            .getMethod("dataSource", String::class.java, String::class.java, String::class.java)
-            .invoke(cfg, db.jdbcUrl, MetadataLogins.MIGRATOR, db.password)
-        cfg.javaClass
-            .getMethod("locations", Array<String>::class.java)
-            .invoke(cfg, arrayOf("classpath:db/migration"))
-        cfg.javaClass
-            .getMethod("placeholders", Map::class.java)
-            .invoke(cfg, mapOf("runtimeRole" to MetadataLogins.RUNTIME))
-        val flyway = cfg.javaClass.getMethod("load").invoke(cfg)
-        flyway.javaClass.getMethod("migrate").invoke(flyway)
     }
 
     private fun insertUser(
@@ -643,7 +598,7 @@ class DpAdminCliE2eTest {
     private fun runPackaged(
         db: SharedE2e.SharedPostgresRef,
         vararg args: String,
-    ): CliResult {
+    ): DpAdminCli.Result {
         val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
         val scriptArguments = wrapperArguments(jarFile().absolutePath)
         val stdout = Files.createTempFile("dp-admin-wrapper", ".out").toFile()
@@ -663,7 +618,7 @@ class DpAdminCliE2eTest {
         val child = builder.start()
         try {
             check(child.waitFor(CHILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "dp-admin child did not exit within $CHILD_TIMEOUT_SECONDS s" }
-            return CliResult(child.exitValue(), stdout.readText(StandardCharsets.UTF_8), stderr.readText(StandardCharsets.UTF_8))
+            return DpAdminCli.Result(child.exitValue(), stdout.readText(StandardCharsets.UTF_8), stderr.readText(StandardCharsets.UTF_8))
         } finally {
             child.destroyForcibly()
             stdout.delete()

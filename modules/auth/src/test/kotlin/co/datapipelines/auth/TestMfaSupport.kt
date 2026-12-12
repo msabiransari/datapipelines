@@ -95,6 +95,79 @@ internal object TestMfaSupport {
         }
     }
 
+    /**
+     * A six-digit code that none of [seeds] accepts at [step] or within the verification window
+     * either side of it (#1237 r8 D13). A negative case is derived, never a literal that a random
+     * seed could make valid by chance.
+     */
+    fun codeRejectedByAll(
+        step: Long,
+        vararg seeds: String,
+    ): String {
+        require(seeds.isNotEmpty()) { "At least one seed is required" }
+        val accepted = seeds.flatMap { acceptedCodes(it, step) }.toSet()
+        return (0 until CODE_SPACE).asSequence().map { it.toString().padStart(TotpEngine.DIGITS, '0') }.first { it !in accepted }
+    }
+
+    /** The codes [seed] accepts at [step]: the step itself and [TotpEngine.WINDOW_RADIUS] steps either side. */
+    fun acceptedCodes(
+        seed: String,
+        step: Long,
+    ): Set<String> = (step - TotpEngine.WINDOW_RADIUS..step + TotpEngine.WINDOW_RADIUS).map { TotpEngine.codeAt(seed, it) }.toSet()
+
+    /**
+     * The first instant from [start], moving one step at a time, at which [codeSeed]'s own code is
+     * outside every code [rejectingSeed] accepts. Fails loudly after [maxSteps] steps.
+     */
+    fun firstInstantRejecting(
+        start: Instant,
+        codeSeed: String,
+        rejectingSeed: String,
+        maxSteps: Int = MAX_STEPS_TO_SEPARATE,
+    ): Instant {
+        repeat(maxSteps) { i ->
+            val at = start.plusSeconds(i * TotpEngine.PERIOD_SECONDS)
+            val step = TotpEngine.stepFor(at)
+            if (TotpEngine.codeAt(codeSeed, step) !in acceptedCodes(rejectingSeed, step)) return at
+        }
+        error("The two seeds' codes collided for $maxSteps consecutive steps")
+    }
+
+    private const val CODE_SPACE = 1_000_000
+    private const val MAX_STEPS_TO_SEPARATE = 32
+
+    /** Inserts one MFA transaction row as a repository test needs it; returns its id. */
+    @Suppress("LongParameterList")
+    fun insertSeededChallenge(
+        mfa: MfaRepository,
+        memberId: UUID,
+        purpose: MfaChallengePurpose,
+        sealed: MfaSealer.SealedSeed?,
+        authorizedFactorEpoch: Int?,
+        createdAt: Instant,
+        expiresAt: Instant,
+    ): UUID {
+        val id = UUID.randomUUID()
+        mfa.insertChallenge(
+            id = id,
+            tokenDigest = MfaTokens.sha256Hex("challenge-$id"),
+            memberId = memberId,
+            purpose = purpose,
+            loginMethod = LoginMethod.OIDC,
+            provider = "test",
+            primaryAuthenticatedAt = createdAt,
+            returnTo = MfaLoginCompletion.DASHBOARD_PATH,
+            handoffId = null,
+            pendingSecretSealed = sealed?.ciphertext,
+            pendingEncryptionKeyVersion = sealed?.keyVersion,
+            authorizedFactorEpoch = authorizedFactorEpoch,
+            maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
+            createdAt = createdAt,
+            expiresAt = expiresAt,
+        )
+        return id
+    }
+
     val permissiveLimiter: AuthAdmissionLimiter = AuthAdmissionLimiter { _, _, _ -> AuthAdmissionLimiter.Decision.Allowed }
 
     fun seedActiveAuthenticator(

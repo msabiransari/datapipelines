@@ -532,22 +532,78 @@ class MfaRepository(
         ) == 1
 
     /**
+     * Closes every setup that is still open on an older key version and ended more than
+     * [PENDING_SETUP_CLOCK_SKEW_SECONDS] before [now] (#1237 r8 D2), as [consumeChallenge] does:
+     * `consumed_at` is set and the pending seed and its version are cleared. ONE statement; the
+     * caller runs it in its own transaction BEFORE the rewrap walk and the count. Returns how many
+     * rows it closed.
+     *
+     * Why this makes a zero count safe without reading any clock (r8 D3). Every completion
+     * (`verifyEnrollmentTx`, `verifyReplacementTx`) locks its transaction row FIRST, through
+     * [findChallengeForUpdate], and holds that lock until it commits; those two are the only
+     * writers of a pending seed into an authenticator. This statement locks the rows it closes
+     * (in `id` order, transaction rows only, so the lock order transaction row → authenticator →
+     * authorization is never inverted) and WAITS for a row another transaction holds — no
+     * `SKIP LOCKED`, no `NOWAIT`. After the wait PostgreSQL re-reads the row and re-checks the
+     * conditions, so a setup that completed meanwhile is left alone. Hence, for any setup on an
+     * older key, when [countSeedsNeedingRewrap] runs afterwards exactly one of these holds:
+     * - the completion committed before it: its authenticator is on the older key and is counted
+     *   in `active_remaining` (or the walk, which runs after this step, has rewrapped it);
+     * - the completion is still open: its row is unconsumed in committed state and is counted in
+     *   `pending_setups`. This statement did not close it, because it would have waited for it;
+     * - this statement closed the row first: the completion takes the lock afterwards, re-reads a
+     *   consumed row and answers `MissingOrExpired` without writing an authenticator.
+     * No case leaves both counts at zero with an older-key authenticator still to come.
+     *
+     * Fixed schema-qualified identifiers and bound values only; nothing is decrypted, and no
+     * authenticator or authorization row is touched.
+     */
+    fun closeExpiredOldKeySetups(
+        currentVersion: Int,
+        now: Instant,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE public.member_mfa_challenges
+               SET consumed_at = :now,
+                   pending_secret_sealed = NULL,
+                   pending_encryption_key_version = NULL
+             WHERE id IN (
+                   SELECT id
+                     FROM public.member_mfa_challenges
+                    WHERE consumed_at IS NULL
+                      AND pending_secret_sealed IS NOT NULL
+                      AND pending_encryption_key_version IS NOT NULL
+                      AND pending_encryption_key_version <> :currentVersion
+                      AND expires_at <= :closeCutoff
+                    ORDER BY id
+                      FOR UPDATE
+             )
+               AND consumed_at IS NULL
+               AND pending_secret_sealed IS NOT NULL
+               AND pending_encryption_key_version IS NOT NULL
+               AND pending_encryption_key_version <> :currentVersion
+               AND expires_at <= :closeCutoff
+            """.trimIndent(),
+            MapSqlParameterSource()
+                .addValue("now", Timestamp.from(now))
+                .addValue("currentVersion", currentVersion)
+                .addValue("closeCutoff", Timestamp.from(now.minusSeconds(PENDING_SETUP_CLOCK_SKEW_SECONDS))),
+        )
+
+    /**
      * Returns both key-retirement counts from ONE SQL statement so PostgreSQL reads both tables
      * under a single MVCC snapshot (#1237 r7 D1/D2). An activation transaction moves a pending
      * seed from `member_mfa_challenges` to `member_authenticators` atomically; two separate count
      * statements could miss it between reads and both report zero.
      *
-     * Open setups in progress (unconsumed rows carrying a pending seed on an older key version)
-     * remain counted until [PENDING_SETUP_CLOCK_SKEW_SECONDS] after their `expires_at` so a
-     * replica whose clock trails the operator's cannot complete an old-key setup after the
-     * retirement count reaches zero.
+     * `pending_setups` is EVERY unconsumed row carrying a pending seed on an older key version,
+     * with no time line (#1237 r8 D1): a setup leaves this count only by completing (its
+     * authenticator is then in `active_remaining`) or by being closed under its row lock by
+     * [closeExpiredOldKeySetups], which the rewrap run calls first.
      */
-    fun countSeedsNeedingRewrap(
-        currentVersion: Int,
-        now: Instant,
-    ): RewrapCounts {
-        val pendingCutoff = Timestamp.from(now.minusSeconds(PENDING_SETUP_CLOCK_SKEW_SECONDS))
-        return jdbc
+    fun countSeedsNeedingRewrap(currentVersion: Int): RewrapCounts =
+        jdbc
             .query(
                 """
                 SELECT
@@ -560,19 +616,15 @@ class MfaRepository(
                       WHERE consumed_at IS NULL
                         AND pending_secret_sealed IS NOT NULL
                         AND pending_encryption_key_version IS NOT NULL
-                        AND pending_encryption_key_version <> :currentVersion
-                        AND expires_at > :pendingCutoff) AS pending_setups
+                        AND pending_encryption_key_version <> :currentVersion) AS pending_setups
                 """.trimIndent(),
-                MapSqlParameterSource()
-                    .addValue("currentVersion", currentVersion)
-                    .addValue("pendingCutoff", pendingCutoff),
+                MapSqlParameterSource("currentVersion", currentVersion),
             ) { rs, _ ->
                 RewrapCounts(
                     activeRemaining = rs.getInt("active_remaining"),
                     pendingSetups = rs.getInt("pending_setups"),
                 )
             }.single()
-    }
 
     /**
      * Bounded purge of expired challenges ONLY (`expires_at <= :cutoff`), retaining consumed
@@ -704,9 +756,10 @@ class MfaRepository(
 
     companion object {
         /**
-         * Grace window past a setup challenge's `expires_at` during which [countSeedsNeedingRewrap]
-         * still counts its pending seed, covering clock skew between the operator command and any
-         * replica accepting a TOTP code (#1237 r7 D1).
+         * How long after a setup's `expires_at` the rewrap run waits before
+         * [closeExpiredOldKeySetups] closes it, so a replica whose clock trails the operator's is
+         * not cut off mid-setup (#1237 r8 D4). Safety of a zero count does NOT rest on this value:
+         * the close takes the row lock a completion holds, and the count reads no clock.
          */
         const val PENDING_SETUP_CLOCK_SKEW_SECONDS = 60L
 

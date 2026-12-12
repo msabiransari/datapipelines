@@ -182,7 +182,7 @@ class AuthRepositoriesIntegrationTest {
     }
 
     @Test
-    fun `countSeedsNeedingRewrap counts active factors and open or recently expired setups on older keys`() {
+    fun `countSeedsNeedingRewrap counts active factors and every unconsumed setup on an older key, reading no clock`() {
         val mfa = MfaRepository(jdbc)
         val now = Instant.parse("2026-12-12T12:00:00Z")
         val keyV1 = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -205,54 +205,22 @@ class AuthRepositoriesIntegrationTest {
         val replace = MfaChallengePurpose.REPLACE
         val login = MfaChallengePurpose.LOGIN_CHALLENGE
         // Counted in pending: open enroll & replace (v1), expired 30s ago enroll & replace (v1), exhausted open enroll (v1).
-        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
-        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now, now.plusSeconds(300))
-        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now.minusSeconds(330), now.minusSeconds(30))
-        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now.minusSeconds(330), now.minusSeconds(30))
-        val exhaustedId = insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        // The count reads no clock (#1237 r8 D1): only the run's close step ends an expired setup.
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now, now.plusSeconds(300))
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now.minusSeconds(330), now.minusSeconds(30))
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now.minusSeconds(330), now.minusSeconds(30))
+        val exhaustedId = TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
         repeat(MfaTokens.MAX_CHALLENGE_ATTEMPTS) { mfa.incrementChallengeFailures(exhaustedId) }
 
-        // Not counted: expired 2m ago (enroll & replace), consumed, current key version (v2), sign-in with no seed.
-        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now.minusSeconds(420), now.minusSeconds(120))
-        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now.minusSeconds(420), now.minusSeconds(120))
-        val consumedId = insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        // Not counted: consumed, current key version (v2), sign-in with no seed.
+        val consumedId = TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
         mfa.consumeChallenge(consumedId, now) shouldBe true
-        insertSeededChallenge(mfa, pendingMember.id, enroll, v2Pending, null, now, now.plusSeconds(300))
-        insertSeededChallenge(mfa, pendingMember.id, login, null, null, now, now.plusSeconds(300))
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, enroll, v2Pending, null, now, now.plusSeconds(300))
+        TestMfaSupport.insertSeededChallenge(mfa, pendingMember.id, login, null, null, now, now.plusSeconds(300))
 
-        mfa.countSeedsNeedingRewrap(currentVersion = 2, now = now) shouldBe
+        mfa.countSeedsNeedingRewrap(currentVersion = 2) shouldBe
             MfaRepository.RewrapCounts(activeRemaining = 1, pendingSetups = 5)
-    }
-
-    @Suppress("LongParameterList")
-    private fun insertSeededChallenge(
-        mfa: MfaRepository,
-        memberId: UUID,
-        purpose: MfaChallengePurpose,
-        sealed: MfaSealer.SealedSeed?,
-        authorizedFactorEpoch: Int?,
-        createdAt: Instant,
-        expiresAt: Instant,
-    ): UUID {
-        val id = UUID.randomUUID()
-        mfa.insertChallenge(
-            id = id,
-            tokenDigest = MfaTokens.sha256Hex("challenge-$id"),
-            memberId = memberId,
-            purpose = purpose,
-            loginMethod = LoginMethod.OIDC,
-            provider = "test",
-            primaryAuthenticatedAt = createdAt,
-            returnTo = MfaLoginCompletion.DASHBOARD_PATH,
-            handoffId = null,
-            pendingSecretSealed = sealed?.ciphertext,
-            pendingEncryptionKeyVersion = sealed?.keyVersion,
-            authorizedFactorEpoch = authorizedFactorEpoch,
-            maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
-            createdAt = createdAt,
-            expiresAt = expiresAt,
-        )
-        return id
     }
 
     // ------------------------------------------------------------ WorkspaceRepository (§4.11/§4.12)

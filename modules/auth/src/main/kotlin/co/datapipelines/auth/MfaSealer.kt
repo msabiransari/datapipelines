@@ -25,12 +25,15 @@ class MfaSealer(
     /**
      * One rewrap run (#1237 r2 C4). [failures] names each row that could not be opened, resealed or
      * verified; it was rolled back alone and passed over. Rows counted in [rewrapped] stay rewrapped.
+     * [closedSetups] is how many expired older-key setups the run closed before its walk (r8 D2);
+     * the command does not print it.
      */
     data class RewrapSummary(
         val rewrapped: Int,
         val remaining: Int,
         val pendingSetups: Int,
         val currentKeyVersion: Int,
+        val closedSetups: Int,
         val failures: List<RewrapFailure> = emptyList(),
     )
 
@@ -98,6 +101,11 @@ class MfaSealer(
      *
      * The run stops after [batchLimit] rewrapped rows, [batchLimit] failed rows, or when no
      * candidate is left.
+     *
+     * Order inside one run (#1237 r8 D5): close, walk, count. First, in its own transaction,
+     * [MfaRepository.closeExpiredOldKeySetups] closes older-key setups that expired more than a
+     * minute ago, waiting for one a completion holds; a setup that completes during that wait is
+     * then rewrapped by the same run's walk. The count runs last and reads no clock.
      */
     fun rewrapBatch(
         repository: MfaRepository,
@@ -109,6 +117,7 @@ class MfaSealer(
             "batchLimit must be in 1..$MAX_REWRAP_BATCH (got $batchLimit)"
         }
         val currentVersion = secretSealer.currentKeyVersion()
+        val closedSetups = tx.execute { repository.closeExpiredOldKeySetups(currentVersion, clock()) } ?: 0
         var rewrapped = 0
         val failures = mutableListOf<RewrapFailure>()
         var after: UUID? = null
@@ -126,12 +135,13 @@ class MfaSealer(
                     is RowOutcome.Failed -> outcome.failure.memberId.also { failures += outcome.failure }
                 }
         }
-        val counts = repository.countSeedsNeedingRewrap(currentVersion, clock())
+        val counts = repository.countSeedsNeedingRewrap(currentVersion)
         return RewrapSummary(
             rewrapped = rewrapped,
             remaining = counts.activeRemaining,
             pendingSetups = counts.pendingSetups,
             currentKeyVersion = currentVersion,
+            closedSetups = closedSetups,
             failures = failures,
         )
     }
