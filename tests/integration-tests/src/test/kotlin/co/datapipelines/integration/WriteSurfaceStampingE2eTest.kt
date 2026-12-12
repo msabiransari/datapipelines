@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
@@ -47,6 +47,11 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
     private val mapper = ObjectMapper()
 
     private val http: HttpClient = HttpClient.newHttpClient()
+
+    @BeforeEach
+    fun ensureSeeded() {
+        seedAuthRows()
+    }
 
     /**
      * A calculator-only body: valid with no datasource and no template, so the write legs
@@ -305,9 +310,11 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
 
         private val redis get() = SharedE2e.redis
 
-        @JvmStatic
-        @BeforeAll
-        fun seedAuthRows() {
+        private var seededAtEpoch = -1L
+
+        /** Idempotent, run from `@BeforeEach` after Spring Boot and Flyway have migrated the database. */
+        private fun seedAuthRows() {
+            if (seededAtEpoch == E2eClean.cleanEpoch) return
             // The default workspace is V4-seeded ('default', id …0001 — E2eClean's pinned
             // literal); the key pins it, the session JWT names it, and the user is made a
             // member so the session's workspace resolution has something to resolve.
@@ -318,23 +325,26 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                         VALUES ('$ADMIN_USER_ID', 'e2e-via@datapipelines.test', 'Via Probe',
                                 'test', 'e2e-via-sub', TRUE, TRUE)
+                        ON CONFLICT (id) DO NOTHING
                         """.trimIndent(),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +
-                            " VALUES ('defa0000-0000-0000-0000-000000000001', '$ADMIN_USER_ID', 'workspace_admin')",
+                            " VALUES ('defa0000-0000-0000-0000-000000000001', '$ADMIN_USER_ID', 'workspace_admin')" +
+                            " ON CONFLICT DO NOTHING",
                     )
                     // The key's own identity (keys v2 A13).
                     statement.execute(
                         "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
                             "('$KEY_IDENTITY', '${ADMIN_KEY.id.lowercase()}@keys.invalid', '${ADMIN_KEY.name}', 'key', " +
-                            "'${ADMIN_KEY.id}', TRUE, FALSE, 'service')",
+                            "'${ADMIN_KEY.id}', TRUE, FALSE, 'service') ON CONFLICT (id) DO NOTHING",
                     )
                 }
                 connection
                     .prepareStatement(
                         "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role)" +
-                            " VALUES (?, ?, ?, ?, ?, 'defa0000-0000-0000-0000-000000000001', 'mcp', 'workspace_admin')",
+                            " VALUES (?, ?, ?, ?, ?, 'defa0000-0000-0000-0000-000000000001', 'mcp', 'workspace_admin')" +
+                            " ON CONFLICT (id) DO NOTHING",
                     ).use { ps ->
                         ps.setString(1, ADMIN_KEY.id)
                         ps.setObject(2, UUID.fromString(KEY_IDENTITY))
@@ -344,6 +354,7 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
                         ps.executeUpdate()
                     }
             }
+            seededAtEpoch = E2eClean.cleanEpoch
         }
     }
 }

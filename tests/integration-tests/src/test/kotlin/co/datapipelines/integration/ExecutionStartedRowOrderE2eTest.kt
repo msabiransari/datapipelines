@@ -211,7 +211,7 @@ class ExecutionStartedRowOrderE2eTest : SharedTwoProviderOidcE2eBase() {
                 .port(port)
                 .asSession(ADMIN_SESSION)
                 .`when`()
-                .get("/api/v1/datasources/pg-local")
+                .get("/api/v1/datasources/pg-local-306")
                 .then()
                 .extract()
         if (existing.statusCode() == 200) return
