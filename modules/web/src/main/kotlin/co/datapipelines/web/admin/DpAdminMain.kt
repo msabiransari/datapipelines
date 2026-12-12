@@ -360,13 +360,17 @@ object DpAdminMain {
             )
         val tx = TransactionTemplate(DataSourceTransactionManager(dataSource))
         val summary = sealer.rewrapBatch(MfaRepository(jdbc), tx, batchSize, clock)
-        val counts = "rewrapped=${summary.rewrapped} remaining=${summary.remaining} current_key_version=${summary.currentKeyVersion}"
+        val counts =
+            "rewrapped=${summary.rewrapped} " +
+                "remaining=${summary.remaining} pending=${summary.pendingSetups} " +
+                "current_key_version=${summary.currentKeyVersion}"
         if (summary.failures.isNotEmpty()) {
             // C4: a failed row is named by member and failure class only — never a seed, ciphertext or key.
             summary.failures.forEach { err.println("dp-admin: rewrap failed member=${it.memberId} failure=${it.failureClass}") }
             err.println(
                 "dp-admin: rewrap incomplete rewrapped=${summary.rewrapped} failed=${summary.failures.size} " +
-                    "remaining=${summary.remaining} current_key_version=${summary.currentKeyVersion}",
+                    "remaining=${summary.remaining} pending=${summary.pendingSetups} " +
+                    "current_key_version=${summary.currentKeyVersion}",
             )
             return FAILED
         }

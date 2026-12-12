@@ -29,6 +29,7 @@ class MfaSealer(
     data class RewrapSummary(
         val rewrapped: Int,
         val remaining: Int,
+        val pendingSetups: Int,
         val currentKeyVersion: Int,
         val failures: List<RewrapFailure> = emptyList(),
     )
@@ -125,8 +126,14 @@ class MfaSealer(
                     is RowOutcome.Failed -> outcome.failure.memberId.also { failures += outcome.failure }
                 }
         }
-        val remaining = repository.countActiveFactorsNeedingRewrap(currentVersion)
-        return RewrapSummary(rewrapped = rewrapped, remaining = remaining, currentKeyVersion = currentVersion, failures = failures)
+        val counts = repository.countSeedsNeedingRewrap(currentVersion, clock())
+        return RewrapSummary(
+            rewrapped = rewrapped,
+            remaining = counts.activeRemaining,
+            pendingSetups = counts.pendingSetups,
+            currentKeyVersion = currentVersion,
+            failures = failures,
+        )
     }
 
     // A row's open/seal/verify can fail with a version mismatch, an AEAD tag failure, a missing

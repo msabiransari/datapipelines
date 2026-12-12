@@ -78,6 +78,7 @@ data class MfaChallenge(
     val enrollmentAuthId: UUID?,
     val pendingSecretSealed: ByteArray?,
     val pendingEncryptionKeyVersion: Int?,
+    val authorizedFactorEpoch: Int?,
     val failedAttempts: Int,
     val maxAttempts: Int,
     val expiresAt: Instant,

@@ -11,6 +11,7 @@
 -- never persisted; opaque transaction/authorization tokens are stored only as
 -- SHA-256 hex digests.
 -- A new social member's notice remains pending until their first verified sign-in.
+-- Voluntary replacement transactions record the authorizing authenticator's epoch.
 -- =============================================================================
 
 ALTER TABLE public.users ADD COLUMN new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE;
@@ -85,6 +86,7 @@ CREATE TABLE public.member_mfa_challenges (
     enrollment_auth_id             UUID        NULL REFERENCES public.member_mfa_enrollment_authorizations(id),
     pending_secret_sealed          BYTEA       NULL,
     pending_encryption_key_version SMALLINT    NULL,
+    authorized_factor_epoch        INTEGER     NULL,
     failed_attempts                INTEGER     NOT NULL DEFAULT 0,
     max_attempts                   INTEGER     NOT NULL DEFAULT 5,
     expires_at                     TIMESTAMPTZ NOT NULL,
@@ -107,6 +109,12 @@ CREATE TABLE public.member_mfa_challenges (
             (pending_secret_sealed IS NOT NULL
                 AND pending_encryption_key_version IS NOT NULL
                 AND pending_encryption_key_version BETWEEN 1 AND 255)
+        ),
+    CONSTRAINT chk_member_mfa_challenges_authorized_epoch
+        CHECK (
+            (purpose = 'REPLACE' AND authorized_factor_epoch IS NOT NULL AND authorized_factor_epoch >= 1)
+            OR
+            (purpose <> 'REPLACE' AND authorized_factor_epoch IS NULL)
         )
 );
 

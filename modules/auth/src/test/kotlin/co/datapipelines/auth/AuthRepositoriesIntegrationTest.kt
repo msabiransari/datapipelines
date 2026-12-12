@@ -19,7 +19,9 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.support.TransactionTemplate
+import java.security.SecureRandom
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -96,20 +98,161 @@ class AuthRepositoriesIntegrationTest {
     }
 
     private fun awaitNoticeLock(holderPid: Int) {
+        awaitRowLock(holderPid, "%new_user_notice_pending%", "The second notice take never waited on the first transaction")
+    }
+
+    private fun awaitRowLock(
+        holderPid: Int,
+        queryPattern: String,
+        timeoutMessage: String,
+    ) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         val sql =
             """
             SELECT EXISTS (
                 SELECT 1 FROM pg_stat_activity
                 WHERE wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))
-                  AND query LIKE '%new_user_notice_pending%'
+                  AND query LIKE ?
             )
             """.trimIndent()
         while (System.nanoTime() < deadline) {
-            if (SharedPostgres.ownerJdbc.queryForObject(sql, Boolean::class.javaObjectType, holderPid) == true) return
+            if (SharedPostgres.ownerJdbc.queryForObject(sql, Boolean::class.javaObjectType, holderPid, queryPattern) == true) return
             Thread.sleep(25)
         }
-        error("The second notice take never waited on the first transaction")
+        error(timeoutMessage)
+    }
+
+    @Test
+    fun `only one concurrent replacement can commit against the same authorizing authenticator epoch`() {
+        val member = users.insert("replace-race@example.test", "Replace race", null, "test", "replace-race", isAdmin = false)
+        val ds = checkNotNull(jdbc.jdbcTemplate.dataSource)
+        val tx = TransactionTemplate(DataSourceTransactionManager(ds))
+        val mfa = MfaRepository(jdbc)
+        val sealer = MfaSealer(TestMfaSupport.sealer)
+        val now = Instant.parse("2026-12-12T12:00:00Z")
+
+        val initialSeed = sealer.seal(member.id, TotpEngine.generateBase32Seed())
+        val initialEpoch =
+            mfa.activateNewAuthenticator(member.id, initialSeed.ciphertext, initialSeed.keyVersion, 1L, now).shouldNotBeNull()
+        val firstKey = TotpEngine.generateBase32Seed()
+        val firstSealed = sealer.seal(member.id, firstKey)
+        val secondSealed = sealer.seal(member.id, TotpEngine.generateBase32Seed())
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val secondResult =
+                checkNotNull(
+                    tx.execute {
+                        val holderPid = checkNotNull(jdbc.jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Int::class.javaObjectType))
+                        mfa.replaceActiveAuthenticator(
+                            memberId = member.id,
+                            expectedEpoch = initialEpoch,
+                            secretSealed = firstSealed.ciphertext,
+                            encryptionKeyVersion = firstSealed.keyVersion,
+                            activatingStep = 10L,
+                            now = now,
+                        ) shouldBe initialEpoch + 1
+                        executor
+                            .submit<Int?> {
+                                mfa.replaceActiveAuthenticator(
+                                    memberId = member.id,
+                                    expectedEpoch = initialEpoch,
+                                    secretSealed = secondSealed.ciphertext,
+                                    encryptionKeyVersion = secondSealed.keyVersion,
+                                    activatingStep = 11L,
+                                    now = now,
+                                )
+                            }.also {
+                                awaitRowLock(
+                                    holderPid,
+                                    "%member_authenticators%",
+                                    "The second replacement UPDATE never waited on the first transaction",
+                                )
+                            }
+                    },
+                )
+            secondResult.get(10, TimeUnit.SECONDS).shouldBeNull()
+            val stored = mfa.findAuthenticator(member.id).shouldNotBeNull()
+            stored.epoch shouldBe initialEpoch + 1
+            val opened = sealer.open(member.id, stored.secretSealed.shouldNotBeNull(), stored.encryptionKeyVersion.shouldNotBeNull())
+            (opened == firstKey) shouldBe true
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `countSeedsNeedingRewrap counts active factors and open or recently expired setups on older keys`() {
+        val mfa = MfaRepository(jdbc)
+        val now = Instant.parse("2026-12-12T12:00:00Z")
+        val keyV1 = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val keyV2 = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val sealerV1 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1), currentVersion = 1))
+        val sealerV2 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1, 2 to keyV2), currentVersion = 2))
+
+        val oldActive = users.insert("old-active@example.test", "Old Active", null, "test", "old-active", isAdmin = false)
+        val currentActive = users.insert("cur-active@example.test", "Cur Active", null, "test", "cur-active", isAdmin = false)
+        val pendingMember = users.insert("pending@example.test", "Pending", null, "test", "pending", isAdmin = false)
+
+        val oldActiveSealed = sealerV1.seal(oldActive.id, TotpEngine.generateBase32Seed())
+        mfa.activateNewAuthenticator(oldActive.id, oldActiveSealed.ciphertext, oldActiveSealed.keyVersion, 1L, now)
+        val curActiveSealed = sealerV2.seal(currentActive.id, TotpEngine.generateBase32Seed())
+        mfa.activateNewAuthenticator(currentActive.id, curActiveSealed.ciphertext, curActiveSealed.keyVersion, 1L, now)
+
+        val v1Pending = sealerV1.seal(pendingMember.id, TotpEngine.generateBase32Seed())
+        val v2Pending = sealerV2.seal(pendingMember.id, TotpEngine.generateBase32Seed())
+        val enroll = MfaChallengePurpose.LOGIN_ENROLL
+        val replace = MfaChallengePurpose.REPLACE
+        val login = MfaChallengePurpose.LOGIN_CHALLENGE
+        // Counted in pending: open enroll & replace (v1), expired 30s ago enroll & replace (v1), exhausted open enroll (v1).
+        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now, now.plusSeconds(300))
+        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now.minusSeconds(330), now.minusSeconds(30))
+        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now.minusSeconds(330), now.minusSeconds(30))
+        val exhaustedId = insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        repeat(MfaTokens.MAX_CHALLENGE_ATTEMPTS) { mfa.incrementChallengeFailures(exhaustedId) }
+
+        // Not counted: expired 2m ago (enroll & replace), consumed, current key version (v2), sign-in with no seed.
+        insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now.minusSeconds(420), now.minusSeconds(120))
+        insertSeededChallenge(mfa, pendingMember.id, replace, v1Pending, 1, now.minusSeconds(420), now.minusSeconds(120))
+        val consumedId = insertSeededChallenge(mfa, pendingMember.id, enroll, v1Pending, null, now, now.plusSeconds(300))
+        mfa.consumeChallenge(consumedId, now) shouldBe true
+        insertSeededChallenge(mfa, pendingMember.id, enroll, v2Pending, null, now, now.plusSeconds(300))
+        insertSeededChallenge(mfa, pendingMember.id, login, null, null, now, now.plusSeconds(300))
+
+        mfa.countSeedsNeedingRewrap(currentVersion = 2, now = now) shouldBe
+            MfaRepository.RewrapCounts(activeRemaining = 1, pendingSetups = 5)
+    }
+
+    @Suppress("LongParameterList")
+    private fun insertSeededChallenge(
+        mfa: MfaRepository,
+        memberId: UUID,
+        purpose: MfaChallengePurpose,
+        sealed: MfaSealer.SealedSeed?,
+        authorizedFactorEpoch: Int?,
+        createdAt: Instant,
+        expiresAt: Instant,
+    ): UUID {
+        val id = UUID.randomUUID()
+        mfa.insertChallenge(
+            id = id,
+            tokenDigest = MfaTokens.sha256Hex("challenge-$id"),
+            memberId = memberId,
+            purpose = purpose,
+            loginMethod = LoginMethod.OIDC,
+            provider = "test",
+            primaryAuthenticatedAt = createdAt,
+            returnTo = MfaLoginCompletion.DASHBOARD_PATH,
+            handoffId = null,
+            pendingSecretSealed = sealed?.ciphertext,
+            pendingEncryptionKeyVersion = sealed?.keyVersion,
+            authorizedFactorEpoch = authorizedFactorEpoch,
+            maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
+            createdAt = createdAt,
+            expiresAt = expiresAt,
+        )
+        return id
     }
 
     // ------------------------------------------------------------ WorkspaceRepository (§4.11/§4.12)

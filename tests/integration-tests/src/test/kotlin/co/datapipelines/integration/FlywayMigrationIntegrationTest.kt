@@ -5,6 +5,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
@@ -1940,6 +1941,7 @@ class FlywayMigrationIntegrationTest {
                 "enrollment_auth_id",
                 "pending_secret_sealed",
                 "pending_encryption_key_version",
+                "authorized_factor_epoch",
                 "failed_attempts",
                 "max_attempts",
                 "expires_at",
@@ -1964,6 +1966,73 @@ class FlywayMigrationIntegrationTest {
                 connection.rollback()
             }
         }
+    }
+
+    @Test
+    fun `V71 enforces authorized_factor_epoch on REPLACE challenges only`() {
+        val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
+        runtime.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val memberId = UUID.randomUUID()
+                insertMemberWithDefaultNotice(connection, memberId)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = null)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = 0)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "LOGIN_CHALLENGE", authorizedFactorEpoch = 1)
+                insertChallengeRow(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = 1)
+                insertChallengeRow(connection, memberId, purpose = "LOGIN_CHALLENGE", authorizedFactorEpoch = null)
+            } finally {
+                connection.rollback()
+            }
+        }
+    }
+
+    private fun assertChallengeEpochCheckRejected(
+        connection: Connection,
+        memberId: UUID,
+        purpose: String,
+        authorizedFactorEpoch: Int?,
+    ) {
+        val savepoint = connection.setSavepoint()
+        try {
+            val ex =
+                shouldThrow<SQLException> {
+                    insertChallengeRow(connection, memberId, purpose, authorizedFactorEpoch)
+                }
+            ex.sqlState shouldBe "23514"
+            ex.message.shouldNotBeNull().shouldContain("chk_member_mfa_challenges_authorized_epoch")
+        } finally {
+            connection.rollback(savepoint)
+        }
+    }
+
+    private fun insertChallengeRow(
+        connection: Connection,
+        memberId: UUID,
+        purpose: String,
+        authorizedFactorEpoch: Int?,
+    ) {
+        val challengeId = UUID.randomUUID()
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.member_mfa_challenges (
+                    id, token_digest, member_id, purpose, login_method, provider,
+                    primary_authenticated_at, authorized_factor_epoch, expires_at
+                ) VALUES (?, ?, ?, ?, 'pwd', 'local', NOW(), ?, NOW() + INTERVAL '5 minutes')
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, challengeId)
+                statement.setString(2, "v71-epoch-$challengeId")
+                statement.setObject(3, memberId)
+                statement.setString(4, purpose)
+                if (authorizedFactorEpoch == null) {
+                    statement.setNull(5, java.sql.Types.INTEGER)
+                } else {
+                    statement.setInt(5, authorizedFactorEpoch)
+                }
+                statement.executeUpdate() shouldBe 1
+            }
     }
 
     private fun insertMemberWithDefaultNotice(
@@ -2562,6 +2631,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_authenticators_last_step",
                 "chk_member_authenticators_status",
                 "chk_member_mfa_challenges_attempts",
+                "chk_member_mfa_challenges_authorized_epoch",
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",

@@ -141,6 +141,8 @@ waived-for-cost co.datapipelines.auth.LocalAuthServiceTest  starts a container o
 waived-for-cost co.datapipelines.auth.LocalPasswordServiceTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailNotifierIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaKeyRetirementIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaReplacementConcurrencyIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MfaSetupFallbackIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.NonHumanRowRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.OAuth2LoginIntegrationTest  starts a container or context: PostgreSQLContainer

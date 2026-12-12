@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.82 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.83 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-12
@@ -3262,7 +3262,7 @@ DELETE FROM execution_capture_runs
 
 The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
 
-Challenges carry only the current ceremony's state. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
+Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
 
 ---
 
@@ -3292,6 +3292,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
 | 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
 | 2026-12-11 | v1.81 | V71 (#1237, management member MFA) | **V71.** New `public.member_authenticators` (one per member, ACTIVE/INACTIVE state CHECK, monotonic `epoch`, AES-256-GCM `secret_sealed` + `encryption_key_version`, `last_accepted_step` replay watermark), `public.member_mfa_enrollment_authorizations` (SHA-256 digest only, 15-minute single-use bootstrap/recovery tokens, partial open index + expiry index), and `public.member_mfa_challenges` (SHA-256 digest only, bound pre-session/step-up/replace transactions, pending sealed seed, attempt ceiling, open partial index, expiry index, and `idx_member_mfa_challenges_enrollment_auth` on the `enrollment_auth_id` foreign key that the §8.7 authorization purge probes). Explicit least-privilege `REVOKE ALL` + `GRANT SELECT, INSERT, UPDATE, DELETE` to `${runtimeRole}`. §5A classifies all three `environment-local`; new §8.7 bounded retention purge (`mfa_retention`). Down path documented in the migration header, not shipped. |
 | 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks (including refusing migration-login default privileges that name any role the runtime login is a member of, with its revoke/membership remedy), how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |

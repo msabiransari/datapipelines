@@ -62,12 +62,12 @@ class MfaSealerTest {
             captured += secondArg<ByteArray>()
             true
         }
-        every { repo.countActiveFactorsNeedingRewrap(2) } returns 0
+        every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 0, pendingSetups = 0)
         val tx = CountingTx()
 
         val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
 
-        summary shouldBe MfaSealer.RewrapSummary(rewrapped = 1, remaining = 0, currentKeyVersion = 2)
+        summary shouldBe MfaSealer.RewrapSummary(rewrapped = 1, remaining = 0, pendingSetups = 0, currentKeyVersion = 2)
         captured.size shouldBe 1
         (captured.single()[0].toInt() and 0xFF) shouldBe 2
         v2Sealer.open(memberId, captured.single(), 2) shouldBe seed
@@ -94,13 +94,14 @@ class MfaSealerTest {
             written[firstArg()] = secondArg()
             true
         }
-        every { repo.countActiveFactorsNeedingRewrap(2) } returns 1
+        every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 1, pendingSetups = 2)
         val tx = CountingTx()
 
         val summary = v2Sealer.rewrapBatch(repo, tx, batchLimit = 10, clock = { NOW })
 
         summary.rewrapped shouldBe 2
         summary.remaining shouldBe 1
+        summary.pendingSetups shouldBe 2
         summary.failures shouldBe listOf(MfaSealer.RewrapFailure(corruptId, "MfaSeedVersionMismatchException"))
         written.keys shouldBe setOf(goodB, goodC)
         v2Sealer.open(goodB, written.getValue(goodB), 2) shouldBe seedB
@@ -124,7 +125,7 @@ class MfaSealerTest {
                 every { repo.lockNextActiveFactorForRewrap(2, prev) } returns rows.getValue(next)
             }
             every { repo.updateRewrappedSeed(any(), any(), 2, NOW) } returns true
-            every { repo.countActiveFactorsNeedingRewrap(2) } returns 2
+            every { repo.countSeedsNeedingRewrap(2, NOW) } returns MfaRepository.RewrapCounts(activeRemaining = 2, pendingSetups = 0)
             return v2Sealer.rewrapBatch(repo, CountingTx(), batchLimit = 2, clock = { NOW }) to repo
         }
 

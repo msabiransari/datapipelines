@@ -125,11 +125,13 @@ class MfaRepository(
     }
 
     /**
-     * Atomically replaces an ACTIVE authenticator's sealed seed, records [activatingStep] on the
-     * new factor, and increments `epoch`. Returns the new epoch, or null if not currently ACTIVE.
+     * Atomically replaces an ACTIVE authenticator's sealed seed only if its current `epoch` matches
+     * [expectedEpoch], records [activatingStep] on the new factor, and increments `epoch`.
+     * Returns the new epoch, or null if the factor is not currently ACTIVE at [expectedEpoch].
      */
     fun replaceActiveAuthenticator(
         memberId: UUID,
+        expectedEpoch: Int,
         secretSealed: ByteArray,
         encryptionKeyVersion: Int,
         activatingStep: Long,
@@ -139,6 +141,7 @@ class MfaRepository(
         val params =
             MapSqlParameterSource()
                 .addValue("memberId", memberId)
+                .addValue("expectedEpoch", expectedEpoch)
                 .addValue("sealed", secretSealed)
                 .addValue("keyVersion", encryptionKeyVersion)
                 .addValue("step", activatingStep)
@@ -155,6 +158,7 @@ class MfaRepository(
                        updated_at = :now
                  WHERE member_id = :memberId
                    AND status = 'ACTIVE'
+                   AND epoch = :expectedEpoch
                 RETURNING epoch
                 """.trimIndent(),
                 params,
@@ -333,6 +337,7 @@ class MfaRepository(
         handoffId: UUID?,
         pendingSecretSealed: ByteArray?,
         pendingEncryptionKeyVersion: Int?,
+        authorizedFactorEpoch: Int?,
         maxAttempts: Int,
         createdAt: Instant,
         expiresAt: Instant,
@@ -342,12 +347,12 @@ class MfaRepository(
             INSERT INTO public.member_mfa_challenges (
                 id, token_digest, member_id, purpose, login_method, provider,
                 primary_authenticated_at, return_to, handoff_id,
-                pending_secret_sealed, pending_encryption_key_version,
+                pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                 failed_attempts, max_attempts, expires_at, created_at
             ) VALUES (
                 :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
-                :pendingSealed, :pendingKeyVersion,
+                :pendingSealed, :pendingKeyVersion, :authorizedFactorEpoch,
                 0, :maxAttempts, :expiresAt, :createdAt
             )
             """.trimIndent(),
@@ -363,6 +368,7 @@ class MfaRepository(
                 .addValue("handoffId", handoffId)
                 .addValue("pendingSealed", pendingSecretSealed)
                 .addValue("pendingKeyVersion", pendingEncryptionKeyVersion)
+                .addValue("authorizedFactorEpoch", authorizedFactorEpoch)
                 .addValue("maxAttempts", maxAttempts)
                 .addValue("expiresAt", Timestamp.from(expiresAt))
                 .addValue("createdAt", Timestamp.from(createdAt)),
@@ -375,7 +381,7 @@ class MfaRepository(
                 """
                 SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
-                       pending_secret_sealed, pending_encryption_key_version,
+                       pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
@@ -390,7 +396,7 @@ class MfaRepository(
                 """
                 SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
-                       pending_secret_sealed, pending_encryption_key_version,
+                       pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
@@ -525,17 +531,48 @@ class MfaRepository(
                 .addValue("now", Timestamp.from(now)),
         ) == 1
 
-    fun countActiveFactorsNeedingRewrap(currentVersion: Int): Int =
-        jdbc.queryForObject(
-            """
-            SELECT COUNT(*)
-              FROM public.member_authenticators
-             WHERE status = 'ACTIVE'
-               AND encryption_key_version <> :currentVersion
-            """.trimIndent(),
-            MapSqlParameterSource("currentVersion", currentVersion),
-            Int::class.java,
-        ) ?: 0
+    /**
+     * Returns both key-retirement counts from ONE SQL statement so PostgreSQL reads both tables
+     * under a single MVCC snapshot (#1237 r7 D1/D2). An activation transaction moves a pending
+     * seed from `member_mfa_challenges` to `member_authenticators` atomically; two separate count
+     * statements could miss it between reads and both report zero.
+     *
+     * Open setups in progress (unconsumed rows carrying a pending seed on an older key version)
+     * remain counted until [PENDING_SETUP_CLOCK_SKEW_SECONDS] after their `expires_at` so a
+     * replica whose clock trails the operator's cannot complete an old-key setup after the
+     * retirement count reaches zero.
+     */
+    fun countSeedsNeedingRewrap(
+        currentVersion: Int,
+        now: Instant,
+    ): RewrapCounts {
+        val pendingCutoff = Timestamp.from(now.minusSeconds(PENDING_SETUP_CLOCK_SKEW_SECONDS))
+        return jdbc
+            .query(
+                """
+                SELECT
+                    (SELECT COUNT(*)
+                       FROM public.member_authenticators
+                      WHERE status = 'ACTIVE'
+                        AND encryption_key_version <> :currentVersion) AS active_remaining,
+                    (SELECT COUNT(*)
+                       FROM public.member_mfa_challenges
+                      WHERE consumed_at IS NULL
+                        AND pending_secret_sealed IS NOT NULL
+                        AND pending_encryption_key_version IS NOT NULL
+                        AND pending_encryption_key_version <> :currentVersion
+                        AND expires_at > :pendingCutoff) AS pending_setups
+                """.trimIndent(),
+                MapSqlParameterSource()
+                    .addValue("currentVersion", currentVersion)
+                    .addValue("pendingCutoff", pendingCutoff),
+            ) { rs, _ ->
+                RewrapCounts(
+                    activeRemaining = rs.getInt("active_remaining"),
+                    pendingSetups = rs.getInt("pending_setups"),
+                )
+            }.single()
+    }
 
     /**
      * Bounded purge of expired challenges ONLY (`expires_at <= :cutoff`), retaining consumed
@@ -650,6 +687,11 @@ class MfaRepository(
             )
         }
 
+    data class RewrapCounts(
+        val activeRemaining: Int,
+        val pendingSetups: Int,
+    )
+
     data class BootstrapCandidate(
         val id: UUID,
         val email: String,
@@ -660,8 +702,15 @@ class MfaRepository(
         val isHuman: Boolean get() = kind == UserKind.HUMAN
     }
 
-    private companion object {
-        val AUTHORITY_MAPPER =
+    companion object {
+        /**
+         * Grace window past a setup challenge's `expires_at` during which [countSeedsNeedingRewrap]
+         * still counts its pending seed, covering clock skew between the operator command and any
+         * replica accepting a TOTP code (#1237 r7 D1).
+         */
+        const val PENDING_SETUP_CLOCK_SKEW_SECONDS = 60L
+
+        private val AUTHORITY_MAPPER =
             RowMapper<LiveSessionAuthority> { rs, _ ->
                 LiveSessionAuthority(
                     userId = rs.getObject("id", UUID::class.java),
@@ -673,7 +722,7 @@ class MfaRepository(
                 )
             }
 
-        val AUTHENTICATOR_MAPPER =
+        private val AUTHENTICATOR_MAPPER =
             RowMapper<MemberAuthenticator> { rs, _ ->
                 MemberAuthenticator(
                     memberId = rs.getObject("member_id", UUID::class.java),
@@ -689,7 +738,7 @@ class MfaRepository(
                 )
             }
 
-        val ENROLLMENT_AUTH_MAPPER =
+        private val ENROLLMENT_AUTH_MAPPER =
             RowMapper<EnrollmentAuthorization> { rs, _ ->
                 EnrollmentAuthorization(
                     id = rs.getObject("id", UUID::class.java),
@@ -703,7 +752,7 @@ class MfaRepository(
                 )
             }
 
-        val CHALLENGE_MAPPER =
+        private val CHALLENGE_MAPPER =
             RowMapper<MfaChallenge> { rs: ResultSet, _ ->
                 MfaChallenge(
                     id = rs.getObject("id", UUID::class.java),
@@ -717,6 +766,7 @@ class MfaRepository(
                     enrollmentAuthId = rs.getObject("enrollment_auth_id", UUID::class.java),
                     pendingSecretSealed = rs.getBytes("pending_secret_sealed"),
                     pendingEncryptionKeyVersion = rs.getObject("pending_encryption_key_version")?.let { (it as Number).toInt() },
+                    authorizedFactorEpoch = rs.getObject("authorized_factor_epoch")?.let { (it as Number).toInt() },
                     failedAttempts = rs.getInt("failed_attempts"),
                     maxAttempts = rs.getInt("max_attempts"),
                     expiresAt = rs.getTimestamp("expires_at").toInstant(),

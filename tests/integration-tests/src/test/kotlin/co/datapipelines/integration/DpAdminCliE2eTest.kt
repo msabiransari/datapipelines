@@ -197,9 +197,68 @@ class DpAdminCliE2eTest {
 
         val rewrapped = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         rewrapped.exitCode shouldBe 0
-        rewrapped.stdout shouldBe "rewrapped=1 remaining=0 current_key_version=2\n"
+        rewrapped.stdout shouldBe "rewrapped=1 remaining=0 pending=0 current_key_version=2\n"
         readKeyVersion(db, memberId) shouldBe 2
         openSeed(keyV2, memberId, readSealed(db, memberId)) shouldBe secret
+    }
+
+    @Test
+    fun `dp-admin mfa-rewrap reports pending setups on an old key until more than one minute after expiry`() {
+        val db = SharedE2e.scratchDatabase("dp_admin_rewrap_pending_1237")
+        migrateWithSplitLogins(db)
+
+        val activeMemberId = insertUser(db, "rewrap-active@cli.test", provider = "local", isAdmin = false, isActive = true)
+        val pendingMemberId = insertUser(db, "rewrap-pending@cli.test", provider = "local", isAdmin = false, isActive = true)
+        val keyV1 = E2eSession.newSecret()
+        val keyV2 = E2eSession.newSecret()
+        val activeSecret = E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, "rewrap-active@cli.test", keyV1)
+        val pendingChallengeId = insertPendingEnrollmentOnKey(db, pendingMemberId, keyV1, keyVersion = 1)
+
+        val firstRun = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        firstRun.exitCode shouldBe 0
+        firstRun.stdout shouldBe "rewrapped=1 remaining=0 pending=1 current_key_version=2\n"
+        readKeyVersion(db, activeMemberId) shouldBe 2
+        openSeed(keyV2, activeMemberId, readSealed(db, activeMemberId)) shouldBe activeSecret
+
+        sql(
+            db,
+            "UPDATE public.member_mfa_challenges " +
+                "SET created_at = NOW() - INTERVAL '7 minutes', expires_at = NOW() - INTERVAL '2 minutes' " +
+                "WHERE id = '$pendingChallengeId'",
+        )
+
+        val secondRun = runCli(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
+        secondRun.exitCode shouldBe 0
+        secondRun.stdout shouldBe "rewrapped=0 remaining=0 pending=0 current_key_version=2\n"
+    }
+
+    private fun insertPendingEnrollmentOnKey(
+        db: SharedE2e.SharedPostgresRef,
+        memberId: UUID,
+        keyBase64: String,
+        keyVersion: Int,
+    ): UUID {
+        val challengeId = UUID.randomUUID()
+        val sealedPending = E2eMfa.sealSeed(keyBase64, memberId, E2eMfa.generateBase32Secret(), keyVersion = keyVersion)
+        DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { c ->
+            c
+                .prepareStatement(
+                    """
+                    INSERT INTO public.member_mfa_challenges (
+                        id, token_digest, member_id, purpose, login_method, provider,
+                        primary_authenticated_at, pending_secret_sealed, pending_encryption_key_version, expires_at
+                    ) VALUES (?, ?, ?, 'LOGIN_ENROLL', 'pwd', 'local', NOW(), ?, ?, NOW() + INTERVAL '5 minutes')
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setObject(1, challengeId)
+                    ps.setString(2, "rewrap-pending-$challengeId")
+                    ps.setObject(3, memberId)
+                    ps.setBytes(4, sealedPending)
+                    ps.setInt(5, keyVersion)
+                    ps.executeUpdate() shouldBe 1
+                }
+        }
+        return challengeId
     }
 
     /**
@@ -231,7 +290,7 @@ class DpAdminCliE2eTest {
         run.stdout.shouldBeEmpty()
         run.stderr.lines().filter { it.startsWith("dp-admin: rewrap failed ") } shouldHaveSize 1
         run.stderr shouldContain "dp-admin: rewrap failed member=$corruptId failure=MfaSeedVersionMismatchException"
-        run.stderr shouldContain "dp-admin: rewrap incomplete rewrapped=2 failed=1 remaining=1 current_key_version=2"
+        run.stderr shouldContain "dp-admin: rewrap incomplete rewrapped=2 failed=1 remaining=1 pending=0 current_key_version=2"
         listOf(goodB, goodC).forEach { id ->
             readKeyVersion(db, id) shouldBe 2
             openSeed(keyV2, id, readSealed(db, id)) shouldBe secrets.getValue(id)

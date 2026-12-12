@@ -519,6 +519,7 @@ class MfaService(
             handoffId = handoffId,
             pendingSecretSealed = null,
             pendingEncryptionKeyVersion = null,
+            authorizedFactorEpoch = null,
             maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
             createdAt = now,
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
@@ -901,6 +902,7 @@ class MfaService(
             handoffId = null,
             pendingSecretSealed = sealedNew.ciphertext,
             pendingEncryptionKeyVersion = sealedNew.keyVersion,
+            authorizedFactorEpoch = factor.epoch,
             maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
             createdAt = now,
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
@@ -949,9 +951,17 @@ class MfaService(
             val attempts = repository.incrementChallengeFailures(challenge.id)
             return ReplaceVerifyTxOutcome.Rejected(exhausted = attempts >= challenge.maxAttempts)
         }
+        val expectedEpoch = challenge.authorizedFactorEpoch
         val newEpoch =
-            repository.replaceActiveAuthenticator(memberId, pendingSealed, pendingVersion, step, now)
-                ?: return ReplaceVerifyTxOutcome.MissingOrExpired
+            if (expectedEpoch != null) {
+                repository.replaceActiveAuthenticator(memberId, expectedEpoch, pendingSealed, pendingVersion, step, now)
+            } else {
+                null
+            }
+        if (newEpoch == null) {
+            repository.consumeChallenge(challenge.id, now)
+            return ReplaceVerifyTxOutcome.MissingOrExpired
+        }
         if (!repository.consumeChallenge(challenge.id, now)) return ReplaceVerifyTxOutcome.MissingOrExpired
         auditLogger.log(
             event = MfaAuditEvents.FACTOR_ENROLLED,

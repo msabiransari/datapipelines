@@ -52,6 +52,49 @@ internal object TestMfaSupport {
             override fun currentKeyVersion(): Int = KEY_VERSION.toInt()
         }
 
+    /** Multi-version AES-256-GCM test [SecretSealer] for key-rotation walks; fails closed on unknown versions. */
+    fun versionedSealer(
+        keys: Map<Int, ByteArray>,
+        currentVersion: Int,
+    ): SecretSealer {
+        require(currentVersion in keys) { "Current key version $currentVersion is not in keys ${keys.keys}" }
+        val copied = keys.mapValues { (_, bytes) -> SecretKeySpec(bytes.copyOf(), "AES") }
+        return object : SecretSealer {
+            override fun seal(
+                plaintext: String,
+                aad: String,
+            ): ByteArray {
+                val iv = ByteArray(IV_BYTES).also { RANDOM.nextBytes(it) }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, copied.getValue(currentVersion), GCMParameterSpec(TAG_BITS, iv))
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                return ByteArray(1 + iv.size + ct.size).apply {
+                    this[0] = currentVersion.toByte()
+                    System.arraycopy(iv, 0, this, 1, iv.size)
+                    System.arraycopy(ct, 0, this, 1 + iv.size, ct.size)
+                }
+            }
+
+            override fun open(
+                sealed: ByteArray,
+                aad: String,
+            ): String {
+                require(sealed.size > 1 + IV_BYTES) { "Invalid test sealed payload" }
+                val version = sealed[0].toInt() and 0xFF
+                val key = copied[version] ?: error("Key version $version is not configured")
+                val iv = sealed.copyOfRange(1, 1 + IV_BYTES)
+                val ct = sealed.copyOfRange(1 + IV_BYTES, sealed.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                return String(cipher.doFinal(ct), Charsets.UTF_8)
+            }
+
+            override fun currentKeyVersion(): Int = currentVersion
+        }
+    }
+
     val permissiveLimiter: AuthAdmissionLimiter = AuthAdmissionLimiter { _, _, _ -> AuthAdmissionLimiter.Decision.Allowed }
 
     fun seedActiveAuthenticator(
