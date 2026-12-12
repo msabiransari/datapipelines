@@ -3,6 +3,7 @@ package co.datapipelines.web.ui
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineRepository
@@ -42,7 +43,7 @@ import java.util.UUID
  * a rejection, not a conversion), so raw form strings would fail here by design.
  *
  * The resolver is constructed here rather than injected: it is a stateless service over the
- * three collaborators this controller already takes, and no wiring change may accompany the
+ * collaborators this controller already takes, and no wiring change may accompany the
  * 037 fence.
  */
 @Controller
@@ -53,8 +54,10 @@ class PipelineNodeSqlPartialController(
     /** 178 — the promoter lens gate: a hidden pipeline answers exactly as an absent one. */
     private val pipelineService: PipelineService,
     private val lens: PromoterLens,
+    /** #1245 — the deployment's org tier, so the panel renders what a run on this deployment would. */
+    org: OrgContext,
 ) : ShellPage {
-    private val resolver = NodeSqlResolver(pipelines, templates, templateEngines)
+    private val resolver = NodeSqlResolver(pipelines, templates, templateEngines, org)
 
     // The tree mapper for the `parameters` query value — the contract's own (the stored-body
     // deserializer lives in the resolver now, through the same PipelineDeserializer every

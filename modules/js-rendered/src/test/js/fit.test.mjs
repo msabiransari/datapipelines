@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engine, chartFixtures, inputOf, canonical } from "./engine.mjs";
 import { violations, markBox } from "./geometry.mjs";
+import { runSweep } from "./sweep-pool.mjs";
 
 const R = engine();
 const FIXTURES = chartFixtures();
@@ -76,10 +77,9 @@ function scale(tokens) {
   return Math.max(1, ...["--chart-text", "--chart-text-small", "--chart-title"].map((t) => (tokens[t] ?? T[t][1]) / T[t][1]));
 }
 
-test("R1: every chart fixture at the compact and full boundaries and their neighbours, each text size, meets I1, I2, I5", () => {
-  const look = R.tables.look, bad = [], levels = new Set();
-  let pictures = 0, texts = 0;
-  for (const tokens of SIZES) {
+test("R1: every chart fixture at the compact and full boundaries and their neighbours, each text size, meets I1, I2, I5", async () => {
+  const look = R.tables.look, levels = new Set();
+  const sizeSpecs = SIZES.map((tokens) => {
     const k = scale(tokens), ws = new Set(), hs = new Set();
     for (const [bw, bh] of [look("levelCompact"), look("levelFull")]) {
       for (const d of NEIGHBOURS) {
@@ -87,19 +87,25 @@ test("R1: every chart fixture at the compact and full boundaries and their neigh
         hs.add(Math.ceil(bh * k) + d);
       }
     }
-    for (const f of FIXTURES) {
-      for (const w of ws) {
-        for (const h of hs) {
-          const r = R.render(inputOf(f.fixture, w, h, { theme: { base: "light", tokens } }));
-          const v = violations(r.primitives, w, h);
-          pictures++;
-          texts += v.texts;
-          levels.add(r.level);
-          for (const x of v.violations) bad.push(`${JSON.stringify(tokens)} ${f.name} ${w}x${h} ${r.level} ${x.inv}: ${x.what}`);
-        }
-      }
+    return { tokens, ws: [...ws], hs: [...hs] };
+  });
+  const items = [];
+  for (let sizeIdx = 0; sizeIdx < sizeSpecs.length; sizeIdx++) {
+    for (let fixtureIdx = 0; fixtureIdx < FIXTURES.length; fixtureIdx++) {
+      items.push({ order: items.length, sizeIdx, fixtureIdx });
     }
   }
+  const chunks = await runSweep("fit-r1", items, { sizeSpecs });
+  let pictures = 0, texts = 0;
+  const badEntries = [];
+  for (const chunk of chunks) {
+    pictures += chunk.pictures;
+    texts += chunk.texts;
+    for (const l of chunk.levels) levels.add(l);
+    badEntries.push(...chunk.badByOrder);
+  }
+  badEntries.sort((a, b) => a.order - b.order);
+  const bad = badEntries.flatMap((e) => e.bad);
   assert.ok(pictures >= SIZES.length * 43 * 100 && texts > 100000, `pictures ${pictures}, texts ${texts}`);
   assert.deepEqual([...levels].sort(), ["compact", "full"], "the boundaries meet both text levels");
   assert.deepEqual(bad.slice(0, 10), [], bad.length + " violations");

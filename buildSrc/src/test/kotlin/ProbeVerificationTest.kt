@@ -53,7 +53,11 @@ class ProbeVerificationTest {
             .create()
             .withPluginClasspath()
             .withProjectDir(probeDir)
-            .withArguments(COMPILE, "-Porg.gradle.java.installations.paths=${System.getProperty("probe.jdk21")}")
+            .withArguments(
+                COMPILE,
+                "-Porg.gradle.java.installations.paths=${System.getProperty("probe.jdk21")}",
+                "-Pkotlin.compiler.execution.strategy=in-process",
+            )
 
     @Test
     fun `a probe fails naming the artifact whose committed checksum does not match`() {

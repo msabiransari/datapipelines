@@ -36,6 +36,7 @@
 #         block at all (the init container renders only with the proxy).
 #         (b2-single) and (b2-null) render with the proxy OFF too,
 #         so the env block's or-clause stays the thing they pin.
+#   (a-org) explicit empty locale and AED currency code pass through extraEnv to the app container.
 #   (b)   both duckdb values set: exit 0; each env name exactly once, with its
 #         quoted value; no rendered `value: ""`.
 #   (b2)  all nine script.js values set: exit 0; each env name exactly once,
@@ -688,6 +689,39 @@ else
   verdict "(a-off) egress proxy off" 1 "exit=$rc; env: blocks=$n_env; empty values=$n_emp (expected 0/0/0)"
 fi
 if [ "$rc" -eq 0 ]; then kc_validate "(a-off) egress proxy off" "$WORK/a-off.out"; fi
+
+# (a-org) The empty locale must reach startup validation as a string.
+rc=0
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+  --set-string extraEnv.DATAPIPELINES_ORG_LOCALE= --set-string extraEnv.DATAPIPELINES_ORG_CURRENCY_CODE=AED \
+  >"$WORK/a-org.out" 2>"$WORK/a-org.err" || rc=$?
+if [ "$rc" -ne 0 ]; then
+  verdict "(a-org) organization extraEnv" 1 "helm template exited $rc"
+else
+  org_rc=0
+  python3 - "$WORK/a-org.out" <<'PY' || org_rc=$?
+import sys
+import yaml
+
+with open(sys.argv[1]) as rendered:
+    containers = [
+        container
+        for doc in yaml.safe_load_all(rendered)
+        if doc and doc["kind"] == "Deployment"
+        for container in doc["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "datapipelines"
+    ]
+assert len(containers) == 1, containers
+entries = [entry for entry in containers[0]["env"] if entry["name"].startswith("DATAPIPELINES_ORG_")]
+expected = [
+    {"name": "DATAPIPELINES_ORG_CURRENCY_CODE", "value": "AED"},
+    {"name": "DATAPIPELINES_ORG_LOCALE", "value": ""},
+]
+assert sorted(entries, key=lambda entry: entry["name"]) == expected, entries
+PY
+  verdict "(a-org) organization extraEnv" "$org_rc" "app container receives explicit empty locale and AED"
+  kc_validate "(a-org) organization extraEnv" "$WORK/a-org.out"
+fi
 
 # (b) both duckdb values set — each env name exactly once, quoted value.
 rc=0

@@ -115,6 +115,9 @@ class McpServerAutoConfigurationTest {
     internal class EngineStubs {
         @Bean fun pipelines(): PipelineRepository = mockk()
 
+        // #1245 — the deployment's org tier, `web`'s OrgConfiguration in the assembled application.
+        @Bean fun orgContext(): co.datapipelines.pipeline.OrgContext = co.datapipelines.pipeline.OrgContext.DEFAULTS
+
         @Bean fun templates(): TemplateRepository = mockk()
 
         @Bean fun datasources(): DatasourceRegistry = mockk()

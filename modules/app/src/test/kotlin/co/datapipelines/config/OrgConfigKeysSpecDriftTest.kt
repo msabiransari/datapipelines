@@ -38,7 +38,9 @@ class OrgConfigKeysSpecDriftTest {
     fun `configuration_md, application_yml and ConfigValidator name exactly the same org keys`() {
         val documented = keysIn(repoFile("docs/configuration.md").readText())
         val inYaml = shipped.keys.filter { it.startsWith(PREFIX) }.sorted()
-        val readByValidator = keysIn(repoFile("modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt").readText())
+        val configSource = "modules/app/src/main/kotlin/co/datapipelines/config"
+        val validatorSources = listOf("ConfigValidator.kt", "OrgSettingsRules.kt")
+        val readByValidator = keysIn(validatorSources.joinToString("\n") { repoFile("$configSource/$it").readText() })
 
         documented.shouldNotBeEmpty()
         documented shouldContainExactly EXPECTED
@@ -53,6 +55,8 @@ class OrgConfigKeysSpecDriftTest {
         shipped["$PREFIX.fiscal-start-date"] shouldBe "\${DATAPIPELINES_ORG_FISCAL_START_DATE:01-01}"
         shipped["$PREFIX.week-start"] shouldBe "\${DATAPIPELINES_ORG_WEEK_START:monday}"
         shipped["$PREFIX.timezone"] shouldBe "\${DATAPIPELINES_ORG_TIMEZONE:UTC}"
+        shipped["$PREFIX.locale"] shouldBe "\${DATAPIPELINES_ORG_LOCALE:en-US}"
+        shipped["$PREFIX.currency.code"] shouldBe "\${DATAPIPELINES_ORG_CURRENCY_CODE:}"
     }
 
     @Test
@@ -60,7 +64,7 @@ class OrgConfigKeysSpecDriftTest {
         // §7's closing rule, for this block: the setup this product SHIPS must satisfy the
         // production checks — a broken default is fixed at the data, never by weakening the
         // rule. The values are the placeholders' defaults, i.e. what a deployment that sets
-        // none of the five variables runs on.
+        // none of the variables runs on.
         val report =
             ConfigValidator.validate(
                 ConfigSnapshots.valid().copy(
@@ -69,6 +73,8 @@ class OrgConfigKeysSpecDriftTest {
                     orgFiscalStartDate = defaultOf("$PREFIX.fiscal-start-date"),
                     orgWeekStart = defaultOf("$PREFIX.week-start"),
                     orgTimezone = defaultOf("$PREFIX.timezone"),
+                    orgLocale = defaultOf("$PREFIX.locale"),
+                    orgCurrencyCode = defaultOf("$PREFIX.currency.code"),
                 ),
             )
         report.violations shouldContainExactly emptyList()
@@ -135,9 +141,11 @@ class OrgConfigKeysSpecDriftTest {
 
         val EXPECTED =
             listOf(
+                "$PREFIX.currency.code",
                 "$PREFIX.currency.name",
                 "$PREFIX.currency.symbol",
                 "$PREFIX.fiscal-start-date",
+                "$PREFIX.locale",
                 "$PREFIX.timezone",
                 "$PREFIX.week-start",
             )

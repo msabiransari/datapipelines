@@ -99,6 +99,27 @@ internal object SharedPostgres {
      */
     fun pooledDataSource(): DataSource = pool
 
+    /**
+     * Dedicated pooled [HikariDataSource] on the shared container for suites that explicitly
+     * parallelize work and close the pool in `@AfterAll`, leaving the default [POOL_SIZE] untouched.
+     */
+    fun newPooledDataSource(
+        maxPoolSize: Int,
+        poolName: String = "shared-postgres-pipeline-contract-scoped",
+    ): HikariDataSource =
+        HikariDataSource(
+            HikariConfig().apply {
+                jdbcUrl = postgres.jdbcUrl
+                username = postgres.username
+                password = postgres.password
+                driverClassName = postgres.driverClassName
+                maximumPoolSize = maxPoolSize
+                minimumIdle = 0
+                this.poolName = poolName
+                addDataSourceProperty("ApplicationName", poolName)
+            },
+        )
+
     /** Backing pool for [pooledDataSource]; touching it starts the container. */
     private val pool: HikariDataSource by lazy {
         HikariDataSource(

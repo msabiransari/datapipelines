@@ -3,6 +3,7 @@ package co.datapipelines.web.ui
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
@@ -63,6 +64,7 @@ class PipelineNodeSqlPartialControllerTest {
             templates,
             co.datapipelines.web.pipelineServiceOver(pipelines),
             co.datapipelines.web.EVERYTHING_LENS,
+            OrgContext.DEFAULTS,
         )
 
     private val pipelineId = UUID.randomUUID()
@@ -146,6 +148,40 @@ class PipelineNodeSqlPartialControllerTest {
         model.getAttribute("templateId") shouldBe "test/trips_by_day.sql"
         model.getAttribute("templateVersion") shouldBe 1
         model.getAttribute("sampledParameters") shouldBe emptyList<String>()
+    }
+
+    @Test
+    fun `the panel renders the deployment's own org keys`() {
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        every { templates.lookupVersion(workspaceId, "test/trips_by_day.sql", 1) } returns
+            version("test/trips_by_day.sql", 1)
+                .copy(
+                    body =
+                        "SELECT <#if org_currency_code??>CAST(:org_currency_code AS VARCHAR)<#else>NULL</#if> AS c, " +
+                            "CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date",
+                )
+
+        fun panel(org: OrgContext) =
+            PipelineNodeSqlPartialController(
+                pipelines,
+                WorkspaceTemplateEngines(templates, 16, 5_000, 1_000_000),
+                templates,
+                co.datapipelines.web.pipelineServiceOver(pipelines),
+                co.datapipelines.web.EVERYTHING_LENS,
+                org,
+            )
+
+        val expected = listOf(configured to "CAST(:org_currency_code AS VARCHAR)", OrgContext.DEFAULTS to "NULL")
+        expected.forEach { (org, selected) ->
+            listOf("""{"start_date":"2023-01-01"}""", null).forEach { parameters ->
+                val model = ExtendedModelMap()
+
+                panel(org).nodeSql(pipelineId, "trips_by_day", parameters, null, model)
+
+                model.getAttribute("state") shouldBe "rendered"
+                model.getAttribute("sql") shouldBe "SELECT $selected AS c, CAST(:org_locale AS VARCHAR) AS tag WHERE d < :current_date"
+            }
+        }
     }
 
     @Test
@@ -383,6 +419,7 @@ class PipelineNodeSqlPartialControllerTest {
                         ReadLens.NOTHING,
                     )
                 },
+                OrgContext.DEFAULTS,
             )
         val absentId = UUID.randomUUID()
         every { pipelines.findById(any(), absentId) } returns null
@@ -418,6 +455,7 @@ class PipelineNodeSqlPartialControllerTest {
                         ReadLens.Only(setOf("test/nyc")),
                     )
                 },
+                OrgContext.DEFAULTS,
             )
         every { pipelines.findCurrentVersionDetail(any(), pipelineId) } returns null
 

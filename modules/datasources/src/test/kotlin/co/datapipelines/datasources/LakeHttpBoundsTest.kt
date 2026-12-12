@@ -31,14 +31,14 @@ class LakeHttpBoundsTest {
     @Test
     fun `845 - the slack is one cut allowance per attempt plus the retry sleeps`() {
         LakeHttpBounds.EGRESS_CUT_SLACK_MILLIS shouldBe 2_000L
-        LakeHttpBounds.retrySleepsMillis() shouldBe 100L
-        LakeHttpBounds.egressReaderSlackMillis() shouldBe 3 * 2_000L + 100L
+        LakeHttpBounds.retrySleepsMillis() shouldBe 500L
+        LakeHttpBounds.egressReaderSlackMillis() shouldBe 3 * 2_000L + 500L
     }
 
     @Test
-    fun `845 - the shipped 960 s max-age bounds a trickled reader at 2 886 100 ms, about 48 minutes`() {
+    fun `845 - the shipped 960 s max-age bounds a trickled reader at 2 886 500 ms, about 48 minutes`() {
         val endBy = LakeHttpBounds.egressReaderEndByMillis(960)
-        endBy shouldBe 2_886_100L
+        endBy shouldBe 2_886_500L
         withClue("the KDoc's 'about 48 minutes'") { (endBy / 60_000.0).toInt() shouldBe 48 }
     }
 
@@ -59,7 +59,7 @@ class LakeHttpBoundsTest {
     }
 
     @Test
-    fun `the silent-store request chain still sums to 90 100 ms after the sleeps were shared`() {
-        LakeHttpBounds.requestChainMillis() shouldBe 90_100L
+    fun `the silent-store request chain still sums to 90 500 ms after the sleeps were shared`() {
+        LakeHttpBounds.requestChainMillis() shouldBe 90_500L
     }
 }

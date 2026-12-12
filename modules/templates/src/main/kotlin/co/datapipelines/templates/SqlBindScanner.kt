@@ -20,9 +20,8 @@ package co.datapipelines.templates
  *
  * The scan reads the body, not the rendered SQL, so:
  *
- *  - a bind inside a `<#include>`d macro is **missed** — the same limitation
- *    [InterpolatedParameterScanner] accepts, and the executor's `sql_parameter_missing` is the
- *    backstop that still refuses the run;
+ *  - a bind inside an imported macro is **missed** by a scan of one body; [ClosureBindScan] reads the
+ *    whole pinned closure (#1245), and is what the ordering rule and the import's key check ask;
  *  - a `:word` inside a comment or a string literal is **reported** — a false positive whose
  *    entire cost is an author being asked for a `depends_on` edge that is harmless to add.
  *

@@ -1,9 +1,12 @@
 package co.datapipelines.templates
 
+import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeType
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.ParameterBinder
 import co.datapipelines.pipeline.ParameterBindingResult
+import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
@@ -18,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.dao.InvalidDataAccessApiUsageException
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterUtils
+import java.time.Clock
 import java.util.UUID
 
 /** The outcome of one [NodeSqlResolver.resolve] call — 032's six states, carried as data. */
@@ -37,7 +41,7 @@ sealed interface NodeSqlResolution {
         /** The positional `?` form with [bindValues] in order — what actually executes. */
         val positionalSql: String,
         val bindValues: List<Any?>,
-        /** The bound context the render used (bound values, or the sample fallback). */
+        /** The context the render used: the deployment's values under the bound ones (or the sample fallback). */
         val contextValues: Map<String, Any?>,
         /** Required parameters that were unsupplied and rendered from §12.6 sample values. */
         val sampledParameters: List<String>,
@@ -117,11 +121,20 @@ sealed interface NodeSqlResolution {
  * the semantics cannot fork. A `:name` the context does not declare raises the catalogued
  * `pipeline.node.sql_parameter_missing` BEFORE anything executes — a missing value bound as
  * null would be wrong data, not an error (042 C2).
+ *
+ * ## The deployment's values (#1245)
+ *
+ * A node may read [org]'s keys and the platform keys without declaring them (pipeline-contract §7.2), so one snapshot of
+ * both is taken per [resolve] and the bound (or sample) values are laid over it — the run's own merge (`RunContext`).
+ * The directives and the binds read the same map. [org] has no default: a caller that cannot name its deployment must
+ * not resolve another one's.
  */
 class NodeSqlResolver(
     private val pipelines: PipelineRepository,
     private val templates: TemplateRepository,
     private val engines: WorkspaceTemplateEngines,
+    private val org: OrgContext,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     private val deserializer = PipelineDeserializer()
 
@@ -141,6 +154,11 @@ class NodeSqlResolver(
      * @param templateLens the caller's template lens (178b): the pinned template version is
      *   read through `TemplateService` with it before anything renders, so a hidden or DRAFT
      *   template version is the same `TemplateMissing` an unknown one is.
+     * @param sampleWriterKeys when true (the lake reference scanner, #1256), every key a node of
+     *   the pipeline writes (CALCULATOR `context_key`, value-mode SCRIPT `context_key`) that is
+     *   not supplied takes its §12.6 sample from [ParameterBinder.sampleContext] on the `Bound`
+     *   path — over the deployment values (never the deployment's value) and under supplied inputs.
+     *   Default false keeps single-node preview and `pipelines_execute_node` unchanged.
      * @throws NoSuchElementException unknown pipeline or version — the caller's surface maps
      *   it (404 in REST, the not-found code in MCP).
      */
@@ -153,6 +171,7 @@ class NodeSqlResolver(
         parameterInputs: Map<String, JsonNode>?,
         pipelineLens: ReadLens,
         templateLens: ReadLens,
+        sampleWriterKeys: Boolean = false,
     ): NodeSqlResolution {
         val detail = resolveVersionDetail(workspaceId, pipelineId, requestedVersion, pipelineLens)
         val body =
@@ -173,17 +192,45 @@ class NodeSqlResolver(
         // here exactly as it does at execute time, and the sample context the rejected path
         // renders with covers the calculator keys by output type — one derivation, so the
         // debug panel and the executor cannot disagree about which keys are legal inputs.
+        val deployment = deploymentValues(pipeline)
         val binder = ParameterBinder(pipeline.parameters, pipeline.calculatorOutputs(), scriptKeys = pipeline.scriptOutputKeys())
         return when (val binding = binder.bind(parameterInputs ?: emptyMap())) {
             is ParameterBindingResult.Bound -> {
-                render(workspaceId, templateLens, detail, node, binding.context.asMap(), sampled = emptyList())
+                val context = boundContext(pipeline, deployment, binder, binding.context.asMap(), sampleWriterKeys)
+                render(workspaceId, templateLens, detail, node, context, sampled = emptyList())
             }
 
             is ParameterBindingResult.Rejected -> {
-                rejected(workspaceId, templateLens, detail, node, binder, binding.failures)
+                rejected(workspaceId, templateLens, detail, node, deployment, binder, binding.failures)
             }
         }
     }
+
+    /**
+     * Context for the `Bound` path: when [sampleWriterKeys] is enabled (#1256), unsupplied keys written by CALCULATOR
+     * or value-mode SCRIPT nodes take their §12.6 sample from [binder] over [deployment] and under [bound] so supplied
+     * inputs still win and optional declared parameters with no default remain null.
+     */
+    private fun boundContext(
+        pipeline: Pipeline,
+        deployment: Map<String, Any?>,
+        binder: ParameterBinder,
+        bound: Map<String, Any?>,
+        sampleWriterKeys: Boolean,
+    ): Map<String, Any?> {
+        if (!sampleWriterKeys) return deployment + bound
+        val writerKeys = pipeline.calculatorOutputs().keys + pipeline.scriptOutputKeys()
+        val writerSamples = binder.sampleContext().filterKeys { it in writerKeys }
+        return deployment + writerSamples + bound
+    }
+
+    /**
+     * The deployment tiers for one resolution, minus every key a node of [pipeline] writes: the run reads the writer's
+     * value there, so an unsupplied one stays missing rather than answering with the deployment's.
+     */
+    private fun deploymentValues(pipeline: Pipeline): Map<String, Any?> =
+        ContextKeys.deploymentValues(org, startedAt = clock.instant()) -
+            (pipeline.calculatorOutputs().keys + pipeline.scriptOutputKeys())
 
     /**
      * The E5 version pick: explicit → that version; absent → draft-if-exists, else current
@@ -222,6 +269,7 @@ class NodeSqlResolver(
         templateLens: ReadLens,
         detail: PipelineVersionDetail,
         node: Node,
+        deployment: Map<String, Any?>,
         binder: ParameterBinder,
         failures: List<ValidationFailure>,
     ): NodeSqlResolution {
@@ -238,7 +286,7 @@ class NodeSqlResolver(
             )
         }
         val sampled = failures.mapNotNull { it.details["parameter"]?.toString() }
-        return render(workspaceId, templateLens, detail, node, binder.sampleContext(), sampled)
+        return render(workspaceId, templateLens, detail, node, deployment + binder.sampleContext(), sampled)
     }
 
     @Suppress("LongParameterList") // the lens rides beside the five values a render needs

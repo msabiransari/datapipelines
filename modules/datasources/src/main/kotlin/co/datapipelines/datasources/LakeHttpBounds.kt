@@ -13,17 +13,17 @@ import kotlin.math.pow
  * low-speed threshold (duckdb-httpfs#519). Live reader leases protect snapshots independently of termination.
  * A silent-store test observes roughly 30.1 seconds with these settings and 120.5 seconds at engine defaults.
  *
- * ## The engine's semantics (read off DuckDB v1.5.6 `src/main/http/http_util.cpp` and the settings table, probed)
- *
- * The file is v1.5.5's blob unchanged, verified 2026-11-13 against both tags' trees.
+ * ## The engine's semantics (read off DuckDB v2.0.1 `src/main/http/http_util.cpp` and `http_retry_budget.cpp`, 2026-12-10)
  *
  * - `http_timeout` (seconds) is the client's connection, write AND read timeout alike ("HTTP timeout
  *   read/write/connection/retry"); a stalled store therefore costs at most one of each per attempt.
- * - `http_retries` counts retries after the first attempt: `retries + 1` attempts, retried on any I/O error (a
- *   timeout included) and on statuses 408, 418, 429, 500, 503 and 504.
- * - The sleep before an attempt is `http_retry_wait_ms × http_retry_backoff^(tries − 2)`, taken for `tries` from 2 to
- *   `retries` only: the first retry is immediate, and the loop gives up without a sleep once `tries` passes
- *   `retries`. With two retries that is one sleep of [HTTP_RETRY_WAIT_MS].
+ * - `http_retries` counts retries after the first attempt: `retries + 1` attempts for a request that failed without an
+ *   answer (a timeout or a cut transfer included) or with status 408, 418 or a 5xx other than 501, 505 and 511.
+ * - Before retry `n` the engine sleeps a random time from 0 to `http_retry_wait_ms × http_retry_backoff^(n − 1)`, capped
+ *   at 20 s: with two retries, at most [HTTP_RETRY_WAIT_MS] then four times that. Through 1.5 the first was immediate.
+ * - A store that answers 429 or 503 gets five retries MORE, each waiting as long as its `Retry-After` says, up to 20 s.
+ *   The bounds below count failures without such an answer; a store that keeps asking to slow down outlasts them.
+ * - Retries of one host share a quota (500 tokens, a failed connection costs 10), so a dead store runs out sooner.
  * - All four are GLOBAL settings and exist only once `httpfs` is loaded — which is why they are emitted only for a
  *   datasource with `catalog.kind` (the adapter's extension statements load `httpfs` exactly then).
  * - On a managed generation `SET lock_configuration = true` (the §15a lockdown) refuses `SET`, `SET SESSION`,
@@ -65,6 +65,9 @@ object LakeHttpBounds {
     /** `http_retry_backoff`: the sleep's growth factor per retry (the engine's default). */
     const val HTTP_RETRY_BACKOFF: Int = 4
 
+    /** The longest single sleep between attempts, milliseconds: the engine's own cap (`HTTPRetryBudget::MAX_BACKOFF_MS`). */
+    private const val MAX_RETRY_SLEEP_MS: Long = 20_000L
+
     /** The timeouts one attempt can run in sequence against a stalled store: connect, write, read. */
     const val TIMEOUT_PHASES_PER_ATTEMPT: Int = 3
 
@@ -79,7 +82,7 @@ object LakeHttpBounds {
 
     /**
      * The conservative silent-store request-chain budget, milliseconds: every attempt timing out in each
-     * phase, plus every sleep between attempts. `(2 + 1) × 3 × 10 000 + 100 = 90 100`.
+     * phase, plus every sleep between attempts. `(2 + 1) × 3 × 10 000 + 500 = 90 500`.
      */
     fun requestChainMillis(
         timeoutSeconds: Long = HTTP_TIMEOUT_SECONDS,
@@ -93,20 +96,24 @@ object LakeHttpBounds {
     }
 
     /**
-     * Every sleep httpfs takes between attempts, milliseconds: `http_retry_wait_ms × http_retry_backoff^(tries − 2)` for
-     * `tries` from 2 to `retries` (see the engine's semantics above). With the [STATEMENTS] values: one sleep of 100.
+     * The longest every sleep between attempts can be, milliseconds: `http_retry_wait_ms × http_retry_backoff^(n − 1)`,
+     * capped at [MAX_RETRY_SLEEP_MS], for each retry `n` (the engine's semantics above). With the [STATEMENTS]
+     * values: `100 + 400 = 500`.
      */
     fun retrySleepsMillis(
         retries: Int = HTTP_RETRIES,
         retryWaitMillis: Long = HTTP_RETRY_WAIT_MS,
         backoff: Int = HTTP_RETRY_BACKOFF,
-    ): Long = (2..retries).sumOf { tries -> (retryWaitMillis * backoff.toDouble().pow(tries - 2)).toLong() }
+    ): Long =
+        (1..retries).sumOf { retry ->
+            (retryWaitMillis * backoff.toDouble().pow(retry - 1)).toLong().coerceAtMost(MAX_RETRY_SLEEP_MS)
+        }
 
     /**
      * #845 — the slack allowed per proxy cut, milliseconds. Measured: the proxy's reset lands 1.0 s after the max-age
      * (probe A.0b, `notes/evidence/845-managed-reads-egress-proxy-max-age/a0b/`: end of stream at 21.0 s for a 20 s
      * max-age; the acceptance E2E D.1: three cuts at a 35 s max-age ended the reader at 108.11 s = 3 × 36.0 s + the
-     * 0.1 s sleep). The second 1 s is an allowance, not a measurement: the fresh connection's setup through the proxy
+     * 0.1 s sleep of DuckDB 1.5). The second 1 s is an allowance, not a measurement: the fresh connection's setup through the proxy
      * and scheduling on a loaded host. The store's own connect happens INSIDE the proxied stream, so it is already
      * inside the max-age.
      */
@@ -114,7 +121,7 @@ object LakeHttpBounds {
 
     /**
      * #845 — the slack term of [egressReaderEndByMillis]: one [EGRESS_CUT_SLACK_MILLIS] per attempt plus
-     * [retrySleepsMillis]. With the [STATEMENTS] values: `3 × 2 000 + 100 = 6 100`.
+     * [retrySleepsMillis]. With the [STATEMENTS] values: `3 × 2 000 + 500 = 6 500`.
      */
     @JvmStatic
     fun egressReaderSlackMillis(): Long = (HTTP_RETRIES + 1L) * EGRESS_CUT_SLACK_MILLIS + retrySleepsMillis()
@@ -129,7 +136,7 @@ object LakeHttpBounds {
      * DuckDB's default), so the bound moves with the setting. Why it is not one max-age: a cut transfer is an I/O
      * error and httpfs retries it on a fresh connection, which the proxy cuts again (probe A.0b: three GETs, each cut,
      * the reader ended at 63.1 s for a 20 s max-age; the uncapped control was still reading at 80 s). With the
-     * shipped 960 s: `3 × 960 000 + 6 100 = 2 886 100` ms, about 48 minutes (`LakeHttpBoundsTest` pins it). A
+     * shipped 960 s: `3 × 960 000 + 6 500 = 2 886 500` ms, about 48 minutes (`LakeHttpBoundsTest` pins it). A
      * hygiene bound only; the reader lease is the safety bound.
      */
     @JvmStatic

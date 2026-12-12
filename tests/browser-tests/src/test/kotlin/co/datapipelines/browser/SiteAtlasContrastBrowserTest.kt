@@ -2,7 +2,6 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.options.ColorScheme
-import com.microsoft.playwright.options.LoadState
 import com.microsoft.playwright.options.ReducedMotion
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -150,8 +149,7 @@ class SiteAtlasContrastBrowserTest : BrowserSuite() {
 
     private fun load(route: String) {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(LoadState.NETWORKIDLE)
-        page.evaluate("() => document.fonts.ready.then(() => true)")
+        waitForSitePageReady(page)
     }
 
     /** Tab from the top until focus leaves the document: each stop's ring against its ground, and that it is `:focus-visible`. */

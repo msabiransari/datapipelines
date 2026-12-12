@@ -1,7 +1,6 @@
 package co.datapipelines.browser
 
 import com.microsoft.playwright.Browser
-import com.microsoft.playwright.options.LoadState
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -70,7 +69,7 @@ class SiteMobileLayoutBrowserTest : BrowserSuite() {
             val table = mutableListOf<String>()
             routes.forEach { route ->
                 phonePage.navigate("$baseUrl$route")
-                phonePage.waitForLoadState(LoadState.NETWORKIDLE)
+                waitForSitePageReady(phonePage)
                 @Suppress("UNCHECKED_CAST")
                 val shape = phonePage.evaluate(SWEEP_JS) as Map<String, Any>
 

@@ -1,6 +1,7 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.pipeline.OrgContext
+import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -22,6 +23,16 @@ import org.springframework.context.annotation.Configuration
 @Configuration
 @EnableConfigurationProperties(OrgProperties::class)
 class OrgConfiguration {
+    private val log = LoggerFactory.getLogger(OrgConfiguration::class.java)
+
     @Bean
-    fun orgContext(properties: OrgProperties): OrgContext = properties.toContext()
+    fun orgContext(properties: OrgProperties): OrgContext =
+        properties.toContext().also { org ->
+            log.info(
+                "Organization settings: locale={}, timezone={}, currency code={}.",
+                org.values[OrgContext.LOCALE],
+                org.values[OrgContext.TIMEZONE],
+                org.values[OrgContext.CURRENCY_CODE] ?: "unconfigured",
+            )
+        }
 }

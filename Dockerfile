@@ -19,7 +19,7 @@ RUN groupadd --system --gid 999 datapipelines && useradd --system --uid 999 --gi
 # path 404s on the latter. The notices build refuses an ARG that is not that core (#781); a bump
 # follows deployment.md §3.1's runbook. The binaries are valid for exactly one core version.
 # `avro` is bundled because `LOAD iceberg` auto-loads it from the directory. The four add
-# ~108 MB uncompressed to the image (~39 MB downloaded at build). The extension repository
+# ~161 MB uncompressed to the image (~52 MB downloaded at build). The extension repository
 # publishes no checksums for these artifacts; deploy/duckdb-extensions.sha256 pins
 # the decompressed bytes for both platforms, and the extension RUN verifies them.
 # The platform directory follows the build's TARGETARCH (BuildKit fills it): `docker build`
@@ -31,7 +31,7 @@ RUN groupadd --system --gid 999 datapipelines && useradd --system --uid 999 --gi
 # verified by the 089 §7.3 spike on this exact base image with --network none.
 # `|| exit 1` because /bin/sh runs this loop without `set -e`: a failed curl must fail the
 # build, not just one iteration.
-ARG DUCKDB_CORE_VERSION=1.5.6
+ARG DUCKDB_CORE_VERSION=2.0.1
 ARG TARGETARCH
 COPY deploy/duckdb-extensions.sha256 /tmp/duckdb-extensions.sha256
 RUN case "$TARGETARCH" in \

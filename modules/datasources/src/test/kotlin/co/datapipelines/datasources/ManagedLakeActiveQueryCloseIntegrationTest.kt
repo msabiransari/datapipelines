@@ -30,6 +30,7 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
@@ -49,10 +50,11 @@ import javax.sql.DataSource
  * production close path, observed rather than inferred.
  *
  * The managed generation is real: [DefaultDatasourceRegistry] over the Postgres metadata row, a Hikari pool of
- * duplicates of one DuckDB owner, the §15a lock, and a view over the checked-in Iceberg fixture on MinIO. The query is
- * a cross join of that view with itself, which runs for minutes, so it cannot complete on its own inside the
- * assertion bound. It runs on the physical DuckDB statement behind a real lease (the lease Hikari counts as in use),
- * and the "it is executing" evidence is that thread's CPU time rising between two reads before the retirement.
+ * duplicates of one DuckDB owner, the §15a lock, and a view over the checked-in Iceberg fixture on MinIO. The query
+ * reads that view in a scalar subquery while scanning a trillion-row `range` on the calling thread, which runs for
+ * minutes, so it cannot complete on its own inside the assertion bound. It runs on the physical DuckDB statement
+ * behind a real lease (the lease Hikari counts as in use), and the "it is executing" evidence is that thread's CPU
+ * time rising between two reads before the retirement.
  *
  * Then the generation is retired (the registry's own entry point), the ceiling passes, and the test calls the
  * production reaper ([DefaultDatasourceRegistry.reapRetiredPools], the same call the `dp-reaper` reaper makes).
@@ -404,22 +406,68 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         )
 
     /**
-     * Returns the CPU nanoseconds the query's thread has burned once two reads [EXECUTING_CPU_GAP] apart show it
-     * rising by at least [EXECUTING_CPU_MIN] while the statement has not returned: the engine is executing on it,
-     * not waiting on the store. (The driver's own progress counter reads 0 here: the engine's progress tracking is
-     * off and the generation's §15a lock forbids switching it on, so the thread's CPU time is the observation.)
+     * CPU nanoseconds of each thread of this process that may be running a query: a native engine worker is no Java
+     * thread, so the thread bean cannot see it. The JVM's own compiler, collector and VM threads are left out by name.
+     * Empty where the platform has no such listing.
      */
-    private fun awaitExecuting(run: RunningQuery): Long {
-        val threads = ManagementFactory.getThreadMXBean()
-        val until = System.nanoTime() + EXECUTING_BUDGET.toNanos()
-        while (System.nanoTime() < until) {
-            val before = threads.getThreadCpuTime(run.thread.threadId())
-            Thread.sleep(EXECUTING_CPU_GAP.toMillis())
-            val after = threads.getThreadCpuTime(run.thread.threadId())
-            withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
-            if (before >= 0 && after - before >= EXECUTING_CPU_MIN.toNanos()) return after
+    private fun nativeThreadCpu(): Map<Path, Long> {
+        val tasks = Path.of("/proc/self/task")
+        if (!Files.isDirectory(tasks)) return emptyMap()
+        return Files.list(tasks).use { entries ->
+            entries
+                .toList()
+                .mapNotNull { task ->
+                    try {
+                        val name = Files.readString(task.resolve("comm"))
+                        if (JVM_SERVICE_THREADS.any(name::startsWith)) return@mapNotNull null
+                        task to Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
+                    } catch (_: IOException) {
+                        // A thread can exit between listing the task directory and reading its counters.
+                        null
+                    }
+                }.toMap()
         }
-        error("the query thread never burned $EXECUTING_CPU_MIN of CPU per $EXECUTING_CPU_GAP within $EXECUTING_BUDGET")
+    }
+
+    /** Observes an unfinished query consuming CPU on its JDBC caller or a native engine worker. */
+    private fun awaitExecuting(
+        run: RunningQuery,
+        budget: Duration = EXECUTING_BUDGET,
+    ): Long {
+        val threads = ManagementFactory.getThreadMXBean()
+        val caller = run.thread.threadId()
+        val minimum = EXECUTING_CPU_MIN.toNanos()
+        val until = System.nanoTime() + budget.toNanos()
+        while (System.nanoTime() < until) {
+            val callerBefore = threads.getThreadCpuTime(caller)
+            val nativeBefore = nativeThreadCpu()
+            Thread.sleep(EXECUTING_CPU_GAP.toMillis())
+            val callerAfter = threads.getThreadCpuTime(caller)
+            withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
+            if (callerBefore >= 0 && callerAfter - callerBefore >= minimum) return callerAfter
+            nativeThreadCpu()
+                .entries
+                .firstOrNull { (task, after) ->
+                    nativeBefore[task]?.let { before -> after - before >= minimum } == true
+                }?.let { return it.value }
+        }
+        error("the unfinished query did not consume the minimum CPU within the witness budget")
+    }
+
+    @Test
+    fun `the CPU witness times out while the watched statement has not started`() {
+        java.sql.DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.prepareStatement("SELECT 1").use { statement ->
+                val run = RunningQuery(statement)
+                val failure =
+                    org.junit.jupiter.api.assertTimeout(Duration.ofSeconds(4)) {
+                        org.junit.jupiter.api.assertThrows<IllegalStateException> {
+                            awaitExecuting(run, Duration.ofSeconds(2))
+                        }
+                    }
+                failure.message shouldBe "the unfinished query did not consume the minimum CPU within the witness budget"
+            }
+        }
     }
 
     /** The query on its own thread; [outcome] is `completed:<count>` or `failed:<class>: <message>`. */
@@ -496,8 +544,12 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         const val METADATA = "s3://$BUCKET/iceberg/trips_iceberg/metadata"
         const val CURRENT = "$METADATA/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
 
-        /** 2 000⁴ rows: minutes of work, so nothing but the close can end it inside the bound. */
-        const val LONG_QUERY = "SELECT count(*) FROM trips a, trips b, trips c, trips d"
+        /**
+         * The scalar count reads the managed `trips` view before scanning a trillion-row range.
+         * DuckDB may run the scan on the calling thread or on a native worker. The scan outlasts
+         * the close assertion's bound on both drivers.
+         */
+        const val LONG_QUERY = "SELECT count(*) FROM range(1000000000000) r(i) WHERE i + (SELECT count(*) FROM trips) < 0"
 
         val TRIPS = ManagedLakeTable(listOf(LAKE, "sales"), "trips", "iceberg", metadataLocation = CURRENT, status = "active")
 
@@ -524,6 +576,9 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         val EXECUTING_BUDGET: Duration = Duration.ofSeconds(60)
         val EXECUTING_CPU_GAP: Duration = Duration.ofMillis(500)
         val EXECUTING_CPU_MIN: Duration = Duration.ofMillis(200)
+
+        /** Thread names (as the kernel lists them) of the JVM's own services, which burn CPU with no query running. */
+        val JVM_SERVICE_THREADS = listOf("C1 Compiler", "C2 Compiler", "GC Thread", "G1 ", "VM ")
         const val DEADLINE_MARGIN_MS = 250L
         const val CLEANUP_JOIN_MS = 30_000L
         const val MESSAGE_CHARS = 200

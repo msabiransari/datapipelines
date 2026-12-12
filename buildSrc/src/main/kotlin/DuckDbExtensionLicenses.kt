@@ -47,10 +47,10 @@ data class DuckDbExtensionNotice(
 }
 
 /**
- * Reviewed for #747 against each component's licence and notice files at the pinned source in its
- * closure row: vcpkg ports at the merged-manifest resolution of DuckDB v1.5.6's extension build
- * (microsoft/vcpkg 84bab45d415d22042bd0b9081aea57f362da3f35 plus overlays), DuckDB's own third_party
- * code at v1.5.6 (every Linux loadable extension links duckdb_static), and code vendored inside ports.
+ * Reviewed for #747, and again for #1229, against each component's licence and notice files at the pinned source in
+ * its closure row: vcpkg ports at the resolution of DuckDB v2.0.1's extension builds (microsoft/vcpkg
+ * cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 plus overlays), DuckDB's own third_party code at v2.0.1 (httpfs, aws and
+ * iceberg link duckdb_static; avro links only DuckDB's C++ API shim), and code vendored inside ports.
  * Public-domain parts (lookup3, st.c) carry attribution only. The closure files are the reconstruction;
  * read() refuses any shipped closure row without an entry here and any entry the closure lacks.
  */
@@ -58,7 +58,7 @@ object DuckDbExtensionLicenses {
     private const val CORE_TREE = "https://github.com/duckdb/duckdb/tree/v"
 
     /** The tag this inventory was reviewed at; [read] refuses it unless it is the Dockerfile's (= the catalog's) core. */
-    private const val CORE = "${CORE_TREE}1.5.6"
+    private const val CORE = "${CORE_TREE}2.0.1"
     private const val CORE_COMPONENTS = 3
     private const val AMAZON = "Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved."
     private const val BUILD_ONLY = "build-only"
@@ -69,73 +69,90 @@ object DuckDbExtensionLicenses {
             port(
                 "avro-c",
                 "Apache-2.0",
-                "duckdb/duckdb-avro-c/tree/52bafc6a90fb6176b9b85ab2489ee5e49a5f208c",
+                "duckdb/duckdb-avro-c/tree/aad036b7ad5d1eb183e68162132cf85e3bfba138",
                 "Apache Avro. Copyright 2010 The Apache Software Foundation. This product includes software developed at " +
                     "The Apache Software Foundation (https://www.apache.org/). st.c: public domain hash table by Peter Moore @ UCB.",
             ),
-            port("aws-c-auth", "Apache-2.0", "awslabs/aws-c-auth/tree/v0.9.4", "AWS C Auth. $AMAZON"),
-            port("aws-c-cal", "Apache-2.0", "awslabs/aws-c-cal/tree/v0.9.13", "AWS C Cal. $AMAZON"),
+            port("aws-c-auth", "Apache-2.0", "awslabs/aws-c-auth/tree/v0.10.3", "AWS C Auth. $AMAZON"),
+            port("aws-c-cal", "Apache-2.0", "awslabs/aws-c-cal/tree/v0.9.14", "AWS C Cal. $AMAZON"),
             port(
                 "aws-c-common",
                 "Apache-2.0 AND MIT",
-                "awslabs/aws-c-common/tree/v0.12.6",
+                "awslabs/aws-c-common/tree/v0.14.0",
                 "AWS C Common. Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved. Includes cJSON 1.7.19, " +
                     "Copyright (c) 2009-2017 Dave Gamble and cJSON contributors, and libcbor 0.13.0, Copyright (c) 2014-2017 " +
                     "Pavel Kalvoda (MIT). lookup3: public domain, by Bob Jenkins.",
             ),
-            port("aws-c-compression", "Apache-2.0", "awslabs/aws-c-compression/tree/v0.3.1", "AWS C Compression. $AMAZON"),
-            port("aws-c-event-stream", "Apache-2.0", "awslabs/aws-c-event-stream/tree/v0.5.9", "AWS C Event Stream. $AMAZON"),
-            port("aws-c-http", "Apache-2.0", "awslabs/aws-c-http/tree/v0.10.7", "AWS C Http. $AMAZON"),
+            port("aws-c-compression", "Apache-2.0", "awslabs/aws-c-compression/tree/v0.3.2", "AWS C Compression. $AMAZON"),
+            port("aws-c-event-stream", "Apache-2.0", "awslabs/aws-c-event-stream/tree/v0.7.1", "AWS C Event Stream. $AMAZON"),
+            port("aws-c-http", "Apache-2.0", "awslabs/aws-c-http/tree/v0.11.0", "AWS C Http. $AMAZON"),
             port(
                 "aws-c-io",
                 "Apache-2.0",
-                "awslabs/aws-c-io/tree/v0.24.0",
+                "awslabs/aws-c-io/tree/v0.27.2",
                 "AWS C Io. $AMAZON The source/pkcs11/v2.40/pkcs11.h header file is based on Public Domain content from " +
                     "https://github.com/latchset/pkcs11-headers",
             ),
-            port("aws-c-mqtt", "Apache-2.0", "awslabs/aws-c-mqtt/tree/v0.13.3", "AWS C Mqtt. $AMAZON"),
-            port("aws-c-s3", "Apache-2.0", "awslabs/aws-c-s3/tree/v0.11.3", AMAZON),
-            port("aws-c-sdkutils", "Apache-2.0", "awslabs/aws-c-sdkutils/tree/v0.2.4", AMAZON),
-            port("aws-checksums", "Apache-2.0", "awslabs/aws-checksums/tree/v0.2.7", ""),
+            port("aws-c-mqtt", "Apache-2.0", "awslabs/aws-c-mqtt/tree/v0.16.0", "AWS C Mqtt. $AMAZON"),
+            port("aws-c-s3", "Apache-2.0", "awslabs/aws-c-s3/tree/v0.12.6", AMAZON),
+            port("aws-c-sdkutils", "Apache-2.0", "awslabs/aws-c-sdkutils/tree/v0.2.5", AMAZON),
+            port(
+                "aws-checksums",
+                "Apache-2.0 AND BSD-2-Clause",
+                "awslabs/aws-checksums/tree/v0.2.11",
+                "Includes xxHash, Copyright (C) 2012-2023 Yann Collet (BSD-2-Clause).",
+            ),
             port(
                 "aws-crt-cpp",
                 "Apache-2.0",
-                "awslabs/aws-crt-cpp/tree/v0.36.0",
+                "awslabs/aws-crt-cpp/tree/v0.40.1",
                 "AWS Crt Cpp. Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.",
             ),
             port(
                 "aws-sdk-cpp",
                 "Apache-2.0 AND MIT AND Zlib",
-                "aws/aws-sdk-cpp/tree/1.11.702",
+                "aws/aws-sdk-cpp/tree/1.11.820",
                 "AWS SDK for C++. $AMAZON This product includes software developed by Amazon Technologies, Inc " +
                     "(http://www.amazon.com/). Includes TinyXml2, original code by Lee Thomason (www.grinninglizard.com), " +
                     "Zlib, modified by Amazon; and cJSON, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors (MIT).",
             ),
+            DuckDbComponent(
+                "bzip2",
+                "bzip2-1.0.6",
+                "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+                "Copyright (C) 1996-2019 Julian R Seward. All rights reserved.",
+            ),
             port(
                 "curl",
                 "curl AND ISC AND BSD-3-Clause",
-                "curl/curl/tree/curl-8_17_0",
-                "Copyright (c) 1996 - 2025, Daniel Stenberg, <daniel@haxx.se>, and many contributors, see the THANKS file.",
+                "curl/curl/tree/curl-8_21_0",
+                "Copyright (c) 1996 - 2026, Daniel Stenberg, <daniel@haxx.se>, and many contributors, see the THANKS file.",
             ),
             port(
                 "jansson",
                 "MIT AND dtoa",
-                "akheron/jansson/tree/v2.14.1",
+                "akheron/jansson/tree/v2.15.0",
                 "Copyright (c) 2009-2024 Petri Lehtinen <petri@digip.org>. dtoa.c: the author of this software is David M. Gay; " +
                     "Copyright (c) 1991, 2000, 2001 by Lucent Technologies. lookup3: public domain, by Bob Jenkins.",
             ),
-            port("liblzma", "0BSD", "tukaani-project/xz/tree/v5.8.1", "Copyright (C) The XZ Utils authors and contributors"),
-            port("openssl", "Apache-2.0", "openssl/openssl/tree/openssl-3.6.0", ""),
-            port("roaring", "Apache-2.0 OR MIT", "RoaringBitmap/CRoaring/tree/v4.5.0", "Copyright 2016-2022 The CRoaring authors"),
+            port("liblzma", "0BSD", "tukaani-project/xz/tree/v5.8.3", "Copyright (C) The XZ Utils authors and contributors"),
+            port("openssl", "Apache-2.0", "openssl/openssl/tree/openssl-3.6.3", ""),
+            port("roaring", "Apache-2.0 OR MIT", "RoaringBitmap/CRoaring/tree/v4.7.1", "Copyright 2016-2022 The CRoaring authors"),
             port(
                 "s2n",
                 "Apache-2.0",
-                "aws/s2n-tls/tree/v1.6.2",
+                "aws/s2n-tls/tree/v1.7.3",
                 "s2n. Copyright 2014-2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.",
             ),
             port("snappy", "BSD-3-Clause", "google/snappy/tree/1.2.2", "Copyright 2011, Google Inc."),
-            port("zlib", "Zlib", "madler/zlib/tree/v1.3.1", "(C) 1995-2022 Jean-loup Gailly and Mark Adler"),
-            DuckDbComponent("duckdb", "MIT", CORE, "Copyright 2018-2025 Stichting DuckDB Foundation"),
+            port("zlib", "Zlib", "madler/zlib/tree/v1.3.2", "(C) 1995-2026 Jean-loup Gailly and Mark Adler"),
+            port(
+                "zstd",
+                "BSD-3-Clause OR GPL-2.0-only",
+                "facebook/zstd/tree/v1.5.7",
+                "Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.",
+            ),
+            DuckDbComponent("duckdb", "MIT", CORE, "Copyright 2018-2026 Stichting DuckDB Foundation"),
             core(
                 "concurrentqueue",
                 "(BSD-2-Clause OR BSL-1.0) AND Zlib",
@@ -143,7 +160,6 @@ object DuckDbExtensionLicenses {
             ),
             core("fast_float", "MIT", ""),
             core("fmt", "MIT", "Copyright (c) 2012 - present, Victor Zverovich"),
-            core("fsst", "MIT", "Copyright (c) 2018-2020, CWI, TU Munich, FSU Jena"),
             core("httplib", "MIT", "Copyright (c) 2017 yhirose"),
             core(
                 "hyperloglog",
@@ -157,12 +173,6 @@ object DuckDbExtensionLicenses {
                 "BSD-2-Clause",
                 "Copyright (C) 2002-present Jason Evans <jasone@canonware.com>. Copyright (C) 2007-2012 Mozilla Foundation. " +
                     "Copyright (C) 2009-present Facebook, Inc.",
-            ),
-            core(
-                "libpg_query",
-                "BSD-3-Clause AND PostgreSQL",
-                "Copyright (c) 2015, Lukas Fittl <lukas@fittl.com>. Portions Copyright (c) 1996-2017, PostgreSQL Global " +
-                    "Development Group; Portions Copyright (c) 1994, Regents of the University of California.",
             ),
             core("mbedtls", "Apache-2.0 OR GPL-2.0-or-later", "Copyright The Mbed TLS Contributors"),
             core(
@@ -183,7 +193,18 @@ object DuckDbExtensionLicenses {
             ),
             core("vergesort", "MIT", "Copyright (c) 2015 Morwenn <morwenn29@hotmail.fr>"),
             core("yyjson", "MIT", "Copyright (c) 2020 YaoYuan <ibireme@gmail.com>"),
+            core("zstd", "BSD-3-Clause", "Copyright (c) 2016-present, Facebook, Inc. All rights reserved."),
         ).associateBy { it.name }
+
+    /**
+     * Components an extension links at another release than [reviewed]'s, keyed `name@release`: DuckDB builds the
+     * extensions in groups, each with its own merged manifest, so one name resolves to different releases (#1229).
+     */
+    private val otherReleases: Map<String, DuckDbComponent> =
+        mapOf(
+            "openssl@3.6.0" to port("openssl", "Apache-2.0", "openssl/openssl/tree/openssl-3.6.0", ""),
+            "zlib@1.3.1" to port("zlib", "Zlib", "madler/zlib/tree/v1.3.1", "(C) 1995-2022 Jean-loup Gailly and Mark Adler"),
+        )
     private val awsSdk =
         listOf(
             "aws-c-auth",
@@ -200,22 +221,23 @@ object DuckDbExtensionLicenses {
             "aws-crt-cpp",
             "s2n",
         )
-    private val avroC = listOf("jansson", "liblzma", "snappy")
+    private val avroCodecs = listOf("jansson", "liblzma", "snappy")
     private val duckdbCore =
         listOf(
             "concurrentqueue",
             "fast_float",
             "fmt",
-            "fsst",
-            "httplib",
             "jaro_winkler",
             "jemalloc",
-            "libpg_query",
             "mbedtls",
-            "miniz",
-            "pcg",
+            "re2",
+            "utf8proc",
             "yyjson",
+            "zstd",
         ).map { "duckdb/$it" }
+
+    /** DuckDB's sort and sketch code, which aws and iceberg link and httpfs does not. */
+    private val duckdbSort = listOf("hyperloglog", "pcg", "pdqsort", "ska_sort", "vergesort").map { "duckdb/$it" }
     private val knownIds =
         setOf(
             "0BSD",
@@ -223,12 +245,13 @@ object DuckDbExtensionLicenses {
             "BSD-2-Clause",
             "BSD-3-Clause",
             "BSL-1.0",
+            "GPL-2.0-only",
             "GPL-2.0-or-later",
             "ISC",
             "LicenseRef-utf8proc-Unicode-data",
             "MIT",
-            "PostgreSQL",
             "Zlib",
+            "bzip2-1.0.6",
             "curl",
             "dtoa",
         )
@@ -240,44 +263,43 @@ object DuckDbExtensionLicenses {
             "httpfs" to
                 license(
                     "httpfs",
-                    "4bc690d",
+                    "f71cfdb4bf",
                     "2018-2025",
-                    components("" to listOf("curl", "duckdb", "openssl"), "curl" to listOf("zlib"), "duckdb" to duckdbCore + "duckdb/re2"),
+                    components(
+                        "" to listOf("curl", "duckdb", "openssl"),
+                        "curl" to listOf("zlib"),
+                        "duckdb" to duckdbCore + "duckdb/httplib",
+                    ),
                 ),
             "aws" to
                 license(
                     "aws",
-                    "28c853c",
+                    "9ba41b09a0",
                     "2018-2025",
                     components(
                         "" to listOf("aws-sdk-cpp", "curl", "duckdb", "openssl", "zlib"),
                         "aws-sdk-cpp" to awsSdk,
-                        "duckdb" to duckdbCore,
+                        "duckdb" to duckdbCore + duckdbSort,
                     ),
                 ),
             "iceberg" to
                 license(
                     "iceberg",
-                    "890b78a9c",
+                    "f979b5b28a",
                     "2018-2025",
                     components(
-                        "" to listOf("avro-c", "aws-sdk-cpp", "curl", "duckdb", "openssl", "roaring"),
+                        "" to listOf("aws-sdk-cpp", "curl", "duckdb", "openssl@3.6.0", "roaring", "zlib") + avroCodecs,
                         "aws-sdk-cpp" to awsSdk,
-                        "avro-c" to avroC,
-                        "avro-c, aws-sdk-cpp, curl" to listOf("zlib"),
-                        "duckdb" to
-                            duckdbCore + listOf("hyperloglog", "pdqsort", "re2", "ska_sort", "utf8proc", "vergesort").map { "duckdb/$it" },
+                        "duckdb" to duckdbCore + duckdbSort + "duckdb/miniz",
                     ),
                 ),
             "avro" to
                 license(
                     "avro",
-                    "f9d5902",
+                    "4176191c96",
                     "2018-2024",
                     components(
-                        "" to listOf("avro-c", "duckdb"),
-                        "avro-c" to avroC + "zlib",
-                        "duckdb" to duckdbCore,
+                        "" to listOf("avro-c", "bzip2", "duckdb", "zlib@1.3.1", "zstd") + avroCodecs,
                     ),
                 ),
         )
@@ -467,7 +489,9 @@ object DuckDbExtensionLicenses {
 
     private fun components(vararg groups: Pair<String, List<String>>): List<DuckDbComponent> =
         groups.flatMap { (via, names) ->
-            names.map { name -> checkNotNull(reviewed[name]) { "No reviewed DuckDB component: $name" }.copy(via = via) }
+            names.map { name ->
+                checkNotNull(reviewed[name] ?: otherReleases[name]) { "No reviewed DuckDB component: $name" }.copy(via = via)
+            }
         }
 
     private fun license(

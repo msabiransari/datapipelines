@@ -164,8 +164,9 @@ class DuckDbStagingFailurePathTest {
     }
 
     @Test
-    fun `execute reports affected rows, and zero for DDL where the driver says -1`() {
-        runBlocking { staging.execute("CREATE TABLE \"stg_n\" AS SELECT range AS id FROM range(5)") } shouldBe 0L
+    fun `execute reports the rows a statement wrote, a CREATE TABLE AS included, and zero for pure DDL`() {
+        runBlocking { staging.execute("CREATE TABLE \"stg_n\" AS SELECT range AS id FROM range(5)") } shouldBe 5L
+        runBlocking { staging.execute("CREATE TABLE \"stg_ddl_only\" (\"id\" INTEGER)") } shouldBe 0L
         runBlocking { staging.execute("INSERT INTO \"stg_n\" SELECT range FROM range(3)") } shouldBe 3L
     }
 

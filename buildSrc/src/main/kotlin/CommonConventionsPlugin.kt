@@ -288,6 +288,8 @@ class CommonConventionsPlugin : Plugin<Project> {
                 "junit.jupiter.testclass.order.default",
                 "junit.jupiter.execution.order.random.seed",
                 "versionLifecycle.sequences",
+                "versionLifecycle.workers",
+                "dp.chart.guard.workers",
             ).forEach { key ->
                 project.providers
                     .gradleProperty(key)
@@ -609,6 +611,8 @@ class CommonConventionsPlugin : Plugin<Project> {
                 ":modules:log-capture" to 88,
                 // 072: measured baseline 95.9 on the module's first Kover run, minus 2, floored.
                 ":modules:calculators" to 93,
+                // #1247: measured baseline 100.0 (248/248 lines) on the module's first Kover run, minus 2.
+                ":modules:locale" to 98,
                 // 7a: measured baseline 91.4 on the module's first Kover run, minus 2, floored.
                 ":modules:scripting" to 89,
                 ":modules:pipeline-contract" to 94,

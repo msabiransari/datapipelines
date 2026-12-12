@@ -1,6 +1,7 @@
 package co.datapipelines.pipeline
 
 import co.datapipelines.typesystem.LogicalType
+import co.datapipelines.typesystem.SupportedPresentationLocales
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -11,7 +12,7 @@ import java.util.UUID
  * The organisation-configuration tier of the execution Context (calculators design §0.1/§0.2,
  * pipeline-contract §7.1).
  *
- * Organisation facts — currency, fiscal year start, week start, timezone — are *configuration*,
+ * Organisation facts — currency, fiscal year start, week start, timezone, locale — are *configuration*,
  * not pipeline data: they change once a decade, they are identical for every pipeline in a
  * deployment, and a value that differs between deployments must be visible in the deployment's
  * yml rather than copied into every body. `ConfigValidator` refuses startup on a bad one.
@@ -44,31 +45,38 @@ class OrgContext private constructor(
         const val FISCAL_START_DATE = "org_fiscal_start_date"
         const val WEEK_START = "org_week_start"
         const val TIMEZONE = "org_timezone"
+        const val LOCALE = "org_locale"
+        const val CURRENCY_CODE = "org_currency_code"
 
         /** The prefix every org-tier context key carries (§0.2) — the import check reads it. */
         const val PREFIX = "org_"
 
-        /** The five keys §0.1's yml block defines, in yml order. */
-        val KEYS: List<String> = listOf(CURRENCY_NAME, CURRENCY_SYMBOL, FISCAL_START_DATE, WEEK_START, TIMEZONE)
+        /** Recognized keys in context order, including the optional currency code. */
+        val KEYS: List<String> = listOf(CURRENCY_NAME, CURRENCY_SYMBOL, FISCAL_START_DATE, WEEK_START, TIMEZONE, LOCALE, CURRENCY_CODE)
 
         /** The documented shipped defaults (configuration.md §3.21) — also the test default. */
         val DEFAULTS: OrgContext = of("Dollar", "$", "01-01", "monday", "UTC")
 
         /** The org tier as configured, in the shape §0.1's yml block declares. */
+        @JvmOverloads
         fun of(
             currencyName: String,
             currencySymbol: String,
             fiscalStartDate: String,
             weekStart: String,
             timezone: String,
+            locale: String = SupportedPresentationLocales.DEFAULT_TAG,
+            currencyCode: String? = null,
         ): OrgContext =
-            OrgContext(
+            ofValues(
                 linkedMapOf(
                     CURRENCY_NAME to currencyName,
                     CURRENCY_SYMBOL to currencySymbol,
                     FISCAL_START_DATE to fiscalStartDate,
                     WEEK_START to weekStart,
                     TIMEZONE to timezone,
+                    LOCALE to locale,
+                    CURRENCY_CODE to currencyCode,
                 ),
             )
 
@@ -83,7 +91,12 @@ class OrgContext private constructor(
                     "org context key '$it' must start with '$PREFIX' and match ${ContextKeys.NAME.pattern}"
                 }
             }
-            return OrgContext(LinkedHashMap(values))
+            val ordered = LinkedHashMap(values)
+            val locale = ordered.remove(LOCALE) ?: SupportedPresentationLocales.DEFAULT_TAG
+            val currencyCode = ordered.remove(CURRENCY_CODE)
+            ordered[LOCALE] = locale
+            if (currencyCode != null && currencyCode != "") ordered[CURRENCY_CODE] = currencyCode
+            return OrgContext(java.util.Collections.unmodifiableMap(ordered))
         }
     }
 }

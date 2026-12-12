@@ -133,31 +133,46 @@ class TrustedScratchDatabaseTest {
     }
 
     /**
-     * The pinned driver does not RAISE an engine error that happens after the first streamed chunks: `next()` answers
-     * false and the cursor ends short (measured 2026-11-14, store `notes/evidence/969-lake-compaction/stream-error-probe/`).
-     * So the read-time case is a real spill raised while the body holds a cursor and is reading it: the classification
-     * is where the body leaves, not around one execute.
+     * The read-time case: the body reads a streamed sort's rows itself and lets the driver's error leave, so the
+     * classification is where the body leaves, not around one execute. A sort is blocking, so the engine raises the
+     * spill while it looks for the first row; an error after rows were read is `StreamedResultTripwireTest`'s.
      */
     @Test
     fun `C16 e a spill raised while rows are read leaves as the scratch-limit exception`() {
         val factory = duckFactory(scratch, memoryLimitBytes = SPILL_MEMORY)
-        val read = AtomicInteger()
         factory.prepareDelivery(UUID.randomUUID(), SPILL_RESERVATION).openTrusted(TrustedStagingInitializer.NONE).use { db ->
-            shouldThrow<StagingScratchLimitException> {
-                db.withRoot { c ->
-                    c.createStatement().use { cursor ->
-                        cursor.executeQuery("SELECT range AS v FROM range(10)").use { rs ->
-                            while (rs.next()) {
-                                read.incrementAndGet()
-                                if (read.get() == SPILL_AT_ROW) c.exec("CREATE TABLE s AS $SPILLING_SORT")
+            val e =
+                shouldThrow<StagingScratchLimitException> {
+                    db.withRoot { c ->
+                        c.createStatement().use { cursor ->
+                            cursor.executeQuery(SPILLING_SORT).use { rs -> while (rs.next()) rs.getLong(1) }
+                        }
+                    }
+                }
+            e.engineReading.shouldNotBeNull()
+        }
+        factory.budget.reservedBytes shouldBe 0L
+    }
+
+    /** The 2.0 engine's rule (#1229): one open streamed result per connection, and its refusal leaves a body unchanged. */
+    @Test
+    fun `C16 e a second statement while a streamed cursor is open is refused and leaves unchanged`() {
+        duckFactory(scratch).prepareDelivery(UUID.randomUUID(), RESERVATION).openTrusted(TrustedStagingInitializer.NONE).use { db ->
+            val refused =
+                shouldThrow<SQLException> {
+                    db.withRoot { c ->
+                        c.createStatement().use { cursor ->
+                            cursor.executeQuery("SELECT range AS v FROM range(1000000)").use { rs ->
+                                rs.next() shouldBe true
+                                c.exec("CREATE TABLE s AS SELECT 1 AS v")
                             }
                         }
                     }
                 }
-            }
+            refused.message.orEmpty() shouldContain "connection has an open result"
+            // Closing the cursor frees the connection: the next body's statement runs.
+            db.withRoot { c -> c.text("SELECT 7") } shouldBe "7"
         }
-        read.get() shouldBe SPILL_AT_ROW
-        factory.budget.reservedBytes shouldBe 0L
     }
 
     @Test
@@ -217,7 +232,6 @@ class TrustedScratchDatabaseTest {
         const val RESERVATION = 64 * MIB
         const val SPILL_MEMORY = 64 * MIB
         const val SPILL_RESERVATION = 8 * MIB
-        const val SPILL_AT_ROW = 3
         const val SPILLING_SORT = "SELECT range AS v, hash(range) AS k FROM range(10000000) ORDER BY k"
     }
 }

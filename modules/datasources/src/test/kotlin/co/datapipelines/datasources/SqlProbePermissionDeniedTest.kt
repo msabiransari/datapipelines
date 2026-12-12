@@ -1,6 +1,7 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlGate
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
@@ -68,6 +69,16 @@ class SqlProbePermissionDeniedTest {
             { SQLException("wrapper", "HY000", 0, refusal).isPermissionDenied() shouldBe false },
             { SQLException("ERROR: permission denied for table orders", "42501").isPermissionDenied() shouldBe true },
         )
+    }
+
+    @Test
+    fun `standing function and setting refusals carry no datasource privilege diagnosis`() {
+        listOf("SELECT * FROM duckdb_live_query_metrics()", "SET aws_default_credentials = false").forEach { sql ->
+            val refusal = shouldThrow<SQLException> { DuckDbAuthorSqlGate.check(sql) }
+            refusal.sqlState shouldBe "42501"
+            refusal.isPermissionDenied() shouldBe false
+            SQLException("wrapper", "HY000", 0, refusal).isPermissionDenied() shouldBe false
+        }
     }
 
     @Test

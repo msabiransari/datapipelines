@@ -98,6 +98,12 @@ tasks.register<JavaExec>("siteShots") {
 // Chromium (SharedBrowserE2e is per JVM), so the count is dp.test.forks.e2e — the RAM-priced
 // knob — not the ordinary dp.test.forks. DEVELOPMENT.md §9.5.
 tasks.named<Test>("test") {
+    // Allow an explicit browser-specific heap override (-Pdp.test.heap.browser=2g) while preserving
+    // gradle.properties / CI's dp.test.heap=1g cap and falling back to 2g when neither is set.
+    maxHeapSize =
+        providers.gradleProperty("dp.test.heap.browser").orNull
+            ?: providers.gradleProperty("dp.test.heap").orNull
+            ?: "2g"
     // #991: the look reference page is a declared input, so a changed page reruns the class that checks it.
     inputs.files(lookReference).withPropertyName("lookReference").withPathSensitivity(PathSensitivity.RELATIVE)
     jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Ddp.reference.dir=" + lookReference.singleFile.absolutePath) })
@@ -130,6 +136,8 @@ tasks.named<Test>("test") {
 // the CI leg excludes that guard by name and verifyBrowserShardExecuted replaces it.
 val browserTestSources = layout.projectDirectory.dir("src/test/kotlin").asFile
 val browserShard = providers.gradleProperty(BrowserShards.PROPERTY).orNull?.let { BrowserShards.parseShard(it) }
+val browserForkCount =
+    project.providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 if (browserShard != null) {
     val shardClasses =
         BrowserShards.partition(BrowserShards.testClassNames(browserTestSources), browserShard.index, browserShard.count)
@@ -168,6 +176,9 @@ if (browserShard != null) {
         }
     }
     tasks.named("test") { finalizedBy(shardGuard) }
+} else {
+    // One process per fork, and Gradle never rebalances them (BalancedTestForks).
+    balanceTestForks(browserForkCount)
 }
 
 // #669: the partition's CI-covered guard, in `check` (so the gate job's build, Gate A and a local

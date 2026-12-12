@@ -15,6 +15,7 @@ import co.datapipelines.parameters.SelectorSource
 import co.datapipelines.pipeline.DatasourceFacts
 import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.pipeline.OrgContext
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
@@ -25,9 +26,11 @@ import co.datapipelines.templates.NodeSqlResolution
 import co.datapipelines.templates.NodeSqlResolver
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.typesystem.ParameterCardinality
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
@@ -149,7 +152,7 @@ class LakeReferenceScanServiceTest {
         resolution: NodeSqlResolution,
     ) {
         every {
-            nodeSql.resolve(workspace, id, node, 1, null, ReadLens.Everything, ReadLens.Everything)
+            nodeSql.resolve(workspace, id, node, 1, null, ReadLens.Everything, ReadLens.Everything, any())
         } returns resolution
     }
 
@@ -194,7 +197,7 @@ class LakeReferenceScanServiceTest {
         scan.references.map { it.ordinal to it.resolved?.dotted } shouldContainExactly listOf(0 to "lk.events", 1 to "lk.zones")
         scan.references.map { it.site }.distinct() shouldContainExactly listOf("node:read")
         scan.reasons shouldContainExactly listOf(LakeScanReason("node:broken", "render_failed", "e778/broken.sql@1"))
-        verify(exactly = 0) { nodeSql.resolve(workspace, id, "warehouse", any(), any(), any(), any()) }
+        verify(exactly = 0) { nodeSql.resolve(workspace, id, "warehouse", any(), any(), any(), any(), any()) }
         verify(exactly = 1) { index.replace(scan) }
     }
 
@@ -356,5 +359,69 @@ class LakeReferenceScanServiceTest {
         pipeline(id, "warehouse" to "pg")
         scanner.released(ReleasedVersion(workspace, ReleaseFamily.PIPELINE, id, 1))
         verify(exactly = 1) { index.replace(match { it.version == ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1) }) }
+    }
+
+    @Test
+    fun `scanning a pipeline LAKE node opts into writer-key sampling on the resolver`() {
+        val id = UUID.randomUUID()
+        pipeline(id, "read" to "lake")
+        template("e778/read.sql", "SELECT * FROM lk.events WHERE q = :run_fiscal_quarter")
+        resolves(id, "read", rendered("SELECT * FROM lk.events WHERE q = ?"))
+
+        val scan = scanner.scan(ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1))
+
+        scan.status shouldBe LakeScanStatus.EXACT
+        verify(exactly = 1) {
+            nodeSql.resolve(workspace, id, "read", 1, null, ReadLens.Everything, ReadLens.Everything, sampleWriterKeys = true)
+        }
+    }
+
+    @Test
+    fun `a sql_parameter_missing from the resolver is UNSCANNABLE render_failed with template ref only and still writes the scan`() {
+        val id = UUID.randomUUID()
+        pipeline(id, "read" to "lake")
+        every {
+            nodeSql.resolve(workspace, id, "read", 1, null, ReadLens.Everything, ReadLens.Everything, any())
+        } throws
+            DatapipelinesException(
+                code = PipelineErrorCodes.Node.SQL_PARAMETER_MISSING,
+                message = "missing secret-bind-token",
+                details = mapOf("template_id" to "e778/read.sql"),
+            )
+
+        val scan = scanner.scan(ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1))
+
+        scan.status shouldBe LakeScanStatus.UNSCANNABLE
+        scan.references.shouldBeEmpty()
+        scan.reasons shouldContainExactly
+            listOf(LakeScanReason("node:read", LakeReferenceScanService.KIND_RENDER_FAILED, "e778/read.sql@1"))
+        scan.reasons.single().detail shouldNotContain "secret-bind-token"
+        verify(exactly = 1) { index.replace(scan) }
+    }
+
+    @Test
+    fun `any exception from the resolver other than sql_parameter_missing still throws and writes no scan`() {
+        val id = UUID.randomUUID()
+        pipeline(id, "read" to "lake")
+        every {
+            nodeSql.resolve(workspace, id, "read", 1, null, ReadLens.Everything, ReadLens.Everything, any())
+        } throws
+            DatapipelinesException(
+                code = PipelineErrorCodes.Execution.NOT_FOUND,
+                message = "platform fault",
+            )
+
+        shouldThrow<DatapipelinesException> {
+            scanner.scan(ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1))
+        }.code shouldBe PipelineErrorCodes.Execution.NOT_FOUND
+
+        every {
+            nodeSql.resolve(workspace, id, "read", 1, null, ReadLens.Everything, ReadLens.Everything, any())
+        } throws IllegalStateException("metadata db unavailable")
+
+        shouldThrow<IllegalStateException> {
+            scanner.scan(ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1))
+        }
+        verify(exactly = 0) { index.replace(any()) }
     }
 }

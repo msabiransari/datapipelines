@@ -402,6 +402,20 @@ class CompositionRulesTest {
             .failures shouldContainExactly emptyList()
     }
 
+    /** #1245 — the edge is part of the reference: without it the child may be launched before the key is written. */
+    @Test
+    fun `a reference to a parent calculator output the node does not depend on is calculator_input_unordered`() {
+        val child = child(parameters = mapOf("quarter" to Parameter(LogicalType.INTEGER, required = true)))
+        val supplied = mapOf("quarter" to Fixtures.json("\"\${run_fiscal_quarter}\""))
+        val unordered = parent(parameters = supplied, parentNodes = listOf(Fixtures.calculatorNode()), dependsOn = emptyList())
+
+        val failure = validatorWith(resolver(child)).validate(unordered, workspaceId).failures.single()
+
+        failure.code shouldBe Validation.CALCULATOR_INPUT_UNORDERED
+        failure.path shouldBe "nodes[1].parameters.quarter"
+        failure.details["written_by"] shouldBe "fiscal_q"
+    }
+
     @Test
     fun `a type mismatch against a parent calculator output names that tier`() {
         val child = child(parameters = mapOf("label" to Parameter(LogicalType.STRING, required = true)))
@@ -719,11 +733,13 @@ class CompositionRulesTest {
         template: TemplateRef = TemplateRef(),
         parentParameters: Map<String, Parameter> = emptyMap(),
         parentNodes: List<Node> = emptyList(),
+        /** The composition node's edges: by default it depends on every other node, so it may read their keys (§12.10). */
+        dependsOn: List<String> = parentNodes.map { it.id },
     ): Pipeline =
         Fixtures.pipeline(
             name = PARENT,
             parameters = parentParameters,
-            nodes = parentNodes + pipelineNode(ref, parameters, output, source, template),
+            nodes = parentNodes + pipelineNode(ref, parameters, output, source, template, dependsOn),
         )
 
     private fun pipelineNode(
@@ -732,6 +748,7 @@ class CompositionRulesTest {
         output: NodeOutput? = null,
         source: String = "",
         template: TemplateRef = TemplateRef(),
+        dependsOn: List<String> = emptyList(),
     ): Node =
         Node(
             id = "run_child",
@@ -740,7 +757,7 @@ class CompositionRulesTest {
             source = source,
             template = template,
             output = output,
-            dependsOn = emptyList(),
+            dependsOn = dependsOn,
             pipeline = ref,
             parameters = parameters,
         )

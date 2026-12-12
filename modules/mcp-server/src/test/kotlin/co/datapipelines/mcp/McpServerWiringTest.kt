@@ -89,7 +89,7 @@ class McpServerWiringTest {
             ),
             PipelineExecuteTool(service, executor, executions, resultStore, resultUrls),
             PipelinesExecuteNodeTool(
-                co.datapipelines.templates.NodeSqlResolver(pipelines, templates, engines),
+                co.datapipelines.templates.NodeSqlResolver(pipelines, templates, engines, co.datapipelines.pipeline.OrgContext.DEFAULTS),
                 datasources,
                 co.datapipelines.datasources.SqlRunner(datasources),
             ),
@@ -109,7 +109,7 @@ class McpServerWiringTest {
             ExecutionsGetTool(executions),
             ExecutionsGetResultTool(executions, resultStore, resultUrls, ResultConfig()),
             ExecutionsCancelTool(executions, mockk(), mockk()),
-            CalculatorsListTool(),
+            CalculatorsListTool(co.datapipelines.pipeline.OrgContext.DEFAULTS),
             CalculatorsGetTool(),
             // 074 — the four published-endpoint tools, appended the way the shipped bean does.
         ) +

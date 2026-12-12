@@ -166,6 +166,9 @@ class WebPropertiesSpecDriftTest {
         documented.getValue("datapipelines.org.fiscal-start-date") shouldBe props.fiscalStartDate
         documented.getValue("datapipelines.org.week-start") shouldBe props.weekStart
         documented.getValue("datapipelines.org.timezone") shouldBe props.timezone
+        documented.getValue("datapipelines.org.locale") shouldBe props.locale
+        documented.getValue("datapipelines.org.currency.code") shouldBe "empty"
+        props.currency.code shouldBe ""
     }
 
     @Test
