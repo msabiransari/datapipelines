@@ -16,8 +16,8 @@ import java.io.File
 /**
  * M8 (brief 956 C.2, P11): append and maintenance code get a tuning value (a byte size, a file count, a ratio, an
  * interval, a window) from a `LakeProfile` property and nowhere else. Five rules over the main sources, red when:
- * - (a) code under `append/` or `maintenance/` holds a numeric literal other than 0 and 1 that the allowlist does not
- *   name (a constant's declaration is its literal);
+ * - (a) code under `append/`, `maintenance/` or `parquet/` holds a numeric literal other than 0 and 1 that the
+ *   allowlist does not name (a constant's declaration is its literal; #1264 admits D7's exact 8 MiB ceiling alone);
  * - (b) that code refers to a numeric constant, whatever the case of its name (a `const val`, or a `val` set from a
  *   number, a `Duration` or a `DataSize`, at top level, in an `object` or in a companion object), declared anywhere
  *   else in the main sources, `profiles/` included, by `Owner.name`, `Class.Companion.name`, a fully qualified
@@ -41,6 +41,7 @@ import java.io.File
  */
 class LakeTuningSourceGuardTest {
     private val writerPath = "${LAKE}append/ParquetAppendWriter.kt"
+    private val copyPath = "${LAKE}parquet/DuckDbParquetCopy.kt"
     private val writer: String = real.single { it.path == writerPath }.text
 
     @Test
@@ -62,6 +63,50 @@ class LakeTuningSourceGuardTest {
                 entry.reason.isNotBlank() shouldBe true
             }
         }
+        LakeTuningSourceGuard.missingAllowlistEntries(real).shouldBeEmpty()
+    }
+
+    @Test
+    fun `parquet code is scoped, and its one admitted size is D7's exact ceiling declaration`() {
+        withClue("the scan read the shared writer") { real.count { it.path.startsWith("${LAKE}parquet/") } shouldBeGreaterThanOrEqual 2 }
+        val copy = real.single { it.path == copyPath }.text
+        withClue("the ceiling is declared exactly once") { copy.split(LakeTuningSourceGuard.ROW_GROUP_CEILING).size shouldBe 2 }
+        LakeTuningSourceGuard.ALLOWLIST.filter { it.file.startsWith("parquet/") }.map { it.token } shouldBe
+            listOf(LakeTuningSourceGuard.ROW_GROUP_CEILING)
+        withClue("the retired row-loop cadence has no allowance") {
+            LakeTuningSourceGuard.ALLOWLIST.none { it.token.contains("CHECK_EVERY_ROWS") } shouldBe true
+        }
+    }
+
+    @Test
+    fun `G6 - a second hard-coded size beside the ceiling or in another parquet helper is red on rule a`() {
+        val beside =
+            real
+                .single { it.path == copyPath }
+                .text
+                .replaceOnce(
+                    "        const val ROW_GROUP_CAP_BYTES = 8_388_608L\n",
+                    "        const val ROW_GROUP_CAP_BYTES = 8_388_608L\n        const val FILE_CAP_BYTES = 134_217_728L\n",
+                )
+        redOnly('a', mapOf(copyPath to beside)).map { it.what }.single() shouldContain "134_217_728L"
+        val helper = "package co.datapipelines.lake.parquet\n\nobject ParquetSizes {\n    const val ROW_GROUP_BYTES = 1_048_576L\n}\n"
+        redOnly('a', mapOf("${LAKE}parquet/ParquetSizes.kt" to helper)).map { it.what }.single() shouldContain "1_048_576L"
+        val copied = "package co.datapipelines.lake.parquet\n\nobject Other {\n    const val ROW_GROUP_CAP_BYTES = 8_388_608L\n}\n"
+        withClue("the allowance is for its own file only") {
+            redOnly('a', mapOf("${LAKE}parquet/Other.kt" to copied)).map { it.what }.single() shouldContain "8_388_608L"
+        }
+    }
+
+    @Test
+    fun `G7 - the ceiling changed alone is red on rule a and its exact allowance is no longer present`() {
+        val changed =
+            real
+                .single { it.path == copyPath }
+                .text
+                .replaceOnce("ROW_GROUP_CAP_BYTES = 8_388_608L", "ROW_GROUP_CAP_BYTES = 16_777_216L")
+        redOnly('a', mapOf(copyPath to changed)).map { it.what }.single() shouldContain "16_777_216L"
+        val merged = real.filter { it.path != copyPath } + GuardSource(copyPath, changed)
+        LakeTuningSourceGuard.missingAllowlistEntries(merged).map { it.token } shouldBe listOf(LakeTuningSourceGuard.ROW_GROUP_CEILING)
     }
 
     @Test

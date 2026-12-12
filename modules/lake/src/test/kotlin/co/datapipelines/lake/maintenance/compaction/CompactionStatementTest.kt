@@ -11,13 +11,13 @@ import org.apache.iceberg.types.Types
 import org.junit.jupiter.api.Test
 
 /**
- * #969 D6, the statement as text (Security: integers and a closed type vocabulary only; the file list bound). The
- * engine side is the integration classes'.
+ * #969 D6 and #1264 R4, the statement as text (Security: integers, a closed type vocabulary and validated, quoted
+ * column names only; the file list bound). The engine side is the integration classes'.
  */
 class CompactionStatementTest {
     private val schema =
         Schema(
-            Types.NestedField.optional(1, "k'); DROP TABLE x; --", Types.StringType.get()),
+            Types.NestedField.optional(1, "k", Types.StringType.get()),
             Types.NestedField.optional(2, "flag", Types.BooleanType.get()),
             Types.NestedField.optional(3, "i", Types.IntegerType.get()),
             Types.NestedField.optional(4, "l", Types.LongType.get()),
@@ -31,17 +31,18 @@ class CompactionStatementTest {
         )
 
     @Test
-    fun `the map names every column by field id and a closed type, no column name reaches the text, one bound parameter`() {
+    fun `the map reads every column by field id and a closed type, each projected under its applied name, one bound parameter`() {
         val order =
             SortOrder
                 .builderFor(schema)
-                .asc("k'); DROP TABLE x; --")
+                .asc("k")
                 .asc("ts")
                 .build()
         val statement = CompactionStatement.of(schema, order)
 
         statement.sql shouldBe
-            "SELECT c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11 FROM read_parquet(?, schema = MAP {" +
+            "SELECT c1 AS \"k\", c2 AS \"flag\", c3 AS \"i\", c4 AS \"l\", c5 AS \"f\", c6 AS \"d\", c7 AS \"n\", c8 AS \"bin\", " +
+            "c9 AS \"day\", c10 AS \"at\", c11 AS \"ts\" FROM read_parquet(?, schema = MAP {" +
             "1: {name: 'c1', type: 'VARCHAR', default_value: NULL}, 2: {name: 'c2', type: 'BOOLEAN', default_value: NULL}, " +
             "3: {name: 'c3', type: 'INTEGER', default_value: NULL}, 4: {name: 'c4', type: 'BIGINT', default_value: NULL}, " +
             "5: {name: 'c5', type: 'FLOAT', default_value: NULL}, 6: {name: 'c6', type: 'DOUBLE', default_value: NULL}, " +
@@ -49,11 +50,23 @@ class CompactionStatementTest {
             "9: {name: 'c9', type: 'DATE', default_value: NULL}, 10: {name: 'c10', type: 'TIME', default_value: NULL}, " +
             "11: {name: 'c11', type: 'TIMESTAMPTZ', default_value: NULL}}, hive_partitioning = false) " +
             "ORDER BY #1 COLLATE \"binary\" ASC NULLS FIRST, 11 ASC NULLS FIRST"
-        statement.sql shouldNotContain "DROP"
         statement.sql.count { it == '?' } shouldBe 1
         statement.sql.count { it == '\'' } shouldBe 2 * (11 + 11)
+        statement.sql.count { it == '"' } shouldBe 2 * 11 + 2
         statement.stamp shouldBe order
         statement.bindings.map { it.sourceIndex } shouldBe (1..11).toList()
+    }
+
+    @Test
+    fun `G9 - a column name outside the managed grammar refuses the statement before any text exists, never repeating it`() {
+        val hostile = "k'); DROP TABLE x; --"
+        for (name in listOf(hostile, "Upper", "with space", "quote\"d", "x".repeat(64))) {
+            val bad =
+                Schema(Types.NestedField.optional(1, "ok", Types.LongType.get()), Types.NestedField.optional(2, name, Types.LongType.get()))
+            val refused = shouldThrow<IllegalArgumentException> { CompactionStatement.of(bad, SortOrder.unsorted()) }
+            refused.message.orEmpty() shouldContain "not a valid managed column name"
+            refused.message.orEmpty() shouldNotContain name
+        }
     }
 
     @Test

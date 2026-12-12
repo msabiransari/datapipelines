@@ -1,6 +1,8 @@
 package co.datapipelines.lake.maintenance.compaction
 
+import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.LakeTestDuckDb
 import co.datapipelines.lake.definitions.LakeApplyOutcome
 import co.datapipelines.lake.definitions.LakeDefinitionsHarness
 import co.datapipelines.lake.maintenance.MaintenanceGate
@@ -31,10 +33,15 @@ import org.apache.iceberg.io.OutputFileFactory
 import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.parquet.ParquetValueReader
 import org.apache.parquet.schema.MessageType
+import co.datapipelines.lake.parquet.ParquetFooterChunks
+import org.apache.parquet.format.FileMetaData
+import org.apache.parquet.format.Util
+import java.io.ByteArrayInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.math.BigDecimal
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.sql.ResultSet
 import java.time.Clock
 import java.time.Duration
@@ -70,7 +77,10 @@ internal class CompactionHarness {
         reservations.clear()
     }
 
-    fun close() = plan.close()
+    fun close() {
+        if (scannerOpening.isInitialized()) scanner.close()
+        plan.close()
+    }
 
     /** Profile `production` (every test table's) with [changes] over the built-in values. */
     fun profile(vararg changes: Pair<String, String?>) = plan.editProfile("production", LakeProfileFixtures.document(*changes))
@@ -206,6 +216,64 @@ internal class CompactionHarness {
             .build<Record>()
             .use { records -> records.map { it.copy() }.toList() }
 
+    /** One data file's Parquet footer, decoded from the object's bytes (A.3's chunk checks, the applied field ids). */
+    fun footer(
+        t: Table,
+        file: DataFile,
+    ): FileMetaData {
+        val bytes = t.io().newInputFile(file.location()).newStream().use { it.readBytes() }
+        val length = ByteBuffer.wrap(bytes, bytes.size - FOOTER_TRAILER, Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN).int
+        return Util.readFileMetaData(ByteArrayInputStream(bytes, bytes.size - FOOTER_TRAILER - length, length))
+    }
+
+    /** One data file's column chunks (A.3): field ids, encodings, filters, codecs. */
+    fun chunks(
+        t: Table,
+        file: DataFile,
+    ): List<ParquetFooterChunks.Chunk> = ParquetFooterChunks.chunks(footer(t, file))
+
+    /**
+     * DuckDB's own reader over [table]'s current snapshot (`iceberg_scan` of the catalog row's metadata file), with
+     * [projection] as the select list: the second, independent reader of a rewritten table.
+     */
+    fun icebergScan(
+        table: MaintenanceTable,
+        projection: String,
+    ): List<String?> {
+        val metadata =
+            requireNotNull(
+                LakeTestDb.jdbc.queryForObject(
+                    "SELECT metadata_location FROM iceberg_tables WHERE table_namespace = ? AND table_name = ?",
+                    String::class.java,
+                    table.namespace,
+                    table.name,
+                ),
+            )
+        return scanner.connection.createStatement().use { st ->
+            st.executeQuery("SELECT $projection FROM iceberg_scan('${metadata.replace("'", "''")}')").use { r ->
+                r.next()
+                (1..r.metaData.columnCount).map { r.getString(it) }
+            }
+        }
+    }
+
+    private val scannerOpening =
+        lazy {
+            LakeTestDuckDb.open { connection ->
+                val storage = LakeMinio.storage(bucket = LakeDefinitionsHarness.BUCKET, create = false)
+                connection.createStatement().use { st ->
+                    SCANNER_SETUP.forEach(st::execute)
+                    // Test-only credentials of this JVM's MinIO.
+                    st.execute(
+                        "CREATE SECRET scan (TYPE s3, KEY_ID '${storage.accessKey}', SECRET '${storage.secretKey}', " +
+                            "REGION '${storage.region}', ENDPOINT '${storage.endpoint.removePrefix("http://")}', " +
+                            "URL_STYLE 'path', USE_SSL false)",
+                    )
+                }
+            }
+        }
+    private val scanner by scannerOpening
+
     /** How many adjacent pairs of [rows] break [t]'s sort order, by Iceberg's comparator. */
     fun outOfOrder(
         t: Table,
@@ -307,6 +375,9 @@ internal class CompactionHarness {
 
     companion object {
         const val NAMESPACE = "maint"
+        private const val FOOTER_TRAILER = 8
+        private val SCANNER_SETUP =
+            listOf("SET TimeZone = 'UTC'", "INSTALL httpfs", "LOAD httpfs", "INSTALL avro", "LOAD avro", "INSTALL iceberg", "LOAD iceberg")
         const val MIB = 1024L * 1024L
 
         /** Ample time and scratch: a run writes 1 GiB/s for an hour, the factor is 3, the ceiling 64 GiB. */
@@ -334,13 +405,19 @@ internal class CompactionHarness {
             count: Int,
         ): ByteBuffer = ByteBuffer.wrap(ByteArray(count).also(random::nextBytes))
 
-        /** A cursor that hides the first row of [rows] (C9's reader that drops one row). */
-        fun dropFirstRow(rows: ResultSet): ResultSet {
+        /**
+         * A cursor that hides the first row of [rows]: C9's `RETURN_STATS` reader that loses the first file's statistics.
+         * [hidden] receives the hidden row's record count, so a test can show the lost file was not empty.
+         */
+        fun dropFirstRow(
+            rows: ResultSet,
+            hidden: (Long) -> Unit = {},
+        ): ResultSet {
             var skipped = false
             return Proxy.newProxyInstance(ResultSet::class.java.classLoader, arrayOf(ResultSet::class.java)) { _, method, args ->
                 if (method.name == "next" && !skipped) {
                     skipped = true
-                    rows.next()
+                    if (rows.next()) hidden((rows.getObject("count") as Number).toLong())
                 }
                 try {
                     method.invoke(rows, *(args ?: emptyArray()))

@@ -4,7 +4,6 @@ import ch.qos.logback.classic.Logger
 import co.datapipelines.lake.delivery.LakeStagingStorage
 import co.datapipelines.lake.maintenance.compaction.CompactionDeadlinePassed
 import co.datapipelines.lake.maintenance.compaction.CompactionScratchExhausted
-import co.datapipelines.lake.maintenance.compaction.CompactionStatement
 import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.staging.Staging
 import co.datapipelines.staging.StagingPreparation
@@ -12,45 +11,55 @@ import co.datapipelines.staging.StagingScratchLimitException
 import co.datapipelines.staging.TrustedScratchDatabase
 import co.datapipelines.staging.TrustedStagingInitializer
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
+import java.io.UncheckedIOException
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
+import java.nio.file.NoSuchFileException
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.sql.Statement
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * #969 D5 step 5 and C14's controls: the web adapter over a stand-in trusted database and a fixed clock. The deadline
- * is decided by the clock before anything else; before it, only staging's scratch-limit exception converts, and an
- * "Interrupted" or a plain [SQLException] passes unchanged (so the part fails: neither `deadline` nor `capacity`). The
- * real store and engine are `ManagedLakeCompactionE2eTest`'s.
+ * #969 D5 step 5, C14's controls and #1264 R4/A10: the web adapter over a stand-in trusted database and a fixed clock.
+ * The deadline is decided by the clock before anything else; before it, only staging's scratch-limit exception
+ * converts, and an "Interrupted" or a plain [SQLException] passes unchanged (so the part fails: neither `deadline` nor
+ * `capacity`). The open sets and reads back insertion order and UTC before the lock; a `COPY` binds its keys as one
+ * array, hands the live cursor over once, closes it and frees the array; the disk sampler's peak catches a spill the
+ * boundary readings miss, and no sampler outlives its statement. The real store and engine are
+ * `ManagedLakeCompactionE2eTest`'s.
  */
 class TrustedCompactionScratchTest {
     private val deadline = Instant.parse("2026-11-14T03:00:00Z")
     private val before = Clock.fixed(deadline.minusMillis(2_500), ZoneOffset.UTC)
     private val after = Clock.fixed(deadline, ZoneOffset.UTC)
-    private val statement = unsortedLongStatement()
 
     @Test
     fun `before the deadline an Interrupted and a plain SQLException pass unchanged`() {
         for (thrown in listOf(SQLException("Interrupted"), SQLException("IO Error: no such key", "58030"))) {
             val db = StandIn(failOnQuery = thrown)
             val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
-            val caught = shouldThrow<SQLException> { session.read(statement, listOf("s3://b/f.parquet")) { } }
+            val caught = shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
             caught shouldBeSameInstanceAs thrown
         }
     }
@@ -60,27 +69,28 @@ class TrustedCompactionScratchTest {
         val limit = StagingScratchLimitException(UUID.randomUUID(), GRANT, measuredBytes = null, engineReading = "9.0 GiB")
         val session = TrustedCompactionScratch(RecordingStorage(), before).open(StandIn(failOnQuery = limit).preparation, deadline)
 
-        val caught = shouldThrow<CompactionScratchExhausted> { session.read(statement, listOf("s3://b/f.parquet")) { } }
+        val caught = shouldThrow<CompactionScratchExhausted> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
 
         caught.grantBytes shouldBe GRANT
         caught.engineReading shouldBe "9.0 GiB"
     }
 
     @Test
-    fun `after the deadline any failure of the read is the deadline, decided by the clock, the scratch one included`() {
+    fun `after the deadline any failure of the copy is the deadline, decided by the clock, the scratch one included`() {
         val limit = StagingScratchLimitException(UUID.randomUUID(), GRANT, measuredBytes = null, engineReading = "9.0 GiB")
-        for (thrown in listOf(SQLException("secret-bearing text", "HY008"), limit, IllegalStateException("x"))) {
+        for (thrown in listOf(SQLTimeoutException("secret-bearing text", "HY008"), limit, IllegalStateException("x"))) {
             val clock = MovableClock(before.instant())
             val db = StandIn(failOnQuery = thrown, onQuery = { clock.now = deadline })
             val session = TrustedCompactionScratch(RecordingStorage(), clock).open(db.preparation, deadline)
             val events =
                 capturingLogEvents(LoggerFactory.getLogger(TrustedCompactionScratch::class.java) as Logger) {
-                    shouldThrow<CompactionDeadlinePassed> { session.read(statement, listOf("s3://b/f.parquet")) { } }
+                    shouldThrow<CompactionDeadlinePassed> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
                 }
             val line = events.single().formattedMessage
             line shouldContain "event=lake.maintenance.compaction_deadline"
             line shouldContain "cause=${thrown.javaClass.simpleName}"
             line shouldNotContain "secret-bearing"
+            withClue("no sampler outlives a timed-out statement") { liveSamplers().shouldBeEmpty() }
         }
     }
 
@@ -96,22 +106,107 @@ class TrustedCompactionScratchTest {
     }
 
     @Test
-    fun `the initializer configures the store then makes keys literal, and a read binds the files as one array under the deadline`() {
+    fun `the initializer configures the store, makes keys literal, keeps insertion order and UTC, and reads both back before the lock`() {
         val storage = RecordingStorage()
         val db = StandIn()
-        val session = TrustedCompactionScratch(storage, before).open(db.preparation, deadline)
-        val seen = AtomicInteger()
-
-        session.read(statement, listOf("s3://b/a?.parquet", "s3://b/[b].parquet")) { seen.incrementAndGet() }
+        TrustedCompactionScratch(storage, before).open(db.preparation, deadline)
 
         storage.deadlines shouldContainExactly listOf(deadline)
-        db.executed shouldContainExactly listOf("SET s3_url_compatibility_mode = true")
-        db.prepared shouldContainExactly listOf(statement.sql)
+        db.executed shouldContainExactly
+            listOf("SET s3_url_compatibility_mode = true", "SET preserve_insertion_order = true", "SET TimeZone = 'UTC'")
+        db.queried shouldContainExactly listOf("SELECT current_setting('preserve_insertion_order'), current_setting('TimeZone')")
+        db.timeouts shouldContainExactly listOf(3)
+    }
+
+    @Test
+    fun `G10 - a database that does not keep insertion order or UTC fails the open, each setting on its own`() {
+        val cases = mapOf("does not preserve insertion order" to (false to "UTC"), "time zone is not UTC" to (true to "Europe/Paris"))
+        cases.forEach { (message, settings) ->
+            withClue(message) {
+                val db = StandIn(settings = settings)
+                val refused =
+                    shouldThrow<IllegalStateException> {
+                        TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+                    }
+                refused.message.orEmpty() shouldContain message
+                db.opened.get() shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `a copy binds the files as one array, sets the remaining timeout, hands over the live cursor once, then closes and frees`() {
+        val db = StandIn()
+        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+        val setUp = db.executed.toList()
+        val seen = AtomicInteger()
+        val openWhenSeen = AtomicBoolean()
+
+        session.copy(SQL, listOf("s3://b/a?.parquet", "s3://b/[b].parquet")) {
+            seen.incrementAndGet()
+            openWhenSeen.set(!db.cursorClosed.get())
+        }
+
+        db.prepared shouldContainExactly listOf(SQL)
         db.bound shouldContainExactly listOf(listOf("s3://b/a?.parquet", "s3://b/[b].parquet"))
         db.timeouts shouldContainExactly listOf(3, 3)
         seen.get() shouldBe 1
+        openWhenSeen.get() shouldBe true
+        db.cursorClosed.get() shouldBe true
+        db.freed.get() shouldBe 1
+        withClue("nothing is set after the lock") { db.executed shouldContainExactly setUp }
+        liveSamplers().shouldBeEmpty()
         session.close()
         db.closes.get() shouldBe 1
+    }
+
+    @Test
+    fun `a failing copy still frees its array, closes its statement and stops its sampler`() {
+        val db = StandIn(failOnQuery = SQLException("IO Error"))
+        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+        shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
+        db.freed.get() shouldBe 1
+        db.statementClosed.get() shouldBe 1
+        liveSamplers().shouldBeEmpty()
+    }
+
+    @Test
+    fun `G8 A10 - a spill that comes and goes inside the copy is the peak, above both boundary readings`() {
+        val disk = SpillingDisk()
+        val db = StandIn(disk = disk::read, onQuery = disk::spill)
+        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+
+        val peak = session.copy(SQL, listOf("s3://b/f.parquet")) { }
+
+        println("(A10) readings ${disk.readings}")
+        disk.readings.first() shouldBe BASELINE
+        disk.readings.last() shouldBe BASELINE
+        peak shouldBeGreaterThan disk.readings.first()
+        peak shouldBeGreaterThan disk.readings.last()
+        peak shouldBe SPILL
+        liveSamplers().shouldBeEmpty()
+    }
+
+    @Test
+    fun `a vanished spill entry skips a reading, any other sampling failure fails the copy or rides on the copy's own failure`() {
+        val vanished = AtomicInteger()
+        val gone =
+            StandIn(disk = { if (vanished.incrementAndGet() % 2 == 0) throw UncheckedIOException(NoSuchFileException("x")) else BASELINE })
+        val ok = TrustedCompactionScratch(RecordingStorage(), before).open(gone.preparation, deadline)
+        ok.copy(SQL, listOf("s3://b/f.parquet")) { Thread.sleep(SAMPLES_MS) } shouldBe BASELINE
+
+        val broken = IllegalStateException("disk unreadable")
+        val sampling = StandIn(disk = { throw broken })
+        val failing = TrustedCompactionScratch(RecordingStorage(), before).open(sampling.preparation, deadline)
+        shouldThrow<IllegalStateException> { failing.copy(SQL, listOf("s3://b/f.parquet")) { } } shouldBeSameInstanceAs broken
+
+        val primary = SQLException("IO Error")
+        val both = StandIn(failOnQuery = primary, disk = { throw broken })
+        val session = TrustedCompactionScratch(RecordingStorage(), before).open(both.preparation, deadline)
+        val caught = shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
+        caught shouldBeSameInstanceAs primary
+        caught.suppressed.toList() shouldContainExactly listOf(broken)
+        liveSamplers().shouldBeEmpty()
     }
 
     @Test
@@ -119,6 +214,27 @@ class TrustedCompactionScratchTest {
         shouldThrow<IllegalArgumentException> {
             TrustedCompactionScratch(RecordingStorage(), before).open(AutoCloseable { }, deadline)
         }.message.orEmpty() shouldContain "not the staging factory's preparation"
+    }
+
+    /** A disk that reads [BASELINE] until [spill] raises it to [SPILL] for a few samples and lowers it back. */
+    private class SpillingDisk {
+        private val bytes = AtomicLong(BASELINE)
+        private val highReads = AtomicInteger()
+        val readings = CopyOnWriteArrayList<Long>()
+
+        fun read(): Long {
+            val now = bytes.get()
+            readings += now
+            if (now == SPILL) highReads.incrementAndGet()
+            return now
+        }
+
+        fun spill() {
+            bytes.set(SPILL)
+            val until = System.nanoTime() + SPILL_WAIT_NANOS
+            while (highReads.get() < HIGH_READS && System.nanoTime() < until) Thread.sleep(1)
+            bytes.set(BASELINE)
+        }
     }
 
     private class RecordingStorage : LakeStagingStorage {
@@ -148,12 +264,19 @@ class TrustedCompactionScratchTest {
         private val failOnQuery: Exception? = null,
         private val failOnOpen: Exception? = null,
         private val onQuery: () -> Unit = {},
+        private val settings: Pair<Boolean, String> = true to "UTC",
+        private val disk: () -> Long = { BASELINE },
     ) {
         val executed = CopyOnWriteArrayList<String>()
+        val queried = CopyOnWriteArrayList<String>()
         val prepared = CopyOnWriteArrayList<String>()
         val bound = CopyOnWriteArrayList<List<String>>()
         val timeouts = CopyOnWriteArrayList<Int>()
         val closes = AtomicInteger()
+        val opened = AtomicInteger()
+        val freed = AtomicInteger()
+        val statementClosed = AtomicInteger()
+        val cursorClosed = AtomicBoolean()
 
         private val connection: Connection =
             proxy(Connection::class.java) { name, args ->
@@ -170,40 +293,47 @@ class TrustedCompactionScratchTest {
                 when (name) {
                     "setQueryTimeout" -> timeouts.add(args[0] as Int).let { null }
                     "execute" -> executed.add(args[0] as String)
+                    "executeQuery" -> queried.add(args[0] as String).let { settingsRow() }
                     else -> null
                 }
             }
+
+        private fun settingsRow(): ResultSet {
+            var rows = 1
+            return proxy(ResultSet::class.java) { name, _ ->
+                when (name) {
+                    "next" -> rows-- > 0
+                    "getBoolean" -> settings.first
+                    "getString" -> settings.second
+                    else -> null
+                }
+            }
+        }
 
         private fun prepared(sql: String): PreparedStatement {
             prepared += sql
             return proxy(PreparedStatement::class.java) { name, args ->
                 when (name) {
-                    "setQueryTimeout" -> {
-                        timeouts.add(args[0] as Int).let { null }
-                    }
-
-                    "setArray" -> {
-                        bound.add(lastKeys).let { null }
-                    }
-
-                    "executeQuery" -> {
-                        onQuery()
-                        failOnQuery?.let { throw it }
-                        proxy(ResultSet::class.java) { _, _ -> null }
-                    }
-
-                    else -> {
-                        null
-                    }
+                    "setQueryTimeout" -> timeouts.add(args[0] as Int).let { null }
+                    "setArray" -> bound.add(lastKeys).let { null }
+                    "executeQuery" -> query()
+                    "close" -> statementClosed.incrementAndGet().let { null }
+                    else -> null
                 }
             }
+        }
+
+        private fun query(): ResultSet {
+            onQuery()
+            failOnQuery?.let { throw it }
+            return proxy(ResultSet::class.java) { name, _ -> if (name == "close") cursorClosed.set(true).let { null } else null }
         }
 
         private var lastKeys: List<String> = emptyList()
 
         private fun keys(values: List<String>): java.sql.Array {
             lastKeys = values
-            return proxy(java.sql.Array::class.java) { _, _ -> null }
+            return proxy(java.sql.Array::class.java) { name, _ -> if (name == "free") freed.incrementAndGet().let { null } else null }
         }
 
         val database =
@@ -213,7 +343,7 @@ class TrustedCompactionScratchTest {
 
                 override fun <T> withRoot(body: (Connection) -> T): T = body(connection)
 
-                override fun diskBytes(): Long = 0
+                override fun diskBytes(): Long = disk()
 
                 override fun close() {
                     closes.incrementAndGet()
@@ -230,6 +360,7 @@ class TrustedCompactionScratchTest {
                 override fun openTrusted(initializer: TrustedStagingInitializer): TrustedScratchDatabase {
                     failOnOpen?.let { throw it }
                     initializer.initialize(connection)
+                    opened.incrementAndGet()
                     return database
                 }
 
@@ -241,34 +372,17 @@ class TrustedCompactionScratchTest {
 
     private companion object {
         const val GRANT = 64L shl 20
+        const val SQL =
+            "COPY (SELECT c1 AS \"k\" FROM read_parquet(?, schema = MAP {}, hive_partitioning = false)) " +
+                "TO 's3://b/t/data/x' (RETURN_STATS true)"
+        const val BASELINE = 4_096L
+        const val SPILL = 900_000_000L
+        const val HIGH_READS = 2
+        const val SPILL_WAIT_NANOS = 5_000_000_000L
+        const val SAMPLES_MS = 300L
 
-        /**
-         * D6's statement for one BIGINT column, unsorted. This module does not compile against Iceberg (the lake carries
-         * it at run time), so the schema is built by reflection, as the integration module's oracle does.
-         */
-        fun unsortedLongStatement(): CompactionStatement {
-            fun type(name: String) = Class.forName(name)
-            val long = type("org.apache.iceberg.types.Types\$LongType").getMethod("get").invoke(null)
-            val fieldType = type("org.apache.iceberg.types.Types\$NestedField")
-            val field =
-                fieldType
-                    .getMethod("optional", Int::class.javaPrimitiveType, String::class.java, type("org.apache.iceberg.types.Type"))
-                    .invoke(null, 1, "k", long)
-            val fields =
-                java.lang.reflect.Array
-                    .newInstance(fieldType, 1)
-                    .also {
-                        java.lang.reflect.Array
-                            .set(it, 0, field)
-                    }
-            val schemaType = type("org.apache.iceberg.Schema")
-            val schema = schemaType.getConstructor(fields.javaClass).newInstance(fields)
-            val orderType = type("org.apache.iceberg.SortOrder")
-            val unsorted = orderType.getMethod("unsorted").invoke(null)
-            return CompactionStatement.Companion.javaClass
-                .getMethod("of", schemaType, orderType)
-                .invoke(CompactionStatement.Companion, schema, unsorted) as CompactionStatement
-        }
+        /** The sampler threads alive now: none may outlive the copy that started it. */
+        fun liveSamplers(): List<Thread> = Thread.getAllStackTraces().keys.filter { it.name == "compaction-scratch-sampler" && it.isAlive }
 
         /** A JDBC proxy whose unhandled calls answer their return type's default. */
         fun <T> proxy(

@@ -10,15 +10,20 @@ import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.record
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Fixture
 import io.kotest.assertions.withClue
+import co.datapipelines.lake.parquet.ParquetFooterChunks
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.apache.iceberg.DataOperations
 import org.apache.iceberg.FileFormat
 import org.apache.iceberg.FileMetadata
+import org.apache.iceberg.PartitionKey
+import org.apache.iceberg.data.InternalRecordWrapper
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -28,11 +33,14 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.util.Random
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * #969 B, the rewrite over Postgres and MinIO (C1, C2, C5–C10; #971 C11): real managed tables, real Parquet written by Iceberg's
- * writer, a real maintenance run through 957's worker with 959's measurement before it. The oracle is Iceberg's reader
- * and `SortOrderComparators`, never DuckDB. C3 and C4 (earlier schemas and specs) are [CompactionEvolutionIntegrationTest].
+ * #969 B, the rewrite over Postgres and MinIO (C1, C2, C5–C10; #971 C11; #1264 B.3): real managed tables, real Parquet
+ * written by Iceberg's writer, a real maintenance run through 957's worker with 959's measurement before it, rewritten
+ * by DuckDB `COPY` (four threads, insertion order preserved) with metrics from `RETURN_STATS`. The oracle is Iceberg's
+ * reader and `SortOrderComparators`, never the writer; footers are read from the bytes (A.3). C3 and C4 (earlier
+ * schemas and specs) are [CompactionEvolutionIntegrationTest].
  */
 class CompactionRewriteIntegrationTest {
     private val h = CompactionHarness()
@@ -57,6 +65,8 @@ class CompactionRewriteIntegrationTest {
         parts.getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
         multiset(h.rows(table)) shouldBe before
         h.files(table).map { it.sortOrderId() }.toSet() shouldBe setOf(h.load(table).sortOrder().orderId())
+        val t = h.load(table)
+        h.files(table).forEach { file -> footerFollowsA3(t, file) }
     }
 
     @Test
@@ -240,7 +250,7 @@ class CompactionRewriteIntegrationTest {
     }
 
     @Test
-    fun `C9 - a reader that drops one row - the group is abandoned, nothing committed, the run failed`() {
+    fun `C9 - a reader that loses a non-empty file's statistics - the group is abandoned, nothing committed, the run failed`() {
         val table = h.table("c9", KEYED)
         val schema = h.load(table).schema()
         val random = Random(9)
@@ -252,8 +262,13 @@ class CompactionRewriteIntegrationTest {
         val snapshot = h.load(table).currentSnapshot().snapshotId()
         h.measure()
 
-        val parts = h.run(table, listOf(h.part(DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, rows = CompactionHarness::dropFirstRow))))
+        val hidden = CopyOnWriteArrayList<Long>()
+        val port =
+            DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, rows = { CompactionHarness.dropFirstRow(it) { count -> hidden += count } })
 
+        val parts = h.run(table, listOf(h.part(port)))
+
+        withClue("the hidden file statistics were a non-empty file's") { hidden.single() shouldBeGreaterThan 0L }
         parts.getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.FAILED.wire
         h.lastRun(table).state shouldBe MaintenanceRunState.FAILED.wire
         h.failures
@@ -294,7 +309,217 @@ class CompactionRewriteIntegrationTest {
         h.files(table) shouldHaveSize 1
     }
 
+
+    /**
+     * #1264 B.3 (a), design record 2026-12-11 A4: every admitted `(type, transform)` pair (33) through a real run.
+     * Each partition's rows sit in two unsorted files; every output keeps its inputs' partition, every row read back by
+     * Iceberg's Parquet reader belongs to that partition (Iceberg's `PartitionKey`), the table's multiset is unchanged,
+     * and DuckDB's `iceberg_scan` (signed zeros and NaN counted for the approximate type) agrees.
+     */
+    @Test
+    fun `B3a - all 33 admitted partition transforms rewrite inside their partition, read back by Iceberg and iceberg_scan`() {
+        val pairs = CompactionTypeFixtures.partitionPairs()
+        pairs.size shouldBe ADMITTED_PAIRS
+        val passed =
+            pairs.withIndex().count { (n, pair) ->
+                h.reset()
+                withClue("${pair.first.label} ${pair.second}") { partitionCase(n, pair.first, pair.second) }
+                true
+            }
+        passed shouldBe ADMITTED_PAIRS
+    }
+
+    private fun partitionCase(
+        n: Int,
+        case: CompactionTypeFixtures.TypeCase,
+        transform: String,
+    ) {
+        val table = h.table("p$n", case.partitionBody(transform))
+        val t0 = h.load(table)
+        val rows = List(PARTITION_ROWS) { i -> record(t0.schema(), i.toLong(), case.pool.getOrNull(i % (case.pool.size + 1))) }
+        val byPartition = rows.groupBy { t0.spec().partitionToPath(partitionKey(t0, it)) }
+        val fixtures = byPartition.values.flatMap { group -> group.chunked((group.size + 1) / 2).map { Fixture(it, sorted = false) } }
+        h.append(table, *fixtures.toTypedArray())
+        val before = multiset(h.rows(table))
+        h.measure()
+
+        h.run(table, listOf(h.part())).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+
+        val t = h.load(table)
+        val outputs = h.files(table)
+        outputs.map { t.spec().partitionToPath(it.partition()) }.toSet() shouldBe byPartition.keys
+        outputs.forEach { file ->
+            val path = t.specs().getValue(file.specId()).partitionToPath(file.partition())
+            h.fileRows(t, file).forEach { row -> t.spec().partitionToPath(partitionKey(t, row)) shouldBe path }
+            footerFollowsA3(t, file)
+        }
+        multiset(h.rows(table)) shouldBe before
+        icebergScanAgrees(table, rows)
+    }
+
+    /**
+     * #1264 B.3 (b): the ten sort types (#971's approximate DECIMAL included) under four threads with insertion order
+     * preserved (the test scratch's default), 64 KiB row groups and a 16 MiB target: several row groups per file, two
+     * or more files, every file in Iceberg's order and the files' first-column ranges disjoint.
+     */
+    @Test
+    fun `B3b - each of the 10 sort types at four threads - ordered inside and across files, footers per A3`() {
+        CompactionTypeFixtures.SORT_TYPES.size shouldBe SORT_TYPE_COUNT
+        CompactionTypeFixtures.SORT_TYPES.forEachIndexed { n, case ->
+            h.reset()
+            withClue(case.label) { sortCase(n, case) }
+        }
+    }
+
+    private fun sortCase(
+        n: Int,
+        case: CompactionTypeFixtures.TypeCase,
+    ) {
+        h.profile(
+            "maintenance.target_file_bytes" to "${16 * MIB}",
+            "maintenance.max_bytes_rewritten_per_run" to "${64 * MIB}",
+            "write.row_group_bytes" to "${64 * KIB}",
+        )
+        val table = h.table("s$n", case.sortBody())
+        val schema = h.load(table).schema()
+        val random = Random((SORT_SEED + n).toLong())
+        val rows =
+            List(SORT_ROWS) {
+                record(schema, CompactionTypeFixtures.valueOrNull(case, random), CompactionHarness.noise(random, PAD_BYTES))
+            }
+        h.append(table, *rows.chunked(SORT_ROWS / SORT_INPUTS + 1).map { Fixture(it, sorted = false) }.toTypedArray())
+        val before = multiset(h.rows(table))
+        h.measure()
+        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
+
+        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+
+        port.statements.single() shouldContain "ROW_GROUP_SIZE_BYTES '${64 * KIB}B', FILE_SIZE_BYTES '${16 * MIB}B'"
+        val t = h.load(table)
+        val outputs = h.files(table)
+        val read = outputs.map { h.fileRows(t, it) }
+        println("(B3b ${case.label}) ${outputs.size} files of ${read.map { it.size }} rows")
+        outputs.size shouldBeGreaterThanOrEqual 2
+        read.forEach { h.outOfOrder(t, it) shouldBe 0 }
+        SortOrderFirstColumn(t).overlapsInside(read) shouldBe 0
+        outputs.forEach { file ->
+            withClue("several row groups per file") { h.footer(t, file).row_groups.size shouldBeGreaterThanOrEqual 2 }
+            footerFollowsA3(t, file)
+        }
+        multiset(h.rows(table)) shouldBe before
+    }
+
+    /**
+     * §0.3 finding 1 and G1 (design record D3): a sort that spills (a 32 MB engine limit on about 60 MB of input) over
+     * four threads with insertion order preserved writes several multi-row-group files, each in Iceberg's order and
+     * disjoint from the next. The test scratch samples its spill directory to show the sort spilled.
+     */
+    @Test
+    fun `D3 G1 - a spilling sort over four threads keeps every row group in order inside and across files`() {
+        h.profile(
+            "maintenance.target_file_bytes" to "${16 * MIB}",
+            "maintenance.max_bytes_rewritten_per_run" to "${256 * MIB}",
+            "write.row_group_bytes" to "${64 * KIB}",
+        )
+        val table = h.table("spill", SPILL_KEYED)
+        val schema = h.load(table).schema()
+        val random = Random(SPILL_SEED)
+        val rows = List(SPILL_ROWS) { record(schema, random.nextLong(), CompactionHarness.noise(random, SPILL_PAD)) }
+        h.append(table, *rows.chunked(SPILL_ROWS / SPILL_INPUTS).map { Fixture(it, sorted = false) }.toTypedArray())
+        h.measure()
+        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, memoryLimit = SPILL_MEMORY, sampleSpill = true)
+
+        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+
+        println("(D3) spill peaks ${port.spillPeaks}")
+        withClue("the sort spilled") { port.spillPeaks.single() shouldBeGreaterThan 0L }
+        val t = h.load(table)
+        val outputs = h.files(table)
+        val read = outputs.map { h.fileRows(t, it) }
+        println("(D3) ${outputs.size} files of ${read.map { it.size }} rows, row groups ${outputs.map { h.footer(t, it).row_groups.size }}")
+        outputs.size shouldBeGreaterThanOrEqual 3
+        read.sumOf { it.size } shouldBe SPILL_ROWS
+        read.forEach { h.outOfOrder(t, it) shouldBe 0 }
+        SortOrderFirstColumn(t).overlapsInside(read) shouldBe 0
+    }
+
+    @Test
+    fun `D7 - a stored 16 MiB row group is written at the 8 MiB ceiling, the file target unchanged, and reads back`() {
+        h.profile(
+            "maintenance.target_file_bytes" to "${16 * MIB}",
+            "maintenance.max_bytes_rewritten_per_run" to "${64 * MIB}",
+            "write.row_group_bytes" to "${16 * MIB}",
+        )
+        val table = h.table("d7", KEYED)
+        val schema = h.load(table).schema()
+        val random = Random(17)
+        h.append(
+            table,
+            Fixture(keyedRows(schema, random, SMALL_ROWS), sorted = false),
+            Fixture(keyedRows(schema, random, SMALL_ROWS), sorted = false),
+        )
+        val before = multiset(h.rows(table))
+        h.measure()
+        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
+
+        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+
+        port.statements.single() shouldContain "ROW_GROUP_SIZE_BYTES '8388608B', FILE_SIZE_BYTES '${16 * MIB}B'"
+        multiset(h.rows(table)) shouldBe before
+        val t = h.load(table)
+        h.files(table).forEach { footerFollowsA3(t, it) }
+    }
+
+    /** A.3 on a compacted file: the schema's field ids applied, zstd everywhere, filters by the encoding rule. */
+    private fun footerFollowsA3(
+        t: org.apache.iceberg.Table,
+        file: org.apache.iceberg.DataFile,
+    ) {
+        val chunks = h.chunks(t, file)
+        println("(A3) ${file.location().substringAfterLast('/')}: $chunks")
+        chunks.map { it.column to it.fieldId }.toSet() shouldBe t.schema().columns().map { it.name() to it.fieldId() }.toSet()
+        chunks.map { it.codec }.toSet() shouldBe setOf("ZSTD")
+        ParquetFooterChunks.violations(chunks).shouldBeEmpty()
+    }
+
+    private fun partitionKey(
+        t: org.apache.iceberg.Table,
+        row: org.apache.iceberg.data.Record,
+    ): PartitionKey = PartitionKey(t.spec(), t.schema()).apply { partition(InternalRecordWrapper(t.schema().asStruct()).wrap(row)) }
+
+    /** DuckDB's `iceberg_scan` sees [rows]' count, non-null count and, for a floating column, its sign bits and NaNs. */
+    private fun icebergScanAgrees(
+        table: co.datapipelines.lake.maintenance.MaintenanceTable,
+        rows: List<org.apache.iceberg.data.Record>,
+    ) {
+        val values = rows.map { it.getField("v") }
+        val floating = values.any { it is Double }
+        val special = ", count(*) FILTER (WHERE signbit(v)), count(*) FILTER (WHERE isnan(v))"
+        val projection = "count(*), count(v)" + if (floating) special else ""
+        val doubles = values.filterIsInstance<Double>()
+        val expected =
+            listOf(rows.size.toString(), values.count { it != null }.toString()) +
+                if (floating) {
+                    listOf(doubles.count { java.lang.Double.doubleToRawLongBits(it) < 0 }, doubles.count { it.isNaN() }).map(Int::toString)
+                } else {
+                    emptyList()
+                }
+        h.icebergScan(table, projection) shouldBe expected
+    }
+
     private companion object {
+        const val ADMITTED_PAIRS = 33
+        const val PARTITION_ROWS = 40
+        const val SORT_TYPE_COUNT = 10
+        const val SORT_ROWS = 18_000
+        const val SORT_INPUTS = 3
+        const val SORT_SEED = 300
+        const val SPILL_ROWS = 240_000
+        const val SPILL_PAD = 256
+        const val SPILL_INPUTS = 6
+        const val SPILL_SEED = 31L
+        const val SPILL_MEMORY = "32MB"
+        const val KIB = 1024L
         const val FULL_FILE_ROWS = 13_000
         const val BIG_FILE_ROWS = 20_000
         const val GROUP_FILE_ROWS = 11_000
@@ -351,6 +576,9 @@ class CompactionRewriteIntegrationTest {
                     }
                 record(schema, i.toLong(), approx)
             }
+
+        /** A BIGINT sort key and incompressible padding: D3's spilling sort. */
+        val SPILL_KEYED: String = body(listOf(field(1, "k", "BIGINTEGER"), field(2, "pad", "BINARY")))
 
         /** A string key and incompressible padding (sizes are the padding's). */
         val KEYED: String = body(listOf(field(1, "k", "STRING"), field(2, "pad", "BINARY")))

@@ -24,7 +24,7 @@ import java.util.UUID
  * `compaction` (brief 969; record §11a call 34, call 36 items 4 and 5, call 41): the third part of a maintenance run.
  * It rewrites the table's candidate files ([CompactionCandidateRule], the same rule 959's measurement counts with) in
  * rewrite groups ([CompactionGroupPlanner]): each group is one partition of one spec, read by field id and ordered by
- * the table's sort order in the run's scratch database ([CompactionScratchPort]), written by the Java writer before any
+ * the table's sort order in the run's scratch database ([CompactionScratchPort]), written by DuckDB `COPY` before any
  * lease ([CompactionRewriter]), and committed ONCE through the run's lease, fence and revision trigger
  * ([MaintenanceRun.commit]): `newRewrite().validateFromSnapshot(<planned>)` replacing the inputs by the outputs. It deletes
  * nothing: the inputs stay for the remover.
