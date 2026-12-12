@@ -201,7 +201,8 @@ class TreeIndentAndVersionMenuBrowserTest : BrowserSuite() {
                 page.waitForSelector("#template-list-wrapper a.tpl-result")
                 page.locator("a.tpl-result", Page.LocatorOptions().setHasText("menu_probe")).first().click()
                 page.waitForURL("**/templates/**")
-                page.waitForSelector(".tw-root")
+                // Boosted markup arrives before the tab glue binds, as on the pipeline side (#1263).
+                TemplateWorkspaceReady.wait(page)
                 page.locator("#tw-tab-versions").click()
                 page.waitForSelector("$panel tr[data-version-row]")
             }
