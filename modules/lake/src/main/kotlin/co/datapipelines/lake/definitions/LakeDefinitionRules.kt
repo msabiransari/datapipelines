@@ -66,8 +66,9 @@ object LakeDefinitionRules {
      * The sort-column rule (lake.md §1, dp-lake design record §11a call 36 items 1 and 3), also run on its own by a
      * release (D3 of brief 935). [lockBasis] is the body of the table's first version ever released, RELEASED or
      * DISCARDED; null when the table has never been released.
-     * - No lock basis: the key is required, 1 to [MAX_SORT_FIELDS] distinct ids of the body's fields, none `BINARY`
-     *   and, for now, none an approximate `DECIMAL` (a floating-point column; #971 lifts that refusal).
+     * - No lock basis: the key is required, 1 to [MAX_SORT_FIELDS] distinct ids of the body's fields, none `BINARY`.
+     *   An approximate `DECIMAL` (a floating-point column) is admitted since #971: its scan key orders `-0.0` before
+     *   `+0.0` and `NaN` last, Iceberg's order ([co.datapipelines.pipeline.LakeOrderKey.signedZeroTieBreak]).
      * - A lock basis: the list must be exactly the basis's, the same ids in the same order. A basis without the key
      *   (a legacy table) admits only a body without it.
      */
@@ -87,11 +88,6 @@ object LakeDefinitionRules {
             if (!seen.add(id)) throw invalidBody(path, "duplicate", "sort column $id listed twice")
             if (field.icebergType is Types.BinaryType) {
                 throw invalidBody(path, "unsupported_type", "a BINARY column cannot be a sort column")
-            }
-            if (field.icebergType is Types.DoubleType) {
-                // Temporary (owner ruling 2026-11-13T18:23:58Z, lifted by #971): the engine that will order the rows
-                // returns every -0.0 of a floating ORDER BY key as 0.0 (duckdb/duckdb#25417).
-                throw invalidBody(path, "unsupported_type", "a floating-point column (an approximate DECIMAL) cannot be a sort column")
             }
         }
         if (lockBasis != null && ids != lockBasis.sortFieldIds) {

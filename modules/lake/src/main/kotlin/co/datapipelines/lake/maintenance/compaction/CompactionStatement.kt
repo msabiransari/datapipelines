@@ -21,8 +21,10 @@ import org.apache.iceberg.types.Types
  * The map is the table's CURRENT schema: a file written before an added column reads it as null, a narrower type is
  * widened by the engine. The text is built from integers and one closed vocabulary of types only ([duckDbType]); no
  * column name, path or definition text is ever part of it, and the file list is the statement's one bound parameter.
- * The order is 968's ([AppendOrder.keys], which refuses a floating sort column; [LakeAppendInput.orderByClause] renders
- * it); a legacy table gets no `ORDER BY`, is merged only, and its files are stamped unsorted ([stamp]).
+ * The order is 968's ([AppendOrder.keys]; [LakeAppendInput.orderByClause] renders it, a floating sort column with
+ * #971's signed-zero tie-breaker, whose nested `#n` reads the n-th column of the FROM relation: the select list is the
+ * map's columns in the map's order, so both name the same column); a legacy table gets no `ORDER BY`, is merged only,
+ * and its files are stamped unsorted ([stamp]).
  *
  * [bindings] are the append path's: column `i` of the select list (1-based) is the schema's `i`-th top-level field,
  * read by `AppendValues` into the writer's record.

@@ -12,8 +12,8 @@ import org.apache.iceberg.types.Types
 import org.junit.jupiter.api.Test
 
 /**
- * #968 D2, D4, D5, D6: the one value an append's scan order and its files' stamp are read from. Pure: no catalog,
- * no engine. O8 is the floating-column assertion, called directly.
+ * #968 D2, D4, D6: the one value an append's scan order and its files' stamp are read from. Pure: no catalog,
+ * no engine. O8 is the floating-column key (#971: admitted with the signed-zero tie-breaker), called directly.
  */
 class AppendOrderTest {
     @Test
@@ -52,21 +52,25 @@ class AppendOrderTest {
     }
 
     /**
-     * Round 2 correction C1: the flag that makes the scan compare code points whatever the staged collation is set from
-     * the table's field type: on a string sort field and on no other type 935 admits (the engine refuses to collate
-     * a non-string column, so a wrong flag would fail every append to that table).
+     * Round 2 correction C1 and #971: each flag of a key is set from the table's field type. [LakeOrderKey.binaryText]
+     * on a string sort field and on no other admitted type (the engine refuses to collate a non-string column, so a
+     * wrong flag would fail every append to that table); [LakeOrderKey.signedZeroTieBreak] on a `FLOAT` or `DOUBLE`
+     * field and on no other (the engine refuses `signbit` on text, but a numeric column would take it silently).
      */
     @Test
-    fun `C1 - a string sort field's key compares code points, no other admitted sort type's does`() {
+    fun `C1 - a string key compares code points, a floating key breaks the signed-zero tie, no other type sets either`() {
         val types =
             mapOf(
                 "boolean" to Types.BooleanType.get(),
                 "int" to Types.IntegerType.get(),
                 "long" to Types.LongType.get(),
+                "float" to Types.FloatType.get(),
+                "double" to Types.DoubleType.get(),
                 "decimal" to Types.DecimalType.of(10, 2),
                 "string" to Types.StringType.get(),
                 "date" to Types.DateType.get(),
                 "time" to Types.TimeType.get(),
+                "timestamp" to Types.TimestampType.withoutZone(),
                 "timestamptz" to Types.TimestampType.withZone(),
             )
         val flags =
@@ -75,21 +79,36 @@ class AppendOrderTest {
                 val binding = AppendColumnBinding(schema.findField(21), 2, type.asPrimitiveType())
                 AppendOrder.keys(SortOrder.builderFor(schema).asc("v", NullOrder.NULLS_FIRST).build(), listOf(binding)).single()
             }
-        flags shouldBe types.mapValues { (name, _) -> LakeOrderKey(2, binaryText = name == "string") }
+        flags shouldBe
+            types.mapValues { (name, _) ->
+                LakeOrderKey(2, binaryText = name == "string", signedZeroTieBreak = name == "float" || name == "double")
+            }
     }
 
     @Test
-    fun `O8 - a double sort column fails naming the field`() {
-        val order = SortOrder.builderFor(SCHEMA).asc("approx", NullOrder.NULLS_FIRST).build()
-        val failure = shouldThrow<IllegalStateException> { AppendOrder.keys(order, bindings(region = 4, score = 2, approx = 1)) }
-        failure.message shouldContain "'approx'"
-        failure.message shouldContain "floating-point"
+    fun `O8 - a double sort column is a key with the signed-zero tie-breaker, in the order's place`() {
+        val order =
+            SortOrder
+                .builderFor(SCHEMA)
+                .asc("approx", NullOrder.NULLS_FIRST)
+                .asc("score", NullOrder.NULLS_FIRST)
+                .build()
+        AppendOrder.keys(order, bindings(region = 4, score = 2, approx = 1)) shouldBe
+            listOf(LakeOrderKey(1, signedZeroTieBreak = true), LakeOrderKey(2))
     }
 
     @Test
-    fun `O8 - a float sort column fails naming the field, also when the delivery leaves it out`() {
-        val order = SortOrder.builderFor(SCHEMA).asc("ratio", NullOrder.NULLS_FIRST).build()
-        shouldThrow<IllegalStateException> { AppendOrder.keys(order, bindings(region = 4, score = 2)) }.message shouldContain "'ratio'"
+    fun `O8 - a float sort column is a key with the tie-breaker when supplied, and skipped when the delivery leaves it out`() {
+        val order =
+            SortOrder
+                .builderFor(SCHEMA)
+                .asc("ratio", NullOrder.NULLS_FIRST)
+                .asc("approx", NullOrder.NULLS_FIRST)
+                .build()
+        AppendOrder.keys(order, bindings(region = 4, score = 2, approx = 1, ratio = 5)) shouldBe
+            listOf(LakeOrderKey(5, signedZeroTieBreak = true), LakeOrderKey(1, signedZeroTieBreak = true))
+        AppendOrder.keys(order, bindings(region = 4, score = 2, approx = 1)) shouldBe listOf(LakeOrderKey(1, signedZeroTieBreak = true))
+        AppendOrder.keys(order, bindings(region = 4, score = 2)) shouldBe emptyList()
     }
 
     @Test
@@ -110,6 +129,7 @@ class AppendOrderTest {
         region: Int?,
         score: Int?,
         approx: Int? = null,
+        ratio: Int? = null,
     ): List<AppendColumnBinding> =
         SCHEMA.columns().map { field ->
             val index =
@@ -118,6 +138,7 @@ class AppendOrderTest {
                     "region" -> region
                     "score" -> score
                     "approx" -> approx
+                    "ratio" -> ratio
                     else -> null
                 }
             AppendColumnBinding(field, index, index?.let { field.type().asPrimitiveType() })

@@ -42,11 +42,22 @@ class LakeSortColumnsTest {
         }
     }
 
+    /**
+     * #971 (design record 2026-12-11 R1): an approximate `DECIMAL` is admitted as a sort column on a never-released
+     * table, alone or with others; `BINARY` stays refused, and the release lock holds for a floating key as for any.
+     */
     @Test
-    fun `U1 - an approximate DECIMAL is refused as a floating-point column, for now`() {
-        val refusal = refuse(sorted(listOf(4)), null)
-        (refusal.details["path"] to refusal.details["reason"]) shouldBe ("sort_field_ids[0]" to "unsupported_type")
-        refusal.message shouldContain "floating-point"
+    fun `U1 - an approximate DECIMAL is admitted, BINARY stays refused, and the lock still holds`() {
+        parse(sorted(listOf(4)), null).sortFieldIds shouldBe listOf(4)
+        parse(sorted(listOf(4, 1)), null).sortFieldIds shouldBe listOf(4, 1)
+        val binary = refuse(sorted(listOf(4, 3)), null)
+        (binary.details["path"] to binary.details["reason"]) shouldBe ("sort_field_ids[1]" to "unsupported_type")
+        binary.message shouldContain "BINARY"
+        val basis = parse(sorted(listOf(4, 1)), null)
+        parse(sorted(listOf(4, 1)), basis).sortFieldIds shouldBe listOf(4, 1)
+        listOf(listOf(1, 4), listOf(4), listOf(1)).forEach { ids ->
+            withClue("draft $ids against [4, 1]") { reasonOf(sorted(ids), basis) shouldBe "locked" }
+        }
     }
 
     @ParameterizedTest(name = "{0}")
@@ -229,7 +240,6 @@ class LakeSortColumnsTest {
                 case("an id no field has", sorted(listOf(1, 9)), "sort_field_ids[1]", "unknown_field"),
                 case("an id listed twice", sorted(listOf(1, 1)), "sort_field_ids[1]", "duplicate"),
                 case("a BINARY column", sorted(listOf(3)), "sort_field_ids[0]", "unsupported_type"),
-                case("an approximate DECIMAL", sorted(listOf(4)), "sort_field_ids[0]", "unsupported_type"),
                 case("a list other than the first release's", sorted(listOf(2)), "sort_field_ids", "locked", lockBasis = legacy()),
             )
 
@@ -239,6 +249,7 @@ class LakeSortColumnsTest {
                 Arguments.of("one column", sorted(listOf(1)), listOf(1)),
                 Arguments.of("four columns, in the order listed", sorted(listOf(6, 5, 2, 1)), listOf(6, 5, 2, 1)),
                 Arguments.of("an optional column", sorted(listOf(2)), listOf(2)),
+                Arguments.of("an approximate DECIMAL (#971)", sorted(listOf(4)), listOf(4)),
                 Arguments.of(
                     "every other admitted type",
                     body(

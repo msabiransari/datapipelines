@@ -55,6 +55,27 @@ class LakeSortOrderApplyIntegrationTest {
             )
     }
 
+    /** #971 (design record 2026-12-11 R1): an approximate `DECIMAL` sort column, released, applies like any other. */
+    @Test
+    fun `I1 - an approximate DECIMAL sort column is released into the sort order with its metrics property`() {
+        createAndRelease(SORTED_APPROX)
+        val table = load()
+        val order = table.sortOrder()
+        println("(I1 approx) sort order = $order; type ${table.schema().findType(4)}; properties = ${table.properties()}")
+        table.schema().findType(4).toString() shouldBe "double"
+        order.orderId() shouldNotBe 0
+        order.fields().map { listOf(it.sourceId(), it.transform<Any, Any>().toString(), it.direction(), it.nullOrder()) } shouldBe
+            listOf(
+                listOf(4, "identity", SortDirection.ASC, NullOrder.NULLS_FIRST),
+                listOf(1, "identity", SortDirection.ASC, NullOrder.NULLS_FIRST),
+            )
+        table.properties().filterKeys { it.startsWith(TableProperties.METRICS_MODE_COLUMN_CONF_PREFIX) } shouldBe
+            mapOf(
+                "write.metadata.metrics.column.approx" to "truncate(16)",
+                "write.metadata.metrics.column.id" to "truncate(16)",
+            )
+    }
+
     @Test
     fun `I2 - an order changed outside DP is drift with one sort_order change, and putting it back applies`() {
         val id = createAndRelease(SORTED_V1)
@@ -176,6 +197,9 @@ class LakeSortOrderApplyIntegrationTest {
 
         /** Sorted by customer, then id (the order differs from the field order on purpose). */
         val SORTED_V1 = body(SORTED_V1_FIELDS, sort = listOf(2, 1))
+
+        /** #971: sorted by an approximate `DECIMAL` (Iceberg `double`), then id. */
+        val SORTED_APPROX = body(SORTED_V1_FIELDS + field(4, "approx", "DECIMAL"), sort = listOf(4, 1))
 
         /** [SORTED_V1] with one more tag: a version whose only change is DP's own, so its apply reads S first. */
         val SORTED_V1_TAGGED =
