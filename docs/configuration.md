@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.124 (operator reference; source-traced configuration authority)
+**Status:** v1.125 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-12
 
@@ -348,7 +348,7 @@ Promotion is one deployment writing RELEASED content into exactly one configured
 
 ### 3.20 Credential key provider
 
-Where the AES data keys for every store covered by the shared-key encryption layer come from ([Datasources §7.1](datasources.md#71-encryption-at-rest), [§7.3](datasources.md#73-key-rotation)): datasource credentials, legacy unread sealed login-key copies (through `SecretSealer`; newly minted keys never store one), and management MFA active and pending authenticator seeds (through `SecretSealer`). Keep old keys while any ciphertext in any of those stores still needs their version. The seam permits a customer's AWS/GCP/Azure/Vault key store implementation without changing the crypto — [Key providers](key-providers.md) is the implementer's guide; only the `env` implementation ships. Every ciphertext carries the key version as its first byte, which makes rotation lazy-safe.
+Where the AES data keys for every store covered by the shared-key encryption layer come from ([Datasources §7.1](datasources.md#71-encryption-at-rest), [§7.3](datasources.md#73-key-rotation)): datasource credentials, legacy unread sealed login-key copies (through `SecretSealer`; newly minted keys never store one), and management MFA active and pending authenticator seeds (through `SecretSealer`). Keep old keys while any ciphertext in any of those stores still needs their version; under `env`, version 1 (`datapipelines.db.encryption-key`) is required at every start and is never removed, so only an additional version can be retired ([Datasources §7.3](datasources.md#73-key-rotation)). The seam permits a customer's AWS/GCP/Azure/Vault key store implementation without changing the crypto — [Key providers](key-providers.md) is the implementer's guide; only the `env` implementation ships. Every ciphertext carries the key version as its first byte, which makes rotation lazy-safe.
 
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
@@ -358,7 +358,7 @@ Where the AES data keys for every store covered by the shared-key encryption lay
 
 **Every configured key is a bearer secret.** None of them is logged, put in an error message, put in an audit `details` map, or rendered by a `toString()` — the §7 violations name the *property* and the defect, never the value.
 
-**Rotating.** Generate a key (`openssl rand -base64 32`), add it as version N+1 across every replica (on multi-replica rolling restarts, keep `encryption-key-current` pinned to the old version until every replica holds version N+1), then set `encryption-key-current: N+1` and restart every replica. New writes carry N+1; rows written under earlier versions keep decrypting. Keep the old keys configured until every replica runs with N+1 as current and every store in the [Datasources §7.3](datasources.md#73-key-rotation) retirement checklist is clear of the old version.
+**Rotating.** Generate a key (`openssl rand -base64 32`), add it as version N+1 across every replica (on multi-replica rolling restarts, keep `encryption-key-current` pinned to the old version until every replica holds version N+1), then set `encryption-key-current: N+1` and restart every replica. New writes carry N+1; rows written under earlier versions keep decrypting. Keep the old keys configured until every replica runs with N+1 as current and every store in the [Datasources §7.3](datasources.md#73-key-rotation) retirement checklist is clear of the old version; then only an additional version's `encryption-keys` entry is deleted — version 1 stays, because `env` refuses to start without it.
 
 ### 3.21 Organisation
 
@@ -1571,6 +1571,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.125 | 1237 (#1237, management member MFA, round 8) | **§3.20:** "Keep old keys" and "Rotating." state that under `env` version 1 is required at every start and never removed, so only an additional version is retired ([Datasources §7.3](datasources.md#73-key-rotation)). No key, default or bound changed. |
 | 2026-12-12 | v1.124 | 1237 (#1237, management member MFA, round 7) | **§3.20:** name every store covered by the shared key (datasource credentials, legacy sealed API-key copies, and MFA active and pending seeds) and point rotation and retirement to the [Datasources §7.3](datasources.md#73-key-rotation) checklist and replica ordering. No key, default or bound changed. |
 | 2026-12-12 | v1.123 | 1237 (#1237, management member MFA, round 2) | **§3.4:** `datapipelines.auth.oauth.enabled` corrected to the validator — `base-url` must be an `https://` origin in every posture (the row had said plain-http loopback was accepted under `development`; it never was). `datapipelines.auth.trusted-proxies` now also governs the MFA same-origin check behind a TLS-terminating edge. No key, default or bound changed. |
 | 2026-12-11 | v1.122 | 1236 (#1236, the metadata database's two logins) — renumbered at sync after #1229's v1.121 | **§2:** new required `spring.flyway.user` / `SPRING_FLYWAY_USER` and `spring.flyway.password` / `SPRING_FLYWAY_PASSWORD`, the login that owns the schema; `spring.datasource.username` is the runtime login, which owns nothing. **§3.26:** new `datapipelines.datasources.metadata-host-aliases` (`DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`, empty). **§5, §6:** the yml and the laptop excerpt. **§7:** three more startup checks. **§10:** the sample loader's own login. |
