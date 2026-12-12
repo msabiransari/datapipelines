@@ -11,6 +11,7 @@ import co.datapipelines.lake.maintenance.MaintenanceRunHooks
 import co.datapipelines.lake.maintenance.MaintenanceScratch
 import co.datapipelines.lake.maintenance.MaintenanceTable
 import co.datapipelines.lake.maintenance.plan.PlanHarness
+import co.datapipelines.lake.parquet.ParquetFooterChunks
 import co.datapipelines.lake.profiles.LakeProfileFixtures
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.WriteSurface
@@ -32,10 +33,9 @@ import org.apache.iceberg.data.parquet.GenericParquetReaders
 import org.apache.iceberg.io.OutputFileFactory
 import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.parquet.ParquetValueReader
-import org.apache.parquet.schema.MessageType
-import co.datapipelines.lake.parquet.ParquetFooterChunks
 import org.apache.parquet.format.FileMetaData
 import org.apache.parquet.format.Util
+import org.apache.parquet.schema.MessageType
 import java.io.ByteArrayInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -221,7 +221,12 @@ internal class CompactionHarness {
         t: Table,
         file: DataFile,
     ): FileMetaData {
-        val bytes = t.io().newInputFile(file.location()).newStream().use { it.readBytes() }
+        val bytes =
+            t
+                .io()
+                .newInputFile(file.location())
+                .newStream()
+                .use { it.readBytes() }
         val length = ByteBuffer.wrap(bytes, bytes.size - FOOTER_TRAILER, Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN).int
         return Util.readFileMetaData(ByteArrayInputStream(bytes, bytes.size - FOOTER_TRAILER - length, length))
     }

@@ -1,14 +1,22 @@
 package co.datapipelines.lake.maintenance.compaction
 
+import co.datapipelines.lake.parquet.DuckDbParquetCopy
+import co.datapipelines.lake.parquet.ReturnedParquetHarness.Companion.PROFILE
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
+import org.apache.iceberg.DataFiles
+import org.apache.iceberg.PartitionSpec
 import org.apache.iceberg.Schema
 import org.apache.iceberg.SortOrder
 import org.apache.iceberg.types.Types
 import org.junit.jupiter.api.Test
+import java.sql.ResultSet
+import java.util.UUID
 
 /**
  * #969 D6 and #1264 R4, the statement as text (Security: integers, a closed type vocabulary and validated, quoted
@@ -75,6 +83,47 @@ class CompactionStatementTest {
         statement.sql shouldEndWith "hive_partitioning = false)"
         statement.sql shouldNotContain "ORDER BY"
         statement.stamp.isUnsorted shouldBe true
+    }
+
+    @Test
+    fun `T2 - an input in the run's output scope is refused before COPY`() {
+        val location = "s3://bucket/ns/table"
+        val runId = UUID.randomUUID()
+        val path = "${DuckDbParquetCopy.outputScope(location, runId)}0/x.parquet"
+        val file =
+            DataFiles
+                .builder(PartitionSpec.unpartitioned())
+                .withPath(path)
+                .withRecordCount(1)
+                .withFileSizeInBytes(1)
+                .build()
+        val pinned = PinnedTable(mockk { every { location() } returns location }, 1, listOf(file), 0)
+        val statement = CompactionStatement.of(schema, SortOrder.unsorted())
+        var calls = 0
+        val session =
+            object : CompactionScratchSession {
+                override fun copy(
+                    sql: String,
+                    files: List<String>,
+                    consume: (ResultSet) -> Unit,
+                ): Long {
+                    calls++
+                    return 0
+                }
+
+                override fun diskBytes(): Long = 0
+
+                override fun close() = Unit
+            }
+
+        val failure =
+            shouldThrow<IllegalStateException> {
+                CompactionRewriter {}.write(pinned, listOf(file), statement, session, PROFILE, runId, 0L)
+            }
+
+        calls shouldBe 0
+        failure.message.orEmpty() shouldContain "input is inside the run's output scope"
+        failure.message.orEmpty() shouldNotContain path
     }
 
     @Test

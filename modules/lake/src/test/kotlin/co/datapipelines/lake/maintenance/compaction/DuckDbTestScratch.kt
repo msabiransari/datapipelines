@@ -4,14 +4,9 @@ import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LakeTestDuckDb
 import java.sql.Connection
 import java.sql.ResultSet
-import java.nio.file.Files
-import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The lake tests' [CompactionScratchPort]: a plain in-memory DuckDB (the module's test runtime carries the driver)
@@ -30,20 +25,16 @@ internal class DuckDbTestScratch(
     private val rows: (ResultSet) -> ResultSet = { it },
     private val before: (List<String>) -> Unit = {},
     private val threads: Int = DEFAULT_THREADS,
-    /** A DuckDB `memory_limit` (e.g. `'32MB'`) that makes a sort spill; null keeps the engine's default. */
-    private val memoryLimit: String? = null,
-    /** Samples the engine's spill directory during each `COPY` into [spillPeaks] (D3's proof that a sort spilled). */
-    private val sampleSpill: Boolean = false,
 ) : CompactionScratchPort {
     val opened = AtomicInteger()
     val closed = AtomicInteger()
     val statements = CopyOnWriteArrayList<String>()
     val deadlines = CopyOnWriteArrayList<Instant>()
-    val spillPeaks = CopyOnWriteArrayList<Long>()
 
     override fun open(
         reservation: AutoCloseable,
         deadline: Instant,
+        outputScope: String,
     ): CompactionScratchSession {
         opened.incrementAndGet()
         deadlines += deadline
@@ -54,15 +45,15 @@ internal class DuckDbTestScratch(
                     st.execute("SET TimeZone = 'UTC'")
                     st.execute("SET threads = $threads")
                     st.execute("SET preserve_insertion_order = true")
-                    memoryLimit?.let { st.execute("SET memory_limit = '$it'") }
                     st.execute("INSTALL httpfs")
                     st.execute("LOAD httpfs")
                     // Test-only credentials of this JVM's MinIO; production binds them through LakeStagingStorage.
-                    st.execute(
-                        "CREATE SECRET lake (TYPE s3, KEY_ID '${quote(storage.accessKey)}', SECRET '${quote(storage.secretKey)}', " +
+                    val options =
+                        "TYPE s3, KEY_ID '${quote(storage.accessKey)}', SECRET '${quote(storage.secretKey)}', " +
                             "REGION '${quote(storage.region)}', ENDPOINT '${quote(storage.endpoint.removePrefix("http://"))}', " +
-                            "URL_STYLE 'path', USE_SSL false)",
-                    )
+                            "URL_STYLE 'path', USE_SSL false"
+                    st.execute("CREATE SECRET dp_lake ($options)")
+                    st.execute("CREATE SECRET dp_lake_outputs ($options, URL_COMPATIBILITY_MODE false, SCOPE '${quote(outputScope)}')")
                     st.execute("SET s3_url_compatibility_mode = true")
                 }
             }
@@ -83,7 +74,6 @@ internal class DuckDbTestScratch(
             before(files)
             statements += sql
             val keys = connection.createArrayOf("VARCHAR", files.toTypedArray())
-            val sampler = if (sampleSpill) SpillSampler(database.directory) else null
             try {
                 connection.prepareStatement(sql).use { ps ->
                     ps.setArray(1, keys)
@@ -91,7 +81,6 @@ internal class DuckDbTestScratch(
                 }
             } finally {
                 keys.free()
-                sampler?.let { spillPeaks += it.stop() }
             }
             return diskBytes()
         }
@@ -110,37 +99,6 @@ internal class DuckDbTestScratch(
     companion object {
         /** Four workers by default: a sorted `COPY` then exercises D3's multi-thread ordering in every test. */
         const val DEFAULT_THREADS = 4
-    }
-}
-
-/** Samples the bytes under [directory] on a daemon thread every few milliseconds until [stop]; answers the largest. */
-private class SpillSampler(
-    private val directory: Path,
-) {
-    private val largest = AtomicLong()
-    private val stopped = CountDownLatch(1)
-    private val thread =
-        Thread
-            .ofPlatform()
-            .daemon()
-            .name("test-spill-sampler")
-            .start { while (!stopped.await(PERIOD_MS, TimeUnit.MILLISECONDS)) largest.accumulateAndGet(bytes(), ::maxOf) }
-
-    fun stop(): Long {
-        stopped.countDown()
-        thread.join()
-        return largest.get()
-    }
-
-    private fun bytes(): Long =
-        runCatching {
-            Files.walk(directory).use { paths ->
-                paths.filter(Files::isRegularFile).mapToLong { runCatching { Files.size(it) }.getOrDefault(0L) }.sum()
-            }
-        }.getOrDefault(0L) // a spill file that vanished mid-walk; the next sample counts again
-
-    private companion object {
-        const val PERIOD_MS = 5L
     }
 }
 

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -78,6 +79,7 @@ import kotlin.concurrent.thread
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@Suppress("LargeClass") // One booted application, catalog and store serve the production compaction cases.
 class ManagedLakeCompactionE2eTest {
     @LocalServerPort private var port = 0
 
@@ -213,6 +215,63 @@ class ManagedLakeCompactionE2eTest {
         again.endReserved shouldBe again.startReserved
         revisions(TWO_GROUPS) shouldBe before + 2
         withClue("the part: ${again.part}") { again.part.path("outcome").asText() shouldNotBe "done" }
+    }
+
+    @Test
+    fun `C13e - a literal star in a committed input key leaves the neighboring object out of compaction`(
+        @TempDir scratch: Path,
+    ) {
+        val pipeline = createPipeline(LITERAL_KEY)
+        repeat(2) { batch ->
+            val first = batch * 2
+            deliver(
+                pipeline,
+                "SELECT i::BIGINT AS id, 'a*' AS region, (3-i)::INTEGER AS k, 'payload' AS payload FROM range($first, ${first + 2}) t(i)",
+            )
+        }
+        val source = dataKeys(LITERAL_KEY).first()
+        source shouldContain "/region=a*/"
+        val decoy = source.replace("*", "b")
+        val original =
+            SharedE2e.s3Client().use { client ->
+                client.copyObject {
+                    it
+                        .sourceBucket(BUCKET)
+                        .sourceKey(source)
+                        .destinationBucket(BUCKET)
+                        .destinationKey(decoy)
+                }
+                client.getObjectAsBytes { it.bucket(BUCKET).key(decoy) }.asByteArray().toList()
+            }
+        val before = snapshot(LITERAL_KEY)
+        measure() shouldContain tableId(LITERAL_KEY).toString()
+
+        val run = compact(LITERAL_KEY)
+
+        withClue("the part: ${run.part}") { run.part.path("outcome").asText() shouldBe "done" }
+        run.state shouldBe "finished"
+        snapshot(LITERAL_KEY) shouldNotBe before
+        rowCount(LITERAL_KEY) shouldBe 4L
+        val rows = compactedKeys(LITERAL_KEY).flatMapIndexed { index, key -> readLiteralRows(key, scratch.resolve("$index.parquet")) }
+        rows.groupingBy { it }.eachCount() shouldBe (0..3).associate { listOf(it.toLong(), "a*", 3 - it, "payload") to 1 }
+        SharedE2e.s3Client().use { client ->
+            client.getObjectAsBytes { it.bucket(BUCKET).key(decoy) }.asByteArray().toList() shouldBe original
+        }
+    }
+
+    private fun readLiteralRows(
+        key: String,
+        file: Path,
+    ): List<List<Any>> {
+        SharedE2e.s3Client().use { client -> client.getObject({ it.bucket(BUCKET).key(key) }, file) }
+        return DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.prepareStatement("SELECT id, region, k, payload FROM read_parquet(?)").use { statement ->
+                statement.setString(1, file.toString())
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(listOf(rows.getLong(1), rows.getString(2), rows.getInt(3), rows.getString(4))) }
+                }
+            }
+        }
     }
 
     @Test
@@ -529,7 +588,10 @@ class ManagedLakeCompactionE2eTest {
         files: List<String>,
         deadline: Instant,
     ): AdapterCopy {
-        val copy = parquetCopy(table, statement)
+        val operationId = UUID.randomUUID()
+        val location = metadata(table)["location"].asText()
+        val copy = parquetCopy(table, statement, location, operationId)
+        val scope = invoke(type(PARQUET_COPY).getField("Companion").get(null), "outputScope", location, operationId)
         val observer = ScratchObserver()
         val start = budgetReserved()
         val began = System.nanoTime()
@@ -545,7 +607,7 @@ class ManagedLakeCompactionE2eTest {
         val timing = CopyTiming()
         val failure =
             try {
-                val session = invoke(bean(PORT), "open", reservation, deadline)
+                val session = invoke(bean(PORT), "open", reservation, deadline, scope)
                 try {
                     timing.enter(began)
                     invoke(session, "copy", invoke(copy, "getSql"), files, consume)
@@ -596,10 +658,12 @@ class ManagedLakeCompactionE2eTest {
         }
     }
 
-    /** [table]'s `COPY` for [statement], built by the lake's own function at the table's profile and a fresh operation id. */
+    /** [table]'s `COPY` for [statement], built by the lake's own function at the table's profile and [operationId]. */
     private fun parquetCopy(
         table: String,
         statement: Any,
+        location: String,
+        operationId: UUID,
     ): Any {
         val values =
             jdbc.queryForObject(
@@ -614,9 +678,9 @@ class ManagedLakeCompactionE2eTest {
             "of",
             invoke(statement, "getSql"),
             invoke(statement, "getSchema"),
-            metadata(table)["location"].asText(),
+            location,
             profile,
-            UUID.randomUUID(),
+            operationId,
             0L,
         )
     }
@@ -678,6 +742,7 @@ class ManagedLakeCompactionE2eTest {
         fun proxy(): Any =
             Proxy.newProxyInstance(type(PORT).classLoader, arrayOf(type(PORT))) { _, method, args ->
                 if (method.name != "open") return@newProxyInstance unwrapped { method.invoke(adapter, *(args ?: emptyArray())) }
+                check(args.size == 3) { "the compaction port requires a reservation, deadline and output scope" }
                 val until = args[1] as Instant
                 deadline = until
                 openAt = Instant.now()
@@ -1119,6 +1184,7 @@ class ManagedLakeCompactionE2eTest {
         private const val MISSING = "missing"
         private const val TIMING = "timing"
         private const val DEADLINE = "deadline_sort"
+        private const val LITERAL_KEY = "literal_key"
         private const val DEADLINE_DELIVERIES = 8
         private const val DEADLINE_ROWS = 8_000_000L
         private const val MIN_ROW_GROUP_BYTES = 64 * 1024L
@@ -1166,6 +1232,7 @@ class ManagedLakeCompactionE2eTest {
                     MISSING to MISSING_FIELDS,
                     TIMING to MISSING_FIELDS,
                     DEADLINE to DEADLINE_FIELDS,
+                    LITERAL_KEY to TWO_GROUPS_FIELDS,
                 )
 
         private const val MISSING_FIELDS =

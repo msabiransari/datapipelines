@@ -61,6 +61,8 @@ object ReturnedParquetMetrics {
     private const val MIN = "min"
     private const val MAX = "max"
     private const val NAN = "nan"
+    private const val NEGATIVE_ZERO = -0.0
+    private const val INVALID_BOUND = "RETURN_STATS returned a bound that does not parse as its column's type"
     private val FLOATING = Regex("^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
     private val HOUR_OFFSET = Regex("[+-][0-9]{2}$")
     private val OFFSET = Regex("[+-][0-9]{2}:[0-9]{2}$")
@@ -201,7 +203,7 @@ object ReturnedParquetMetrics {
     private fun zero(
         value: Double,
         lower: Boolean,
-    ): Double = if (value == 0.0) (if (lower) -0.0 else 0.0) else value
+    ): Double = if (value == 0.0) (if (lower) NEGATIVE_ZERO else 0.0) else value
 
     private fun zero(
         value: Float,
@@ -234,12 +236,14 @@ object ReturnedParquetMetrics {
     }
 
     /** Runs a decoding; a malformed text refuses the file without repeating it. */
-    @Suppress("TooGenericExceptionCaught") // only the parse failures below convert; anything else passes unchanged
     private fun <T> parsed(decoding: () -> T): T =
         try {
             decoding()
-        } catch (failure: RuntimeException) {
-            if (failure !is IllegalArgumentException && failure !is DateTimeException && failure !is ArithmeticException) throw failure
-            throw IllegalStateException("RETURN_STATS returned a bound that does not parse as its column's type")
+        } catch (_: IllegalArgumentException) {
+            error(INVALID_BOUND)
+        } catch (_: DateTimeException) {
+            error(INVALID_BOUND)
+        } catch (_: ArithmeticException) {
+            error(INVALID_BOUND)
         }
 }

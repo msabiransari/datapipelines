@@ -17,9 +17,14 @@ import java.time.Instant
  *   decided by the implementation's clock, never by a message.
  */
 fun interface CompactionScratchPort {
+    /**
+     * Opens the scratch database. [outputScope] is where the run's second secret applies.
+     * TEMPORARY (duckdb/duckdb-httpfs#560, #1271).
+     */
     fun open(
         reservation: AutoCloseable,
         deadline: Instant,
+        outputScope: String,
     ): CompactionScratchSession
 }
 

@@ -71,6 +71,28 @@ class LakeAppendConfigurationTest {
     }
 
     @Test
+    fun `the output secret bean uses the configured lake store with a static key or the credential chain`() {
+        val scope = "s3://unused-test-bucket/table/data/run-"
+        val enabled =
+            runner.withPropertyValues(
+                "datapipelines.lake.enabled=true",
+                "datapipelines.lake.storage.endpoint=https://object.example.test",
+                "datapipelines.lake.storage.path-style=true",
+            )
+        val baseOptions = "REGION 'us-east-1', ENDPOINT 'object.example.test', URL_STYLE 'path', USE_SSL true"
+        val scopeOptions = "URL_COMPATIBILITY_MODE false, SCOPE '$scope'"
+        enabled.run { context ->
+            context.getBean(CompactionOutputsSecret::class.java).statement(scope) shouldBe
+                "CREATE OR REPLACE SECRET dp_lake_outputs (TYPE s3, KEY_ID 'unused-test-access', SECRET 'unused-test-secret', " +
+                "$baseOptions, $scopeOptions)"
+        }
+        enabled.withPropertyValues("datapipelines.lake.storage.access-key=", "datapipelines.lake.storage.secret-key=").run { context ->
+            context.getBean(CompactionOutputsSecret::class.java).statement(scope) shouldBe
+                "CREATE OR REPLACE SECRET dp_lake_outputs (TYPE s3, PROVIDER credential_chain, $baseOptions, $scopeOptions)"
+        }
+    }
+
+    @Test
     fun `the production sweep carries the configured protection window`() {
         runner
             .withPropertyValues("datapipelines.lake.enabled=true", "datapipelines.lake.retention.protection-days=30")

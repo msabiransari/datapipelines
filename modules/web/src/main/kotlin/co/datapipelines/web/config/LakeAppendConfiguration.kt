@@ -34,10 +34,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 @ConditionalOnProperty(prefix = LakeProperties.PREFIX, name = ["enabled"], havingValue = "true")
 class LakeAppendConfiguration {
     @Bean
-    fun lakeStagingStorage(
+    fun lakeStorageSetup(
         properties: LakeProperties,
         environment: Environment,
-    ): LakeStagingStorage {
+    ): LakeStorageSetup {
         val storage = properties.storage
         val datasource =
             Datasource(
@@ -60,7 +60,15 @@ class LakeAppendConfiguration {
                     ),
             )
         val adapter = LakeDialectAdapter(environment.getProperty("datapipelines.duckdb.extension-directory")?.takeIf { it.isNotBlank() })
-        val sql = adapter.storageInit(datasource)
+        return LakeStorageSetup(adapter, datasource)
+    }
+
+    @Bean
+    fun lakeCompactionOutputsSecret(setup: LakeStorageSetup): CompactionOutputsSecret = CompactionOutputsSecret(setup::outputsStatement)
+
+    @Bean
+    fun lakeStagingStorage(setup: LakeStorageSetup): LakeStagingStorage {
+        val sql = setup.storageStatements()
         return LakeStagingStorage { connection, deadline, execution ->
             sql.forEach { statementSql ->
                 val remaining = Duration.between(Instant.now(), deadline)
@@ -130,4 +138,19 @@ class LakeAppendConfiguration {
         fun lostAuthority() =
             DatapipelinesException(Lake.APPEND_AUTHORITY_LOST, "The append lease or admitted deadline is no longer valid.")
     }
+}
+
+/** The adapter and configured lake datasource shared by the lake storage initializers. */
+class LakeStorageSetup(
+    private val adapter: LakeDialectAdapter,
+    private val datasource: Datasource,
+) {
+    fun storageStatements(): List<String> = adapter.storageInit(datasource)
+
+    fun outputsStatement(scope: String): String = adapter.compactionOutputsSecretStatement(datasource, scope)
+}
+
+/** TEMPORARY (duckdb/duckdb-httpfs#560, #1271). Renders the run's output secret for trusted compaction scratch only. */
+fun interface CompactionOutputsSecret {
+    fun statement(scope: String): String
 }

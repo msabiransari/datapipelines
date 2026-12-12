@@ -688,6 +688,19 @@ class LakeDialectAdapter(
             secretStatement(datasource, properties)?.let { add(it) }
         }
 
+    /**
+     * TEMPORARY (duckdb/duckdb-httpfs#560, #1271). Creates the compaction scratch's scoped output secret.
+     * The statement carries credentials and belongs only in the trusted initializer.
+     */
+    fun compactionOutputsSecretStatement(
+        datasource: Datasource,
+        scope: String,
+    ): String {
+        val options = checkNotNull(secretOptions(datasource, datasource.properties.dialect)) { "compaction needs a lake storage secret" }
+        return "CREATE OR REPLACE SECRET dp_lake_outputs (${options.joinToString(", ")}, " +
+            "URL_COMPATIBILITY_MODE false, SCOPE ${quoted(scope)})"
+    }
+
     override fun validateDialectProperties(properties: Map<String, Any?>): ValidationResult {
         val errors =
             properties.keys
@@ -896,7 +909,12 @@ class LakeDialectAdapter(
     private fun secretStatement(
         datasource: Datasource,
         properties: Map<String, Any?>,
-    ): String? {
+    ): String? = secretOptions(datasource, properties)?.joinToString(", ", "CREATE OR REPLACE SECRET dp_lake (", ")")
+
+    private fun secretOptions(
+        datasource: Datasource,
+        properties: Map<String, Any?>,
+    ): List<String>? {
         // No declared catalog kind = no S3 target, so no S3 secret. `TYPE s3` is registered by
         // the httpfs extension, which the branch above deliberately did not load, so emitting
         // one here would fail the connection of a purely local lake.
@@ -910,30 +928,28 @@ class LakeDialectAdapter(
         val region = properties["region"]?.toString()
         val endpoint = properties["endpoint"]?.toString()?.let(::s3Endpoint)
         val urlStyle = properties["url_style"]?.toString()
-        val options =
-            buildList {
-                add("TYPE s3")
-                when (datasource.credentialKind) {
-                    CredentialKind.NONE -> {
-                        add("PROVIDER credential_chain")
-                    }
-
-                    else -> {
-                        val secret = datasource.secret ?: return null
-                        add("KEY_ID ${quoted(datasource.username.orEmpty())}")
-                        add("SECRET ${quoted(secret)}")
-                    }
+        return buildList {
+            add("TYPE s3")
+            when (datasource.credentialKind) {
+                CredentialKind.NONE -> {
+                    add("PROVIDER credential_chain")
                 }
-                region?.let { add("REGION ${quoted(it)}") }
-                endpoint?.let { add("ENDPOINT ${quoted(it.hostAndPort)}") }
-                urlStyle?.let { add("URL_STYLE ${quoted(it)}") }
-                // dp-lake call 24 (#785): the endpoint's SCHEME decides TLS — `https://` → USE_SSL true,
-                // `http://` → false. A scheme-less endpoint keeps the pre-#785 reading: a declared
-                // endpoint is a deliberate non-AWS target (MinIO, on-prem), plain HTTP wherever it was
-                // registered without one. DuckDB's ENDPOINT takes host[:port], so the scheme is stripped.
-                endpoint?.let { add("USE_SSL ${it.tls}") }
+
+                else -> {
+                    val secret = datasource.secret ?: return null
+                    add("KEY_ID ${quoted(datasource.username.orEmpty())}")
+                    add("SECRET ${quoted(secret)}")
+                }
             }
-        return "CREATE OR REPLACE SECRET dp_lake (${options.joinToString(", ")})"
+            region?.let { add("REGION ${quoted(it)}") }
+            endpoint?.let { add("ENDPOINT ${quoted(it.hostAndPort)}") }
+            urlStyle?.let { add("URL_STYLE ${quoted(it)}") }
+            // dp-lake call 24 (#785): the endpoint's SCHEME decides TLS — `https://` → USE_SSL true,
+            // `http://` → false. A scheme-less endpoint keeps the pre-#785 reading: a declared
+            // endpoint is a deliberate non-AWS target (MinIO, on-prem), plain HTTP wherever it was
+            // registered without one. DuckDB's ENDPOINT takes host[:port], so the scheme is stripped.
+            endpoint?.let { add("USE_SSL ${it.tls}") }
+        }
     }
 
     /** A LAKE `endpoint` as DuckDB's secret wants it: host[:port] plus whether TLS is on (call 24). */

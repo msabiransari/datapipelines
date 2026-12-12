@@ -1226,6 +1226,14 @@ aggregate deliveries reserve from) and the part's scratch database.
   lease, the catalog fence and the revision trigger (`validateFromSnapshot` the planned snapshot): the inputs are
   replaced by the outputs and **nothing is deleted** — the old files stay for the remover. One scratch database per run,
   opened when the first group starts, closed (files deleted, reservation released) in a `finally`.
+
+  **TEMPORARY (duckdb/duckdb-httpfs#560, #1271).** The pinned DuckDB rejects a fresh S3 output directory as nonempty when
+  literal-name mode is on. The run's scratch database holds a second secret that applies only under its own
+  `<table>/data/<run id>-` output prefix, where DuckDB interprets names as patterns. Every input is outside that prefix and
+  is read literally. A lake whose bucket prefix contains a character outside letters, digits, `.`, `_`, `-`, `=` and `/`
+  fails compaction before the scratch database opens, leaving the table as it was. The second secret goes away once the
+  pinned DuckDB carries the fix.
+
 - **The limits, and what `capacity` means.** The *whole-run limit* is the smallest of the profile's cap (source `cap`),
   the most scratch any run can be granted ÷ the factor (`scratch`) and a whole `job-timeout` at
   `compaction-bytes-per-second` (`time`); the *limit now* is the smallest of that, this run's grant ÷ the factor and the

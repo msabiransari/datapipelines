@@ -36,6 +36,7 @@ import java.sql.DriverManager
  * here at the same generation level); running either branch against a bucket remains the lake
  * connector's job.
  */
+@Suppress("LargeClass") // One dialect contract, with the credential and connection setup checks sharing the same adapter fixtures.
 class LakeDialectAdapterTest {
     @TempDir
     lateinit var tempDir: File
@@ -162,6 +163,49 @@ class LakeDialectAdapterTest {
                 "SET http_retry_wait_ms = 100",
                 "SET http_retry_backoff = 4",
             )
+    }
+
+    @Test
+    fun `compaction gets a scoped version of either lake secret while ordinary setup keeps its original secret`() {
+        val properties =
+            mapOf(
+                "catalog.kind" to "s3",
+                "region" to "us-east-1",
+                "endpoint" to "https://object.example.test/",
+                "url_style" to "path",
+            )
+        val cases =
+            listOf(
+                lakeDatasource(dialectProperties = properties) to "PROVIDER credential_chain",
+                lakeDatasource(CredentialKind.PASSWORD, "fixture-id", "fixture-value", properties) to
+                    "KEY_ID 'fixture-id', SECRET 'fixture-value'",
+            )
+        for ((datasource, credentialOptions) in cases) {
+            val options = "TYPE s3, $credentialOptions, REGION 'us-east-1', ENDPOINT 'object.example.test', URL_STYLE 'path', USE_SSL true"
+            val normal = "CREATE OR REPLACE SECRET dp_lake ($options)"
+            val output = "CREATE OR REPLACE SECRET dp_lake_outputs ($options, URL_COMPATIBILITY_MODE false, SCOPE 's3://b/it''s/data/run-')"
+            lakeFixed.compactionOutputsSecretStatement(datasource, "s3://b/it's/data/run-") shouldBe output
+            lakeFixed.storageInit(datasource).filter { it.startsWith("CREATE OR REPLACE SECRET ") } shouldBe listOf(normal)
+            lakeFixed.connectionInit(datasource).filter { it.startsWith("CREATE OR REPLACE SECRET ") } shouldBe listOf(normal)
+        }
+    }
+
+    @Test
+    fun `compaction refuses to create an outputs secret without configured lake credentials`() {
+        val catalog = mapOf("catalog.kind" to "s3")
+        val cases =
+            listOf(
+                lakeDatasource(CredentialKind.PASSWORD, "fixture-id", "fixture-value"),
+                lakeDatasource(CredentialKind.PASSWORD, "fixture-id", "fixture-value", catalog + ("unsigned" to "true")),
+                lakeDatasource(CredentialKind.PASSWORD, "fixture-id", dialectProperties = catalog),
+            )
+        for (datasource in cases) {
+            val failure =
+                shouldThrow<IllegalStateException> {
+                    lakeFixed.compactionOutputsSecretStatement(datasource, "s3://b/table/data/run-")
+                }
+            failure.message shouldBe "compaction needs a lake storage secret"
+        }
     }
 
     @Test

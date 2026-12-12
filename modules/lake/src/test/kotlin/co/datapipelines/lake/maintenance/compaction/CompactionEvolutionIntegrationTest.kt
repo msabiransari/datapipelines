@@ -58,8 +58,18 @@ class CompactionEvolutionIntegrationTest {
 
         // #1264 G3: the output's footer carries the CURRENT schema's field ids, applied by COPY's FIELD_IDS.
         val t = h.load(table)
-        val applied = h.files(table).flatMap { h.chunks(t, it) }.map { it.column to it.fieldId }.toSet()
-        applied shouldBe t.schema().columns().map { it.name() to it.fieldId() }.toSet()
+        val applied =
+            h
+                .files(table)
+                .flatMap { h.chunks(t, it) }
+                .map { it.column to it.fieldId }
+                .toSet()
+        applied shouldBe
+            t
+                .schema()
+                .columns()
+                .map { it.name() to it.fieldId() }
+                .toSet()
         applied.map { it.first } shouldContainExactlyInAnyOrder listOf("k", "i", "n", "note", "f")
         val after = h.rows(table)
         h.load(table).currentSnapshot().operation() shouldBe DataOperations.REPLACE

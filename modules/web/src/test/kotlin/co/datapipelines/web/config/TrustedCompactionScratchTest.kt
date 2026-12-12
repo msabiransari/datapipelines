@@ -58,7 +58,7 @@ class TrustedCompactionScratchTest {
     fun `before the deadline an Interrupted and a plain SQLException pass unchanged`() {
         for (thrown in listOf(SQLException("Interrupted"), SQLException("IO Error: no such key", "58030"))) {
             val db = StandIn(failOnQuery = thrown)
-            val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+            val session = scratch().open(db.preparation, deadline, SCOPE)
             val caught = shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
             caught shouldBeSameInstanceAs thrown
         }
@@ -67,7 +67,7 @@ class TrustedCompactionScratchTest {
     @Test
     fun `before the deadline the scratch-limit exception and only it becomes capacity's exception, with the grant`() {
         val limit = StagingScratchLimitException(UUID.randomUUID(), GRANT, measuredBytes = null, engineReading = "9.0 GiB")
-        val session = TrustedCompactionScratch(RecordingStorage(), before).open(StandIn(failOnQuery = limit).preparation, deadline)
+        val session = scratch().open(StandIn(failOnQuery = limit).preparation, deadline, SCOPE)
 
         val caught = shouldThrow<CompactionScratchExhausted> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
 
@@ -81,7 +81,7 @@ class TrustedCompactionScratchTest {
         for (thrown in listOf(SQLTimeoutException("secret-bearing text", "HY008"), limit, IllegalStateException("x"))) {
             val clock = MovableClock(before.instant())
             val db = StandIn(failOnQuery = thrown, onQuery = { clock.now = deadline })
-            val session = TrustedCompactionScratch(RecordingStorage(), clock).open(db.preparation, deadline)
+            val session = scratch(clock).open(db.preparation, deadline, SCOPE)
             val events =
                 capturingLogEvents(LoggerFactory.getLogger(TrustedCompactionScratch::class.java) as Logger) {
                     shouldThrow<CompactionDeadlinePassed> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
@@ -98,24 +98,73 @@ class TrustedCompactionScratchTest {
     fun `an open that fails after the deadline is the deadline, before it the failure passes as it is`() {
         val refusal = IllegalStateException("creation_failed")
         val late = StandIn(failOnOpen = refusal)
-        shouldThrow<CompactionDeadlinePassed> { TrustedCompactionScratch(RecordingStorage(), after).open(late.preparation, deadline) }
+        shouldThrow<CompactionDeadlinePassed> { scratch(after).open(late.preparation, deadline, SCOPE) }
         val early = StandIn(failOnOpen = refusal)
         shouldThrow<IllegalStateException> {
-            TrustedCompactionScratch(RecordingStorage(), before).open(early.preparation, deadline)
+            scratch().open(early.preparation, deadline, SCOPE)
         } shouldBeSameInstanceAs refusal
     }
 
     @Test
-    fun `the initializer configures the store, makes keys literal, keeps insertion order and UTC, and reads both back before the lock`() {
-        val storage = RecordingStorage()
+    fun `the initializer configures storage and the output secret, sets three settings and checks the engine before the lock`() {
         val db = StandIn()
-        TrustedCompactionScratch(storage, before).open(db.preparation, deadline)
+        val storage = RecordingStorage(db.initialization)
+        scratch(storage = storage).open(db.preparation, deadline, SCOPE).close()
 
         storage.deadlines shouldContainExactly listOf(deadline)
-        db.executed shouldContainExactly
-            listOf("SET s3_url_compatibility_mode = true", "SET preserve_insertion_order = true", "SET TimeZone = 'UTC'")
-        db.queried shouldContainExactly listOf("SELECT current_setting('preserve_insertion_order'), current_setting('TimeZone')")
+        db.initialization shouldContainExactly
+            listOf(
+                "storage",
+                OUTPUTS_STATEMENT,
+                "SET s3_url_compatibility_mode = true",
+                "SET preserve_insertion_order = true",
+                "SET TimeZone = 'UTC'",
+                "SELECT current_setting('preserve_insertion_order'), current_setting('TimeZone')",
+                OUTPUT_PROBE,
+                INPUT_PROBE,
+                "open",
+            )
         db.timeouts shouldContainExactly listOf(3)
+    }
+
+    @Test
+    fun `G16 - each wrong secret choice refuses the open on its own check`() {
+        val cases =
+            listOf(
+                Triple(OUTPUT_PROBE, "dp_lake", "wrong secret for compaction outputs"),
+                Triple(INPUT_PROBE, "dp_lake_outputs", "wrong secret for compaction inputs"),
+            )
+        cases.forEach { (query, answer, message) ->
+            val db = StandIn(secretAnswers = SECRET_ANSWERS + (query to answer))
+            val refusal = shouldThrow<IllegalStateException> { scratch().open(db.preparation, deadline, SCOPE) }
+            refusal.message.orEmpty() shouldContain message
+            refusal.message.orEmpty() shouldNotContain OUTPUTS_STATEMENT
+            db.opened.get() shouldBe 0
+        }
+    }
+
+    @Test
+    fun `an outputs statement failure uses the deadline at failure and the adapter omits the statement from its log`() {
+        val failure = SQLException("initialization failed", "58030")
+        val clock = MovableClock(before.instant())
+        val db = StandIn(onOutputs = { throw failure })
+        shouldThrow<SQLException> { scratch(clock).open(db.preparation, deadline, SCOPE) } shouldBeSameInstanceAs failure
+        db.opened.get() shouldBe 0
+
+        val late =
+            StandIn(onOutputs = {
+                clock.now = deadline
+                throw failure
+            })
+        val events =
+            capturingLogEvents(LoggerFactory.getLogger(TrustedCompactionScratch::class.java) as Logger) {
+                val refusal = shouldThrow<CompactionDeadlinePassed> { scratch(clock).open(late.preparation, deadline, SCOPE) }
+                refusal.message.orEmpty() shouldNotContain OUTPUTS_STATEMENT
+                refusal.cause shouldBe null
+            }
+        events.single().formattedMessage shouldContain "event=lake.maintenance.compaction_deadline"
+        events.single().formattedMessage shouldNotContain OUTPUTS_STATEMENT
+        late.opened.get() shouldBe 0
     }
 
     @Test
@@ -126,7 +175,7 @@ class TrustedCompactionScratchTest {
                 val db = StandIn(settings = settings)
                 val refused =
                     shouldThrow<IllegalStateException> {
-                        TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+                        scratch().open(db.preparation, deadline, SCOPE)
                     }
                 refused.message.orEmpty() shouldContain message
                 db.opened.get() shouldBe 0
@@ -137,7 +186,7 @@ class TrustedCompactionScratchTest {
     @Test
     fun `a copy binds the files as one array, sets the remaining timeout, hands over the live cursor once, then closes and frees`() {
         val db = StandIn()
-        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+        val session = scratch().open(db.preparation, deadline, SCOPE)
         val setUp = db.executed.toList()
         val seen = AtomicInteger()
         val openWhenSeen = AtomicBoolean()
@@ -163,7 +212,7 @@ class TrustedCompactionScratchTest {
     @Test
     fun `a failing copy still frees its array, closes its statement and stops its sampler`() {
         val db = StandIn(failOnQuery = SQLException("IO Error"))
-        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+        val session = scratch().open(db.preparation, deadline, SCOPE)
         shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
         db.freed.get() shouldBe 1
         db.statementClosed.get() shouldBe 1
@@ -174,7 +223,7 @@ class TrustedCompactionScratchTest {
     fun `G8 A10 - a spill that comes and goes inside the copy is the peak, above both boundary readings`() {
         val disk = SpillingDisk()
         val db = StandIn(disk = disk::read, onQuery = disk::spill)
-        val session = TrustedCompactionScratch(RecordingStorage(), before).open(db.preparation, deadline)
+        val session = scratch().open(db.preparation, deadline, SCOPE)
 
         val peak = session.copy(SQL, listOf("s3://b/f.parquet")) { }
 
@@ -188,21 +237,24 @@ class TrustedCompactionScratchTest {
     }
 
     @Test
-    fun `a vanished spill entry skips a reading, any other sampling failure fails the copy or rides on the copy's own failure`() {
+    fun `a vanished spill entry skips a reading`() {
         val vanished = AtomicInteger()
         val gone =
             StandIn(disk = { if (vanished.incrementAndGet() % 2 == 0) throw UncheckedIOException(NoSuchFileException("x")) else BASELINE })
-        val ok = TrustedCompactionScratch(RecordingStorage(), before).open(gone.preparation, deadline)
+        val ok = scratch().open(gone.preparation, deadline, SCOPE)
         ok.copy(SQL, listOf("s3://b/f.parquet")) { Thread.sleep(SAMPLES_MS) } shouldBe BASELINE
+    }
 
+    @Test
+    fun `a sampling failure fails the copy or rides on the copy's own failure`() {
         val broken = IllegalStateException("disk unreadable")
         val sampling = StandIn(disk = { throw broken })
-        val failing = TrustedCompactionScratch(RecordingStorage(), before).open(sampling.preparation, deadline)
+        val failing = scratch().open(sampling.preparation, deadline, SCOPE)
         shouldThrow<IllegalStateException> { failing.copy(SQL, listOf("s3://b/f.parquet")) { } } shouldBeSameInstanceAs broken
 
         val primary = SQLException("IO Error")
         val both = StandIn(failOnQuery = primary, disk = { throw broken })
-        val session = TrustedCompactionScratch(RecordingStorage(), before).open(both.preparation, deadline)
+        val session = scratch().open(both.preparation, deadline, SCOPE)
         val caught = shouldThrow<SQLException> { session.copy(SQL, listOf("s3://b/f.parquet")) { } }
         caught shouldBeSameInstanceAs primary
         caught.suppressed.toList() shouldContainExactly listOf(broken)
@@ -212,7 +264,7 @@ class TrustedCompactionScratchTest {
     @Test
     fun `a reservation that is not the staging factory's preparation is a wiring defect`() {
         shouldThrow<IllegalArgumentException> {
-            TrustedCompactionScratch(RecordingStorage(), before).open(AutoCloseable { }, deadline)
+            scratch().open(AutoCloseable { }, deadline, SCOPE)
         }.message.orEmpty() shouldContain "not the staging factory's preparation"
     }
 
@@ -237,7 +289,21 @@ class TrustedCompactionScratchTest {
         }
     }
 
-    private class RecordingStorage : LakeStagingStorage {
+    private fun scratch(
+        clock: Clock = before,
+        storage: RecordingStorage = RecordingStorage(),
+    ): TrustedCompactionScratch {
+        val outputs =
+            CompactionOutputsSecret { scope ->
+                scope shouldBe SCOPE
+                OUTPUTS_STATEMENT
+            }
+        return TrustedCompactionScratch(storage, outputs, clock)
+    }
+
+    private class RecordingStorage(
+        private val initialization: MutableList<String> = mutableListOf(),
+    ) : LakeStagingStorage {
         val deadlines = CopyOnWriteArrayList<Instant>()
 
         override fun configure(
@@ -245,6 +311,7 @@ class TrustedCompactionScratchTest {
             deadline: Instant,
             statements: co.datapipelines.pipeline.LakeStatementExecution,
         ) {
+            initialization += "storage"
             deadlines += deadline
         }
     }
@@ -266,9 +333,11 @@ class TrustedCompactionScratchTest {
         private val onQuery: () -> Unit = {},
         private val settings: Pair<Boolean, String> = true to "UTC",
         private val disk: () -> Long = { BASELINE },
+        private val secretAnswers: Map<String, String> = SECRET_ANSWERS,
+        private val onOutputs: () -> Unit = {},
     ) {
         val executed = CopyOnWriteArrayList<String>()
-        val queried = CopyOnWriteArrayList<String>()
+        val initialization = CopyOnWriteArrayList<String>()
         val prepared = CopyOnWriteArrayList<String>()
         val bound = CopyOnWriteArrayList<List<String>>()
         val timeouts = CopyOnWriteArrayList<Int>()
@@ -292,19 +361,27 @@ class TrustedCompactionScratchTest {
             proxy(Statement::class.java) { name, args ->
                 when (name) {
                     "setQueryTimeout" -> timeouts.add(args[0] as Int).let { null }
-                    "execute" -> executed.add(args[0] as String)
-                    "executeQuery" -> queried.add(args[0] as String).let { settingsRow() }
+                    "execute" -> executeInitialization(args[0] as String)
+                    "executeQuery" -> queryInitialization(args[0] as String)
                     else -> null
                 }
             }
 
-        private fun settingsRow(): ResultSet {
+        private fun executeInitialization(sql: String): Boolean {
+            initialization += sql
+            if (sql == OUTPUTS_STATEMENT) onOutputs()
+            return executed.add(sql)
+        }
+
+        private fun queryInitialization(sql: String): ResultSet {
+            initialization += sql
+            val answer = if (sql.startsWith("SELECT name FROM which_secret")) secretAnswers.getValue(sql) else settings.second
             var rows = 1
             return proxy(ResultSet::class.java) { name, _ ->
                 when (name) {
                     "next" -> rows-- > 0
                     "getBoolean" -> settings.first
-                    "getString" -> settings.second
+                    "getString" -> answer
                     else -> null
                 }
             }
@@ -360,6 +437,7 @@ class TrustedCompactionScratchTest {
                 override fun openTrusted(initializer: TrustedStagingInitializer): TrustedScratchDatabase {
                     failOnOpen?.let { throw it }
                     initializer.initialize(connection)
+                    initialization += "open"
                     opened.incrementAndGet()
                     return database
                 }
@@ -372,6 +450,11 @@ class TrustedCompactionScratchTest {
 
     private companion object {
         const val GRANT = 64L shl 20
+        const val SCOPE = "s3://b/t/data/a-run-"
+        const val OUTPUTS_STATEMENT = "outputs statement marker"
+        const val OUTPUT_PROBE = "SELECT name FROM which_secret('${SCOPE}0/x.parquet', 's3')"
+        const val INPUT_PROBE = "SELECT name FROM which_secret('s3://b/t/data/x.parquet', 's3')"
+        val SECRET_ANSWERS = mapOf(OUTPUT_PROBE to "dp_lake_outputs", INPUT_PROBE to "dp_lake")
         const val SQL =
             "COPY (SELECT c1 AS \"k\" FROM read_parquet(?, schema = MAP {}, hive_partitioning = false)) " +
                 "TO 's3://b/t/data/x' (RETURN_STATS true)"

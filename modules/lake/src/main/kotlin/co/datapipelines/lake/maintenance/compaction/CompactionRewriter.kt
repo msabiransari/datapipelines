@@ -57,8 +57,10 @@ class CompactionRewriter(
         if (expected == 0L) return RewrittenGroup(emptyList(), 0L, session.diskBytes()).also { between() }
         val table = pinned.table
         val copy = DuckDbParquetCopy.of(statement.sql, statement.schema, table.location(), profile, runId, groupOrdinal)
+        val locations = inputs.map { it.location() }
+        checkOutputScope(copy, locations, DuckDbParquetCopy.outputScope(table.location(), runId))
         var returned: List<ReturnedCopyFile> = emptyList()
-        val peak = session.copy(copy.sql, inputs.map { it.location() }) { cursor -> returned = copy.returnedFiles(cursor) }
+        val peak = session.copy(copy.sql, locations) { cursor -> returned = copy.returnedFiles(cursor) }
         between()
         val target =
             ReturnedFileTarget(
@@ -73,5 +75,15 @@ class CompactionRewriter(
         val written = outputs.sumOf { it.recordCount() }
         if (written != expected) throw CompactionRowCountMismatch(expected, written)
         return RewrittenGroup(outputs, written, peak)
+    }
+
+    /** TEMPORARY (duckdb/duckdb-httpfs#560, #1271). Keep writes inside the scope and all input reads literal. */
+    private fun checkOutputScope(
+        copy: DuckDbParquetCopy,
+        inputs: List<String>,
+        scope: String,
+    ) {
+        check(copy.directory.startsWith(scope)) { "the compaction output directory is outside the run's output scope" }
+        check(inputs.none { it.startsWith(scope) }) { "a compaction input is inside the run's output scope" }
     }
 }

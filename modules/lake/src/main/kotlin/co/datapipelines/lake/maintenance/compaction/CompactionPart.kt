@@ -10,6 +10,7 @@ import co.datapipelines.lake.maintenance.PartResult
 import co.datapipelines.lake.maintenance.plan.MaintenancePartNames
 import co.datapipelines.lake.maintenance.plan.PlanStatus
 import co.datapipelines.lake.maintenance.plan.StoredMeasurement
+import co.datapipelines.lake.parquet.DuckDbParquetCopy
 import co.datapipelines.lake.profiles.LakeProfile
 import org.apache.iceberg.DataFile
 import org.apache.iceberg.RewriteFiles
@@ -180,7 +181,12 @@ class CompactionPart(
             val inputs = group.map { byKey.getValue(it.key) }
             val inputBytes = group.sumOf { it.sizeBytes }
             return try {
-                val db = session ?: scratch.open(requireNotNull(run.scratchReservation) { "a granted run holds its reservation" }, deadline)
+                val db =
+                    session ?: scratch.open(
+                        requireNotNull(run.scratchReservation) { "a granted run holds its reservation" },
+                        deadline,
+                        DuckDbParquetCopy.outputScope(pinned.table.location(), run.runId),
+                    )
                 session = db
                 val statement = CompactionStatement.of(pinned.table.schema(), pinned.table.sortOrder())
                 val started = System.nanoTime()

@@ -92,6 +92,20 @@ class DuckDbParquetCopy private constructor(
         private const val COLUMN_STATISTICS = "column_statistics"
 
         private val NAME = Regex("^[a-z0-9_]{1,63}$")
+        private val OUTPUT_SCOPE = Regex("^s3://[A-Za-z0-9._/=-]+$")
+
+        /**
+         * TEMPORARY (duckdb/duckdb-httpfs#560, #1271). The run's secret matches this prefix. Require a plain S3 path
+         * because DuckDB interprets patterns and URL syntax within the scope.
+         */
+        fun outputScope(
+            tableLocation: String,
+            operationId: UUID,
+        ): String {
+            val scope = "${tableLocation.trimEnd('/')}/data/$operationId-"
+            require(OUTPUT_SCOPE.matches(scope)) { "the compaction output scope must be a plain S3 path" }
+            return scope
+        }
 
         /**
          * The one column-name check of every Parquet statement (Security: projection aliases and `FIELD_IDS`): an
@@ -128,7 +142,7 @@ class DuckDbParquetCopy private constructor(
             val names = fields.map { requireColumnName(it.name()) }
             val rowGroup = effectiveRowGroupBytes(profile)
             val stem = "$operationId-$taskId"
-            val directory = "${tableLocation.trimEnd('/')}/data/$stem"
+            val directory = outputScope(tableLocation, operationId) + taskId
             val fieldIds = fields.joinToString(", ", prefix = "{", postfix = "}") { "'${it.name()}': ${it.fieldId()}" }
             val quoted = directory.replace("'", "''")
             val sql =

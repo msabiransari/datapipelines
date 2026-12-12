@@ -11,18 +11,19 @@ import co.datapipelines.staging.StagingPreparation
 import co.datapipelines.staging.StagingScratchLimitException
 import co.datapipelines.staging.TrustedScratchDatabase
 import org.slf4j.LoggerFactory
+import java.io.UncheckedIOException
+import java.nio.file.NoSuchFileException
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLTimeoutException
-import java.io.UncheckedIOException
-import java.nio.file.NoSuchFileException
+import java.sql.Statement
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
 
 /**
  * #969 D5 step 5: the compaction part's scratch port over a trusted scratch database (staging.md §8.5). The run's
@@ -45,11 +46,13 @@ import java.time.Instant
  */
 class TrustedCompactionScratch(
     private val storage: LakeStagingStorage,
+    private val outputs: CompactionOutputsSecret,
     private val clock: Clock,
 ) : CompactionScratchPort {
     override fun open(
         reservation: AutoCloseable,
         deadline: Instant,
+        outputScope: String,
     ): CompactionScratchSession {
         val preparation =
             requireNotNull(reservation as? StagingPreparation) {
@@ -57,7 +60,7 @@ class TrustedCompactionScratch(
             }
         val database =
             decided(deadline, preparation.reservedBytes) {
-                preparation.openTrusted { root -> initialize(root, deadline) }
+                preparation.openTrusted { root -> initialize(root, deadline, outputScope) }
             }
         return Session(database, deadline)
     }
@@ -65,10 +68,12 @@ class TrustedCompactionScratch(
     private fun initialize(
         root: Connection,
         deadline: Instant,
+        outputScope: String,
     ) {
         storage.configure(root, deadline, LakeStatementExecution.DIRECT)
         root.createStatement().use { statement ->
             statement.queryTimeout = remainingSeconds(deadline)
+            statement.execute(outputs.statement(outputScope))
             // Bound strings still glob by default; this makes every listed key literal (DeliveryMaterializer's setting).
             statement.execute("SET s3_url_compatibility_mode = true")
             statement.execute("SET preserve_insertion_order = true")
@@ -78,6 +83,31 @@ class TrustedCompactionScratch(
                 check(settings.getBoolean(1)) { "the scratch database does not preserve insertion order" }
                 check(settings.getString(2) == UTC) { "the scratch database's time zone is not UTC" }
             }
+            checkSecrets(statement, outputScope)
+        }
+    }
+
+    /** TEMPORARY (duckdb/duckdb-httpfs#560, #1271). Check which secret DuckDB chose on either side of the scope. */
+    private fun checkSecrets(
+        statement: Statement,
+        scope: String,
+    ) {
+        check(secretFor(statement, "${scope}0/x.parquet") == "dp_lake_outputs") {
+            "the scratch database chose the wrong secret for compaction outputs"
+        }
+        val dataDirectory = scope.substringBeforeLast('/')
+        check(secretFor(statement, "$dataDirectory/x.parquet") == "dp_lake") {
+            "the scratch database chose the wrong secret for compaction inputs"
+        }
+    }
+
+    private fun secretFor(
+        statement: Statement,
+        path: String,
+    ): String? {
+        val quoted = path.replace("'", "''")
+        return statement.executeQuery("SELECT name FROM which_secret('$quoted', 's3')").use { rows ->
+            if (rows.next()) rows.getString(1) else null
         }
     }
 
@@ -240,9 +270,14 @@ internal class DiskSampler(
             largest.accumulateAndGet(measure(), ::maxOf)
         } catch (_: NoSuchFileException) {
             return
+        } catch (failed: UncheckedIOException) {
+            if (failed.cause !is NoSuchFileException) recordFailure(failed)
         } catch (failed: Exception) {
-            if (failed is UncheckedIOException && failed.cause is NoSuchFileException) return
-            if (!failure.compareAndSet(null, failed)) failure.get()?.addSuppressed(failed)
+            recordFailure(failed)
         }
+    }
+
+    private fun recordFailure(failed: Exception) {
+        if (!failure.compareAndSet(null, failed)) failure.get()?.addSuppressed(failed)
     }
 }

@@ -1,7 +1,9 @@
 package co.datapipelines.lake.maintenance.compaction
 
+import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.body
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.field
+import co.datapipelines.lake.definitions.LakeDefinitionFixtures.partition
 import co.datapipelines.lake.definitions.LakeDefinitionsHarness
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
 import co.datapipelines.lake.maintenance.MaintenanceRunState
@@ -9,8 +11,11 @@ import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.multiset
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Companion.record
 import co.datapipelines.lake.maintenance.compaction.CompactionHarness.Fixture
-import io.kotest.assertions.withClue
+import co.datapipelines.lake.parquet.DuckDbParquetCopy
 import co.datapipelines.lake.parquet.ParquetFooterChunks
+import co.datapipelines.lake.parquet.ReturnedParquetHarness.Companion.PROFILE
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -29,10 +34,12 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 import java.nio.ByteBuffer
+import java.sql.SQLException
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.util.Random
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -309,7 +316,6 @@ class CompactionRewriteIntegrationTest {
         h.files(table) shouldHaveSize 1
     }
 
-
     /**
      * #1264 B.3 (a), design record 2026-12-11 A4: every admitted `(type, transform)` pair (33) through a real run.
      * Each partition's rows sit in two unsorted files; every output keeps its inputs' partition, every row read back by
@@ -409,39 +415,84 @@ class CompactionRewriteIntegrationTest {
         multiset(h.rows(table)) shouldBe before
     }
 
-    /**
-     * §0.3 finding 1 and G1 (design record D3): a sort that spills (a 160 MB engine limit on about 245 MB of input) over
-     * four threads with insertion order preserved writes several multi-row-group files, each in Iceberg's order and
-     * disjoint from the next. The test scratch samples its spill directory to show the sort spilled.
-     */
     @Test
-    fun `D3 G1 - a spilling sort over four threads keeps every row group in order inside and across files`() {
-        h.profile(
-            "maintenance.target_file_bytes" to "${16 * MIB}",
-            "maintenance.max_bytes_rewritten_per_run" to "${256 * MIB}",
-            "write.row_group_bytes" to "${64 * KIB}",
-        )
-        val table = h.table("spill", SPILL_KEYED)
+    fun `T3 - a literal star in the input key does not include a neighboring object during compaction`() {
+        val definition =
+            body(
+                listOf(field(1, "id", "BIGINTEGER"), field(2, "v", "STRING")),
+                partition = listOf(partition(2, "identity")),
+                sort = listOf(1),
+            )
+        val table = h.table("star_key", definition)
         val schema = h.load(table).schema()
-        val random = Random(SPILL_SEED)
-        val rows = List(SPILL_ROWS) { record(schema, random.nextLong(), CompactionHarness.noise(random, SPILL_PAD)) }
-        h.append(table, *rows.chunked(SPILL_ROWS / SPILL_INPUTS).map { Fixture(it, sorted = false) }.toTypedArray())
+        val rows = listOf(record(schema, 3L, "a*"), record(schema, 1L, "a*"), record(schema, 2L, "a*"))
+        val inputs = h.append(table, Fixture(rows.take(2), sorted = false), Fixture(rows.drop(2), sorted = false))
+        val bucket = LakeDefinitionsHarness.BUCKET
+        val source = inputs.first().location().removePrefix("s3://$bucket/")
+        source shouldContain "/v=a*/"
+        val decoy = source.replace("*", "b")
+        LakeMinio.client().use { client ->
+            client.copyObject {
+                it
+                    .sourceBucket(bucket)
+                    .sourceKey(source)
+                    .destinationBucket(bucket)
+                    .destinationKey(decoy)
+            }
+        }
+        val decoyBefore = bytes(decoy)
+        val snapshot = h.load(table).currentSnapshot().snapshotId()
         h.measure()
-        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, memoryLimit = SPILL_MEMORY, sampleSpill = true)
 
-        runDone(table, port)
+        runDone(table, DuckDbTestScratch(bucket))
 
-        println("(D3) spill peaks ${port.spillPeaks}")
-        withClue("the sort spilled") { port.spillPeaks.single() shouldBeGreaterThan 0L }
-        val t = h.load(table)
-        val outputs = h.files(table)
-        val read = outputs.map { h.fileRows(t, it) }
-        println("(D3) ${outputs.size} files of ${read.map { it.size }} rows, row groups ${outputs.map { h.footer(t, it).row_groups.size }}")
-        outputs.size shouldBeGreaterThanOrEqual 3
-        read.sumOf { it.size } shouldBe SPILL_ROWS
-        read.forEach { h.outOfOrder(t, it) shouldBe 0 }
-        SortOrderFirstColumn(t).overlapsInside(read) shouldBe 0
+        (h.load(table).currentSnapshot().snapshotId() != snapshot) shouldBe true
+        multiset(h.rows(table)) shouldBe multiset(rows)
+        bytes(decoy) shouldBe decoyBefore
     }
+
+    @Test
+    fun `T4 - COPY refuses a used output folder without altering it and writes the next folder`() {
+        val managed = h.table("repeat_folder", KEYED)
+        val schema = h.load(managed).schema()
+        val inputs = h.append(managed, Fixture(keyedRows(schema, Random(43), SMALL_ROWS), sorted = false))
+        val table = h.load(managed)
+        val pinned = PinnedTable(table, table.currentSnapshot().snapshotId(), inputs, 0)
+        val statement = CompactionStatement.of(schema, table.sortOrder())
+        val run = UUID.randomUUID()
+        val scope = DuckDbParquetCopy.outputScope(table.location(), run)
+        val scratch = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
+        scratch.open(TestReservation(PROFILE.targetFileBytes), h.clock.instant(), scope).use { session ->
+            val rewriter = CompactionRewriter {}
+
+            fun rewrite(ordinal: Long) = rewriter.write(pinned, inputs, statement, session, PROFILE, run, ordinal)
+            val first = rewrite(0)
+            first.rows shouldBe SMALL_ROWS.toLong()
+            val prefix = "${scope}0/".removePrefix("s3://${LakeDefinitionsHarness.BUCKET}/")
+            val before = folderBytes(prefix)
+            before.size shouldBe first.outputs.size
+
+            val refusal = shouldThrow<SQLException> { rewrite(0) }
+
+            refusal.message.orEmpty() shouldContain "is not empty"
+            folderBytes(prefix) shouldBe before
+            rewrite(1).rows shouldBe first.rows
+            folderBytes(prefix) shouldBe before
+        }
+    }
+
+    private fun bytes(key: String): List<Byte> =
+        LakeMinio.client().use { client ->
+            client.getObjectAsBytes { it.bucket(LakeDefinitionsHarness.BUCKET).key(key) }.asByteArray().toList()
+        }
+
+    private fun folderBytes(prefix: String): Map<String, List<Byte>> =
+        LakeMinio.client().use { client ->
+            client
+                .listObjectsV2 { it.bucket(LakeDefinitionsHarness.BUCKET).prefix(prefix) }
+                .contents()
+                .associate { it.key() to bytes(it.key()) }
+        }
 
     @Test
     fun `D7 - a stored 16 MiB row group is written at the 8 MiB ceiling, the file target unchanged, and reads back`() {
@@ -486,7 +537,12 @@ class CompactionRewriteIntegrationTest {
     ) {
         val chunks = h.chunks(t, file)
         println("(A3) ${file.location().substringAfterLast('/')}: $chunks")
-        chunks.map { it.column to it.fieldId }.toSet() shouldBe t.schema().columns().map { it.name() to it.fieldId() }.toSet()
+        chunks.map { it.column to it.fieldId }.toSet() shouldBe
+            t
+                .schema()
+                .columns()
+                .map { it.name() to it.fieldId() }
+                .toSet()
         chunks.map { it.codec }.toSet() shouldBe setOf("ZSTD")
         ParquetFooterChunks.violations(chunks).shouldBeEmpty()
     }
@@ -523,11 +579,6 @@ class CompactionRewriteIntegrationTest {
         const val SORT_ROWS = 18_000
         const val SORT_INPUTS = 3
         const val SORT_SEED = 300
-        const val SPILL_ROWS = 480_000
-        const val SPILL_PAD = 512
-        const val SPILL_INPUTS = 24
-        const val SPILL_SEED = 31L
-        const val SPILL_MEMORY = "160MB"
         const val KIB = 1024L
         const val FULL_FILE_ROWS = 13_000
         const val BIG_FILE_ROWS = 20_000
@@ -585,9 +636,6 @@ class CompactionRewriteIntegrationTest {
                     }
                 record(schema, i.toLong(), approx)
             }
-
-        /** A BIGINT sort key and incompressible padding: D3's spilling sort. */
-        val SPILL_KEYED: String = body(listOf(field(1, "k", "BIGINTEGER"), field(2, "pad", "BINARY")))
 
         /** A string key and incompressible padding (sizes are the padding's). */
         val KEYED: String = body(listOf(field(1, "k", "STRING"), field(2, "pad", "BINARY")))

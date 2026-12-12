@@ -74,7 +74,11 @@ internal class ReturnedParquetHarness : AutoCloseable {
                 session.createTable(NAMESPACE, name, UUID.randomUUID(), schema, PartitionSpec.unpartitioned(), sortOrder, 1L)
                 if (properties.isNotEmpty()) {
                     session.write { catalog ->
-                        val table = catalog.loadTable(org.apache.iceberg.catalog.TableIdentifier.of(NAMESPACE, name))
+                        val table =
+                            catalog.loadTable(
+                                org.apache.iceberg.catalog.TableIdentifier
+                                    .of(NAMESPACE, name),
+                            )
                         val update = table.updateProperties()
                         properties.forEach { (key, value) -> update.set(key, value) }
                         update.commit()
@@ -177,7 +181,12 @@ internal class ReturnedParquetHarness : AutoCloseable {
         table: Table,
         location: String,
     ): FileMetaData {
-        val bytes = table.io().newInputFile(location).newStream().use { it.readBytes() }
+        val bytes =
+            table
+                .io()
+                .newInputFile(location)
+                .newStream()
+                .use { it.readBytes() }
         val length = ByteBuffer.wrap(bytes, bytes.size - TRAILER, Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN).int
         return Util.readFileMetaData(ByteArrayInputStream(bytes, bytes.size - TRAILER - length, length))
     }

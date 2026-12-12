@@ -41,20 +41,35 @@ import java.util.UUID
  */
 class ReturnedParquetMetricsTest {
     @Test
-    fun `R2 - the COPY text, one fresh directory per stem, quotes doubled, field ids by applied name, never OVERWRITE`() {
+    fun `R2 - the COPY text, one fresh directory per stem, field ids by applied name, never OVERWRITE`() {
         val schema =
             Schema(Types.NestedField.optional(1, "k", Types.LongType.get()), Types.NestedField.required(7, "s", Types.StringType.get()))
         val op = UUID.fromString("00000000-0000-0000-0000-00000000abcd")
-        val copy = DuckDbParquetCopy.of("SELECT 1 AS k, 'x' AS s", schema, "s3://b/ns/it's/", PROFILE, op, 3L)
+        val copy = DuckDbParquetCopy.of("SELECT 1 AS k, 'x' AS s", schema, "s3://b/ns/t/", PROFILE, op, 3L)
 
         copy.sql shouldBe
-            "COPY (SELECT 1 AS k, 'x' AS s) TO 's3://b/ns/it''s/data/$op-3' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 3, " +
+            "COPY (SELECT 1 AS k, 'x' AS s) TO 's3://b/ns/t/data/$op-3' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 3, " +
             "ROW_GROUP_SIZE_BYTES '1048576B', FILE_SIZE_BYTES '67108864B', FILENAME_PATTERN '$op-3-{i}', " +
             "FIELD_IDS {'k': 1, 's': 7}, RETURN_STATS true)"
-        copy.directory shouldBe "s3://b/ns/it's/data/$op-3"
+        copy.directory shouldBe "s3://b/ns/t/data/$op-3"
         copy.stem shouldBe "$op-3"
         copy.sql shouldNotContain "OVERWRITE"
         shouldThrow<IllegalArgumentException> { DuckDbParquetCopy.of("SELECT 1 AS k", schema, "s3://b/t", PROFILE, op, -1L) }
+    }
+
+    @Test
+    fun `T1 - the output scope matches the write directory and refuses ambiguous S3 paths without echoing them`() {
+        val location = "s3://bucket.name/a-z/A_1=x/t"
+        val expected = "$location/data/$OP-"
+        for (input in listOf(location, "$location/")) {
+            DuckDbParquetCopy.outputScope(input, OP) shouldBe expected
+            DuckDbParquetCopy.of("SELECT 1 AS k", LONG_K, input, PROFILE, OP, 0L).directory shouldBe "${expected}0"
+        }
+        for (character in listOf('*', '?', '[', '{', '\'', '%', ' ', '\\')) {
+            val invalid = "s3://bucket/a${character}b/t"
+            val failure = shouldThrow<IllegalArgumentException> { DuckDbParquetCopy.outputScope(invalid, OP) }
+            failure.message.orEmpty() shouldNotContain invalid
+        }
     }
 
     @Test
@@ -105,7 +120,10 @@ class ReturnedParquetMetricsTest {
         val copy = DuckDbParquetCopy.of("SELECT 1 AS k", LONG_K, "s3://b/t", PROFILE, OP, 2L)
         val good = row("${copy.directory}/$OP-2-0.parquet")
         copy.returnedFiles(rows(good, row("${copy.directory}/$OP-2-11.parquet"))).map { it.recordCount } shouldBe listOf(5L, 5L)
-        copy.returnedFiles(rows(good)).single().columnStatistics.keys shouldBe setOf("k")
+        copy
+            .returnedFiles(rows(good))
+            .single()
+            .columnStatistics.keys shouldBe setOf("k")
 
         val refused =
             mapOf(
@@ -290,7 +308,13 @@ class ReturnedParquetMetricsTest {
                     ours.orEmpty().forEach { (id, bound) -> bound shouldBe theirs.getValue(id) }
                     (theirs.keys - ours.orEmpty().keys).forEach { id -> file.file.nanValueCounts().getValue(id) shouldBeGreaterThan 0L }
                 }
-                if (file.file.lowerBounds().orEmpty().keys != java.lowerBounds().keys) mixed++
+                if (file.file
+                        .lowerBounds()
+                        .orEmpty()
+                        .keys != java.lowerBounds().keys
+                ) {
+                    mixed++
+                }
             }
             if (lo >= MetricsFixtures.NAN_TAIL_FROM) {
                 tails += file.file
@@ -397,7 +421,12 @@ class ReturnedParquetMetricsTest {
         val op = UUID.randomUUID()
         val sql = "SELECT i AS k FROM range(1000) t(i)"
         val first = h.copy(table, sql, operationId = op, taskId = 4L)
-        val directory = first.single().file.location().substringBeforeLast('/')
+        val directory =
+            first
+                .single()
+                .file
+                .location()
+                .substringBeforeLast('/')
         val before = h.objects(directory)
         before.keys.size shouldBe 1
 
@@ -442,6 +471,7 @@ class ReturnedParquetMetricsTest {
     companion object {
         /** Small enough targets that the 11,000 NaN rows land in a handful of files (the bounds per file are the test). */
         const val NAN_ROW_GROUP = 4_096L
+
         /** The counts of [comparable] (records, values, nulls, NaNs) before its two bound maps. */
         const val COUNTS = 4
         const val NAN_FILE = 16_384L
@@ -467,6 +497,7 @@ class ReturnedParquetMetricsTest {
         ): org.apache.iceberg.Metrics {
             val base = mapOf("num_values" to "5", "null_count" to "0", "nan_count" to "0") + stats
             val returned = ReturnedCopyFile("s3://b/t/data/x/x-0.parquet", 5L, 10L, mapOf("v" to (base - setOfNotNull(drop))))
+
             // The table-less form of the same properties a table's MetricsConfig.forTable reads (no public replacement).
             @Suppress("DEPRECATION")
             val config = MetricsConfig.fromProperties(mapOf(TableProperties.DEFAULT_WRITE_METRICS_MODE to mode))
