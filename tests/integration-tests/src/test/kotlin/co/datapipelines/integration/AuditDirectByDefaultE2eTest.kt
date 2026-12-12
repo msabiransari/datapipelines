@@ -2,7 +2,6 @@ package co.datapipelines.integration
 
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
-import co.datapipelines.DatapipelinesApplication
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
@@ -14,20 +13,17 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.slf4j.LoggerFactory
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -43,13 +39,14 @@ import java.util.UUID
  * the writer exists for and would carry if it were on: an MCP call's `mcp.tool.called` and a
  * rejected credential's `auth.api_key.rejected`. Red with the default flipped in `application.yml`.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(OutputCaptureExtension::class)
-class AuditDirectByDefaultE2eTest {
+@TestPropertySource(
+    properties = [
+        "management.endpoints.web.exposure.include=health,metrics",
+    ],
+)
+class AuditDirectByDefaultE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -73,7 +70,6 @@ class AuditDirectByDefaultE2eTest {
     @AfterAll
     fun quiet() {
         auditLog.level = previousLevel
-        oidc.close()
     }
 
     @Test
@@ -211,33 +207,7 @@ class AuditDirectByDefaultE2eTest {
         private val ADMIN_ID: UUID = UUID.randomUUID()
         private val KEY_IDENTITY: UUID = UUID.randomUUID()
         private val MCP_KEY = E2eAuth.generateKey("default-266b-mcp-$RUN_ID")
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID.toString(), "default-266b-$RUN_ID@datapipelines.test")
-        private val random = SecureRandom()
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            // NO datapipelines.persistence.* key: the shipped defaults are what this case is about.
-            registry.add("management.server.port") { "0" }
-            registry.add("management.endpoints.web.exposure.include") { "health,metrics" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add(
-                "datapipelines.db.encryption-key",
-            ) { Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) }) }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
     }
 }

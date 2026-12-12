@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
@@ -9,12 +8,8 @@ import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -38,12 +33,8 @@ import java.util.UUID
  * Non-vacuity is carried by the assertions themselves: one served 200 (B's own key) and one
  * refused body (A's key) per arm.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class PublishedEndpointBindingConfinementE2eTest {
+class PublishedEndpointBindingConfinementE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -411,30 +402,12 @@ class PublishedEndpointBindingConfinementE2eTest {
         private val FOREIGN_KEY = E2eAuth.generateKey("ep-foreign-key")
 
         /** The per-run JWT secret — registered as `datapipelines.jwt.secret`; both admins work as sessions (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, "conf-admin@datapipelines.test")
         private val FOREIGN_ADMIN_SESSION get() =
             E2eSession.jwt(JWT_SECRET, ADMIN_USER, "conf-admin@datapipelines.test", "conf-other")
 
         private val postgres get() = SharedE2e.postgres
         private val source = SharedE2e.scratchDatabase("conf_source")
-
-        private fun randomSecret(): String =
-            Base64.getEncoder().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
     }
 }

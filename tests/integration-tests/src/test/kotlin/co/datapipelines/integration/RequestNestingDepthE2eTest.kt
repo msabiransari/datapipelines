@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.assertSoftly
@@ -14,13 +13,9 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.ExtractableResponse
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.io.File
 import java.sql.DriverManager
 import java.util.UUID
@@ -46,11 +41,7 @@ import java.util.UUID
  * not refused for its depth. `1e10000` as an execute parameter, which the plain-decimal echo
  * cannot write, is the caller's named 400 as well.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class RequestNestingDepthE2eTest {
+class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -358,8 +349,7 @@ class RequestNestingDepthE2eTest {
         private val keyIdentity = UUID.randomUUID()
         private val authorKey = E2eAuth.generateKey("depth291-mcp", ownerId = authorId.toString())
 
-        private val jwtSecret = E2eSession.newSecret()
-
+        private val jwtSecret get() = SharedApp.jwtSecret
         private var seeded = false
 
         private fun ensureSeeded() {
@@ -394,40 +384,6 @@ class RequestNestingDepthE2eTest {
                         )
                     }
                 }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            // #394 sweeps many routes per user; the per-user limiter must not mask named 400s with a 429.
-            registry.add("datapipelines.rate-limit.requests-per-second") { "100000" }
-            registry.add("datapipelines.rate-limit.requests-per-minute") { "1000000" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
         }
     }
 }

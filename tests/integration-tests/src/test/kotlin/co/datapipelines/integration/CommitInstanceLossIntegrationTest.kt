@@ -2,7 +2,6 @@ package co.datapipelines.integration
 
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
@@ -14,15 +13,12 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -32,10 +28,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
-import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -57,11 +51,12 @@ import java.util.concurrent.TimeUnit
  * per-unknown alert (one ERROR line and one counter increment per unknown) is read off the sweeper's wire.
  */
 @Suppress("LargeClass") // one process-loss scenario over one fixture; splitting it would boot the child JVM once per piece
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.executor.heartbeat-seconds=2",
+    ],
 )
-class CommitInstanceLossIntegrationTest {
+class CommitInstanceLossIntegrationTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -754,48 +749,19 @@ class CommitInstanceLossIntegrationTest {
         private val ADMIN_USER_ID: String = UUID.randomUUID().toString()
         private val MCP_KEY = E2eAuth.generateKey("cl1035-mcp-reader")
         private val MCP_IDENTITY_ID: String = UUID.randomUUID().toString()
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY: String = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        private val JWT_SECRET get() = SharedApp.jwtSecret
+        private val ENCRYPTION_KEY: String get() = SharedApp.encryptionKey
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, ADMIN_EMAIL)
         private val postgres get() = SharedE2e.postgres
 
         /** Read and write in ONE customer database — what makes these families local-write families. */
         private val db = SharedE2e.scratchDatabase("commitloss1035")
         private const val CUSTOMER_DB = "scratch_commitloss1035"
-        private val oidc = OidcDiscoveryStub()
+        private val oidc get() = SharedApp.oidc
 
         private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
         /** Every connection of instance A names itself, so its backends are found by name and no one else's are touched. */
         private fun withApplicationName(url: String): String = url + (if ('?' in url) "&" else "?") + "ApplicationName=$INSTANCE_NAME"
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.executor.heartbeat-seconds") { HEARTBEAT_SECONDS }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

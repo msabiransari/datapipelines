@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -24,11 +23,9 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -36,7 +33,6 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -73,22 +69,33 @@ private const val PER_MINUTE = 1_000_000
  *
  * Backward direction (every producible code has a row) is `DashboardErrorReferenceCoverageTest`
  * in the mcp-server module; this one only walks forward.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: seeds a Redis `WRONGTYPE` rate-limiter key and saturates live
+ * dashboard refresh admission and SSE stream caps.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = [
-        "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=$PER_MINUTE",
-        // #1135 r3 F7: the inline walk's deterministic too_many_values witness (a MULTI of four over this cap).
-        "datapipelines.parameters.max-multi-bind-values=3",
-    ],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions")
-class DashboardErrorReferenceE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.base-url=http://localhost:8080",
+        "datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace=2",
+        "datapipelines.dashboards.admission.max-executions-per-refresh=3",
+        "datapipelines.dashboards.admission.max-wait-seconds=1",
+        "datapipelines.dashboards.results.max-bytes-per-refresh=16384",
+        "datapipelines.dashboards.results.max-bytes-per-source=4096",
+        "datapipelines.parameters.max-evaluate-response-bytes=65536",
+        "datapipelines.parameters.max-multi-bind-values=3",
+        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.sse.heartbeat-interval-seconds=1",
+        "datapipelines.sse.max-streams-per-user=2",
+        "datapipelines.web.max-request-bytes=65536",
+    ],
+)
+class DashboardErrorReferenceE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -2822,8 +2829,7 @@ class DashboardErrorReferenceE2eTest {
          * 32-byte key the HS512 token is refused as malformed first, and that variant would be
          * unreachable.
          */
-        private val E2E_SECRET: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { SecureRandom().nextBytes(it) })
-        private const val SECRET_BYTES = 64
+        private val E2E_SECRET: String get() = SharedApp.jwtSecret
 
         /**
          * The fail-closed 429's marker user: the walk seeds this user's minute counter in Redis
@@ -2848,37 +2854,6 @@ class DashboardErrorReferenceE2eTest {
         private val source = SharedE2e.scratchDatabase("dberr_source")
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-
-        @JvmStatic
-        @DynamicPropertySource
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { E2E_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            // No scheduled work against the shared metadata database while the walk runs
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The request cap at its legal minimum, so the 413 row is one body away
-            registry.add("datapipelines.web.max-request-bytes") { "$REQUEST_CAP" }
-            // The runtime, configured small so the byte cap and the deadlines are reachable in seconds
-            registry.add("datapipelines.dashboards.results.max-bytes-per-source") { "4096" }
-            registry.add("datapipelines.dashboards.results.max-bytes-per-refresh") { "16384" }
-            registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
-            // The limits, small: two streams per person, two refreshes per workspace, a one-second
-            // admission wait, three executions per refresh, the evaluate budget at its legal minimum
-            registry.add("datapipelines.sse.max-streams-per-user") { "$STREAM_CAP" }
-            registry.add("datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace") { "2" }
-            registry.add("datapipelines.dashboards.admission.max-wait-seconds") { "1" }
-            registry.add(PER_REFRESH_KEY) { "$PER_REFRESH" }
-            registry.add("datapipelines.parameters.max-evaluate-response-bytes") { "$EVALUATE_BUDGET" }
-        }
 
         // Sessions: a workspace admin (authors the fixture) and a viewer (walks the routes)
         private val ADMIN get() = E2eSession.jwt(E2E_SECRET, ADMIN_ID, "admin@dberr.test", WORKSPACE)

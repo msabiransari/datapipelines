@@ -1,7 +1,6 @@
 package co.datapipelines.integration
 
 import ch.qos.logback.classic.Level
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.logcapture.SnapshotListAppender
 import co.datapipelines.logcapture.capturingLogEvents
 import io.kotest.matchers.comparables.shouldBeLessThan
@@ -10,18 +9,15 @@ import io.restassured.builder.ResponseBuilder
 import io.restassured.http.Header
 import io.restassured.http.Headers
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -43,14 +39,18 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-/** The real application's embedded Tomcat, default drain bound and production filter, with synthetic uploads. */
+/** The real application's embedded Tomcat, default drain bound and production filter, with synthetic uploads. *
+ * `@DirtiesContext(AFTER_CLASS)`: mutates Tomcat connector `rxBufSize` socket properties and exercises transport drain timeouts.
+ */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["server.tomcat.connection-timeout=5s", "datapipelines.web.max-request-bytes=4194304"],
+@TestPropertySource(
+    properties = [
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.web.max-request-bytes=4194304",
+        "server.tomcat.connection-timeout=5s",
+    ],
 )
-class ScreenshotUploadTransportTest {
+class ScreenshotUploadTransportTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port = 0
 
@@ -864,36 +864,8 @@ class ScreenshotUploadTransportTest {
         private val negativeWorkspace = UUID.randomUUID()
         private val negativePerson = UUID.randomUUID()
         private var negativeSeeded = false
-        val JWT_SECRET = E2eSession.newSecret()
-        val ENCRYPTION_KEY = E2eSession.newSecret()
-        val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun closeOidc() {
-            oidc.close()
-        }
+        val JWT_SECRET get() = SharedApp.jwtSecret
+        val ENCRYPTION_KEY get() = SharedApp.encryptionKey
     }
 
     /** Streaming HTTP/1.1 without Expect receives the final response while Tomcat applies its bounded refused-body drain. */

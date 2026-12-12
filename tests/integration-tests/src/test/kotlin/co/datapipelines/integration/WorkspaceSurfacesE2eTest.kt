@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldNotContain
@@ -9,14 +8,8 @@ import io.kotest.matchers.string.shouldNotBeBlank
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.hamcrest.Matchers
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -42,11 +35,7 @@ import javax.crypto.spec.SecretKeySpec
  *   `dp_session` cookie of a workspace switch is NOT Secure — the http half of the rule;
  *   the https half and the fail-secure default are pinned by `SecureCookiesT33Test`.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class WorkspaceSurfacesE2eTest {
+class WorkspaceSurfacesE2eTest : SharedTwoProviderMemberDatasourcesE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -751,7 +740,6 @@ class WorkspaceSurfacesE2eTest {
         private const val SESSION_COOKIE = "dp_session"
         private const val CSRF_COOKIE = "dp_csrf"
         private const val CSRF_HEADER = "DP-CSRF-Token"
-        private const val SECRET_BYTES = 32
         private const val FIXED_CORRELATION = "02202202-0222-4222-8222-022022020222"
 
         private const val ALICE = "aaa00000-0000-0000-0000-000000000001"
@@ -793,9 +781,7 @@ class WorkspaceSurfacesE2eTest {
             """{"schema_version":1,"name":"report","display_name":"Report","description":"",""" +
                 """"nodes":[{"id":"n1","type":"DQL","source":"tempdb","template":{"id":"test/t","version":1}}]}"""
 
-        private val random = SecureRandom()
-
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         private fun sessionJwt(
             userId: String,
@@ -895,52 +881,5 @@ class WorkspaceSurfacesE2eTest {
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            // The application.yml OIDC defaults read env vars a test context does not
-            // carry; the sibling suites override the provider list against the discovery
-            // stub, and so does this one (the login flow itself is not under test here).
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-
-            // T33's http half is provable on the wire only with an http base-url.
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-
-            // The suite exercises member registration flows; the 186 shipped default is false.
-            registry.add("datapipelines.workspaces.member-datasources-enabled") { "true" }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

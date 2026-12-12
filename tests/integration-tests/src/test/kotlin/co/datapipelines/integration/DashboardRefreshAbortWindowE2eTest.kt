@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
@@ -18,12 +17,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -50,16 +47,25 @@ import java.util.concurrent.TimeUnit
  * scenario asserts at the DATABASE, not only on the wire. The falsifications of each leg are logged in the handback:
  * the window case answers 404 and the refresh completes on the unmodified runtime; a distinguishing message planted on
  * the marker path turns the byte-equality case red; an unbounded marker store turns the bound case red.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: exercises live dashboard refresh abort windows, admission permits and SSE disconnect-grace timers.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions") // one walk over one fixture, as the sibling E2Es are
-class DashboardRefreshAbortWindowE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.rate-limit.login-per-minute=100",
+        "datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace=2",
+        "datapipelines.dashboards.admission.max-wait-seconds=60",
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.sse.disconnect-grace-seconds=2",
+        "datapipelines.sse.heartbeat-interval-seconds=1",
+        "datapipelines.sse.max-streams-per-user=8",
+    ],
+)
+class DashboardRefreshAbortWindowE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -660,38 +666,11 @@ class DashboardRefreshAbortWindowE2eTest {
         val FAST = UUID.randomUUID().toString()
         val HUNG = UUID.randomUUID().toString()
 
-        private val JWT_SECRET = E2eSession.newSecret()
-
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         val SUPER get() = E2eSession.jwt(JWT_SECRET, SUPER_ID, "dw-super@e2e.test", WORKSPACE)
         val ADMIN get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "dw-admin@e2e.test", WORKSPACE)
         val OWNER get() = E2eSession.jwt(JWT_SECRET, OWNER_ID, "dw-owner@e2e.test", WORKSPACE)
         val STRANGER get() = E2eSession.jwt(JWT_SECRET, STRANGER_ID, "dw-stranger@e2e.test", WORKSPACE)
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.auth.rate-limit.login-per-minute") { "100" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The window: two places per workspace, and a start blocked INSIDE admission waits a
-            // minute — far past anything this walk needs, so the barrier never expires mid-case.
-            registry.add("datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace") { "2" }
-            registry.add("datapipelines.dashboards.admission.max-wait-seconds") { "60" }
-            // The marker bound IS the stream cap; eight leaves the window cases far under it while
-            // the bound case itself fires nine concurrent starts of one principal.
-            registry.add("datapipelines.sse.max-streams-per-user") { "$MARKER_BOUND" }
-            registry.add("datapipelines.sse.disconnect-grace-seconds") { "2" }
-            registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
-        }
 
         @JvmStatic
         @AfterAll

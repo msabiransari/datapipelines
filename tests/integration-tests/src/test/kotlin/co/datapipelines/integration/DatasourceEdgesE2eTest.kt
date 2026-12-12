@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.integration.FamilyRootsFixture.Edge
 import co.datapipelines.integration.FamilyRootsFixture.Node
@@ -12,7 +11,6 @@ import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
@@ -20,12 +18,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
@@ -61,11 +56,15 @@ import java.util.UUID
  *    only about this workspace's references, the same body whatever lies outside, and a super admin about all of them —
  *    the refusal holding every time. Moving a set or pipeline to the other workspace is a SQL plant (one column).
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class DatasourceEdgesE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.workspaces.member-datasources-enabled=true",
+    ],
+)
+class DatasourceEdgesE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -685,11 +684,6 @@ class DatasourceEdgesE2eTest {
                 }
         }
 
-    @AfterAll
-    fun close() {
-        oidc.close()
-    }
-
     companion object {
         private const val OK = 200
         private const val CREATED = 201
@@ -722,8 +716,7 @@ class DatasourceEdgesE2eTest {
         private val WORKSPACE_ID: String = UUID.randomUUID().toString()
         private val OTHER_WORKSPACE_ID: String = UUID.randomUUID().toString()
         private val ADMIN_ID: String = UUID.randomUUID().toString()
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "e2e-873-ds@datapipelines.test", WORKSPACE)
 
         /** A workspace admin of this workspace who is NOT a super admin — the caller the delete refusal is scoped for. */
@@ -733,30 +726,6 @@ class DatasourceEdgesE2eTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // Case 9: a workspace admin manages its workspace's datasources (the D8 gate), so its delete reaches the refusal.
-            registry.add("datapipelines.workspaces.member-datasources-enabled") { "true" }
-        }
 
         @JvmStatic
         @BeforeAll

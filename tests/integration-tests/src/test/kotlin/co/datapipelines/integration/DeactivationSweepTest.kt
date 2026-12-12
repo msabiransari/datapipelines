@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -13,16 +12,11 @@ import io.restassured.http.ContentType
 import io.restassured.response.ExtractableResponse
 import io.restassured.response.Response
 import io.restassured.specification.RequestSpecification
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import org.springframework.util.AntPathMatcher
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -82,11 +76,7 @@ import javax.crypto.spec.SecretKeySpec
  * floored; every deactivated principal must be refused on EVERY route and EVERY tool — a single
  * reached handler is a leak and fails by name.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class DeactivationSweepTest {
+class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -537,7 +527,6 @@ class DeactivationSweepTest {
         private const val API_KEY_HEADER = "DP-API-Key"
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
         private const val WORKSPACE_HEADER = "DP-Workspace"
-        private const val SECRET_BYTES = 32
         private const val SECRET_CHARS = 48
         private const val HTTP_FOUND = 302
         private const val HTTP_UNAUTHORIZED = 401
@@ -719,8 +708,7 @@ class DeactivationSweepTest {
             Arm("control:live-session", 0, "", key = null, session = sessionJwt(REST_CONTROL_USER, "control@dsweep.test", WS_LIVE_NAME))
         }
 
-        private val random = SecureRandom()
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         private fun sessionJwt(
             userId: String,
@@ -877,37 +865,5 @@ class DeactivationSweepTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

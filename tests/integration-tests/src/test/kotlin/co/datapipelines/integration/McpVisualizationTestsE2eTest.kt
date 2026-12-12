@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -11,18 +10,13 @@ import io.kotest.matchers.string.shouldStartWith
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.sql.DriverManager
@@ -38,14 +32,9 @@ import javax.imageio.ImageIO
  * revoked key's submit is the transport's refusal, and its session's preview dies with it (the starter re-check); a
  * session user cannot submit a key's session (a session is its starter's).
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class McpVisualizationTestsE2eTest {
+class McpVisualizationTestsE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -282,34 +271,12 @@ class McpVisualizationTestsE2eTest {
         val PROMOTER_KEY = E2eAuth.generateKey("mt-promoter-key")
         val REVOKED_KEY = E2eAuth.generateKey("mt-revoked-key")
 
-        val JWT_SECRET = E2eSession.newSecret()
-        val ENCRYPTION_KEY = E2eSession.newSecret()
+        val JWT_SECRET get() = SharedApp.jwtSecret
+        val ENCRYPTION_KEY get() = SharedApp.encryptionKey
         val CREATOR get() = E2eSession.jwt(JWT_SECRET, CREATOR_ID, "mt-creator@e2e.test", WORKSPACE)
 
         val postgres get() = SharedE2e.postgres
         val redis get() = SharedE2e.redis
-        val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
 
         @JvmStatic
         @BeforeAll
@@ -351,12 +318,6 @@ class McpVisualizationTestsE2eTest {
                         }
                 }
             }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun closeOidc() {
-            oidc.close()
         }
     }
 }

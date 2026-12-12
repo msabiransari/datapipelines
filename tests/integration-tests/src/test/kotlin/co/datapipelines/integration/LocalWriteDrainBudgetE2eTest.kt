@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -9,25 +8,20 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Duration
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -36,11 +30,12 @@ import java.util.UUID
  * and the whole local write family rolls back; a below-limit child in the same context
  * commits. This context sets the budget to 64 bytes, so the big child's FIRST row exceeds it.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.result.max-size-bytes=64",
+    ],
 )
-class LocalWriteDrainBudgetE2eTest {
+class LocalWriteDrainBudgetE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -430,58 +425,15 @@ class LocalWriteDrainBudgetE2eTest {
         private const val ADMIN_EMAIL = "e2e-lw1033b@datapipelines.test"
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, ADMIN_EMAIL)
 
-        private val JWT_SECRET = E2eSession.newSecret()
-
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val postgres get() = SharedE2e.postgres
         private val db = SharedE2e.scratchDatabase("localwrite_budget")
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
-
-        private val oidc = OidcDiscoveryStub()
 
         /** Fixture memos: one creation per context, shared by every test in the class. */
         private val created = Any()
         private val createdTemplates = mutableSetOf<String>()
         private val createdChildren = mutableSetOf<String>()
         private val cachedChildIds = mutableMapOf<String, String>()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            // THE subject of this suite: the drain budget the production child sink enforces.
-            registry.add("datapipelines.result.max-size-bytes") { "64" }
-
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

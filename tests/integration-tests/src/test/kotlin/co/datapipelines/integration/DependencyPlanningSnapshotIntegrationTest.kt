@@ -22,14 +22,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.lang.reflect.InvocationTargetException
@@ -67,13 +64,9 @@ import javax.sql.DataSource
  * the repositories' metadata statements and not one customer-datasource statement (the H2 datasource's own
  * `QUERY_STATISTICS` is the customer-side log). Latches, never sleeps.
  */
-@SpringBootTest(
-    classes = [co.datapipelines.DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class DependencyPlanningSnapshotIntegrationTest {
+class DependencyPlanningSnapshotIntegrationTest : SharedOneProviderNoSchedulerE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -451,7 +444,6 @@ class DependencyPlanningSnapshotIntegrationTest {
     @AfterAll
     fun shutdown() {
         pool.shutdownNow()
-        oidc.close()
     }
 
     companion object {
@@ -499,36 +491,12 @@ class DependencyPlanningSnapshotIntegrationTest {
         private val WORKSPACE_ID: String = UUID.randomUUID().toString()
         private val ADMIN_ID: String = UUID.randomUUID().toString()
         private val KEY_IDENTITY: String = UUID.randomUUID().toString()
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val KEY = E2eAuth.generateKey("e2e-868-plan-key")
         private val SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "e2e-868-plan@datapipelines.test", WORKSPACE)
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // API mode: this suite only authors and reads — no dispatching context may take other suites' runs.
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
 
         @JvmStatic
         @BeforeAll

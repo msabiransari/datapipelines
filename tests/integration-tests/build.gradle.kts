@@ -70,11 +70,12 @@ dependencyLocking {
 // JVM, including otherwise idle apps. Explicit multi-instance fixtures still own theirs.
 tasks.withType<Test>().configureEach {
     systemProperty("spring.test.context.cache.maxSize", "1")
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
 }
 
 val e2eForks = providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-// Gradle deals classes to the forks in turn and never rebalances them (BalancedTestForks).
-balanceTestForks(e2eForks)
+// #1259: keep shared-context groups contiguous within one worker JVM and one 64-class batch across all fork counts.
+balanceIntegrationTestForks(e2eForks, forkEvery = 64)
 
 // 025 B4: the jar smoke (JarSmokeE2eTest) boots the REAL bootJar — the packaged
 // classpath, not exploded classes. The task dependency guarantees the jar exists and is
@@ -116,7 +117,7 @@ tasks.named<Test>("test") {
     // -Pjunit.jupiter.testclass.order.default is forwarded by the conventions plugin, and this
     // default then stays out of its way (the round-060 shuffle override keeps winning).
     if (project.providers.gradleProperty("junit.jupiter.testclass.order.default").orNull == null) {
-        systemProperty("junit.jupiter.testclass.order.default", "org.junit.jupiter.api.ClassOrderer\$ClassName")
+        systemProperty("junit.jupiter.testclass.order.default", "co.datapipelines.integration.SharedContextClassOrderer")
     }
     // The #143/#130 load harness (ExecutionStreamCancelLoadE2eTest) counts its cancel-under-load
     // trials through this knob. Gradle properties, not -D: a -D stops at the build JVM and would
@@ -165,6 +166,6 @@ tasks.register<Test>("securityAssuranceTest") {
     maxParallelForks =
         minOf(4, project.providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
     if (project.providers.gradleProperty("junit.jupiter.testclass.order.default").orNull == null) {
-        systemProperty("junit.jupiter.testclass.order.default", "org.junit.jupiter.api.ClassOrderer\$ClassName")
+        systemProperty("junit.jupiter.testclass.order.default", "co.datapipelines.integration.SharedContextClassOrderer")
     }
 }

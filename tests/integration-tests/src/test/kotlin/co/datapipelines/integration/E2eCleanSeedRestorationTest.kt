@@ -1,11 +1,9 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
 import java.io.File
 import java.sql.DriverManager
@@ -15,8 +13,7 @@ import java.sql.DriverManager
  * singleton for the managed-lake startup check, and V61's built-in lake profiles, without which no managed table can
  * be created (its INSERT takes the default profile by a sub-select).
  */
-@SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class E2eCleanSeedRestorationTest : EntryAssuranceE2eBase() {
+class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
     @Autowired private lateinit var jdbc: JdbcTemplate
 
     @Test

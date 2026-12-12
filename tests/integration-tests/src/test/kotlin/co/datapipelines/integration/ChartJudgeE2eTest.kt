@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -11,14 +10,10 @@ import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -33,13 +28,14 @@ import java.util.UUID
  * zero rows and every measure null (`no-data`), an over-cap chart, a ninth series and a negative pie (`refused`).
  * Not reachable here: `too-small` (the judge's frame is fixed at 640 × 400).
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ChartJudgeE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.scheduler.enabled=false",
+        "datapipelines.visualization.max-fixture-rows-per-case=20001",
+    ],
+)
+class ChartJudgeE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -289,9 +285,8 @@ class ChartJudgeE2eTest {
         const val KINDS_NAME = "kinds"
         const val SERIES_NAME = "series"
         const val PIE_NAME = "pie"
-        val JWT_SECRET = E2eSession.newSecret()
-        val ENCRYPTION_KEY = E2eSession.newSecret()
-
+        val JWT_SECRET get() = SharedApp.jwtSecret
+        val ENCRYPTION_KEY get() = SharedApp.encryptionKey
         const val RENDERED = """{"kind":"rendered"}"""
         const val NO_DATA = """{"kind":"no_data"}"""
 
@@ -362,33 +357,5 @@ class ChartJudgeE2eTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The over-cap case: one case's fixture holds the engine's row cap plus one (the cap's own bound is 100,000).
-            registry.add("datapipelines.visualization.max-fixture-rows-per-case") { OVER_CAP.toString() }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() = oidc.close()
     }
 }

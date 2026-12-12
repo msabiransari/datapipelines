@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -12,19 +11,12 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
-import org.junit.jupiter.api.extension.ExtendWith
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.springframework.test.context.junit.jupiter.SpringExtension
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -42,13 +34,8 @@ import javax.crypto.spec.SecretKeySpec
  * template_unrendered` on MCP (the 139 gate's twin, MCP-only). The per-evaluate cost is
  * printed for the handback (C25: 2 customer statements + 1 metadata read).
  */
-@ExtendWith(SpringExtension::class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class ParameterCascadeE2eTest {
+class ParameterCascadeE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -515,13 +502,10 @@ class ParameterCascadeE2eTest {
         var setId: String = ""
         var draftSetId: String = ""
 
-        private const val SECRET_BYTES = 32
-
         private val ADMIN_USER_ID: String = UUID.randomUUID().toString()
-        private val random = SecureRandom()
 
         /** The per-run JWT secret — registered as `datapipelines.jwt.secret`; REST is a session's surface. */
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private const val WORKSPACE_NAME = "cascade194"
         private val ADMIN_SESSION
             get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, "e2e-194d@datapipelines.test", workspace = WORKSPACE_NAME)
@@ -529,33 +513,6 @@ class ParameterCascadeE2eTest {
         private val MCP_KEY = E2eAuth.generateKey("e2e-194d-cascade")
 
         private val postgres get() = SharedE2e.postgres
-        private val redis get() = SharedE2e.redis
-
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-            }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
 
         /** Idempotent, called from Order(1) — a static @BeforeAll runs BEFORE Flyway is up. */
         @JvmStatic
@@ -596,11 +553,6 @@ class ParameterCascadeE2eTest {
                         ps.executeUpdate()
                     }
             }
-        }
-
-        @JvmStatic
-        fun tearDown() {
-            oidc.close()
         }
 
         private var seeded = false

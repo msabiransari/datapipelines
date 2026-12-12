@@ -1,18 +1,12 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
 import org.hamcrest.Matchers
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -33,11 +27,7 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Beside `WorkspaceSurfacesE2eTest`, whose session-JWT and seeding shape this follows.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class ViewerAccessE2eTest {
+class ViewerAccessE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -184,7 +174,6 @@ class ViewerAccessE2eTest {
         private const val CSRF_HEADER = "DP-CSRF-Token"
         private const val CSRF = "viewer-access-csrf"
         private const val IF_MATCH = "If-Match"
-        private const val SECRET_BYTES = 32
 
         private const val ALICE = "aaa00000-0000-0000-0000-000000000143"
         private const val VERA = "eee00000-0000-0000-0000-000000000143"
@@ -199,8 +188,7 @@ class ViewerAccessE2eTest {
             """{"schema_version":1,"name":"report","display_name":"Report","description":"",""" +
                 """"nodes":[{"id":"n1","type":"DQL","source":"tempdb","template":{"id":"$TPL_NAME","version":1}}]}"""
 
-        private val random = SecureRandom()
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val jwtSecret: String get() = SharedApp.jwtSecret
 
         private fun sessionJwt(
             userId: String,
@@ -283,37 +271,5 @@ class ViewerAccessE2eTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        private val oidc = OidcDiscoveryStub()
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

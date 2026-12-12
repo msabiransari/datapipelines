@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -13,13 +12,9 @@ import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -72,17 +67,13 @@ import java.util.UUID
  * the same information from the same source; what it gives up is Spring's pattern
  * normalisation, which these routes do not use.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class WorkspaceIsolationSweepTest {
+class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
     @Test
     fun `no REST route hands an ACME session a GLOBEX row`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
 
         val leaks = sweep { spec -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
 
@@ -101,7 +92,7 @@ class WorkspaceIsolationSweepTest {
      */
     @Test
     fun `no dependency tree route hands an ACME session a GLOBEX root - foreign answers exactly as absent`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         val roots = globexTreeRoots()
         val owner = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.globexSession()) }
         val acme = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
@@ -127,7 +118,7 @@ class WorkspaceIsolationSweepTest {
 
     @Test
     fun `no REST route answers an ACME MCP key at all - each refuses it by kind before any row is read`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         // #215 B2 (owner ruling 2026-09-24): the MCP key reaches /mcp and nothing else, so the
         // key-shaped REST sweep states the stronger fact — not "no foreign row leaks" but
         // "no route is reached": every one refuses the key by KIND.
@@ -146,7 +137,7 @@ class WorkspaceIsolationSweepTest {
 
     @Test
     fun `no MCP tool hands an ACME key a GLOBEX row`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
 
         val leaks =
             MCP_TOOL_ARGUMENTS.mapNotNull { (tool, args) ->
@@ -184,7 +175,7 @@ class WorkspaceIsolationSweepTest {
      */
     @Test
     fun `semantics_retire reaches a DATASOURCE fact only where its datasource is visible - foreign answers exactly as absent`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         val workspaceFact = WorkspaceIsolationIntegrationTest.FACT_GLOBEX
         val datasourceFact = WorkspaceIsolationIntegrationTest.FACT_GLOBEX_DATASOURCE
 
@@ -224,7 +215,7 @@ class WorkspaceIsolationSweepTest {
      */
     @Test
     fun `semantics_retire asks whether the datasource is visible as of the call - a grant withdrawn a moment ago counts`() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         WorkspaceIsolationIntegrationTest.seedAcmeThenWithdrawnDatasource()
         val fact = WorkspaceIsolationIntegrationTest.FACT_ACME_THEN_WITHDRAWN
 
@@ -530,7 +521,7 @@ class WorkspaceIsolationSweepTest {
 
     /** Prove the substituted runtime requests pass binding and reach each intended route on an admitted dashboard. */
     private fun runtimePostsReachTheirHandlers() {
-        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         val session = WorkspaceIsolationIntegrationTest.acmeSession()
         val dashboard = WorkspaceIsolationIntegrationTest.DASH_ACME
         val config = given().port(port).cookie(SESSION_COOKIE, session).get("/api/v1/dashboards/$dashboard/runtime/config")
@@ -813,34 +804,6 @@ class WorkspaceIsolationSweepTest {
 
         /** A well-formed fact id that exists in no workspace — `semantics_retire`'s control. */
         private const val ABSENT_FACT = "fac00000-0000-4000-8000-0000000000ff"
-
-        /**
-         * This suite's OWN discovery stub. It cannot borrow the sibling's: that one is closed
-         * by the sibling's `@AfterAll`, and whichever suite runs second then boots against a
-         * dead issuer — which is exactly how this suite failed its first two runs, with a
-         * context that never started and four "failures" that had executed no assertion at all.
-         */
-        private val oidc = OidcDiscoveryStub()
-
-        /**
-         * The same containers and secrets the sibling suite configures — the WORLD is shared
-         * deliberately, because this suite walks what that suite seeds, and an isolation proof
-         * over a world nobody seeded proves nothing. Only the stub is this suite's own.
-         */
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            WorkspaceIsolationIntegrationTest.properties(registry)
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-            }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun closeStub() {
-            oidc.close()
-        }
 
         const val BASE_PACKAGE = "co.datapipelines.web"
 
