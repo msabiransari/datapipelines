@@ -127,7 +127,6 @@ internal object TestMfaSupport {
                             ),
                         loginMethod = challenge.loginMethod,
                         provider = challenge.provider,
-                        userCreated = challenge.userCreated,
                     )
                 val started = mfaService.startEnrollment(fresh.rawToken, recovery.enrollmentToken, "127.0.0.1")
                 val display = (started as MfaService.EnrollStartResult.DisplayOnce).display

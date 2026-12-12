@@ -27,7 +27,7 @@ class OidcSuccessHandlerTest {
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val mfaService =
         mockk<MfaService> {
-            every { beginPrimaryLogin(any(), any(), any(), any()) } returns
+            every { beginPrimaryLogin(any(), any(), any()) } returns
                 MfaService.PreSessionStarted("the.mfa.tx.token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
         }
 
@@ -202,7 +202,7 @@ class OidcSuccessHandlerTest {
                 },
             )
         }
-        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any(), any()) }
+        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any()) }
     }
 
     @Test
@@ -262,28 +262,28 @@ class OidcSuccessHandlerTest {
         response.redirectedUrl shouldBe "/login?error=inactive"
         response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         verify { auditLogger.log("auth.login.user_inactive", any(), any(), any(), any(), any()) }
-        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any(), any()) }
+        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any()) }
     }
 
     @Test
-    fun `a FIRST social login passes userCreated=true to MfaService so the notice defers until MFA succeeds`() {
+    fun `a first social login starts a bound MFA transaction for the newly created member`() {
         val createdUser = user()
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(createdUser, created = true)
 
         run(baseClaims(extra = mapOf("email_verified" to true)))
 
-        verify(exactly = 1) { mfaService.beginPrimaryLogin(createdUser, LoginMethod.OIDC, "keycloak", userCreated = true) }
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(createdUser, LoginMethod.OIDC, "keycloak") }
     }
 
     @Test
-    fun `a returning user's login passes userCreated=false to MfaService`() {
+    fun `a returning social login starts a bound MFA transaction for the existing member`() {
         val existingUser = user()
         every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
             UserService.Provisioned(existingUser, created = false)
 
         run(baseClaims(extra = mapOf("email_verified" to true)))
 
-        verify(exactly = 1) { mfaService.beginPrimaryLogin(existingUser, LoginMethod.OIDC, "keycloak", userCreated = false) }
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(existingUser, LoginMethod.OIDC, "keycloak") }
     }
 }

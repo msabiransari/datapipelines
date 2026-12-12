@@ -72,7 +72,6 @@ data class MfaChallenge(
     val purpose: MfaChallengePurpose,
     val loginMethod: LoginMethod,
     val provider: String,
-    val userCreated: Boolean,
     val primaryAuthenticatedAt: Instant,
     val returnTo: String,
     val handoffId: UUID?,

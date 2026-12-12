@@ -16,8 +16,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertAll
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * [UserRepository], [ApiKeyRepository] and [AuditLogger] against a real Postgres
@@ -55,6 +59,57 @@ class AuthRepositoriesIntegrationTest {
             "INSERT INTO workspaces (id, name, display_name) VALUES" +
                 " ('de000000-0000-0000-0000-000000000001', 'demo', 'Demo')",
         )
+    }
+
+    @Test
+    fun `only one concurrent verified sign-in can take a pending new-user notice`() {
+        val member =
+            users.insert(
+                "concurrent@example.test",
+                "Concurrent member",
+                null,
+                "test",
+                "concurrent",
+                isAdmin = false,
+                newUserNoticePending = true,
+            )
+        val ds = checkNotNull(jdbc.jdbcTemplate.dataSource)
+        val tx = TransactionTemplate(DataSourceTransactionManager(ds))
+        val mfa = MfaRepository(jdbc)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val other =
+                checkNotNull(
+                    tx.execute {
+                        val holderPid = checkNotNull(jdbc.jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Int::class.javaObjectType))
+                        mfa.takeNewUserNotice(member.id) shouldBe true
+                        executor.submit<Boolean> { mfa.takeNewUserNotice(member.id) }.also {
+                            awaitNoticeLock(holderPid)
+                        }
+                    },
+                )
+            other.get(10, TimeUnit.SECONDS) shouldBe false
+            mfa.takeNewUserNotice(member.id) shouldBe false
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun awaitNoticeLock(holderPid: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        val sql =
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))
+                  AND query LIKE '%new_user_notice_pending%'
+            )
+            """.trimIndent()
+        while (System.nanoTime() < deadline) {
+            if (SharedPostgres.ownerJdbc.queryForObject(sql, Boolean::class.javaObjectType, holderPid) == true) return
+            Thread.sleep(25)
+        }
+        error("The second notice take never waited on the first transaction")
     }
 
     // ------------------------------------------------------------ WorkspaceRepository (§4.11/§4.12)

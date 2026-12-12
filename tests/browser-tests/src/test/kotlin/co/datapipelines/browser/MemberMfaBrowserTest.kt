@@ -1,14 +1,21 @@
 package co.datapipelines.browser
 
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.ReaderException
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
+import java.util.HexFormat
 import java.util.UUID
+import javax.imageio.ImageIO
 
 /**
  * Browser acceptance suite for management member MFA (#1237, dp-auth-spec §§4, 8):
@@ -22,14 +29,26 @@ import java.util.UUID
 class MemberMfaBrowserTest : BrowserSuite() {
     @Test
     fun `first enrollment, challenge sign-in, and voluntary replacement work end to end in Chromium with zero CSP violations`() {
-        startTrace()
-        val email = uniqueEmail("mfa-journey")
+        walkCeremony(uniqueEmail("mfa-journey"))
+    }
+
+    @Test
+    fun `enrollment and replacement render a scannable QR for a 177-character address`() {
+        val email =
+            uniqueEmail("mfa-long").substringBefore('@').padEnd(60, 'a') +
+                "@" + "b".repeat(55) + "." + "c".repeat(55) + ".test"
+        email.length shouldBe 177
+        walkCeremony(email)
+    }
+
+    private fun walkCeremony(email: String) {
+        // Tracing this ceremony would save the one-time setup material to disk.
         val password = generatedPassword("mfa")
         seedLocalUser(email, password, mustChange = false, seedAuthenticator = false)
         val enrollToken = insertEnrollmentAuthorization(email)
 
         val enrolledSecret = performFirstEnrollment(email, password, enrollToken)
-        val replacedSecret = performVoluntaryReplacement(password, enrolledSecret)
+        val replacedSecret = performVoluntaryReplacement(email, password, enrolledSecret)
         verifyReplacedFactorOnFreshSignIn(email, password, enrolledSecret, replacedSecret)
     }
 
@@ -49,9 +68,8 @@ class MemberMfaBrowserTest : BrowserSuite() {
         page.fill("input[name='enrollmentToken']", enrollToken)
         page.click("form[action='/auth/mfa/enroll'] button[type=submit]")
         page.locator("#mfa-manual-secret").waitFor()
-        val qrSrc = page.locator(".app-mfa-qr").getAttribute("src") ?: ""
-        qrSrc shouldStartWith "data:image/svg+xml;base64,"
         val secret = page.locator("#mfa-manual-secret").innerText().replace(Regex("\\s+"), "")
+        assertDisplayedQr(email, secret)
 
         // Wrong code retry screen never re-displays the secret or QR.
         page.fill("#mfa-enroll-code", "000000")
@@ -68,6 +86,7 @@ class MemberMfaBrowserTest : BrowserSuite() {
     }
 
     private fun performVoluntaryReplacement(
+        email: String,
         password: String,
         oldSecret: String,
     ): String {
@@ -81,10 +100,56 @@ class MemberMfaBrowserTest : BrowserSuite() {
         page.locator("#mfa-manual-secret").waitFor()
         val newSecret = page.locator("#mfa-manual-secret").innerText().replace(Regex("\\s+"), "")
         (newSecret != oldSecret) shouldBe true
+        assertDisplayedQr(email, newSecret)
         page.fill("input[name='code']", totpCode(newSecret, nowStep))
         page.click("form[action='/auth/mfa/replace'] button[type=submit]")
         page.waitForURL("**/settings?ok=mfa_replaced")
         return newSecret
+    }
+
+    private fun assertDisplayedQr(
+        email: String,
+        key: String,
+    ) {
+        val qr = page.locator(".app-mfa-qr")
+        val source = checkNotNull(qr.getAttribute("src")) { "Setup QR has no image source" }
+        source.startsWith(DATA_PREFIX) shouldBe true
+        val svg = Base64.getDecoder().decode(source.removePrefix(DATA_PREFIX)).toString(Charsets.UTF_8)
+        val dimension = checkNotNull(VIEW_BOX.find(svg)) { "QR SVG has no viewBox" }.groupValues[1].toInt()
+        val width = checkNotNull(qr.boundingBox()) { "Setup QR has no rendered box" }.width
+        check(width / dimension >= 3) { "Setup QR width $width px for $dimension modules" }
+
+        val image = checkNotNull(ImageIO.read(qr.screenshot().inputStream())) { "Unreadable QR screenshot" }
+        val pixels = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        val bitmap = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(image.width, image.height, pixels)))
+        val decoded =
+            try {
+                QRCodeReader().decode(bitmap).text
+            } catch (_: ReaderException) {
+                null
+            }
+        val encodedEmail = URLEncoder.encode(email, Charsets.UTF_8).replace("+", "%20")
+        val expected =
+            "otpauth://totp/Datapipelines:$encodedEmail?secret=$key" +
+                "&issuer=Datapipelines&algorithm=SHA1&digits=6&period=30"
+        assertPayload(expected, decoded)
+        assertPayload(page.locator("#mfa-otpauth-uri").innerText(), decoded)
+    }
+
+    private fun assertPayload(
+        expected: String,
+        decoded: String?,
+    ) {
+        if (expected != decoded) {
+            throw AssertionError("QR payload mismatch: expected ${fingerprint(expected)}, decoded ${fingerprint(decoded)}")
+        }
+    }
+
+    private fun fingerprint(text: String?): String {
+        if (text == null) return "no symbol"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        return "${bytes.size} bytes, SHA-256 $digest"
     }
 
     private fun verifyReplacedFactorOnFreshSignIn(
@@ -143,5 +208,10 @@ class MemberMfaBrowserTest : BrowserSuite() {
                     }
             }
         return raw
+    }
+
+    companion object {
+        private const val DATA_PREFIX = "data:image/svg+xml;base64,"
+        private val VIEW_BOX = Regex("""viewBox="0 0 (\d+) \1"""")
     }
 }

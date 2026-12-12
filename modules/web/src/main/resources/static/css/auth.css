@@ -26,6 +26,8 @@
   --app-auth-dot-cell: 0.875rem;
   /* Record/prototype: subpixel illustrative grid dots. */
   --app-auth-dot-radius: 0.04375rem;
+  /* Keep the ordinary setup QR at its original size. Larger symbols have an intrinsic minimum. */
+  --app-mfa-qr-min-size: 13rem;
 }
 
 .app-auth-body { background: var(--surface-page); color: var(--text-primary); }
@@ -216,7 +218,8 @@
 }
 .app-mfa-qr-box {
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
+  overflow-x: auto;
   padding: var(--space-4);
   margin: 0 0 var(--space-5);
   background: var(--surface-raised);
@@ -224,8 +227,11 @@
   border-radius: var(--radius-md);
 }
 .app-mfa-qr {
-  width: 13rem;
-  height: 13rem;
+  flex: none;
+  min-width: var(--app-mfa-qr-min-size);
+  width: auto;
+  height: auto;
+  max-width: none;
   display: block;
 }
 .app-mfa-secret-block {

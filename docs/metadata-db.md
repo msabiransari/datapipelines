@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.81 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.82 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -128,6 +128,7 @@ CREATE TABLE users (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_login_at       TIMESTAMPTZ,
+    new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE, -- V71, first verified social sign-in
     kind                TEXT        NOT NULL DEFAULT 'human',  -- V34 (#215): 'human' | 'service' (a key's own identity) | 'system'
     CONSTRAINT chk_users_kind CHECK (kind IN ('human', 'service', 'system'))
 );
@@ -144,6 +145,7 @@ CREATE UNIQUE INDEX uq_users_provider_subject ON users(provider, provider_subjec
   - **`NULL` is meaningful:** it means "no explicit choice — use the deployment default [`datapipelines.ui.theme`](configuration.md#310-ui)". It is not the same as storing the default's current value: a NULL row *follows* the deployment default when an operator changes it, whereas a materialized copy would silently pin the user to yesterday's default. This is why the column is nullable with no DEFAULT.
   - **No CHECK constraint.** Valid values are the theme list in [Configuration §3.10](configuration.md#310-ui), validated by the application on write. A CHECK here would mean a migration every time a theme is added, and would reject rows that were valid when written if a theme were ever retired — the wrong failure mode for a cosmetic preference.
 - `updated_at` is set by the application in every UPDATE (§2) — including deactivation, login (`last_login_at`), and the theme PATCH.
+- `new_user_notice_pending` (V71, #1237) starts FALSE for existing members and is set TRUE only by the INSERT that creates a social member. One verified login takes it via a conditional UPDATE after resolving the workspace. The mail claim is written in the same transaction. See [Auth §5.5](auth.md#55-oidc-success-handler).
 - `kind` (V34, #215, [Auth §4.7](auth.md#47-key-identities), [Enums §8](enums.md#8-userkind--what-a-users-row-is)): `human` for a person, `service` for an `endpoint` or `server` key's own identity (provider `key`, `provider_subject` = the key id, email `<key id>@keys.invalid`, no password, `is_admin` FALSE), `system` for the System actor. V34 set `system` on the System row, `human` on every other, and created one `service` row per existing endpoint/server key (inactive for a revoked key). ONE predicate, `kind = 'human'`, guards every login, linking and user-administration path; the admin users page, members lists and invitations read people only.
 - `password_hash` (V5) holds the Argon2id encoded hash of a local account's password ([Auth §5A](auth.md#5a-local-password-accounts-optional), same `SecretHasher` as API keys, §7.2). **`NULL` means OIDC-only** — such an account can never authenticate locally, and every pre-V5 row backfilled NULL. The plaintext password is never stored, never logged, and (except the one-time bootstrap seed, auth.md §5A.2) never in config.
 - `must_change_password` (V5) is set TRUE by every seed/admin-reset and cleared only by the self-service change; while TRUE the forced-change gate redirects every authenticated route to the change-password screen (auth.md §5A.4).
@@ -3260,6 +3262,8 @@ DELETE FROM execution_capture_runs
 
 The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
 
+Challenges carry only the current ceremony's state. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
+
 ---
 
 ## 9. What Is NOT In This Database
@@ -3288,6 +3292,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
 | 2026-12-11 | v1.81 | V71 (#1237, management member MFA) | **V71.** New `public.member_authenticators` (one per member, ACTIVE/INACTIVE state CHECK, monotonic `epoch`, AES-256-GCM `secret_sealed` + `encryption_key_version`, `last_accepted_step` replay watermark), `public.member_mfa_enrollment_authorizations` (SHA-256 digest only, 15-minute single-use bootstrap/recovery tokens, partial open index + expiry index), and `public.member_mfa_challenges` (SHA-256 digest only, bound pre-session/step-up/replace transactions, pending sealed seed, attempt ceiling, open partial index, expiry index, and `idx_member_mfa_challenges_enrollment_auth` on the `enrollment_auth_id` foreign key that the §8.7 authorization purge probes). Explicit least-privilege `REVOKE ALL` + `GRANT SELECT, INSERT, UPDATE, DELETE` to `${runtimeRole}`. §5A classifies all three `environment-local`; new §8.7 bounded retention purge (`mfa_retention`). Down path documented in the migration header, not shipped. |
 | 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks (including refusing migration-login default privileges that name any role the runtime login is a member of, with its revoke/membership remedy), how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |

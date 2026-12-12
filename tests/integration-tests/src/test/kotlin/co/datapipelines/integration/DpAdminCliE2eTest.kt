@@ -97,6 +97,36 @@ class DpAdminCliE2eTest {
     }
 
     @Test
+    fun `dp-admin mfa-bootstrap leaves an unannounced social member's notice pending`() {
+        val db = SharedE2e.scratchDatabase("dp_admin_bootstrap_pending_notice_1237")
+        migrateWithSplitLogins(db)
+        val memberId = insertUser(db, "pending-notice@cli.test", provider = "google", isAdmin = false, isActive = true)
+        addDefaultMembership(db, memberId)
+        DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { connection ->
+            connection.prepareStatement("UPDATE public.users SET new_user_notice_pending = TRUE WHERE id = ?").use { statement ->
+                statement.setObject(1, memberId)
+                statement.executeUpdate() shouldBe 1
+            }
+
+            val result =
+                runCli(
+                    args = arrayOf("mfa-bootstrap", "--member", memberId.toString()),
+                    db = db,
+                    extraProps = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret()),
+                )
+            result.exitCode shouldBe 0
+            countOpenAuthorizations(db, memberId) shouldBe 1
+            connection.prepareStatement("SELECT new_user_notice_pending FROM public.users WHERE id = ?").use { statement ->
+                statement.setObject(1, memberId)
+                statement.executeQuery().use { rows ->
+                    rows.next() shouldBe true
+                    rows.getBoolean(1) shouldBe true
+                }
+            }
+        }
+    }
+
+    @Test
     fun `dp-admin mfa-bootstrap refuses ineligible, unprivileged, inactive, and non-human targets with zero stdout`() {
         val db = SharedE2e.scratchDatabase("dp_admin_bootstrap_refuse_1237")
         migrateWithSplitLogins(db)

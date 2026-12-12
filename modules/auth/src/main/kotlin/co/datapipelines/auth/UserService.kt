@@ -50,7 +50,7 @@ class UserService(
      *
      * Returns [Provisioned] so the caller knows which branch ran: `created` is true exactly
      * when this call's insert won. The loser of the two-replica first-login race (below)
-     * answers `created = false` — the winner's callback already announced the row.
+     * answers `created = false`. The winning insert records the notice for the member's first verified MFA completion.
      */
     fun findOrCreateByEmail(
         email: String,
@@ -73,6 +73,7 @@ class UserService(
                     pictureUrl = pictureUrl,
                     provider = provider,
                     providerSubject = providerSubject,
+                    newUserNoticePending = true,
                 ),
                 created = true,
             )
@@ -321,6 +322,7 @@ class UserService(
         provider: String,
         providerSubject: String,
         kind: UserKind = UserKind.HUMAN,
+        newUserNoticePending: Boolean = false,
     ): User {
         val created =
             userRepository.insert(
@@ -331,6 +333,7 @@ class UserService(
                 providerSubject = providerSubject,
                 isAdmin = kind == UserKind.HUMAN && isBootstrapAdmin(normalizedEmail),
                 kind = kind,
+                newUserNoticePending = newUserNoticePending,
             )
         if (created.isAdmin) {
             auditLogger.log(

@@ -6,11 +6,12 @@
     <section class="app-mfa-card" aria-labelledby="mfa-replace-verify-title">
       <p class="app-eyebrow">Authenticator management</p>
       <h1 id="mfa-replace-verify-title">Activate replacement authenticator</h1>
-      <p class="app-mfa-subtitle">Scan this QR code or enter the manual key in your new authenticator app. This setup secret is displayed once.</p>
+      <p th:if="${qrDataUri != null}" class="app-mfa-subtitle">Scan this QR code or enter the manual key in your new authenticator app. This setup secret is displayed once.</p>
       <p th:if="${accountLabel}" class="app-mfa-account">Account: <bdi th:text="${accountLabel}">Member</bdi></p>
-      <div class="app-mfa-qr-box">
+      <div th:if="${qrDataUri != null}" class="app-mfa-qr-box">
         <img th:src="${qrDataUri}" alt="Replacement authenticator QR code" class="app-mfa-qr">
       </div>
+      <p th:if="${qrDataUri == null}" class="app-mfa-subtitle">This address is too long for a QR code. Enter the manual key in your authenticator app.</p>
       <div class="app-mfa-secret-block">
         <span class="app-mfa-secret-label">Manual entry key</span>
         <code id="mfa-manual-secret" th:text="${manualSecret}">SECRET</code>

@@ -31,18 +31,22 @@ class MfaConfiguration {
 
     @Bean
     fun mfaLoginCompletion(
+        mfaRepository: MfaRepository,
         workspaceService: WorkspaceService,
         userService: UserService,
         jwtService: JwtService,
         auditLogger: AuditLogger,
         mailNotices: MailNotices,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
+            repository = mfaRepository,
             workspaceService = workspaceService,
             userService = userService,
             jwtService = jwtService,
             auditLogger = auditLogger,
             mailNotices = mailNotices,
+            transactionManager = transactionManager,
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference

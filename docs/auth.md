@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.103 (revised — see Change Log)
+**Status:** v3.104 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-12
@@ -455,13 +455,11 @@ When local accounts are enabled (§5A), the page gains a username/password form 
    → Extracts claims: sub, email, name, picture
 
 5. OidcSuccessHandler (our custom code):
-   → user = userService.findOrCreateByEmail(claims, registrationId)
-   → jwt = jwtService.issue(user)
-   → response.setCookie("dp_session", jwt, httpOnly=true, secure=base-url-scheme, sameSite="Lax")
-     (T33: `secure` is keyed off datapipelines.auth.base-url's scheme — https (or unset) keeps
-     the flag; an explicit http:// base-url drops it so local login works. Production MUST run
-     https — see §8.4. The same rule applies to the dp_csrf and dp_oauth2_authz cookies.)
-   → response.sendRedirect("/")
+   → Find or create the member from the verified identity
+   → Clear any stale dp_session and set the bound dp_mfa_tx cookie
+   → Redirect to the MFA ceremony (§5B), which issues dp_session after verification
+     (T33: an explicit HTTP base URL permits local testing. Production uses HTTPS.
+     See §8.4 for Secure and SameSite cookie behavior.)
 ```
 
 ### 5.5 OIDC success handler
@@ -470,9 +468,9 @@ When local accounts are enabled (§5A), the page gains a username/password form 
 @Component
 class OidcSuccessHandler(
     private val userService: UserService,
-    private val jwtService: JwtService,
+    private val mfaService: MfaService,
     private val auditLogger: AuditLogger,
-    private val authConfig: AuthConfig
+    private val authProperties: AuthProperties
 ) : SimpleUrlAuthenticationSuccessHandler() {
 
     override fun onAuthenticationSuccess(
@@ -491,11 +489,7 @@ class OidcSuccessHandler(
         val providerSubject = claims["sub"] as String
 
         // Check allowlist
-        if (!authConfig.isDomainAllowed(email)) {
-            auditLogger.log("auth.login.domain_not_allowed", email = email)
-            redirectStrategy.sendRedirect(request, response, "/login?error=domain_not_allowed")
-            return
-        }
+        if (domainRefused(email, clientRegistration, request, response)) return
 
         // Find or create user
         val user = userService.findOrCreateByEmail(
@@ -504,7 +498,7 @@ class OidcSuccessHandler(
             pictureUrl = pictureUrl,
             provider = clientRegistration,        // whatever registration name was configured
             providerSubject = providerSubject
-        )
+        ).user
 
         if (!user.isActive) {
             auditLogger.log("auth.login.user_inactive", userId = user.id)
@@ -512,25 +506,10 @@ class OidcSuccessHandler(
             return
         }
 
-        // Issue internal JWT
-        val jwt = jwtService.issue(user)
-        val cookie = Cookie("dp_session", jwt).apply {
-            isHttpOnly = true
-            secure = true
-            // Lax, not Strict: Strict withholds the cookie on the cross-site redirect
-            // chain back from the IdP (and on reloads of that landing), so every login
-            // would end on a 401. CSRF protection covers state-changing requests.
-            setAttribute("SameSite", "Lax")
-            maxAge = authConfig.jwt.ttlHours * 3600
-            path = "/"
-        }
-        response.addCookie(cookie)
-
-        userService.updateLastLogin(user.id)
-        auditLogger.log("auth.login.success", userId = user.id,
-            details = mapOf("provider" to clientRegistration))
-
-        redirectStrategy.sendRedirect(request, response, "/")
+        response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+        val started = mfaService.beginPrimaryLogin(user, LoginMethod.OIDC, clientRegistration)
+        response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
+        redirectStrategy.sendRedirect(request, response, started.redirectPath)
     }
 }
 ```
@@ -546,7 +525,7 @@ because the KDoc on `OidcSuccessHandler` and §8.4 both said Strict for three ro
 code said Lax, and a text that leans on a defence the code does not provide invites someone
 to "fix" the code to match it.
 
-**The create branch tells sys-ops (137, §5A.8).** `UserService.findOrCreateByEmail` answers `Provisioned(user, created)`, and when `created` is true — this callback's insert won the row — the handler hands a "New user" notice to `MailNotices` after the workspace resolution (so the notice can name where the account landed): `created by: self-service via <registration id>`, never a password. A returning user's login sends nothing; the loser of a two-replica first-login race reports `created = false` and sends nothing either — the winner's callback already did. With mail unconfigured the notice is one INFO line.
+**The first verified sign-in tells sys-ops (137, §5A.8).** The INSERT that creates a social member records a pending notice on their user row. At the member's first verified MFA completion, after workspace resolution, one completing sign-in takes the pending notice and sends it with `created by: self-service via <registration id>`. The notice carries no password. The duty survives recovery, sign-in restarts and expiry. When two replicas race to create the same member, one insert records the duty and one verified completion takes it, regardless of which replica handled either step. When ops recipients are configured and SMTP is off, the notice is one INFO line.
 
 The success handler is **fully provider-agnostic.** It reads `authorizedClientRegistrationId` from the authentication token — that's whatever provider name the deployment configured. It doesn't know or care whether it's Google, Okta, or Keycloak.
 
@@ -697,7 +676,7 @@ Two notices, owned here because they are outbound adapters of this module's own 
 |---|---|---|---|
 | `welcome` | the user | an admin creates a local account (§5A.1) | subject *Your datapipelines account*: the login URL (built from `datapipelines.auth.base-url`, never a request's origin — §5.2), the login (the email), the **one-time password**, one sentence that the first login asks for a new password (§5A.4), and the reply-to as the human to write to |
 | `password_reset` | the user | an admin resets a password (§5A.1) | the same family, subject *Your datapipelines password was reset* — an admin resetting a password has the same "must message the user" problem as creating one, so it is mailed the same way |
-| `new_user` | `datapipelines.mail.ops-to` (the sys-ops sink, a comma list) | a local account is created, OR a social login happens for the first time (the OIDC callback's create branch, §5.5) | subject *New user: \<email\> (\<provider\>)*: email, display name if one was given, provider (`local` or the registration id), who created it (the admin's email, or `self-service via <provider>`), the workspace it landed in (the one the admin asked for, or the one the first login resolved), the time, a link to the admin users screen. **Never a password** |
+| `new_user` | `datapipelines.mail.ops-to` (the sys-ops sink, a comma list) | a local account is created, or a new social member completes MFA for the first time (§5.5) | subject *New user: \<email\> (\<provider\>)*: email, display name if one was given, provider (`local` or the registration id), who created it (the admin's email, or `self-service via <provider>`), the workspace it landed in (the one the admin asked for, or the one the first login resolved), the time, a link to the admin users screen. **Never a password** |
 
 **Mail is enabled exactly when it is configured** — `host` and `from` both set; there is no flag ([Configuration §3.27](configuration.md#327-mail)). Any SMTP server (Postmark's SMTP endpoint is one); STARTTLS is required-not-opportunistic and the `hardened` posture refuses it off; the Postmark stream header is optional and rides every message when set. With mail off, every notice is one INFO line (`event=mail.skipped`, kind and recipient domain only — [Observability §3.4B](observability.md#34b-the-mail-events-137)) and nothing is claimed or audited.
 
@@ -716,10 +695,10 @@ Every human management sign-in (local password and OIDC/OAuth 2.0) requires an e
 
 1. **Deferred session minting:** verified primary password or OIDC sign-in clears any stale `dp_session`, opens a 5-minute server-side pre-session transaction (`dp_mfa_tx`, HttpOnly, Secure, SameSite=Lax, path `/auth/mfa`, SHA-256 digest in `public.member_mfa_challenges`), and defers `workspaceForLogin`, invitation materialization, new-user notices, `last_login_at`, `auth.login.success`, and `dp_session` minting until TOTP verification succeeds.
 2. **Forced password change before MFA:** local accounts with `must_change_password = TRUE` complete their password change at `/auth/mfa/password`, which rotates `dp_mfa_tx` into enrollment or challenge without ever issuing `dp_session`.
-3. **Authorized first enrollment and recovery:** `GET /auth/mfa/enroll` renders a blank form with no secret. `POST /auth/mfa/enroll` (`stage=start`) consumes a single-use 15-minute enrollment authorization token (issued by a super admin via `POST /api/v1/auth/mfa/members/{id}/recovery` or by a host operator via `dp-admin mfa-bootstrap`) and displays the QR code, manual secret, and `otpauth://` URI once (`Cache-Control: no-store`). `POST /auth/mfa/enroll` (`stage=verify`) verifies the first code, atomically records `last_accepted_step` (preventing immediate replay), and completes deferred login.
+3. **Authorized first enrollment and recovery:** Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes. `GET /auth/mfa/enroll` renders a blank form with no secret. `POST /auth/mfa/enroll` (`stage=start`) consumes a single-use 15-minute enrollment authorization token (issued by a super admin via `POST /api/v1/auth/mfa/members/{id}/recovery` or by a host operator via `dp-admin mfa-bootstrap`) and displays the QR code, manual secret, and `otpauth://` URI once (`Cache-Control: no-store`). If the address is too long for a QR code, use the displayed manual key or provisioning URI. `POST /auth/mfa/enroll` (`stage=verify`) verifies the first code, atomically records `last_accepted_step` (preventing immediate replay), and completes deferred login.
 4. **Live session assurance gate:** assured `dp_session` JWTs carry `mfa_at`, `mfa_epoch`, and `primary_at`. Every management request validates those claims and performs an uncached primary-PostgreSQL check of `users` + `member_authenticators` (active human, ACTIVE factor, matching `epoch`). Legacy/unassured/reset-epoch sessions fail closed with `401 auth.mfa_required` (browser HTML navigation redirects to `/login?error=mfa_required`; htmx carries `HX-Redirect`). Primary PostgreSQL or shared Redis limiter unavailability fails closed with `503 auth.authorization_unavailable` without clearing `dp_session`.
 5. **Voluntary replacement (`auth.factor.own`):** signed-in members (including zero-workspace members) can replace their own authenticator at `GET`/`POST /auth/mfa/replace` after confirming fresh primary authentication (current password for local sessions, or `primary_at` within 5 minutes for OIDC sessions) and a valid current TOTP code. Activating the new factor increments `epoch` and rotates `dp_session`.
-6. **Assisted and last-admin recovery:** super admins call `POST /api/v1/auth/mfa/members/{id}/recovery` (`auth.factor.recover`, session-only, `Cache-Control: no-store`) to reset any human member's factor and issue a 15-minute single-use enrollment token. For first-admin bootstrap (local or OIDC-only) or last-admin recovery, host operators run `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>` inside the app container under the restricted runtime database login (stdout emits only the one-time token; stderr carries diagnostics).
+6. **Assisted and last-admin recovery:** super admins call `POST /api/v1/auth/mfa/members/{id}/recovery` (`auth.factor.recover`, session-only, `Cache-Control: no-store`) to reset any human member's factor and issue a 15-minute single-use enrollment token. For first-admin bootstrap (local or OIDC-only) or last-admin recovery, host operators run `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>` inside the app container under the restricted runtime database login (stdout emits only the one-time token; stderr carries diagnostics). Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
 
 ## 6. Session Tokens (Internal JWT)
 
@@ -2034,6 +2013,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v3.104 | 1237 (#1237, management member MFA, round 6) | **§5.4–5.5, §5A.8, §5B:** document deferred login and the once-only operations notice after verified completion, fresh sign-in after token issuance and manual setup for an address too long to encode. |
 | 2026-12-12 | v3.103 | 1237 (#1237, management member MFA, round 2) | **§8.3:** new paragraph after the table, the same-origin rule of the `/auth/mfa/*` POSTs and the recovery API as it now is: `Sec-Fetch-Site` other than `same-origin` refused; `Origin` (else `Referer`) must be the request's own origin, the `base-url` origin, or — only when the direct peer is inside `datapipelines.auth.trusted-proxies` — the `https` origin of the request's own host and port (a TLS-terminating edge). No forwarded header is read. Each refusal logs one INFO line naming reason, method, path and client, never the header's value. No route, permission or role cell changed. |
 | 2026-12-11 | v3.102 | 1236 (#1236) — renumbered at sync after #1245's v3.101 | **§11C:** the keys purge reads the foreign keys from `pg_constraint`, which the restricted runtime login can see in full. |
 | 2026-12-10 | v3.101 | #1245 | **§7.6, the `calculator.read` row:** its description names the deployment's org key names, which `calculators_list` now answers. No cell changed: no action, no permission. |

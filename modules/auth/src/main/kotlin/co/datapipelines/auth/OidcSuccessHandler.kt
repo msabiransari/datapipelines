@@ -79,10 +79,8 @@ class OidcSuccessHandler(
         val pictureUrl = claims["picture"] as String?
         val providerSubject = claims["sub"] as String
 
-        val (user, created) =
-            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)
-                ?: return
-        completePrimaryLogin(user, created, registrationId, request, response)
+        val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
+        completePrimaryLogin(user, registrationId, request, response)
     }
 
     /**
@@ -198,7 +196,6 @@ class OidcSuccessHandler(
      */
     private fun completePrimaryLogin(
         user: User,
-        created: Boolean,
         registrationId: String,
         request: HttpServletRequest,
         response: HttpServletResponse,
@@ -214,7 +211,6 @@ class OidcSuccessHandler(
                 user = user,
                 loginMethod = LoginMethod.OIDC,
                 provider = registrationId,
-                userCreated = created,
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

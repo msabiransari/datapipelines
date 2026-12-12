@@ -10,7 +10,10 @@
 -- its unsigned leading encryption key version (1..255). Raw tokens and OTPs are
 -- never persisted; opaque transaction/authorization tokens are stored only as
 -- SHA-256 hex digests.
+-- A new social member's notice remains pending until their first verified sign-in.
 -- =============================================================================
+
+ALTER TABLE public.users ADD COLUMN new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE public.member_authenticators (
     member_id              UUID        PRIMARY KEY REFERENCES public.users(id),
@@ -76,7 +79,6 @@ CREATE TABLE public.member_mfa_challenges (
     purpose                        TEXT        NOT NULL,
     login_method                   TEXT        NOT NULL,
     provider                       TEXT        NOT NULL,
-    user_created                   BOOLEAN     NOT NULL DEFAULT FALSE,
     primary_authenticated_at       TIMESTAMPTZ NOT NULL,
     return_to                      TEXT        NOT NULL DEFAULT '/dashboard',
     handoff_id                     UUID        NULL,

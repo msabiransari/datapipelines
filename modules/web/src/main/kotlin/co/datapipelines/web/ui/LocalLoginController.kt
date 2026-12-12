@@ -62,7 +62,6 @@ class LocalLoginController(
                         user = result.user,
                         loginMethod = LoginMethod.PWD,
                         provider = UserService.LOCAL_PROVIDER,
-                        userCreated = false,
                     )
                 response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
                 "redirect:${started.redirectPath}"

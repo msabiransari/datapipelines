@@ -25,7 +25,7 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val mfaService =
         mockk<MfaService> {
-            every { beginPrimaryLogin(any(), any(), any(), any()) } returns
+            every { beginPrimaryLogin(any(), any(), any()) } returns
                 MfaService.PreSessionStarted("mfa-tx-token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
         }
 

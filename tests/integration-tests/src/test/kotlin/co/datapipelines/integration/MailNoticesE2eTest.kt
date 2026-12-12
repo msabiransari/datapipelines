@@ -1,6 +1,7 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.logcapture.SnapshotListAppender
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -9,6 +10,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
+import io.restassured.response.Response
 import jakarta.mail.Folder
 import jakarta.mail.Message
 import jakarta.mail.MessagingException
@@ -38,6 +40,7 @@ import java.sql.DriverManager
 import java.time.Duration
 import java.util.Base64
 import java.util.Properties
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,7 +58,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *     message identity finding the row — is `MailNotifierIntegrationTest`'s arm against the real
  *     table, falsified by deleting `tryClaim`, and `auth` is not on this module's classpath);
  *  3. a FIRST social login (the real code flow through Keycloak) → one "New user" notice
- *     naming the provider; the SAME user's second login → no message;
+ *     naming the provider; the SAME user's second login → no message. Recovery and challenge
+ *     expiry both end the first sign-in, so the notice must survive until a later verification;
  *  4. the Postmark stream header rides every message when configured, and Reply-To is set
  *     (the header ABSENT when unconfigured is `MailNotifierIntegrationTest`'s arm — the
  *     property is fixed per context);
@@ -209,6 +213,193 @@ class MailNoticesE2eTest {
         sql("SELECT COUNT(*) FROM mail_sends m JOIN users u ON u.id = m.user_id WHERE u.email = '$CAROL_EMAIL'") shouldBe "1"
     }
 
+    @Test
+    fun `first social notice survives assisted recovery and is sent once after verified enrollment`() {
+        val original = mutableMapOf<String, String>()
+        startOidcFlow("robin", "robin-password", original).path shouldBe ENROLL_PATH
+        openEnrollmentPage(original)
+        assertNoSocialNotice(ROBIN_EMAIL)
+        val pendingBeforeRecovery = noticePending(ROBIN_EMAIL)
+
+        val authorization = issueEnrollmentAuthorization(memberId(ROBIN_EMAIL))
+        val obsolete = postEnrollment(original, stage = "start", field = "enrollmentToken", value = authorization)
+        obsolete.statusCode shouldBe 302
+        obsolete.header("Location") shouldBe "/login?error=mfa_required"
+        obsolete.asString().contains("id=\"mfa-manual-secret\"") shouldBe false
+        assertNoSocialNotice(ROBIN_EMAIL)
+        val pendingAfterRecovery = noticePending(ROBIN_EMAIL)
+
+        val fresh = mutableMapOf<String, String>()
+        startOidcFlow("robin", "robin-password", fresh).path shouldBe ENROLL_PATH
+        completeAuthorizedEnrollment(ROBIN_EMAIL, fresh, authorization)
+        assertFirstSocialNotice(ROBIN_EMAIL)
+
+        // Check the snapshots after delivery so the missing-INSERT falsification fails on delivery itself.
+        pendingBeforeRecovery shouldBe "true"
+        pendingAfterRecovery shouldBe "true"
+        noticePending(ROBIN_EMAIL) shouldBe "false"
+
+        val again = mutableMapOf<String, String>()
+        val challenge = startOidcFlow("robin", "robin-password", again)
+        challenge.path shouldBe "/auth/mfa/challenge"
+        finishFixtureMfa(ROBIN_EMAIL, again, challenge)
+        again["dp_session"].shouldNotBeNull()
+        settle()
+        socialNoticeCount(ROBIN_EMAIL) shouldBe 1
+        claimCount(ROBIN_EMAIL) shouldBe "1"
+    }
+
+    @Test
+    fun `first social notice survives expiry and removal of the original sign-in row`() {
+        val original = mutableMapOf<String, String>()
+        startOidcFlow("dana", "dana-password", original).path shouldBe ENROLL_PATH
+        assertNoSocialNotice(DANA_EMAIL)
+        noticePending(DANA_EMAIL) shouldBe "true"
+        val memberId = memberId(DANA_EMAIL)
+        expireAndPurgeChallenge(memberId)
+
+        val authorization = issueEnrollmentAuthorization(memberId)
+        val fresh = mutableMapOf<String, String>()
+        startOidcFlow("dana", "dana-password", fresh).path shouldBe ENROLL_PATH
+        completeAuthorizedEnrollment(DANA_EMAIL, fresh, authorization)
+        assertFirstSocialNotice(DANA_EMAIL)
+        noticePending(DANA_EMAIL) shouldBe "false"
+    }
+
+    private fun assertNoSocialNotice(email: String) {
+        settle()
+        messages(OPS_EMAIL).count { it.subject.startsWith("New user:") && it.subject.contains(email) } shouldBe 0
+        claimCount(email) shouldBe "0"
+    }
+
+    private fun assertFirstSocialNotice(email: String) {
+        val notice = awaitMessages(OPS_EMAIL, expected = 1) { it.subject == socialSubject(email) }.single()
+        textPart(notice) shouldContain "Created by: self-service via mail-keycloak"
+        awaitClaimStatuses(email, mapOf("new_user" to "sent"))
+        claimCount(email) shouldBe "1"
+    }
+
+    private fun socialSubject(email: String): String = "New user: $email (mail-keycloak)"
+
+    private fun socialNoticeCount(email: String): Int = messages(OPS_EMAIL).count { it.subject == socialSubject(email) }
+
+    private fun memberId(email: String): UUID = UUID.fromString(boundScalar("SELECT id FROM public.users WHERE email = ?", email))
+
+    private fun noticePending(email: String): String =
+        boundScalar("SELECT new_user_notice_pending::text FROM public.users WHERE email = ?", email)
+
+    private fun claimCount(email: String): String =
+        boundScalar("SELECT COUNT(*) FROM public.mail_sends m JOIN public.users u ON u.id = m.user_id WHERE u.email = ?", email)
+
+    private fun boundScalar(
+        query: String,
+        argument: Any,
+    ): String =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement(query).use { statement ->
+                statement.setObject(1, argument)
+                statement.executeQuery().use { rows ->
+                    check(rows.next()) { "No scalar result for the test query" }
+                    rows.getString(1)
+                }
+            }
+        }
+
+    private fun expireAndPurgeChallenge(memberId: UUID) {
+        val expire =
+            """
+            UPDATE public.member_mfa_challenges
+               SET created_at = NOW() - INTERVAL '5 minutes', expires_at = NOW() - INTERVAL '1 second'
+             WHERE member_id = ? AND consumed_at IS NULL
+            """.trimIndent()
+        val purge = "DELETE FROM public.member_mfa_challenges WHERE member_id = ? AND expires_at <= NOW()"
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            for (sql in listOf(expire, purge)) {
+                connection.prepareStatement(sql).use { statement ->
+                    statement.setObject(1, memberId)
+                    statement.executeUpdate() shouldBe 1
+                }
+            }
+        }
+        boundScalar("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = ?", memberId) shouldBe "0"
+    }
+
+    private fun issueEnrollmentAuthorization(memberId: UUID): String {
+        val adminId = ensureRecoveryAdmin()
+        val adminSession = E2eSession.jwt(JWT_SECRET, adminId.toString(), RECOVERY_ADMIN_EMAIL, workspace = null, seedAuthenticator = false)
+        val issued =
+            given()
+                .port(port)
+                .asSession(adminSession)
+                .header("Origin", "http://localhost:$port")
+                .post("/api/v1/auth/mfa/members/$memberId/recovery")
+        issued.statusCode shouldBe 200
+        issued.header("Cache-Control") shouldContain "no-store"
+        return checkNotNull(issued.jsonPath().getString("data.enrollment_token")) { "Recovery did not issue an enrollment token" }
+    }
+
+    private fun ensureRecoveryAdmin(): UUID {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection
+                .prepareStatement(
+                    """
+                    INSERT INTO public.users (email, display_name, provider, provider_subject, is_admin)
+                    VALUES (?, 'Mail Recovery Admin', 'local', ?, TRUE)
+                    ON CONFLICT (email) DO NOTHING
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setString(1, RECOVERY_ADMIN_EMAIL)
+                    statement.setString(2, RECOVERY_ADMIN_EMAIL)
+                    statement.executeUpdate()
+                }
+        }
+        val id = memberId(RECOVERY_ADMIN_EMAIL)
+        E2eSession.seedAuthenticator(postgres.jdbcUrl, postgres.username, postgres.password, id.toString())
+        return id
+    }
+
+    private fun openEnrollmentPage(jar: MutableMap<String, String>) {
+        val form = send("GET", "http://localhost:$port$ENROLL_PATH", jar)
+        form.statusCode() shouldBe 200
+        form.body().contains("id=\"mfa-manual-secret\"") shouldBe false
+        (jar["dp_csrf"]?.isNotBlank() == true) shouldBe true
+    }
+
+    private fun completeAuthorizedEnrollment(
+        email: String,
+        jar: MutableMap<String, String>,
+        authorization: String,
+    ) {
+        openEnrollmentPage(jar)
+        val start = postEnrollment(jar, stage = "start", field = "enrollmentToken", value = authorization)
+        start.statusCode shouldBe 200
+        val secret = E2eMfa.extractManualSecret(start.asString())
+        E2eMfa.rememberSecret(email, secret)
+        val code = E2eMfa.totpCode(secret, E2eMfa.nextStep(email))
+        val verify = postEnrollment(jar, stage = "verify", field = "code", value = code)
+        verify.statusCode shouldBe 302
+        verify.header("Location") shouldBe "/dashboard"
+        verify.cookie("dp_session").shouldNotBeNull()
+    }
+
+    private fun postEnrollment(
+        jar: Map<String, String>,
+        stage: String,
+        field: String,
+        value: String,
+    ): Response =
+        given()
+            .port(port)
+            .cookies(jar)
+            .header("Origin", "http://localhost:$port")
+            .contentType(ContentType.URLENC)
+            .formParam("_csrf", checkNotNull(jar["dp_csrf"]) { "No enrollment CSRF cookie" })
+            .formParam("stage", stage)
+            .formParam(field, value)
+            .redirects()
+            .follow(false)
+            .post(ENROLL_PATH)
+
     // ------------------------------------------------------------------ the admin route
 
     private fun createUser(
@@ -246,9 +437,9 @@ class MailNoticesE2eTest {
         val location: String?,
         private val cookies: Map<String, String>,
     ) {
-        fun sessionCookie(): String = checkNotNull(cookies["dp_session"]) { "no dp_session cookie in $cookies" }
+        fun sessionCookie(): String = checkNotNull(cookies["dp_session"]) { "no dp_session cookie" }
 
-        val csrfToken: String get() = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie in $cookies" }
+        val csrfToken: String get() = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie" }
     }
 
     /** The real browser flow: GET /login -> POST /login -> complete pre-session MFA ceremony (#1237). */
@@ -305,6 +496,22 @@ class MailNoticesE2eTest {
         jar: MutableMap<String, String>,
         beforeMfaCompletion: () -> Unit = {},
     ) {
+        val pending = startOidcFlow(username, password, jar)
+        beforeMfaCompletion()
+        finishFixtureMfa(CAROL_EMAIL, jar, pending)
+        check(jar.containsKey("dp_session")) { "The OIDC MFA ceremony did not set dp_session" }
+    }
+
+    private data class MfaContinuation(
+        val path: String,
+        val statusCode: Int,
+    )
+
+    private fun startOidcFlow(
+        username: String,
+        password: String,
+        jar: MutableMap<String, String>,
+    ): MfaContinuation {
         val base = "http://localhost:$port"
         val start = send("GET", "$base/oauth2/authorization/mail-keycloak", jar)
         start.statusCode() shouldBe 302
@@ -317,29 +524,37 @@ class MailNoticesE2eTest {
         var hops = 0
         while (next != null && hops < MAX_HOPS) {
             val resp = send("GET", next, jar)
-            if (jar.containsKey("dp_session")) return
+            check("dp_session" !in jar) { "Primary sign-in issued a session before MFA" }
             val target = if (resp.statusCode() in 300..399) location(resp) else null
-            if (target != null && (target.endsWith("/auth/mfa/enroll") || target.endsWith("/auth/mfa/challenge"))) {
+            if (target != null) {
                 val path = URI.create(target).path
-                beforeMfaCompletion()
-                val completed =
-                    E2eMfa.completePreSessionMfa(
-                        port = port,
-                        email = CAROL_EMAIL,
-                        statusCode = resp.statusCode(),
-                        location = path,
-                        cookies = jar.toMap(),
-                        jdbcUrl = postgres.jdbcUrl,
-                        dbUsername = postgres.username,
-                        dbPassword = postgres.password,
-                    )
-                jar.putAll(completed.cookies)
-                if (jar.containsKey("dp_session")) return
+                if (path == ENROLL_PATH || path == "/auth/mfa/challenge") {
+                    return MfaContinuation(path, resp.statusCode())
+                }
             }
             next = target
             hops++
         }
-        throw AssertionError("The OIDC callback chain never set dp_session after $hops hop(s)")
+        throw AssertionError("The OIDC callback chain did not reach MFA after $hops hop(s)")
+    }
+
+    private fun finishFixtureMfa(
+        email: String,
+        jar: MutableMap<String, String>,
+        pending: MfaContinuation,
+    ) {
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = pending.statusCode,
+                location = pending.path,
+                cookies = jar.toMap(),
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+            )
+        jar.putAll(completed.cookies)
     }
 
     private fun send(
@@ -544,6 +759,10 @@ class MailNoticesE2eTest {
         private const val ADMIN_EMAIL = "mail-admin@datapipelines.test"
         private const val CREATED_EMAIL = "mail-created@datapipelines.test"
         private const val CLAIMED_EMAIL = "mail-claimed@datapipelines.test"
+        private const val ENROLL_PATH = "/auth/mfa/enroll"
+        private const val RECOVERY_ADMIN_EMAIL = "mail-recovery-admin@datapipelines.test"
+        private const val ROBIN_EMAIL = "robin@datapipelines.test"
+        private const val DANA_EMAIL = "dana@datapipelines.test"
         private const val CAROL_EMAIL = "carol@datapipelines.test"
         private const val OPS_EMAIL = "ops@datapipelines.test"
         private const val SEC_EMAIL = "sec@datapipelines.test"
@@ -572,6 +791,7 @@ class MailNoticesE2eTest {
                 ",ops:" + OPS_EMAIL +
                 ",sec:" + SEC_EMAIL
 
+        private val JWT_SECRET = E2eSession.newSecret()
         private val random = SecureRandom()
 
         /** Generated per run — no literal secret in any test fixture (HIGH-2). */
@@ -630,7 +850,7 @@ class MailNoticesE2eTest {
                 .withReuse(true)
                 .waitingFor(Wait.forListeningPorts(SMTP_PORT, IMAP_PORT).withStartupTimeout(Duration.ofMinutes(2)))
 
-        /** The auth module's Keycloak harness, with its own realm (`mail`, one user: carol). */
+        /** The auth module's Keycloak harness, with a separate identity for each social sign-in case. */
         @JvmStatic
         val keycloak: GenericContainer<*> =
             GenericContainer("quay.io/keycloak/keycloak:26.0")
@@ -689,7 +909,7 @@ class MailNoticesE2eTest {
             registry.add("datapipelines.redis.host") { redis.host }
             registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
 
-            registry.add("datapipelines.jwt.secret") { randomSecret() }
+            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
             registry.add("datapipelines.db.encryption-key") { randomSecret() }
 
             registry.add("datapipelines.auth.base-url") { "http://localhost:${origin.originPort}" }

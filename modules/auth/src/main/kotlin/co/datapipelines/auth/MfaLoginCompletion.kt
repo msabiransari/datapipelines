@@ -1,5 +1,7 @@
 package co.datapipelines.auth
 
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 
 /**
@@ -11,13 +13,17 @@ import java.time.Instant
  * here until TOTP verification succeeds.
  */
 class MfaLoginCompletion(
+    private val repository: MfaRepository,
     private val workspaceService: WorkspaceService,
     private val userService: UserService,
     private val jwtService: JwtService,
     private val auditLogger: AuditLogger,
+    transactionManager: PlatformTransactionManager,
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
 ) {
+    private val tx = TransactionTemplate(transactionManager)
+
     data class CompletedSession(
         val jwt: String,
         val activeWorkspace: String?,
@@ -45,13 +51,7 @@ class MfaLoginCompletion(
         userAgent: String?,
     ): CompletedSession {
         val activeWorkspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)
-        if (challenge.userCreated) {
-            mailNotices.newUser(
-                user,
-                createdBy = "self-service via ${challenge.provider}",
-                workspace = activeWorkspace?.name,
-            )
-        }
+        sendPendingNotice(user, activeWorkspace?.name)
         userService.updateLastLogin(user.id)
         auditLogger.log(
             event = "auth.login.success",
@@ -79,6 +79,18 @@ class MfaLoginCompletion(
             activeWorkspace = activeWorkspace?.name,
             returnTo = allowlistedReturnTo(challenge.returnTo),
         )
+    }
+
+    private fun sendPendingNotice(
+        user: User,
+        workspace: String?,
+    ) {
+        // Take the duty and persist the mail claim together. MailNotifier dispatches after commit.
+        tx.executeWithoutResult {
+            if (repository.takeNewUserNotice(user.id)) {
+                mailNotices.newUser(user, createdBy = "self-service via ${user.provider}", workspace = workspace)
+            }
+        }
     }
 
     fun rotateAssuredSession(

@@ -16,6 +16,7 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.GenericContainer
 import java.security.SecureRandom
+import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.Base64
@@ -1912,6 +1913,78 @@ class FlywayMigrationIntegrationTest {
                 "password_changed_at|YES|NONE",
                 "password_hash|YES|NONE",
             )
+    }
+
+    @Test
+    fun `V71 keeps the pending notice on users and the runtime login can take it`() {
+        val field =
+            query(
+                """
+                SELECT data_type || '|' || is_nullable || '|' || column_default
+                  FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'new_user_notice_pending'
+                """.trimIndent(),
+            ) { it.getString(1) }
+        field shouldContainExactly listOf("boolean|NO|false")
+        columnsOf("member_mfa_challenges") shouldContainExactlyInAnyOrder
+            listOf(
+                "id",
+                "token_digest",
+                "member_id",
+                "purpose",
+                "login_method",
+                "provider",
+                "primary_authenticated_at",
+                "return_to",
+                "handoff_id",
+                "enrollment_auth_id",
+                "pending_secret_sealed",
+                "pending_encryption_key_version",
+                "failed_attempts",
+                "max_attempts",
+                "expires_at",
+                "consumed_at",
+                "created_at",
+            )
+
+        val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
+        runtime.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val id = UUID.randomUUID()
+                insertMemberWithDefaultNotice(connection, id)
+                connection.prepareStatement("UPDATE public.users SET new_user_notice_pending = ? WHERE id = ?").use { statement ->
+                    statement.setObject(2, id)
+                    statement.setBoolean(1, true)
+                    statement.executeUpdate() shouldBe 1
+                    statement.setBoolean(1, false)
+                    statement.executeUpdate() shouldBe 1
+                }
+            } finally {
+                connection.rollback()
+            }
+        }
+    }
+
+    private fun insertMemberWithDefaultNotice(
+        connection: Connection,
+        id: UUID,
+    ) {
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject)
+                VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, id)
+                statement.setString(2, "v71-$id@example.test")
+                statement.setString(3, id.toString())
+                statement.executeQuery().use { result ->
+                    result.next() shouldBe true
+                    result.getBoolean(1) shouldBe false
+                }
+            }
     }
 
     @Test

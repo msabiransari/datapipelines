@@ -82,7 +82,7 @@ class LocalLoginControllerTest {
         val user = user()
         stubAuthenticate(LocalAuthService.LocalLoginResult.Success(user))
         every {
-            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, userCreated = false)
+            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER)
         } returns MfaService.PreSessionStarted("mfa-tx-1", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
 
         val (request, response) = post("local@x.test", "correct horse")
@@ -145,7 +145,7 @@ class LocalLoginControllerTest {
         val user = user()
         stubAuthenticate(LocalAuthService.LocalLoginResult.Success(user))
         every {
-            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, userCreated = false)
+            mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER)
         } returns MfaService.PreSessionStarted("tx-norm", MfaChallengePurpose.LOGIN_ENROLL, MfaService.ENROLL_PATH)
 
         val (request, response) = post("  LOCAL@X.TEST ", "pw")

@@ -20,6 +20,7 @@ com.github.docker-java:docker-java-api:3.4.2=testCompileClasspath,testRuntimeCla
 com.github.docker-java:docker-java-transport-zerodep:3.4.2=testCompileClasspath,testRuntimeClasspath
 com.github.docker-java:docker-java-transport:3.4.2=testCompileClasspath,testRuntimeClasspath
 com.github.stephenc.jcip:jcip-annotations:1.0-1=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+com.google.zxing:core:3.5.4=testCompileClasspath,testRuntimeClasspath
 com.jayway.jsonpath:json-path:2.9.0=testCompileClasspath,testRuntimeClasspath
 com.nimbusds:content-type:2.2=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 com.nimbusds:lang-tag:1.7=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath

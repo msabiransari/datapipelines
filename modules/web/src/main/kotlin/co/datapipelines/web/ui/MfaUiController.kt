@@ -566,12 +566,12 @@ class MfaUiController(
     }
 
     private fun displayModel(display: MfaService.EnrollmentDisplay): Map<String, Any> =
-        mapOf(
-            "manualSecret" to display.manualSecret,
-            "otpauthUri" to display.otpauthUri,
-            "qrDataUri" to display.qrDataUri,
-            "accountLabel" to display.accountLabel,
-        )
+        buildMap {
+            put("manualSecret", display.manualSecret)
+            put("otpauthUri", display.otpauthUri)
+            put("accountLabel", display.accountLabel)
+            display.qrDataUri?.let { put("qrDataUri", it) }
+        }
 
     private fun view(
         template: String,

@@ -44,7 +44,7 @@ class MfaService(
     data class EnrollmentDisplay(
         val manualSecret: String,
         val otpauthUri: String,
-        val qrDataUri: String,
+        val qrDataUri: String?,
         val accountLabel: String,
     ) {
         override fun toString(): String = "EnrollmentDisplay(accountLabel=$accountLabel, secret=[REDACTED])"
@@ -148,7 +148,6 @@ class MfaService(
         user: User,
         loginMethod: LoginMethod,
         provider: String,
-        userCreated: Boolean,
     ): PreSessionStarted {
         val now = clock()
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
@@ -158,7 +157,6 @@ class MfaService(
             purpose = purpose,
             loginMethod = loginMethod,
             provider = provider,
-            userCreated = userCreated,
             primaryAuthenticatedAt = now,
             returnTo = MfaLoginCompletion.DASHBOARD_PATH,
             handoffId = null,
@@ -183,7 +181,6 @@ class MfaService(
             purpose = MfaChallengePurpose.STEP_UP,
             loginMethod = principal.loginMethod ?: LoginMethod.PWD,
             provider = "step_up",
-            userCreated = false,
             primaryAuthenticatedAt = primaryAt,
             returnTo = returnTo,
             handoffId = handoffId,
@@ -503,7 +500,6 @@ class MfaService(
         purpose: MfaChallengePurpose,
         loginMethod: LoginMethod,
         provider: String,
-        userCreated: Boolean,
         primaryAuthenticatedAt: Instant,
         returnTo: String,
         handoffId: UUID?,
@@ -518,7 +514,6 @@ class MfaService(
             purpose = purpose,
             loginMethod = loginMethod,
             provider = provider,
-            userCreated = userCreated,
             primaryAuthenticatedAt = primaryAuthenticatedAt,
             returnTo = returnTo,
             handoffId = handoffId,
@@ -619,7 +614,6 @@ class MfaService(
                     purpose = nextPurpose,
                     loginMethod = oldChallenge.loginMethod,
                     provider = oldChallenge.provider,
-                    userCreated = oldChallenge.userCreated,
                     primaryAuthenticatedAt = oldChallenge.primaryAuthenticatedAt,
                     returnTo = oldChallenge.returnTo,
                     handoffId = oldChallenge.handoffId,
@@ -902,7 +896,6 @@ class MfaService(
             purpose = MfaChallengePurpose.REPLACE,
             loginMethod = principal.loginMethod ?: LoginMethod.PWD,
             provider = "replace",
-            userCreated = false,
             primaryAuthenticatedAt = principal.primaryAtEpochSeconds?.let(Instant::ofEpochSecond) ?: now,
             returnTo = MfaLoginCompletion.DASHBOARD_PATH,
             handoffId = null,

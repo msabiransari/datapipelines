@@ -41,6 +41,18 @@ class MfaRepository(
                 AUTHORITY_MAPPER,
             ).firstOrNull()
 
+    /** Clears the pending notice flag and returns true for exactly one completing sign-in. */
+    fun takeNewUserNotice(memberId: UUID): Boolean =
+        jdbc.update(
+            """
+            UPDATE public.users
+               SET new_user_notice_pending = FALSE,
+                   updated_at = NOW()
+             WHERE id = :memberId AND new_user_notice_pending
+            """.trimIndent(),
+            MapSqlParameterSource("memberId", memberId),
+        ) == 1
+
     fun findAuthenticator(memberId: UUID): MemberAuthenticator? =
         jdbc
             .query(
@@ -316,7 +328,6 @@ class MfaRepository(
         purpose: MfaChallengePurpose,
         loginMethod: LoginMethod,
         provider: String,
-        userCreated: Boolean,
         primaryAuthenticatedAt: Instant,
         returnTo: String,
         handoffId: UUID?,
@@ -329,12 +340,12 @@ class MfaRepository(
         jdbc.update(
             """
             INSERT INTO public.member_mfa_challenges (
-                id, token_digest, member_id, purpose, login_method, provider, user_created,
+                id, token_digest, member_id, purpose, login_method, provider,
                 primary_authenticated_at, return_to, handoff_id,
                 pending_secret_sealed, pending_encryption_key_version,
                 failed_attempts, max_attempts, expires_at, created_at
             ) VALUES (
-                :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider, :userCreated,
+                :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
                 :pendingSealed, :pendingKeyVersion,
                 0, :maxAttempts, :expiresAt, :createdAt
@@ -347,7 +358,6 @@ class MfaRepository(
                 .addValue("purpose", purpose.wire)
                 .addValue("loginMethod", loginMethod.amr)
                 .addValue("provider", provider)
-                .addValue("userCreated", userCreated)
                 .addValue("primaryAt", Timestamp.from(primaryAuthenticatedAt))
                 .addValue("returnTo", returnTo)
                 .addValue("handoffId", handoffId)
@@ -363,7 +373,7 @@ class MfaRepository(
         jdbc
             .query(
                 """
-                SELECT id, member_id, purpose, login_method, provider, user_created,
+                SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at
@@ -378,7 +388,7 @@ class MfaRepository(
         jdbc
             .query(
                 """
-                SELECT id, member_id, purpose, login_method, provider, user_created,
+                SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at
@@ -701,7 +711,6 @@ class MfaRepository(
                     purpose = MfaChallengePurpose.fromWire(rs.getString("purpose")),
                     loginMethod = LoginMethod.fromAmr(rs.getString("login_method")) ?: LoginMethod.PWD,
                     provider = rs.getString("provider"),
-                    userCreated = rs.getBoolean("user_created"),
                     primaryAuthenticatedAt = rs.getTimestamp("primary_authenticated_at").toInstant(),
                     returnTo = rs.getString("return_to"),
                     handoffId = rs.getObject("handoff_id", UUID::class.java),
