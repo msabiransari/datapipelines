@@ -123,13 +123,24 @@ const PAUSE_EVIDENCE_BODY = patternBody(0, PAUSE_EVIDENCE_BYTES);
 // One record per request, pushed when the request arrives and updated as it progresses. The
 // driver polls GET /records?id=<id>&since=<seq>. Never the key (the stand-in does not check one).
 // The mono* fields are performance.now() stamps on THIS process's monotonic clock — the driver
-// measures the relay's timer cuts as differences between them, never across processes.
+// measures the relay's timer cuts as differences between them, never across processes:
+// acceptMono marks TCP accept (dial start for R10's dial-inclusive answer deadline), connMono
+// marks usable connection completion (post-TLS secureConnection for R9's headers deadline), and
+// mono marks HTTP request header arrival (onRequest). Both socket stamps are consumed on the
+// socket's very first HTTP request (even an unrecorded 404) so keep-alive reuse never inherits one.
 const records = [];
 let recSeq = 0;
+const hrMs = () => Number(process.hrtime.bigint()) / 1e6;
 function newRecord(req, id) {
+  const nowMono = performance.now();
+  const nowHr = hrMs();
+  const acceptMono = typeof req.relayCheckAcceptMono === "number" ? req.relayCheckAcceptMono : nowMono;
+  const acceptHr = typeof req.relayCheckAcceptHr === "number" ? req.relayCheckAcceptHr : nowHr;
+  const connMono = typeof req.relayCheckConnMono === "number" ? req.relayCheckConnMono : nowMono;
   const rec = {
-    seq: ++recSeq, id, ts: Date.now(), mono: performance.now(),
-    headersMono: null, lastWriteMono: null, closedMono: null,
+    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, acceptMono, acceptHr, connMono, reqHr: nowHr,
+    headersMono: null, lastWriteMono: null, closedMono: null, closedHr: null,
+    trickleTokens: null, trickleWriteHrs: null,
     tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
@@ -163,6 +174,13 @@ const liveSockets = new Set();
 // ----------------------------------------------------------------------------------- route handling
 
 function onRequest(req, res) {
+  const sock = req.socket;
+  if (sock && !sock.relayCheckStampsConsumed) {
+    sock.relayCheckStampsConsumed = true;
+    if (typeof sock.relayCheckAcceptMono === "number") req.relayCheckAcceptMono = sock.relayCheckAcceptMono;
+    if (typeof sock.relayCheckAcceptHr === "number") req.relayCheckAcceptHr = sock.relayCheckAcceptHr;
+    if (typeof sock.relayCheckConnMono === "number") req.relayCheckConnMono = sock.relayCheckConnMono;
+  }
   const path = (req.url || "").split("?")[0];
   let m = null;
   let route = null;
@@ -211,11 +229,38 @@ function untrustedOnRequest(req, res) {
   req.relayCheckUntrusted = true; // read by newRecord (#1154)
   onRequest(req, res);
 }
-function wireUntracked(serverLike) {
-  serverLike.on("connection", (s) => {
-    liveSockets.add(s);
-    s.on("close", () => liveSockets.delete(s));
+function wireUntracked(serverLike, isTls = false) {
+  const pendingAcceptByPeer = new Map();
+  serverLike.on("connection", (rawSock) => {
+    const now = performance.now();
+    const nowHr = hrMs();
+    rawSock.relayCheckAcceptMono = now;
+    rawSock.relayCheckAcceptHr = nowHr;
+    const peerKey = isTls && rawSock.remoteAddress && rawSock.remotePort
+      ? `${rawSock.remoteAddress}:${rawSock.remotePort}`
+      : null;
+    if (peerKey) pendingAcceptByPeer.set(peerKey, { mono: now, hr: nowHr });
+    if (!isTls) rawSock.relayCheckConnMono = now;
+    liveSockets.add(rawSock);
+    rawSock.on("close", () => {
+      liveSockets.delete(rawSock);
+      if (peerKey) pendingAcceptByPeer.delete(peerKey);
+    });
   });
+  if (isTls) {
+    serverLike.on("secureConnection", (tlsSock) => {
+      const peerKey = tlsSock.remoteAddress && tlsSock.remotePort
+        ? `${tlsSock.remoteAddress}:${tlsSock.remotePort}`
+        : null;
+      const entry = peerKey ? pendingAcceptByPeer.get(peerKey) : undefined;
+      if (peerKey) pendingAcceptByPeer.delete(peerKey);
+      const acceptedMono = entry ? entry.mono : (tlsSock._parent && tlsSock._parent.relayCheckAcceptMono);
+      const acceptedHr = entry ? entry.hr : (tlsSock._parent && tlsSock._parent.relayCheckAcceptHr);
+      if (typeof acceptedMono === "number") tlsSock.relayCheckAcceptMono = acceptedMono;
+      if (typeof acceptedHr === "number") tlsSock.relayCheckAcceptHr = acceptedHr;
+      tlsSock.relayCheckConnMono = performance.now();
+    });
+  }
 }
 function openUntrustedWindow(res) {
   for (const s of liveSockets) s.destroy();
@@ -225,7 +270,7 @@ function openUntrustedWindow(res) {
       { cert: fs.readFileSync(TLS_UNTRUSTED_CERT), key: fs.readFileSync(TLS_UNTRUSTED_KEY) },
       untrustedOnRequest,
     );
-    wireUntracked(untrustedServer);
+    wireUntracked(untrustedServer, true);
     untrustedServer.on("secureConnection", () => { untrustedStats.handshakes++; });
     untrustedServer.on("tlsClientError", () => { untrustedStats.tlsErrors++; });
     untrustedServer.listen(PORT, HOST, () => {
@@ -255,6 +300,7 @@ function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
     rec.closedMono = performance.now();
+    rec.closedHr = hrMs();
     rec.closedAt = rec.closedAt || Date.now();
     rec.closeKind = res.writableEnded ? "ended" : rec.closeKind || "closed";
   });
@@ -269,7 +315,7 @@ function serveApi(req, res, rec, route) {
       if (kind === "redirect") return answerRedirect(res, rec);
       return answerJson(res, rec, 200, mainConfig(id), { "dp-correlation-id": "standin-corr-main" });
     case "parameters":
-      if (kind === "trickle") return serveTrickle(res, rec);
+      if (kind === "trickle") return serveTrickle(req, res, rec);
       return answerJson(res, rec, 200, {
         schema_version: "1", dashboard: id, applied: true,
         echo: rec.bodyHead ? rec.bodyHead.toString("utf8").slice(0, 200) : "",
@@ -479,29 +525,98 @@ async function serveBig(res, rec) {
   rec.upstreamEnded = true;
 }
 
-function serveTrickle(res, rec) {
-  // R10's non-stream answer: headers and a first byte at once, then a slow drip that outlives
-  // the relay's total-answer deadline. The relay must cut the browser's read, not wait it out.
+const TRICKLE_PAD = "x".repeat(999);
+
+function serveTrickle(req, res, rec) {
+  // R10's non-stream answer: headers and a first 1 KiB chunk at once, then CSPRNG-authenticated
+  // 1 KiB drips (>= 1024 bytes so small-chunk frame-delay plants do not hold them) whose per-chunk
+  // monotonic write timestamps stay private to stand-in's control channel until the exchange ends.
+  // Because no chunk k can be predicted or traverse the relay after the relay cuts, the last
+  // complete authenticated chunk received by the checker establishes an unforgeable, hop-invariant
+  // causal lower bound on the relay's actual cutoff time.
+  if (req.socket && typeof req.socket.setNoDelay === "function") req.socket.setNoDelay(true);
+  if (req.socket && req.socket._parent && typeof req.socket._parent.setNoDelay === "function") {
+    req.socket._parent.setNoDelay(true);
+  }
   rec.answerStatus = 200;
   rec.answerHeaders = { "content-type": "text/plain" };
+  rec.trickleTokens = [];
+  rec.trickleWriteHrs = [];
   const sent = crypto.createHash("sha256");
-  const write = (s) => {
-    if (res.destroyed) return;
-    sent.update(s);
-    rec.sentBytes += Buffer.byteLength(s);
+  const startHr = hrMs();
+  const totalMs = P.trickleMs * P.trickleCount + 50;
+  const fineStartMs = PROFILE === "fast" ? 265 : 59850;
+  const fineEndMs = PROFILE === "fast" ? 325 : 60050;
+  const ceilingEndMs = PROFILE === "fast" ? 450 : 61050;
+  const fineStepMs = PROFILE === "fast" ? 0.5 : 2;
+  const ceilingStepMs = 10;
+  const coarseStepMs = PROFILE === "fast" ? 10 : 250;
+  let stopped = false;
+  let timer = null;
+  const stop = () => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const emitChunk = () => {
+    if (stopped || res.destroyed || res.writableEnded) return false;
+    const idx = rec.trickleTokens.length;
+    const tok = crypto.randomBytes(8).toString("hex");
+    const line = `${tok}:${String(idx).padStart(6, "0")}:${TRICKLE_PAD}\n`;
+    const wHr = hrMs();
+    rec.trickleTokens.push(tok);
+    rec.trickleWriteHrs.push(wHr);
+    sent.update(line);
+    rec.sentBytes += 1024;
     rec.lastWriteMono = performance.now();
-    res.write(s);
+    res.write(line);
+    return wHr;
   };
   res.writeHead(200, rec.answerHeaders);
   rec.headersMono = performance.now();
-  write("0123456789");
-  let i = 1;
-  const timer = setInterval(() => {
-    if (res.destroyed) { clearInterval(timer); return; }
-    write(`0123456789` + i);
-    if (++i > P.trickleCount) { clearInterval(timer); res.end(); rec.upstreamEnded = true; rec.sentSha = sent.digest("hex"); }
-  }, P.trickleMs);
-  res.on("close", () => { clearInterval(timer); if (!rec.sentSha) rec.sentSha = sent.digest("hex"); });
+  let lastDripHr = emitChunk();
+  const scheduleNext = () => {
+    if (stopped || res.destroyed || res.writableEnded || lastDripHr === false) return;
+    const elapsed = hrMs() - startHr;
+    if (elapsed >= totalMs) {
+      stop();
+      res.end();
+      rec.upstreamEnded = true;
+      rec.sentSha = sent.digest("hex");
+      return;
+    }
+    if (elapsed >= fineStartMs && elapsed <= fineEndMs) {
+      setImmediate(() => {
+        if (stopped || res.destroyed || res.writableEnded) return;
+        if (hrMs() - lastDripHr >= fineStepMs) {
+          const w = emitChunk();
+          if (w === false) return;
+          lastDripHr = w;
+        }
+        scheduleNext();
+      });
+    } else {
+      const waitMs = elapsed < fineStartMs
+        ? Math.max(1, Math.min(coarseStepMs, Math.ceil(fineStartMs - elapsed)))
+        : elapsed <= ceilingEndMs
+          ? ceilingStepMs
+          : coarseStepMs;
+      timer = setTimeout(() => {
+        timer = null;
+        const w = emitChunk();
+        if (w === false) return;
+        lastDripHr = w;
+        scheduleNext();
+      }, waitMs);
+    }
+  };
+  scheduleNext();
+  res.on("close", () => {
+    stop();
+    if (!rec.sentSha) rec.sentSha = sent.digest("hex");
+  });
 }
 
 // ---------------------------------------------------------------------------- the client's files (S)
@@ -695,8 +810,11 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, acceptHr: r.acceptHr,
+    connMono: r.connMono, reqHr: r.reqHr,
+    headersMono: r.headersMono, untrusted: r.untrusted === true,
+    lastWriteMono: r.lastWriteMono, trickleTokens: r.trickleTokens, trickleWriteHrs: r.trickleWriteHrs,
+    closedMono: r.closedMono, closedHr: r.closedHr,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,
@@ -707,7 +825,7 @@ function cloneRec(r) {
   return c;
 }
 
-wireUntracked(server);
+wireUntracked(server, TLS);
 
 // --------------------------------------------------------------------------------------------------
 

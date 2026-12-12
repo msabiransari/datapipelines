@@ -14,6 +14,7 @@ import co.datapipelines.parameters.importRefusals
 import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.pipeline.DryRenderOutcome
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateLookup
@@ -21,6 +22,7 @@ import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.templates.BindReadings
+import co.datapipelines.templates.ClosureBindScan
 import co.datapipelines.templates.ClosureInterpolationScan
 import co.datapipelines.templates.InterpolatedParameterScanner
 import co.datapipelines.templates.SqlBindScanner
@@ -77,6 +79,8 @@ class ParameterSetReceiveValidation(
      * the overlay renders it (the 302 security pass's F1).
      */
     private val templateValidator: co.datapipelines.templates.TemplateValidator,
+    /** #1245 — the RECEIVER's org tier: a selector binding an org key this deployment lacks is refused here. */
+    private val org: OrgContext,
 ) {
     /**
      * Validates every bound entry against the batch's template payloads overlaying the receiver's
@@ -101,6 +105,7 @@ class ParameterSetReceiveValidation(
                     OverlayStatuses(payloads, statuses),
                     datasources,
                     OverlayProbe(payloads, engine, probe),
+                    org,
                     // #737 — the entity question over the same overlay (a batch-brought id, else the receiver's row).
                     // The receive never runs the restore recheck that asks it; wired so no construction rides the default.
                     templateIds = { _, id -> registry.existsId(id) },
@@ -305,6 +310,12 @@ private class OverlayRenderer(
     ): List<String> =
         payloads.versionOf(ref.id, ref.version)?.let { SqlBindScanner.scan(it.body) }
             ?: stored.boundParameters(workspaceId, ref)
+
+    /** #1245 — the closure's binds read the batch's own pinned library versions before the receiver's. */
+    override fun boundParametersInClosure(
+        workspaceId: UUID,
+        refs: Collection<TemplateRef>,
+    ): List<String> = ClosureBindScan.scan(overlay, refs)
 
     /**
      * #1135 r5 F3 — the executable reading over the overlay: the batch's own pinned root and libraries before the

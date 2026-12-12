@@ -104,7 +104,7 @@ class CompositionRulesReplayTest {
                     PipelineNames { _, name -> name in corpus },
                     MAX_DEPTH,
                     UUID.randomUUID(),
-                    OrgContext.DEFAULTS,
+                    ContextProviders.of(pipeline, OrgContext.DEFAULTS),
                     into,
                 )
                 judged.count(into.toResult().failures)

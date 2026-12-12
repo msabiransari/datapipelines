@@ -1177,7 +1177,7 @@ every module the diff touched — its **unfiltered** `test` (so `verifyTestsExec
 meaningful), every other test task it carries (scripting's `breachSuite`, web's `editorJsTest`) and
 its coverage floor (`koverVerify`), each floor printed as a number beside it (2026-09-28's landing
 failed two gates on floors no pregate had run, #297); `editorJsTest` runs one `node --test` process
-per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (90 s) and captured to
+per test file, each bounded by `EDITOR_JS_FILE_BOUND_SECONDS` (810 s; see the constant's KDoc) and captured to
 `build/editor-js-test/<file>.tap`, so a hung or short-counted file is named in the build log with
 its TAP trace beside it (#508); (2b) for the two `tests/*` modules the
 changed test classes, focused — where the changed file is not itself a runnable test class (an
@@ -1346,8 +1346,11 @@ test JVM at a time, so its 2g ceiling is not multiplied by forks (#1058, §9.5).
 nonblocking `flock` under `${XDG_CACHE_HOME:-~/.cache}/datapipelines/` before touching logs or
 starting Gradle, and every refusal exits 75 naming each live holder's slot, kind, PID, checkout
 and start time. Two slot files, `verification.slot.0` and `verification.slot.1`, admit two
-ordinary holders (including lint, a focused lane run and `docsExport` under the lock) at once,
-in different checkouts. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
+ordinary holders (a focused lane run, `docsExport` under the lock) at once, in different
+checkouts. Lint (`--lint-only`, `--lint-fix`) takes no slot: it conflicts only with work in its
+own checkout, so it takes that checkout's `verification.lint.<key>.lock` and runs beside any gate,
+pre-gate or lint in another checkout, at most 4 Gradle workers so a gate it runs beside feels
+little of it; inside its checkout it is refused by, and refuses, every other holder. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
 pre-#485 `verification.lock`, so it is refused while any holder lives and refuses every contender
 while it runs, older script copies included. A second holder for the SAME checkout is refused even
 with a slot free: one `build/` and one `.pregate-logs/` per checkout. Before taking anything a
@@ -1468,6 +1471,13 @@ UI assertions lose their race. One gate step stands outside these knobs entirely
 | `dp.test.heap` | 1g | the ordinary test JVM's `-Xmx`. Integration tests use 6g. `:modules:web:test` defaults to 1536m and honors a command-line `-Pdp.test.heap`. Pregate passes `-Pdp.test.heap=2g` because one JVM runs a touched module's whole suite (#1058) | RAM, only when the JVM actually needs it |
 | `versionLifecycle.sequences` | 2000 (no property passed) | sizes `VersionLifecycleModelTest`'s random sweep; the pregate passes `-PversionLifecycle.sequences=200`, cutting that case from ~100 s to ~10 s | fewer random sequences in that pregate — only Gate A/CI run 2000 and are the bank |
 
+With more than one fork, both e2e suites also share their classes out by measured time
+(`balanceTestForks`, `buildSrc/src/main/kotlin/BalancedTestForks.kt`): Gradle deals classes to the
+forks in turn and never rebalances, so without it a few forks keep the long classes and the rest sit
+idle. The times are each module's `test-class-seconds.txt`. They are hints: a new class weighs the
+median and an old file costs minutes, never a test. After a green full gate,
+`scripts/test-class-seconds.py` rewrites both files.
+
 Both e2e suites pin their test-class order to alphabetical
 (`junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$ClassName`, the default
 their build files set; any `-Pjunit.jupiter.testclass.order.default=…` you pass still wins — the
@@ -1484,10 +1494,13 @@ completed browser XML, and the dependency-graph tip's separate local serial brow
 minutes for 735 cases. Since #669 the browser suite is the `browser` job's. Its first sharded
 run on `next`, [43574307936](https://github.com/msabiransari/datapipelines/actions/runs/43574307936)
 at `c3c1dad1a` (2026-11-14), measured the successful gate build step at 32.48 minutes and the
-whole gate job at 35.80. The build step's limit is **50 minutes**: 1.5 times the observation,
-rounded up to five minutes. The job's **70 minutes** keeps another 20 for setup, reports and
+whole gate job at 35.80. The build step's limit became 50 minutes: 1.5 times the observation,
+rounded up to five minutes. The job's 70 minutes kept another 20 for setup, reports and
 uploads. These replace the initial 60/80 projections; the integration job retains its own
-90-minute budget. One cold run is the measurement; the headroom is a sizing choice.
+90-minute budget. 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
+exceeded 50 minutes. 2026-12-10 (#1230): step 70 → 95, job 90 → 115, by the same rule from the
+60 min 31 s of run 48279815646's successful build step. The build step's limit is **95 minutes**
+and the job's is **115 minutes**. One cold run is the measurement; the headroom is a sizing choice.
 
 Before #290 the four green jobs took
 48–57 min, and 19–23 of those were the coverage-report step RE-RUNNING tests: Kover 0.9.9's report
@@ -2129,10 +2142,14 @@ row and no text. Combined terms (`AND`) and alternatives (`OR`) retain every dec
 licence text.
 
 **Re-pinning a core or extension version refreshes the closure** in the same commit
-as the sums (docs/deployment.md §3.1). For each extension, at its footer commit, merge
-the extensions' `vcpkg.json` manifests the way DuckDB's main-extensions build does, at
-the vcpkg baseline and with the extension-ci-tools and per-extension overlay ports.
-Walk every port's `vcpkg.json` at its baseline or overlay commit. Evaluate `platform`
+as the sums (docs/deployment.md §3.1). Start from the build workflow for each
+published binary and its footer commit. DuckDB 2.0 builds extensions in different groups.
+For the bundled v2.0.1 set, Avro uses the core group, HTTPFS and Iceberg use
+the cloud group's manifests and overlays, and AWS uses its own distribution build.
+Record each group's input commits, vcpkg baseline, overlays and enabled features. The
+AWS checkout used as a group overlay can differ from the AWS binary's footer commit.
+Use that group's combined manifest to resolve every port's `vcpkg.json` at its baseline
+or overlay commit. Evaluate `platform`
 for `linux & x64` and `linux & arm64` separately and honour top-level
 `"default-features": false`. A port reached only through `"host": true` edges, and a
 `vcpkg-*` script port, is `build-only`: it is built for the host triplet and nothing
@@ -2141,6 +2158,8 @@ platforms' binaries. Add every DuckDB core `third_party` directory whose namespa
 symbols survive in both, and every library vendored inside a port that its symbols
 witness. Inlined header code is witnessed through its caller's symbol. A library the
 binaries witness that the closure lacks is a finding, as is a platform difference.
+Use the symbols and embedded version strings to resolve a version when the two targets
+differ. Check libraries built into the binary as well as ones named in the port closure.
 Before writing a row, read the port's upstream `LICENSE` at that version. Write the
 expression and source into both the TSV and `DuckDbExtensionLicenses.kt`, and vendor
 any new SPDX text from the allowlist's snapshot. A notice SPDX does not list is a

@@ -6,27 +6,44 @@ import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.ParameterErrorCodes
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetImported
 import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.ParameterSetValidationException
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.PointerMove
 import co.datapipelines.parameters.Purged
+import co.datapipelines.parameters.SelectorProbeOutcome
+import co.datapipelines.parameters.SelectorRender
+import co.datapipelines.parameters.SelectorRunner
 import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.Switched
 import co.datapipelines.parameters.VersionMoved
+import co.datapipelines.pipeline.AuthoringGuard
+import co.datapipelines.pipeline.BindReading
+import co.datapipelines.pipeline.DatasourceFacts
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.TemplateDryRenderer
+import co.datapipelines.pipeline.TemplateLookup
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.TemplateVersionStatuses
+import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiErrorCatalog
+import co.datapipelines.web.config.ParametersConfiguration
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.mockk.CapturingSlot
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -127,6 +144,78 @@ class ParameterSetsControllerTest {
         response.data.get("id").asText() shouldBe setId.toString()
         response.data.get("version").asInt() shouldBe 1
         response.data.get("status").asText() shouldBe "DRAFT"
+    }
+
+    /**
+     * #1245 — the save judges a selector by THIS deployment's org tier, through the container's own validator bean, the
+     * real service and the create route: a `:org_currency_code` this deployment defines saves, and reaches the dry run with its
+     * value; a deployment that does not define it refuses the same body.
+     */
+    @Test
+    fun `a selector binding the deployment's own org key saves, and is refused where the key is not defined`() {
+        authenticate()
+        val document =
+            """
+            {"name": "acme/sales/region_filters", "display_name": "Region filters", "parameters": [
+              {"name": "state", "label": "State", "type": "STRING", "kind": "SELECT", "required": true,
+               "source": {"template": {"id": "acme/sales/states.sql", "version": 1}, "datasource": "warehouse"}}]}
+            """.trimIndent()
+        val binds = slot<Map<String, Any?>>()
+        every { repository.create(workspaceId, any(), any(), any(), userId, any(), any()) } returns draftDetail
+        every { repository.findVersion(workspaceId, any(), 1) } returns loaded
+
+        val configured = OrgContext.of("Dollar", "$", "01-01", "monday", "Asia/Dubai", locale = "ar-AE", currencyCode = "AED")
+        val saved = savingOn(configured, binds).create(document)
+
+        saved.data.get("status").asText() shouldBe "DRAFT"
+        binds.captured["org_currency_code"] shouldBe "AED"
+        binds.captured["org_locale"] shouldBe "ar-AE"
+
+        val refusal = shouldThrow<ParameterSetValidationException> { savingOn(OrgContext.DEFAULTS, binds).create(document) }
+        refusal.result.failures.map { it.code to it.details["bind"] } shouldBe
+            listOf(ParameterErrorCodes.BIND_UNDECLARED to "org_currency_code")
+        verify(exactly = 1) { repository.create(any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    /** The create route over the real service and the `parameterSetValidator` BEAN METHOD, for a deployment's [org]. */
+    private fun savingOn(
+        org: OrgContext,
+        binds: CapturingSlot<Map<String, Any?>>,
+    ): ParameterSetsController {
+        val sql =
+            "SELECT code AS \"value\", name AS \"display_value\", FALSE AS \"is_default\" " +
+                "FROM s WHERE currency = :org_currency_code AND locale = :org_locale ORDER BY 1"
+        val templates =
+            mockk<TemplateDryRenderer> {
+                every { lookup(workspaceId, any()) } returns TemplateLookup.Found(Dialect.POSTGRES)
+                every { boundParameters(workspaceId, any()) } returns listOf("org_currency_code", "org_locale")
+                every { interpolatedParameters(any(), any(), any(), any()) } returns emptyList()
+                every { interpolatedParametersInClosure(any(), any(), any(), any()) } returns emptyList()
+                every { bindReading(any(), any(), any()) } returns BindReading.DOES_NOT_BIND
+            }
+        val probe =
+            mockk<SelectorRunner> {
+                every { render(workspaceId, any(), any()) } returns SelectorRender.Rendered(sql)
+                every { probe(workspaceId, "warehouse", sql, capture(binds), any()) } returns
+                    SelectorProbeOutcome.Probed(
+                        listOf("value" to LogicalType.STRING, "display_value" to LogicalType.STRING, "is_default" to LogicalType.BOOLEAN)
+                            .map { (name, type) -> ColumnSchema(name, type) },
+                        listOf(listOf("NY", "New York", false)),
+                    )
+            }
+        val statuses = TemplateVersionStatuses { _, _, _ -> PipelineVersionStatus.RELEASED }
+        val validator =
+            ParametersConfiguration().parameterSetValidator(
+                config = config,
+                registry = templates,
+                statuses = statuses,
+                datasources = { _, _ -> DatasourceFacts(Dialect.POSTGRES) },
+                probe = probe,
+                templateIds = { _, _ -> true },
+                org = org,
+            )
+        val service = ParameterSetService(repository, validator, AuthoringGuard(enabled = true), statuses, mockk())
+        return ParameterSetsController(service, repository, evaluator, transfer, config, co.datapipelines.web.EVERYTHING_LENS, audit)
     }
 
     @Test

@@ -102,7 +102,7 @@ class LakeTestDuckDbTest {
             val key = requireNotNull(watcher.poll(WATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "the sort did not spill" }
             key
                 .pollEvents()
-                .any { it.kind() == ENTRY_CREATE && it.context().toString().startsWith("duckdb_temp_storage_") }
+                .any { it.kind() == ENTRY_CREATE && it.context().toString().startsWith("duckdb_temp_") }
                 .shouldBe(true)
         }
     }

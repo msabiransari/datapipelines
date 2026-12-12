@@ -1,6 +1,5 @@
 package co.datapipelines.browser
 
-import com.microsoft.playwright.options.LoadState
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
@@ -119,7 +118,7 @@ class DocsAnchorsBrowserTest : BrowserSuite() {
             page.locator("nav.nav-wide a").count() shouldBeGreaterThan 2
         }
         page.locator("a[href='/docs']").first().click()
-        page.waitForLoadState(LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         withClue("the way back to the docs index still lands there") {
             page.url().shouldContain("/docs")
         }
@@ -127,6 +126,6 @@ class DocsAnchorsBrowserTest : BrowserSuite() {
 
     private fun navigate(path: String) {
         page.navigate("$baseUrl$path")
-        page.waitForLoadState(LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
     }
 }

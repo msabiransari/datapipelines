@@ -1,6 +1,7 @@
 import java.io.IOException
 import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -17,6 +18,7 @@ import java.util.concurrent.locks.LockSupport
 /** Launches one process tree and owns its log until the run ends. The clock measures elapsed time in nanoseconds. */
 class OwnedProcessRun(
     private val nanoTime: () -> Long = System::nanoTime,
+    private val deadlineNanos: Long? = null,
 ) {
     /** The command outlived its allotted run time. */
     class TimedOut : RuntimeException()
@@ -28,44 +30,86 @@ class OwnedProcessRun(
         log: Path,
         bound: Duration,
         record: Path,
-    ): Int {
-        require(!bound.isNegative) { "Negative process bound: $bound" }
+        environment: Map<String, String> = emptyMap(),
+        stderr: Path? = null,
+    ): Int = withRecord(record) { it.run(command, directory, log, bound, environment, stderr = stderr) }
+
+    /** Holds the same owner lock across every launch and all reads and publication of the suite's results. */
+    fun <T> withRecord(
+        record: Path,
+        action: (Session) -> T,
+    ): T {
         val owner = OwnerRecord(record)
         Files.createDirectories(record.toAbsolutePath().parent)
-        Files.createDirectories(log.toAbsolutePath().parent)
         return try {
-            withOwnerLock(owner) { launch(command, directory, log, bound, owner) }
+            withLock(owner, action)
         } catch (interrupt: ClosedByInterruptException) {
-            // Cancellation may land during an owner-record refresh as well as during Process.waitFor.
             Thread.currentThread().interrupt()
             throw InterruptedException().apply { initCause(interrupt) }
         }
     }
 
-    private fun withOwnerLock(
+    private fun <T> withLock(
         owner: OwnerRecord,
-        runCommand: () -> Int,
-    ): Int {
-        // Keep the lock file in place. Removing a locked inode would admit another writer on a different inode.
+        action: (Session) -> T,
+    ): T {
+        // Keep the inode in place: unlinking a locked file would admit a second writer.
         FileChannel.open(owner.lock, CREATE, WRITE).use { channel ->
-            val lock = checkNotNull(channel.tryLock()) { "Another process run owns ${owner.lock}" }
-            return lock.use {
+            checkNotNull(channel.tryLock()) { "Another process run owns ${owner.lock}" }.use { lock ->
                 owner.reap()
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                runCommand()
+                return action(session(owner, lock))
             }
         }
     }
 
+    private fun session(
+        owner: OwnerRecord,
+        lock: FileLock,
+    ): Session {
+        val ownerThread = Thread.currentThread()
+        return Session { request, bound ->
+            check(lock.isValid && Thread.currentThread() === ownerThread) { "Run outside its owner lock" }
+            require(!bound.isNegative) { "Negative process bound: $bound" }
+            Files.createDirectories(request.log.toAbsolutePath().parent)
+            launch(request, bound, owner)
+        }
+    }
+
+    internal data class Command(
+        val arguments: List<String>,
+        val directory: Path,
+        val log: Path,
+        val environment: Map<String, String>,
+        val append: Boolean,
+        val stderr: Path?,
+    )
+
+    /** Batch commands share the lock; appending streams partial output directly to the canonical TAP log. */
+    class Session internal constructor(
+        private val launch: (Command, Duration) -> Int,
+    ) {
+        fun run(
+            command: List<String>,
+            directory: Path,
+            log: Path,
+            bound: Duration,
+            environment: Map<String, String> = emptyMap(),
+            append: Boolean = false,
+            stderr: Path? = null,
+        ): Int = launch(Command(command, directory, log, environment, append, stderr), bound)
+    }
+
     @Suppress("TooGenericExceptionCaught") // Cleanup must also run when the wait throws an Error.
-    private fun launch(command: List<String>, directory: Path, log: Path, bound: Duration, owner: OwnerRecord): Int {
+    private fun launch(command: Command, bound: Duration, owner: OwnerRecord): Int {
         val active = ActiveRun(owner)
         val runtime = Runtime.getRuntime()
         val hook = Thread({ active.finish(terminate = true) }, "owned-process-cleanup")
         runtime.addShutdownHook(hook)
         var failure: Throwable? = null
         try {
-            val process = active.start(command, directory, log)
+            if (deadlineNanos != null && nanoTime() >= deadlineNanos) throw TimedOut()
+            val process = active.start(command)
             return await(process, bound, active)
         } catch (thrown: Throwable) {
             failure = thrown
@@ -80,14 +124,14 @@ class OwnedProcessRun(
         bound: Duration,
         active: ActiveRun,
     ): Int {
-        val started = nanoTime()
-        val limit = bound.toNanos()
+        val deadline = deadlineNanos ?: (nanoTime() + bound.toNanos())
         while (true) {
-            val remaining = (limit - (nanoTime() - started)).coerceAtLeast(0)
+            val remaining = deadline - nanoTime()
+            if (remaining <= 0L) throw TimedOut()
             if (process.waitFor(minOf(remaining, REFRESH_NANOS), TimeUnit.NANOSECONDS)) {
+                if (nanoTime() > deadline) throw TimedOut()
                 return process.exitValue()
             }
-            if (remaining == 0L) throw TimedOut()
             active.refresh()
         }
     }
@@ -118,18 +162,18 @@ class OwnedProcessRun(
         private var lastRecorded = emptySet<Identity>()
 
         @Synchronized
-        fun start(
-            command: List<String>,
-            directory: Path,
-            log: Path,
-        ): Process {
+        fun start(command: Command): Process {
             check(!finished) { "JVM shut down before process launch" }
-            val process =
-                ProcessBuilder(command)
-                    .directory(directory.toFile())
-                    .redirectErrorStream(true)
-                    .redirectOutput(log.toFile())
-                    .start()
+            val log = command.log.toFile()
+            val destination = if (command.append) ProcessBuilder.Redirect.appendTo(log) else ProcessBuilder.Redirect.to(log)
+            val builder =
+                ProcessBuilder(OwnedProcessCommand.wrap(command.arguments))
+                    .directory(command.directory.toFile())
+                    .redirectErrorStream(command.stderr == null)
+                    .redirectOutput(destination)
+            command.stderr?.let { builder.redirectError(it.toFile()) }
+            builder.environment().putAll(command.environment)
+            val process = builder.start()
             root = process
             refresh()
             return process
@@ -152,9 +196,10 @@ class OwnedProcessRun(
         fun finish(terminate: Boolean) {
             if (finished) return
             finished = true
-            if (terminate) {
+            root?.toHandle()?.let(tree::add)
+            tree.observe()
+            if (terminate || tree.hasLiveProcesses()) {
                 try {
-                    root?.toHandle()?.let(tree::add)
                     tree.stop()
                 } catch (failure: Throwable) {
                     try {
@@ -186,6 +231,8 @@ class OwnedProcessRun(
 
         fun identities(): Set<Identity> = handles.keys.toSet()
 
+        fun hasLiveProcesses(): Boolean = handles.any { (identity, handle) -> identity.matches(handle) }
+
         fun observe() {
             // Snapshot before signalling. Scan a subtree once, even when many of its children are already known.
             val scanned = mutableSetOf<ProcessHandle>()
@@ -205,6 +252,7 @@ class OwnedProcessRun(
             val exits = linkedMapOf<Identity, CompletableFuture<ProcessHandle>>()
             var interrupted = Thread.interrupted()
             try {
+                requestRootCleanup(started)
                 while (true) {
                     observe()
                     val watched = exits.size
@@ -221,6 +269,14 @@ class OwnedProcessRun(
             } finally {
                 if (interrupted) Thread.currentThread().interrupt()
             }
+        }
+
+        private fun requestRootCleanup(started: Long) {
+            val (identity, root) = handles.entries.firstOrNull() ?: return
+            if (!identity.matches(root)) return
+            root.destroy()
+            val until = started + GRACE_NANOS
+            while (identity.matches(root) && System.nanoTime() < until) LockSupport.parkNanos(CLEANUP_POLL_NANOS)
         }
 
         private fun signalAndWatch(exits: MutableMap<Identity, CompletableFuture<ProcessHandle>>) {
@@ -294,6 +350,7 @@ class OwnedProcessRun(
         val REFRESH_NANOS = TimeUnit.MILLISECONDS.toNanos(100)
         const val CLEANUP_SECONDS = 10L
         val CLEANUP_NANOS = TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS)
+        val GRACE_NANOS = TimeUnit.SECONDS.toNanos(3)
         val CLEANUP_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(20)
     }
 }

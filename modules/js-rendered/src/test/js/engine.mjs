@@ -14,16 +14,38 @@ export const TEST_TYPES = join(MODULE, "src/test/js/types");
 /** Their fixtures, `_types/<name>/*.json`: the underscore keeps them out of chartFixtures() and every product guard. */
 export const TYPE_FIXTURES = join(FIXTURES, "_types");
 
+let CACHED_LOAD_ORDER = null;
+let CACHED_SOURCES = null;
+let CACHED_TEST_TYPES = null;
+const CACHED_TEST_TYPE_SOURCES = new Map();
+const CACHED_SCRIPTS = new Map();
+
+function compiledScript(code, filename) {
+  const key = filename + "\0" + code;
+  let script = CACHED_SCRIPTS.get(key);
+  if (script === undefined) {
+    script = new vm.Script(code, { filename });
+    CACHED_SCRIPTS.set(key, script);
+  }
+  return script;
+}
+
 /** The file names of LOAD-ORDER.txt, in order. */
 export function loadOrder() {
-  return readFileSync(join(ENGINE, "LOAD-ORDER.txt"), "utf8").split("\n").filter((l) => l.trim() !== "");
+  if (CACHED_LOAD_ORDER === null) {
+    CACHED_LOAD_ORDER = readFileSync(join(ENGINE, "LOAD-ORDER.txt"), "utf8").split("\n").filter((l) => l.trim() !== "");
+  }
+  return [...CACHED_LOAD_ORDER];
 }
 
 /** {name: source} of every engine file. */
 export function sources() {
-  const out = {};
-  for (const name of loadOrder()) out[name] = readFileSync(join(ENGINE, name), "utf8");
-  return out;
+  if (CACHED_SOURCES === null) {
+    const out = {};
+    for (const name of loadOrder()) out[name] = readFileSync(join(ENGINE, name), "utf8");
+    CACHED_SOURCES = out;
+  }
+  return { ...CACHED_SOURCES };
 }
 
 /** The concatenation the sandbox compiles: every file in load order, each followed by a newline. */
@@ -40,18 +62,30 @@ export function engine(edit) {
   const srcs = sources();
   if (edit) edit(srcs);
   const ctx = vm.createContext({});
-  vm.runInContext(concatenation(srcs) + "\nthis.JsRendered = JsRendered;", ctx, { filename: "js-rendered-engine.js" });
+  compiledScript(concatenation(srcs) + "\nthis.JsRendered = JsRendered;", "js-rendered-engine.js").runInContext(ctx);
   return ctx.JsRendered;
 }
 
 /** The names of the test types (their files under src/test/js/types/, without `.js`), sorted. */
 export function testTypes() {
-  return readdirSync(TEST_TYPES).filter((f) => f.endsWith(".js")).map((f) => f.slice(0, -3)).sort();
+  if (CACHED_TEST_TYPES === null) {
+    CACHED_TEST_TYPES = readdirSync(TEST_TYPES).filter((f) => f.endsWith(".js")).map((f) => f.slice(0, -3)).sort();
+  }
+  return [...CACHED_TEST_TYPES];
 }
 
 /** The key of a test type's source in the map engineWith hands to `edit`. */
 export function testTypeKey(name) {
   return "test/types/" + name + ".js";
+}
+
+function testTypeSource(name) {
+  let text = CACHED_TEST_TYPE_SOURCES.get(name);
+  if (text === undefined) {
+    text = readFileSync(join(TEST_TYPES, name + ".js"), "utf8");
+    CACHED_TEST_TYPE_SOURCES.set(name, text);
+  }
+  return text;
 }
 
 /**
@@ -61,11 +95,11 @@ export function testTypeKey(name) {
  */
 export function engineWith(names, edit) {
   const srcs = sources();
-  for (const n of names) srcs[testTypeKey(n)] = readFileSync(join(TEST_TYPES, n + ".js"), "utf8");
+  for (const n of names) srcs[testTypeKey(n)] = testTypeSource(n);
   if (edit) edit(srcs);
   const text = concatenation(srcs) + names.map((n) => srcs[testTypeKey(n)] + "\n").join("");
   const ctx = vm.createContext({});
-  vm.runInContext(text + "\nthis.JsRendered = JsRendered;", ctx, { filename: "js-rendered-engine-with-test-types.js" });
+  compiledScript(text + "\nthis.JsRendered = JsRendered;", "js-rendered-engine-with-test-types.js").runInContext(ctx);
   return ctx.JsRendered;
 }
 

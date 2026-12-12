@@ -117,7 +117,8 @@ class ExplorerDetailBrowserTest : BrowserSuite() {
         page.waitForSelector("#template-list-wrapper a.tpl-result")
         page.locator("a.tpl-result", Page.LocatorOptions().setHasText(leaf)).first().click()
         page.waitForURL("**/templates/**")
-        page.waitForSelector(".tw-root")
+        // The cases click tabs: wait for the tab glue, not just the markup (#1263).
+        TemplateWorkspaceReady.wait(page)
     }
 
     /**

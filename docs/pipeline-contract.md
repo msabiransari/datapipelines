@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.126 (revised — see Change Log)
+**Status:** v1.129 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-12
 
 ---
 
@@ -771,7 +771,7 @@ them spell a key the same way. Lowest precedence first:
 
 | # | Tier | Keys | Who sets it |
 |---|---|---|---|
-| 1 | **org config** | `org_currency_name`, `org_currency_symbol`, `org_fiscal_start_date`, `org_week_start`, `org_timezone` — the yml path minus the `datapipelines.org.` prefix, dots and dashes as `_`. All typed `STRING`; `org_fiscal_start_date` is an `MM-DD` string the calculator kinds parse | the deployment's `application.yml` (Configuration §3.21) |
+| 1 | **org config** | `org_currency_name`, `org_currency_symbol`, `org_fiscal_start_date` (`MM-DD`), `org_week_start`, `org_timezone`, `org_locale` (canonical tag), and `org_currency_code` when configured. All are typed `STRING`. See the actual keys in [`calculators_list`](mcp-server.md#6223-calculators_list). | the deployment's `application.yml` (Configuration §3.21) |
 | 2 | **platform** | `current_date` (`DATE`, evaluated in `org_timezone`), `current_timestamp` (`TIMESTAMP`), `execution_id` (`STRING`) | the executor, at execution start |
 | 3 | **declared `parameters`** | whatever §6.2 declares, after defaulting | the pipeline body — declaring a key an org or platform value also provides IS the override, and it is visible in the body |
 | 4 | **execute-time inputs** | declared parameters (§6.3), and every key a `CALCULATOR` or value-mode `SCRIPT` node writes as an implicit **optional** input (§4.10, §4.12 — supplied → the node is skipped; unsupplied → the node runs; a multi-output calculator's keys are all-or-nothing) | the caller's `parameters` object |
@@ -786,7 +786,19 @@ save with `pipeline.validation.script_object_key_bound` (R4, §4.12). A calculat
 value for a *different* key — but a key the caller supplied skips its node (§4.10), so the two
 never contest the same key in one run. Org and platform keys are deployment constants, so the
 save-time dry render knows them: a template binding `:org_currency_symbol` validates without the
-pipeline declaring anything. None of them is a secret.
+pipeline declaring anything. A bind to `:org_currency_code` needs a configured currency code
+or a higher-precedence provider. These settings are deployment-local, so imports and promotion
+receive validate the target's own availability.
+
+**One order, on every reader (#1245).** A save resolves a reference to a key the way the run does: a
+node that writes it, then a declared parameter, then a platform key, then an org key this deployment
+defines. The type read is that tier's, in a calculator input (§12.10), a SCRIPT value input (§12.13)
+and a composition argument (§12.9) alike. The writer's `depends_on` edge is judged first: a key some
+node writes is refused in a reader that does not depend on that node, though a parameter, the platform
+or the deployment also has a value for it. The other surfaces that resolve a node outside a run — the
+editor's SQL panel, `pipelines_execute_node` and the lake reference scan — read the same deployment
+values under the bound or sampled parameters. They run no ancestor, so a key a node of the pipeline
+writes has no value there unless the caller supplies it.
 
 `end_user_id` (#1124) is not a sixth tier: it is a declared tier-3 parameter like any other. What is special is
 only who fills it on a dashboard's run — the dashboard runtime passes the relay's `DP-End-User-Id` header as that
@@ -1140,7 +1152,7 @@ The PIPELINE-node rules (§4.9). Everything here is computed against the exact p
 | `pipeline.validation.pipeline_node_has_template` | PIPELINE node has no `template` |
 | `pipeline.validation.pipeline_parameter_unmapped` | Every required-without-default child parameter is supplied |
 | `pipeline.validation.pipeline_parameter_unknown` | Every supplied key names a child declared parameter, a child CALCULATOR `context_key` or a child value-mode SCRIPT `context_key` (ANY at save time, typed by the child's pinned contract at run time) |
-| `pipeline.validation.pipeline_parameter_type_mismatch` | Literals obey the child target's wire encoding; `${ref}` resolves against the parent's Context tiers — a parent parameter, a parent calculator or scalar SCRIPT `context_key`, an org/platform key — to a value of the identical type (an ANY-output key on either side skips the check, typed only by the run) |
+| `pipeline.validation.pipeline_parameter_type_mismatch` | Literals obey the child target's wire encoding; `${ref}` resolves against the parent's Context tiers — a parent calculator or scalar SCRIPT `context_key`, a parent parameter, a platform key, an org key, in that order (§7.2) — to a value of the identical type (an ANY-output key on either side skips the check, typed only by the run) |
 | `pipeline.validation.pipeline_parameter_invalid` | A literal that coerces but breaks the child parameter's own declaration — a `constraints` bound, length or pattern, or the child's declared precision/scale (#264; the composition twin of `default_invalid`, judged by the same shared validator the child's binder applies at run, so a value that would fail at execution fails at save — §12.7's D2 promise; a child declaration today's own rules refuse falls back to the type check, its defects being the child's verdict); and a same-type `${ref}` whose parent PARAMETER descriptor does not widen losslessly into the child's (`details.reason: narrowing`, parameter-engine record §6.4 — a calculator, org or platform tier carries no descriptor and stays type-only). `details.reason` names the rule; the value text never travels |
 | `pipeline.validation.pipeline_output_on_sideeffect_child` | `output` absent when the pinned child has zero caller nodes |
 | `pipeline.validation.composition_too_deep` | Static reference-tree depth ≤ configured max (`datapipelines.pipelines.max-composition-depth`, default 5). Computed iteratively, never recursively in graph depth — §12.2's crash-safety rule applies here too. |
@@ -1158,7 +1170,7 @@ The `CALCULATOR`-node rules (§4.10, calculators design §0.3). Every one of the
 | `pipeline.validation.calculator_input_missing` | Every input the kind declares `required` is present |
 | `pipeline.validation.calculator_input_unknown` | Every supplied input name is one the kind declares, and every `$reference` names a Context key something provides — an org or platform key, a declared parameter, or another node's key |
 | `pipeline.validation.calculator_input_type_mismatch` | Literal inputs obey the kind's declared input type and §6.3's wire encoding, and a `$reference` whose type the body decides (org/platform key, declared parameter, another calculator's output — a multi-output node's key typed by its own output) must match it as well; a `LIST` input takes a JSON array |
-| `pipeline.validation.calculator_input_unordered` | A `$reference` to another node's key — and a SQL node binding `:that_key` — comes from a node that `depends_on` the producer, directly or transitively. Binding only one of a multi-output node's keys still requires the edge. Sequencing is topology, never array order |
+| `pipeline.validation.calculator_input_unordered` | A `$reference` to another node's key — and a SQL node binding `:that_key` — comes from a node that `depends_on` the producer, directly or transitively; so does a SQL node whose pinned imports bind it at any depth, a composition argument `${that_key}` (§12.9) and a SCRIPT value input (§12.13). An org, platform or parameter value of the same name does not satisfy the reader (§7.2). Binding only one of a multi-output node's keys still requires the edge. Sequencing is topology, never array order |
 | `pipeline.validation.calculator_output_collision` | Every key a node writes collides with nothing: not a declared parameter (a calculator may shadow an org or platform key, never a parameter), and not another node's key — one writer per key per pipeline |
 | `pipeline.validation.calculator_output_name_invalid` | Every key a node writes — `context_key`, or each `context_keys` value — matches §6.1's `[a-z_][a-z0-9_]*` |
 | `pipeline.validation.calculator_output_shape_mismatch` | `context_key` XOR `context_keys`, and the field fits the kind: `context_keys` on a single-output kind, `context_key` on a multi-output kind, BOTH fields present, or neither — all refused. `details.reason` names which (`single_output_kind` / `multi_output_kind` / `both_fields` / `neither_field`) |
@@ -1223,7 +1235,7 @@ Error codes follow the format `{domain}.{entity}.{failure}`. Codes are lowercase
 | `pipeline.import.missing_datasource` | 400 | Imported pipeline references a datasource name not registered in this env (as `source` or `output.datasource`) |
 | `pipeline.import.missing_template` | 400 | Imported pipeline references a template version not present in this env |
 | `pipeline.import.version_conflict` | 409 | Pipeline id+version already exists **with different content** (or the id collides with a soft-deleted pipeline's retained id); a same-hash re-import of an existing released version is an idempotent no-op (preserved-version import rules: [Versioning §9.2](versioning.md#92-import-with-preserved-versions)) |
-| `pipeline.import.context_key_missing` | 409 | The imported body binds a Context key this deployment does not provide — an `org_*` key the target's `datapipelines.org.*` block does not define, most often because the body was authored on a deployment with a key this one lacks (Configuration §3.21). Refused rather than silently defaulted: a promoted pipeline reading a made-up currency or fiscal start produces wrong numbers with no error anywhere |
+| `pipeline.import.context_key_missing` | 409 | The imported body reads a Context key this deployment does not provide — an `org_*` key the target's `datapipelines.org.*` block does not define and the body neither declares as a parameter nor writes from a node: a `"$key"` input, a composition argument `"${key}"`, a `:key` bind in a pinned template or any library it imports, or a FreeMarker directive that cannot render without it. Most often because the body was authored on a deployment with a key this one lacks (Configuration §3.21). Refused rather than silently defaulted: a promoted pipeline reading a made-up currency or fiscal start produces wrong numbers with no error anywhere |
 | `pipeline.import.hash_mismatch` | 400 | Import payload's declared `body_hash` doesn't match the hash recomputed from its body — transfer corruption or canonicalization drift between app versions ([Versioning §9.2](versioning.md#92-import-with-preserved-versions)) |
 
 ### 13.3 Pipeline execution (run-time)
@@ -1287,7 +1299,6 @@ Error codes follow the format `{domain}.{entity}.{failure}`. Codes are lowercase
 | `pipeline.staging.scratch_exhausted` | 500 | A DuckDB staging database's scratch reservation does not fit in the aggregate (`datapipelines.lake.admission.scratch-bytes`); refused before any file exists, retryable once a running execution releases its reservation ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
 | `pipeline.staging.scratch_blocked` | 500 | A DuckDB staging database's scratch reservation can never fit: it exceeds the aggregate (`datapipelines.lake.admission.scratch-bytes`) less the leftover files in the scratch directory nobody can vouch for, or with none the aggregate itself; refused before any file exists, not retryable until an operator clears the scratch directory while no instance uses it or raises the aggregate ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
 | `pipeline.staging.scratch_limit_exceeded` | 500 | A DuckDB staging database outgrew its own scratch reservation: the engine refused a spill past `max_temp_directory_size`, or the database file, WAL and spill directory measured more than the reservation after a write ([Staging §8.5](staging.md#85-the-duckdb-engine)) |
-| `pipeline.staging.result_incomplete` | 500 | TEMPORARY (#994): a DuckDB staging read ended after a different number of rows than the engine counted for it in the same snapshot — the pinned driver ended a streamed cursor without the engine's error; details `rows_read`, `rows_expected`, `reader`, never SQL text or a row value ([Staging §8.3, §8.5](staging.md#85-the-duckdb-engine)) |
 
 ### 13.6 Type mapping
 
@@ -1338,7 +1349,7 @@ Defined and described in [Datasources §9–10](datasources.md#9-validation-rule
 | `datasource.validation.password_missing` | 400 | `password` required on create |
 | `datasource.validation.properties_invalid` | 400 | Test pool build rejected a `hikari`/`jdbc` property |
 | `datasource.validation.property_empty` | 400 | A DECLARED dialect property carries an empty, whitespace-only or null value — refused at register/update (and bootstrap) rather than stored as `""` (109 §B); the field names the key |
-| `datasource.validation.metadata_target_forbidden` | 400 | The datasource reaches the application's own metadata database, or signs in as one of its logins (#1236; [Datasources §5.9](datasources.md#59-the-metadata-database-is-never-a-datasource)). Refused at save, at the connection test and before any run opens a connection; no connection is made. `details.reason` is `target` or `login` |
+| `datasource.validation.metadata_target_forbidden` | 400 | The datasource reaches the application's own metadata database, or signs in as one of its logins (#1236; [Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). Refused at save, at the connection test and before any run opens a connection; no connection is made. `details.reason` is `target` or `login` |
 | `datasource.validation.query_timeout_invalid` | 400 | `query_timeout_seconds` present but < 1 |
 | `datasource.validation.duplicate_name` | 409 | Name already exists — the namespace is global across workspaces too (workspaces design §3: `name` stays the PK/AAD anchor) |
 | `datasource.validation.workspace_forbidden` | 400 | Workspaces D8 refusal: anyone below super admin sent `global: true` on create or the `global` flag in either value on update, or mutated an INSTANCE datasource — one owned by no workspace, what `global: true` registers since V23 (update, a `readonly` flip, delete, a lake-table registry write) — or named an owning workspace the caller cannot access; `global: true` together with `workspace`; registering or re-pointing an in-process engine below super admin (#186); and every datasource write below super admin while `member-datasources-enabled` is off (workspaces design §8) |
@@ -2216,7 +2227,9 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-11 | v1.127 | 1236 (#1236) | §13.8 gains `datasource.validation.metadata_target_forbidden` (400, `details.reason` `target` or `login`): a datasource that reaches the application's own metadata database, or signs in as one of its logins, is refused at save, at the connection test and before a run connects. A run carries this code rather than `pipeline.execution.datasource_unreachable`. |
+| 2026-12-11 | v1.129 | 1236 (#1236) — renumbered at sync after #1245's v1.128 | §13.8 gains `datasource.validation.metadata_target_forbidden` (400, `details.reason` `target` or `login`): a datasource that reaches the application's own metadata database, or signs in as one of its logins, is refused at save, at the connection test and before a run connects. A run carries this code rather than `pipeline.execution.datasource_unreachable`. |
+| 2026-12-10 | v1.128 | 1245 (#1245) | **The deployment's own values, on every reader.** §7.2 states the one order a save and a run resolve a key in, and what a node resolved outside a run reads. §12.9: a composition argument names its tier in that order. §12.10 `calculator_input_unordered` also covers a composition argument and a bind inside a pinned import; a parameter, platform or org value of the same name does not satisfy the reader. §13.2 `pipeline.import.context_key_missing` also covers a composition argument, a directive and a bind inside a pinned import, on the import and on each release a promotion step lands; a key a SCRIPT node writes counts as provided. No code added. |
+| 2026-12-10 | v1.127 | 1229 (#1229) | §13.5 loses the temporary `pipeline.staging.result_incomplete` (#994): the pinned DuckDB driver (2.0.1.0) raises a mid-stream engine error itself, which fails the node as any other query failure does. |
 | 2026-12-06 | v1.126 | 1135 r5 (#1135) | **H2 pickers never read the end user** (the owner's ruling of 2026-12-06). **§13.20 gains `parameter.validation.end_user_unsupported`** (400, `details.reason` `reads_end_user` or `undecided`) for a template-backed source on an H2 datasource; the §13.20 lead names `details.reason = end_user_unsupported` on a stored picker's `pipeline.node.query_execution_failed`. §13 rows 544 → 545, landed in the SAME commit as the constants. |
 | 2026-12-06 | v1.125 | 1135 (#1135) | **A picker that reads the end user.** **§13.20 gains `parameter.evaluate.end_user_required`** (409, `details.reason` `reads_end_user` or `undecided`): a set whose pinned queries bind `:end_user_id` is evaluated through a dashboard only; `parameter.validation.name_reserved` also covers the name `end_user_id` (`reason: end_user`) at save, import, release and restore; `unknown_parameter` always refuses a selection of that name. §13 rows 543 → 544, landed in the SAME commit as the constants and `ApiErrorCatalog` rows. |
 | 2026-12-04 | v1.124 | 1124 (#1124) | **The end user's id.** §6.2: `end_user_id` is a reserved parameter name — a required, single `STRING` — and §12.7 gains `pipeline.validation.end_user_parameter_shape` (400). §7.2: one sentence on who fills it on a dashboard's run. **§13.23 gains `dashboard.end_user.refused`** (400 for a malformed `DP-End-User-Id`, 403 `caller_may_not_send` for a caller that may not send it) **and `dashboard.end_user.missing`** (400). §13 rows 541 → 543 and §12 codes 91 → 92, landed in the SAME commit as the constants and `ApiErrorCatalog` rows. |

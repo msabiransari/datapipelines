@@ -444,10 +444,14 @@ class ConnectionPoolManagerTest {
         //
         // Growth is forced by softEvict: it retires the pool's one warm connection, so the next
         // lease asks Hikari to CREATE — exactly the post-build creation path a maxLifetime
-        // replacement rides in production. The tiny connectionTimeout keeps the failing borrow
-        // bounded; HikariCP 6.3.3's createTimeoutException copies the driver's SQLState onto
-        // the timeout exception and chains it via nextException, which is what makes the 28000
-        // observable here at all.
+        // replacement rides in production. connectionTimeout bounds the failing borrow;
+        // HikariCP 6.3.3's createTimeoutException copies the driver's SQLState onto the timeout
+        // exception and chains it via nextException, which is what makes the 28000 observable
+        // here at all. It copies only a create that has ALREADY failed when the deadline fires
+        // (it reads lastConnectionFailure then), so the deadline must outlast the failed create
+        // on Hikari's creator thread. 500 ms did not under load: the state came back null on CI
+        // run 47558467748, on develop CI at 9d58e05a7 and in a full local gate on 2026-12-11
+        // (#1212). The borrow always waits the whole deadline, so this costs the test that time.
         val scratch = Files.createTempDirectory("dp-l2-pool")
         val dbFile = scratch.resolve("rotate-l2") // no suffix: H2 appends .mv.db (ConnectionInfo :467)
         val datasource =
@@ -465,7 +469,7 @@ class ConnectionPoolManagerTest {
                             mapOf(
                                 "maximumPoolSize" to 1,
                                 "minimumIdle" to 1,
-                                "connectionTimeout" to 500,
+                                "connectionTimeout" to FAILED_CREATE_DEADLINE_MS,
                             ),
                     ),
             )
@@ -532,5 +536,8 @@ class ConnectionPoolManagerTest {
         const val WIDEN_WINDOW_MS = 25L
         const val TIMEOUT_SECONDS = 30L
         const val CEILING_SECONDS = 90L
+
+        /** Ten times the 500 ms that the failed create outlasted under load (#1212, the rotated-password case). */
+        const val FAILED_CREATE_DEADLINE_MS = 5_000L
     }
 }

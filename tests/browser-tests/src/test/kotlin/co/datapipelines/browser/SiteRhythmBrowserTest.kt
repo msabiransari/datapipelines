@@ -40,10 +40,14 @@ class SiteRhythmBrowserTest : BrowserSuite() {
     fun `every section's head gap equals the token, on every page at both widths`() {
         startTrace()
         val offenders = mutableListOf<String>()
-        viewports.forEach { (w, h) ->
-            val expected = if (w >= 768) DESKTOP_GAP else PHONE_GAP
-            page.setViewportSize(w, h)
-            sitePages.forEach { route -> headGaps(route, w, h, expected, offenders) }
+        sitePages.forEach { route ->
+            page.setViewportSize(viewports.first().first, viewports.first().second)
+            page.navigate("$baseUrl$route")
+            viewports.forEach { (w, h) ->
+                val expected = if (w >= 768) DESKTOP_GAP else PHONE_GAP
+                page.setViewportSize(w, h)
+                headGaps(route, w, h, expected, offenders)
+            }
         }
         withClue("head gaps off the token") { offenders.shouldBeEmpty() }
     }
@@ -52,11 +56,15 @@ class SiteRhythmBrowserTest : BrowserSuite() {
     fun `cards carry the token padding and no grid row stretches a short card tall`() {
         startTrace()
         val offenders = mutableListOf<String>()
-        viewports.forEach { (w, h) ->
-            val expectedPadding = if (w >= 1024) DESKTOP_CARD_PADDING else PHONE_CARD_PADDING
-            page.setViewportSize(w, h)
-            sitePages.forEach { route -> cardPadding(route, w, h, expectedPadding, offenders) }
-            rowStretch(offenders, w, h)
+        sitePages.forEach { route ->
+            page.setViewportSize(viewports.first().first, viewports.first().second)
+            page.navigate("$baseUrl$route")
+            viewports.forEach { (w, h) ->
+                val expectedPadding = if (w >= 1024) DESKTOP_CARD_PADDING else PHONE_CARD_PADDING
+                page.setViewportSize(w, h)
+                cardPadding(route, w, h, expectedPadding, offenders)
+                if (route == "/how-it-works") rowStretch(offenders, w, h)
+            }
         }
         withClue("card padding / row-stretch offenders") { offenders.shouldBeEmpty() }
     }
@@ -77,17 +85,18 @@ class SiteRhythmBrowserTest : BrowserSuite() {
     fun `no two blocks of text touch on any linked page at both widths`() {
         startTrace()
         page.navigate("$baseUrl/")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val routes = (page.evaluate(LINKED_ROUTES_JS) as List<String>).distinct().sorted()
         withClue("route discovery is non-vacuous") { (routes.size >= MIN_LINKED_ROUTES) shouldBe true }
         val offenders = mutableListOf<String>()
         var pairsSeen = 0L
-        viewports.forEach { (w, h) ->
-            page.setViewportSize(w, h)
-            routes.forEach { route ->
-                page.navigate("$baseUrl$route")
-                page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        routes.forEach { route ->
+            page.setViewportSize(viewports.first().first, viewports.first().second)
+            page.navigate("$baseUrl$route")
+            viewports.forEach { (w, h) ->
+                page.setViewportSize(w, h)
+                waitForSitePageReady(page)
                 @Suppress("UNCHECKED_CAST")
                 val result = page.evaluate(TIGHT_PAIRS_JS) as Map<String, Any>
                 pairsSeen += (result["pairs"] as Number).toLong()
@@ -105,15 +114,19 @@ class SiteRhythmBrowserTest : BrowserSuite() {
     fun `the worked example and the primary call are above the fold and no page scrolls sideways`() {
         startTrace()
         val offenders = mutableListOf<String>()
-        viewports.forEach { (w, h) ->
-            page.setViewportSize(w, h)
-            sitePages.forEach { route -> sideways(route, w, h, offenders) }
-            aboveFold(w, h, offenders)
+        sitePages.forEach { route ->
+            page.setViewportSize(viewports.first().first, viewports.first().second)
+            page.navigate("$baseUrl$route")
+            viewports.forEach { (w, h) ->
+                page.setViewportSize(w, h)
+                sideways(route, w, h, offenders)
+                if (route == "/") aboveFold(w, h, offenders)
+            }
         }
         withClue("fold / overflow offenders") { offenders.shouldBeEmpty() }
     }
 
-    /** (a) on one page at one width. The lede carve-out is the RULE, not an exception:
+    /** (a) on one already-navigated page at one width. The lede carve-out is the RULE, not an exception:
      *  a `.section-lede` deliberately keeps 16px under its h2 and passes the head gap on
      *  to ITS first sibling (119 §A.1) — so an h2 → lede gap asserts 16, a plain h2 →
      *  body gap asserts the token, and a lede → body gap asserts the token too. */
@@ -124,8 +137,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         expected: Double,
         offenders: MutableList<String>,
     ) {
-        page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val gaps = page.evaluate(HEAD_GAPS_JS) as List<Map<String, Any>>
         withClue("$route at ${w}x$h: no section h2 with a following element — the sweep checked nothing") {
@@ -141,7 +153,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         }
     }
 
-    /** (b) on one page at one width. */
+    /** (b) on one already-navigated page at one width. */
     private fun cardPadding(
         route: String,
         w: Int,
@@ -149,8 +161,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         expected: Double,
         offenders: MutableList<String>,
     ) {
-        page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val paddings =
             page.evaluate(
@@ -170,8 +181,6 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         w: Int,
         h: Int,
     ) {
-        page.navigate("$baseUrl/how-it-works")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
         @Suppress("UNCHECKED_CAST")
         val rows = page.evaluate(ROW_HEIGHTS_JS) as List<List<List<Any>>>
         withClue("how-it-works at ${w}x$h: no grid rows found — the sweep checked nothing") {
@@ -191,15 +200,14 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         }
     }
 
-    /** (e) on one page at one width. */
+    /** (e) on one already-navigated page at one width. */
     private fun sideways(
         route: String,
         w: Int,
         h: Int,
         offenders: MutableList<String>,
     ) {
-        page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         // The whole document is the scroll container on the site (no app shell); any pixel
         // of horizontal overflow is a defect at either width.
         val over =
@@ -235,8 +243,6 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         h: Int,
         offenders: MutableList<String>,
     ) {
-        page.navigate("$baseUrl/")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
         val selector = if (w >= 768) "#example" else ".hero-copy .btn-primary"
         val top =
             (

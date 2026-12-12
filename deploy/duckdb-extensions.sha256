@@ -1,14 +1,14 @@
-# DuckDB core v1.5.6; SHA-256 of decompressed distributed bytes.
+# DuckDB core v2.0.1; SHA-256 of decompressed distributed bytes.
 # Re-derive: curl -fsSL https://extensions.duckdb.org/<path>.gz | gunzip | sha256sum
-# httpfs commit=4bc690d
-# aws commit=28c853c
-# iceberg commit=890b78a9c
-# avro commit=f9d5902
-b20da226f598bffdca32811b10332b7bf492b20d4ee99096d1bbc02cf72d2f43  v1.5.6/linux_amd64/avro.duckdb_extension
-582a2753fe2870199c6dc0325e215c54515a77b15f43b5c96c118e62f8e08708  v1.5.6/linux_amd64/aws.duckdb_extension
-ff36e7d2561e21b958c243c6bd5f6a10cfc055a98ea76c0280b94728b57588e2  v1.5.6/linux_amd64/httpfs.duckdb_extension
-2bdd905d59f589443ac6de471be5bd62612622ef57c5efa16ad19686653bf13f  v1.5.6/linux_amd64/iceberg.duckdb_extension
-b7e1f43f024f4b30a3151fda29818ff9a009ce8630f189dc896f2fbcf0975a92  v1.5.6/linux_arm64/avro.duckdb_extension
-2f19aa1213bb15091282cbcee498a742980c0b625e0a2ae370ec4f335986ef27  v1.5.6/linux_arm64/aws.duckdb_extension
-ae940d800b7f938a4848d0eebcffb28dda0bbed76987f11dc55faa6d1a86db0d  v1.5.6/linux_arm64/httpfs.duckdb_extension
-313c6d741311380bb781383a8c61d1411f1667069a82a52b385bc69f36019973  v1.5.6/linux_arm64/iceberg.duckdb_extension
+# httpfs commit=f71cfdb4bf
+# aws commit=9ba41b09a0
+# iceberg commit=f979b5b28a
+# avro commit=4176191c96
+a6ba0dc733b78f5a7541fa59ed7b72edb6ae205d93e2f471b2935191e51b9e21  v2.0.1/linux_amd64/avro.duckdb_extension
+527d40a1c7747b71d52c72cdb8f8bed4fe36266382c4778cb90c3efc3a97b6ab  v2.0.1/linux_amd64/aws.duckdb_extension
+b66f800b84197768a9cc4d65c293d824c94f37f04b3d640c970d2e79aad8f7b0  v2.0.1/linux_amd64/httpfs.duckdb_extension
+42d781e40bdb23f9c89e9b7218d2bbe17568449fa1cbdae3bf9d9e0f773ef2b0  v2.0.1/linux_amd64/iceberg.duckdb_extension
+be6f927c2bcf25fe4da383bc2e276fcd91a74be8da217704685d5a0910a7b7ed  v2.0.1/linux_arm64/avro.duckdb_extension
+ec91643ff831c66a18f7e77166b770a9bf42126c3f6ca8014adb38933d4f1ef5  v2.0.1/linux_arm64/aws.duckdb_extension
+d8bb1c0ecb28ca10c6be7d293f1518875bd1f0054beda8b5ffdde3b4436cbac3  v2.0.1/linux_arm64/httpfs.duckdb_extension
+91981c5b2091ae22179232643862f6929031b7f911a5aea075d8df1e1c4a3c60  v2.0.1/linux_arm64/iceberg.duckdb_extension

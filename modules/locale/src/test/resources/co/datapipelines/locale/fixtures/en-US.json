@@ -1,0 +1,6 @@
+{
+  "fixture.rows": { "one": "one row", "other": "other {count}" },
+  "fixture.rows-in": { "one": "One row in {table}", "other": "{count} rows in {table}, {table}" },
+  "fixture.moved": "{name} moved to {place}.",
+  "fixture.ready": "Ready"
+}

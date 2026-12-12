@@ -127,6 +127,10 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // a pure function of its inputs, and the executor's freedom to evaluate one anywhere depends
     // on that. Adding a second entry here is the change a reviewer must refuse.
     ":modules:calculators" to setOf(":modules:typesystem"),
+    // #1247 (DP Locale implementation record §4) — layer 1: the shipped message packs and, from #1248, the typed display
+    // formatting. Its only edge is typesystem, for the supported locale tags and the logical types; a renderer or a
+    // settings edge here would tie plain text to one consumer.
+    ":modules:locale" to setOf(":modules:typesystem"),
     // 7a script engine — layer 0 beside typesystem. The seam evaluates untrusted script
     // bodies as pure functions of their JSON input (transform-nodes design §4.1); its only
     // internal edge is typesystem, for the canonical LogicalType/ColumnSchema the type gate
@@ -314,7 +318,7 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:log-capture",
     ),
     // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
-    // identity-statement filter, and test-only `typesystem` for its boundary test's datasource (module-structure §5.10).
+    // identity-statement filter. `typesystem` supplies the supported presentation locale registry at startup.
     ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
     ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture"),
     // #987 — test-only `js-rendered` (module-structure §5.12): the page's engine files compared with the module's own bytes,

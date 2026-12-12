@@ -366,6 +366,63 @@ ok 'case 6b: a gate refuses an older pregate copy'
 pgres::_run_fixture "$F" || fail 'case 7: pregate could not run after holders exited'
 ok 'case 7: every slot and the old lock are released on exit'
 
+# (8) the lint lock is per checkout: a lint conflicts only with work in its own checkout.
+slots_free() { # a contender's children may hold its slot for a moment after it exits
+  local i
+  for i in $(seq 1 200); do
+    verification::_held "$CACHE/verification.slot.0" || verification::_held "$CACHE/verification.slot.1" || return 0
+    sleep 0.05
+  done
+  return 1
+}
+lint_in() { # checkout → rc, combined output in $T/refused
+  rc=0
+  bash "$1/scripts/pregate.sh" --lint-only HEAD 9>&- 10>&- 11>&- > "$T/refused" 2>&1 || rc=$?
+}
+(
+  verification::lock gate "$T" || fail 'case 8a: gate holder'
+  before="$(argv_count)"; lint_in "$F"
+  [ "$rc" -eq 0 ] || fail "case 8a: lint refused beside a gate elsewhere ($rc): $(grep -m2 '^verification' "$T/refused")"
+  [ "$(argv_count)" -gt "$before" ] || fail 'case 8a: lint launched no Gradle'
+)
+(
+  verification::lock lint "$T/other" || fail 'case 8b: lint holder elsewhere'
+  lint_in "$F"
+  [ "$rc" -eq 0 ] || fail "case 8b: a lint elsewhere refused this checkout's lint ($rc)"
+  contend "$F/scripts/pregate.sh"
+  [ "$rc" -eq 0 ] || fail "case 8b: a lint elsewhere refused this checkout's pregate ($rc)"
+)
+(
+  verification::lock lint "$F" || fail 'case 8c: lint holder here'
+  ! verification::_held "$CACHE/verification.slot.0" && ! verification::_held "$CACHE/verification.lock" ||
+    fail 'case 8c: a lint took a slot or the old lock'
+  lint_in "$F"
+  [ "$rc" -eq 75 ] && grep -q 'a lint is already running in this checkout' "$T/refused" || fail "case 8c: second lint here not refused ($rc)"
+  refused_pregate 'case 8c'
+  grep -q 'a lint in this checkout' "$T/refused" || fail 'case 8c: pregate refusal did not name the lint'
+  slots_free || fail 'case 8c: the slots stayed held after the contenders exited'
+  (
+    exec 9>&- 10>&- 11>&-
+    # A subshell: the gate's exec would make a 2> on this call this shell's stderr from then on.
+    rc=0; (verification::lock gate "$F") 2> "$T/refused" || rc=$?
+    [ "$rc" -eq 75 ] && grep -q 'a lint is running in this checkout' "$T/refused" ||
+      fail "case 8c: gate here not refused ($rc): $(head -c 300 "$T/refused")"
+    ! verification::_held "$CACHE/verification.slot.0" && ! verification::_held "$CACHE/verification.lock" ||
+      fail 'case 8c: refused gate kept a slot or the old lock'
+  )
+)
+(
+  verification::lock fixture "$F" || fail 'case 8d: pregate-class holder here'
+  lint_in "$F"
+  [ "$rc" -eq 75 ] && grep -q "slot=0 kind=fixture .*cwd=$F " "$T/refused" || fail "case 8d: lint beside this checkout's holder not refused ($rc)"
+)
+eval "$(sed -n '/^PREGATE_LINT_WORKERS=/,/^}/p' "$ROOT/scripts/pregate.sh")"
+wide=(--parallel --max-workers=12 -Pdp.test.forks=6); narrow=(--no-parallel --max-workers=1)
+pregate_lint_width wide; pregate_lint_width narrow
+[ "${wide[*]}" = "--parallel --max-workers=$PREGATE_LINT_WORKERS -Pdp.test.forks=6" ] || fail "case 8e: lint width not capped: ${wide[*]}"
+[ "${narrow[*]}" = '--no-parallel --max-workers=1' ] || fail "case 8e: lint width raised a serial run: ${narrow[*]}"
+ok 'case 8: lint takes its own checkout only, beside gates, pregates and lints elsewhere, capped in width'
+
 # (9)/(10) the memory floor refuses before any record or evidence; 0 admits.
 FC="$T/floor-cache"
 memtotal="$(awk '/^MemTotal:/ { print int($2 / 1024) + 1; exit }' /proc/meminfo)"
@@ -1009,14 +1066,46 @@ gate_after_invocation 1 "$d/two.log" "$d/modules" "$d/tests" "$d/buildSrc" || tr
 gc_check C17a crash "$(gc_rc gate_crashed "$d/one.log")"
 gc_check C17b nocrash "$(gc_rc gate_crashed "$d/two.log")"
 
-# C18: gate.sh's run() classifies right after its ./gradlew line, output discarded, before
-# the echo that IS run()'s stdout.
-wiring="$(sed -n '/^run() {/,/^}/p' "$ROOT/scripts/gate.sh" | awk '
-  /^[[:space:]]*\.\/gradlew / { g = NR }
+# C18: the stage runner must return (including the workstation child drain) before
+# classification, and classification must precede publication of the stage result.
+wiring="$(sed -n '/^run_stage() {/,/^}/p' "$ROOT/scripts/gate.sh" | awk '
+  /^[[:space:]]*verification::run_stage \.\/gradlew .*\|\| rc=\$\?/ { g = NR }
+  /^[[:space:]]*verification::require_stage_owner / { d = NR }
   /^[[:space:]]*gate_after_invocation .*> \/dev\/null 2>&1/ { a = NR }
-  /^[[:space:]]*echo / { e = NR }
-  END { print ((g && a && e && g < a && a < e) ? "wired" : "unwired") }')"
+  /^[[:space:]]*printf -v "\$out_var"/ { e = NR }
+  END { print ((g && d && a && e && g < d && d < a && a < e) ? "wired" : "unwired") }')"
 gc_check C18 wired "$wiring"
+
+# Losing the stage owner must also stop a diagnostic or formatter run.
+stage_failure=0
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  workstation_stage() { return 125; }
+  rc=0
+  verification::run_stage true > "$d/stage.log" 2>&1 || rc=$?
+  verification::require_stage_owner "$rc" "$d/stage.log"
+  touch "$d/continued-after-owner-loss"
+) 2> "$d/owner-loss.log" || stage_failure=$?
+[[ $stage_failure == 125 && ! -e "$d/continued-after-owner-loss" ]] || fail 'advanced after losing the stage owner'
+
+grep -qF "$d/stage.log" "$d/owner-loss.log" || fail 'ownership failure omitted the stage log from stderr'
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  rc=0; verification::run_stage bash -c 'exit 125' || rc=$?
+  verification::require_stage_owner "$rc" "$d/stage.log"
+  [[ $rc == 125 ]]
+) || fail 'portable stage status 125 lost its normal failure handling'
+
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  verification::check_gradle_args -Fstrict -Flenient -Msha256 -- --continuous || exit 1
+  for option in -qt -tq --daemon --foreground --continuous -Dorg.gradle.daemon=TRUE; do
+    if verification::check_gradle_args "$option"; then exit 1; fi
+  done
+  for option in -P --project-prop; do
+    if verification::check_gradle_args "$option" kotlin.compiler.execution.strategy=DAEMON; then exit 1; fi
+  done
+) 2> "$d/argument-validation.log" || fail 'Gradle foreground argument validation'
 
 d="$(gc_case c19)"; gc_log "$d/step.log" 'java.nio.file.NoSuchFileException at FooTest.kt:42'
 gc_xml "$(gc_res "$d")" error 'fixture file missing' 'java.nio.file.NoSuchFileException: /tmp/fixture.csv
@@ -1845,3 +1934,45 @@ fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
 grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [committed]: Café.kt listed outside the changes'
 [ "$rc" -eq 0 ] || fail "T17 [committed]: exit $rc"
 ok '#1147 T17 [committed]: a Café.kt changed in a commit since the base selects :modules:auth and is one of the changes'
+
+# TAP preservation across back-to-back gate invocations: a failed cycle1-2-build archives fresh
+# Node TAP files under <log>.tap before cycle1-3-incremental wipes build/editor-js-test-relay/*.tap;
+# stale TAP files older than <log>.started and symlinks are ignored, and a green re-run clears stale
+# <log>.tap directories.
+tap_case="$T/tap-preserve"
+mkdir -p "$tap_case/logs" "$tap_case/modules/web/build/editor-js-test-relay" "$tap_case/modules/web/build/editor-js-test"
+printf 'TAP version 13\nnot ok 1 - stale failure\n' > "$tap_case/modules/web/build/editor-js-test/stale.test.mjs.tap"
+touch -d '2026-01-01T00:00:00Z' "$tap_case/modules/web/build/editor-js-test/stale.test.mjs.tap"
+: > "$tap_case/logs/cycle1-2-build.log.started"
+: > "$tap_case/logs/cycle1-2-build.log"
+printf 'TAP version 13\nnot ok 1 - A.1 reference relay passes\n  ---\n  R10.non-stream-total\n  ...\n' \
+  > "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+ln -s "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap" \
+  "$tap_case/modules/web/build/editor-js-test-relay/linked.tap"
+mkdir -p "$tap_case/outside/editor-js-test" "$tap_case/modules/linked-mod"
+printf 'TAP version 13\nnot ok 1 - outside build tree\n' > "$tap_case/outside/editor-js-test/outside.test.mjs.tap"
+ln -s "$tap_case/outside" "$tap_case/modules/linked-mod/build"
+gate_after_invocation 1 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"
+# Simulate cycle1-3-incremental resetTapDirectory wiping and replacing the build directory TAP:
+rm -rf "$tap_case/modules/web/build/editor-js-test-relay"
+mkdir -p "$tap_case/modules/web/build/editor-js-test-relay"
+printf 'TAP version 13\nok 1 - A.1 reference relay passes\n' \
+  > "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+: > "$tap_case/logs/cycle1-3-incremental.log.started"
+: > "$tap_case/logs/cycle1-3-incremental.log"
+gate_after_invocation 0 "$tap_case/logs/cycle1-3-incremental.log" "$tap_case/modules"
+preserved_tap="$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+[ -f "$preserved_tap" ] && grep -qF 'not ok 1 - A.1 reference relay passes' "$preserved_tap" \
+  || fail 'TAP preservation: failed cycle1-2-build TAP was lost after cycle1-3-incremental wipe'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test/stale.test.mjs.tap" ] \
+  || fail 'TAP preservation: stale TAP older than <log>.started was falsely archived'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/linked.tap" ] \
+  || fail 'TAP preservation: symlinked TAP was archived'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/linked-mod" ] \
+  || fail 'TAP preservation: TAP behind a symlinked build ancestor was archived'
+[ ! -e "$tap_case/logs/cycle1-3-incremental.log.tap" ] \
+  || fail 'TAP preservation: green cycle1-3-incremental created a .tap archive'
+gate_after_invocation 0 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap" ] \
+  || fail 'TAP preservation: green re-run did not clear prior <log>.tap archive'
+ok 'TAP preservation: gate_after_invocation preserves fresh failed TAP across resetTapDirectory, ignores stale/symlink TAP, and clears on green'

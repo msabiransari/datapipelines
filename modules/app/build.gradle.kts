@@ -4,7 +4,7 @@ import org.springframework.boot.gradle.tasks.bundling.BootJar
 import org.springframework.boot.gradle.tasks.run.BootRun
 import java.time.Instant
 
-// module-structure.md §5.10 — allowed internal deps: web only (§4.2).
+// module-structure.md §5.10 — composition and startup validation (§4.2).
 // Contains main(), configuration, logback config and the Flyway migrations.
 // No domain code.
 plugins {
@@ -17,6 +17,8 @@ dependencies {
     // #1135 r4 F3 — the log boundary's TurboFilter (co.datapipelines.logging.IdentityStatementLogFilter) reads the
     // lease's IdentityStatementScope; logging configuration only, no domain code (module-structure §5.10).
     implementation(project(":modules:datasources"))
+    // The startup validator uses the shared presentation locale registry.
+    implementation(project(":modules:typesystem"))
 
     implementation(libs.spring.boot.starter)
     implementation(libs.spring.boot.starter.actuator)
@@ -46,8 +48,6 @@ dependencies {
 
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
-    // #1135 r4 F3 — the pool-warning boundary test builds a datasource, whose dialect is a typesystem type.
-    testImplementation(project(":modules:typesystem"))
     testImplementation(libs.spring.boot.starter.test)
     // The @SpringBootTest smoke test brings its own Postgres and Redis so it is
     // self-contained — it must not depend on deploy/compose.laptop-infra.yml being up.

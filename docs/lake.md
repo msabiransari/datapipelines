@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.39 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction)
+**Status:** v1.40 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -402,10 +402,7 @@ the scan. The sort spills into the delivery's existing scratch reservation (`max
 `staging-expansion-factor`) on the staging connection's own memory limit; a sort that does not fit fails the append
 with `pipeline.staging.scratch_limit_exceeded`, the delivery ends `FAILED` in phase `publish` with that code, and
 nothing is committed. A sort that exhausts the staging memory limit instead is reported as `lake.append.failed`, with
-`pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A scan of the stable result that ended short of
-the rows the engine counted for it (a mid-stream engine failure the pinned DuckDB driver did not report, TEMPORARY,
-#994; [Staging §8.3](staging.md#83-failure-handling)) is reported the same way: `lake.append.failed`, with
-`pipeline.staging.result_incomplete` in the delivery's failure code. A floating-point column is never a sort column
+`pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A floating-point column is never a sort column
 (#935, until #971); the writer refuses to order by one.
 
 Before committing, DP conditionally creates
@@ -609,7 +606,8 @@ attempt ends a reader, counted from its first GET, by **end-by = (`http_retries`
 measured landing 1.0 s after the max-age; the allowance adds 1 s for the fresh connection's setup) plus the sleeps
 between retries. The formula lives in one place, `LakeHttpBounds.egressReaderEndByMillis`, whose test pins the shipped figure, and the
 boot line `event=lake.egress_proxy_verified` prints it as `reader_end_by_ms` (measured at a 20 s max-age: three cut
-attempts, the reader ended at 63.1 s; without the cap it was still reading at 80 s). The
+attempts, the reader ended at 63.1 s; without the cap it was still reading at 80 s). It counts cut transfers: from
+DuckDB 2.0 a store that answers 429 or 503 gets five retries more, so one that keeps doing so outlasts it. The
 max-age must be at least `datapipelines.executor.node-query-timeout-max-seconds` + 30 (startup refuses less), so a
 healthy response is never cut before its own query's timeout would have ended it. Boot refuses with
 `lake.boot.egress_proxy` when the proxy does not answer, declares a different max-age at `GET /dp-egress`, or cannot
@@ -1249,6 +1247,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v1.40 | 1229 (#1229) | §7, *Files are written in the table's order*: the sentence about a scan that ended short is removed with #994's guard. On the pinned driver (2.0.1.0) an engine error during a scan throws and fails the append. §9: the egress end-by bound states what DuckDB 2.0's retries of a throttled request do to it. |
 | 2026-11-16 | v1.39 | 997 (#997, dp-lake P6 evidence, round 4) | **§6 Deliveries** gains *The shipped largest delivery and its scratch*: `max-delivery-bytes` 2GB → 1GB (owner ruling 2026-11-16), what a delivery reserves whatever its size, the compaction ceiling at the shipped values (10 GiB, 0 before) and what #997's control observed beside two deliveries, the refusal of a delivery above the limit (code, stage, timing), raising `max-delivery-bytes` with `scratch-bytes` (the measured 2 GiB example, #1013, #1021), and #1024. |
 | 2026-11-16 | v1.38 | 997 (#997, dp-lake P6 evidence) | **§11 Compaction** gains *What compaction did to reads, measured once*: the object-store read test's files read before and after compaction on two synthetic tables, with its limits. |
 | 2026-11-15 | v1.37 | 994 (#994) | §7, *Files are written in the table's order*: one sentence — a managed append whose scan ended short reports `lake.append.failed` with the staging cause `pipeline.staging.result_incomplete` (TEMPORARY, with #994's guard). |

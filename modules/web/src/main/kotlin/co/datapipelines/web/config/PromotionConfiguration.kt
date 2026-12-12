@@ -171,8 +171,8 @@ class PromotionConfiguration {
      * #194 lane D — the sender's set payloads and the receiver's validation-and-landing, ONE
      * collaborator. The receiver's validation (#302, C36) rides [ParameterSetReceiveValidation]:
      * the SAME ports the save-time validator uses, with the batch's template payloads overlaying
-     * the receiver's registry for the out-of-transaction probe. The org tier is the validator's
-     * own default — the production `parameterSetValidator` bean's wiring, copied exactly.
+     * the receiver's registry for the out-of-transaction probe. The org tier is THIS deployment's
+     * (#1245), the production `parameterSetValidator` bean's wiring, copied exactly.
      */
     @Bean
     // A DI factory's arity is the container's business, not a design smell: every parameter is a
@@ -189,6 +189,7 @@ class PromotionConfiguration {
         probe: co.datapipelines.parameters.SelectorProbe,
         config: co.datapipelines.parameters.ParametersConfig,
         templateValidator: co.datapipelines.templates.TemplateValidator,
+        org: co.datapipelines.pipeline.OrgContext,
     ): co.datapipelines.web.parameters.ParameterSetPromotion =
         co.datapipelines.web.parameters
             .ParameterSetPromotion(
@@ -196,7 +197,7 @@ class PromotionConfiguration {
                 sets,
                 templates,
                 co.datapipelines.web.parameters
-                    .ParameterSetReceiveValidation(engines, renderer, statuses, datasources, probe, config, templateValidator),
+                    .ParameterSetReceiveValidation(engines, renderer, statuses, datasources, probe, config, templateValidator, org),
             )
 
     /**

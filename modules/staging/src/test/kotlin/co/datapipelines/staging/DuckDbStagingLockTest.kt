@@ -1,8 +1,10 @@
 package co.datapipelines.staging
 
+import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.runBlocking
 import org.duckdb.DuckDBConnection
 import org.junit.jupiter.api.AfterEach
@@ -75,9 +77,12 @@ class DuckDbStagingLockTest {
     }
 
     @Test
-    fun `ATTACH of a database file is refused`() {
+    fun `ATTACH of a database file is refused by the author-SQL guard, and by the engine's lock behind it`() {
         val target = scratch.resolve("attached.duckdb")
-        refusal("ATTACH '$target' AS other").message shouldContain FILE_SYSTEM_DISABLED
+        val sql = "ATTACH '$target' AS other"
+        refusal(sql).shouldBeInstanceOf<DuckDbAuthorSqlRefusal>().message shouldContain "DuckDB statement `ATTACH`"
+        // The second wall, asked of the same locked root with the guard not in front (#1229).
+        EngineUnderTest(scratch).use { engine -> engine.refusalMessage(sql) shouldContain FILE_SYSTEM_DISABLED }
         Files.exists(target) shouldBe false
     }
 

@@ -261,7 +261,8 @@ class ScriptFaceBrowserTest : BrowserSuite() {
             .first()
             .click()
         page.waitForURL("**/templates/test/**")
-        page.waitForSelector(".tw-root")
+        // The next step clicks a tab: wait for the tab glue, not just the markup (#1263).
+        TemplateWorkspaceReady.wait(page)
         // The Source tab is where the face lives; it is not the default when a redirect names
         // another tab (the release leg lands on ?tab=versions).
         page.locator("#tw-tab-source").click()

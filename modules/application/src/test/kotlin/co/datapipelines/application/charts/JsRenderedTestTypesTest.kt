@@ -6,6 +6,16 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The types for tests only across the runtimes (brief 1049 D5; design record 2026-11-14-js-rendered-charts §8 A2, A3,
@@ -29,9 +39,62 @@ import org.junit.jupiter.api.TestInstance
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class JsRenderedTestTypesTest {
     private val sandbox = JsRenderedSandbox()
+    private var sandboxUnquiesced: Throwable? = null
 
     @AfterAll
-    fun close() = sandbox.close()
+    fun close() {
+        if (sandboxUnquiesced == null) {
+            sandbox.close()
+            return
+        }
+        // A stranded worker may still be executing inside Graal; close on a bounded daemon thread
+        // so @AfterAll and the test JVM never block indefinitely waiting on an uninterruptible worker.
+        val closer = Thread({ runCatching { sandbox.close() } }, "chart-test-types-sandbox-close").apply { isDaemon = true }
+        closer.start()
+        try {
+            closer.join(CLOSE_TIMEOUT_MILLIS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun newDaemonPool(size: Int): ExecutorService {
+        val seq = AtomicInteger(0)
+        return Executors.newFixedThreadPool(size) { task ->
+            Thread(task, "chart-test-types-worker-${seq.incrementAndGet()}").apply { isDaemon = true }
+        }
+    }
+
+    private fun requireSandboxQuiesced() {
+        sandboxUnquiesced?.let { prior ->
+            throw IllegalStateException("prior chart test-type worker pool did not drain cleanly", prior)
+        }
+    }
+
+    private fun evaluateSandbox(
+        tail: String,
+        input: Any?,
+        withInvariants: Boolean = false,
+    ): Any? {
+        requireSandboxQuiesced()
+        return sandbox.evaluate(tail, input, withInvariants)
+    }
+
+    private fun awaitTerminationUninterruptibly(
+        pool: ExecutorService,
+        seconds: Long,
+    ): Pair<Boolean, Boolean> {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+        var interrupted = false
+        while (true) {
+            val remainingNanos = (deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            try {
+                return pool.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS) to interrupted
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+    }
 
     /** `test_plain/<fixture>/<w>x<h>` lines, grouped by `test_plain/<fixture>`, frames in emitted order. */
     private val pictures: Map<String, List<String>> by lazy {
@@ -42,9 +105,108 @@ class JsRenderedTestTypesTest {
             .groupBy({ it.substringBeforeLast('/') }, { it.substringAfterLast('/') })
     }
 
-    private fun typeSource(name: String): String = ChartGuardFiles.resource("$TYPES/$name.js")
+    private val typeSources = ConcurrentHashMap<String, String>()
+
+    private fun typeSource(name: String): String = typeSources.computeIfAbsent(name) { ChartGuardFiles.resource("$TYPES/$it.js") }
 
     private fun emitted(path: String): String = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/_types/$path")
+
+    private data class TimedResult<R>(
+        val value: R,
+        val completedNanos: Long,
+    )
+
+    private fun <R> awaitMapFuture(
+        future: Future<TimedResult<R>>,
+        deadlineNanos: Long,
+    ): Pair<R?, Throwable?> {
+        val remainingNanos = deadlineNanos - System.nanoTime()
+        if (remainingNanos <= 0L && !future.isDone) {
+            return null to IllegalStateException("chart guard worker pool timed out after ${MAP_TIMEOUT_SECONDS}s")
+        }
+        return try {
+            val timed = future.get(remainingNanos.coerceAtLeast(0L), TimeUnit.NANOSECONDS)
+            if (timed.completedNanos > deadlineNanos) {
+                null to IllegalStateException("chart guard worker pool completed past ${MAP_TIMEOUT_SECONDS}s deadline")
+            } else {
+                timed.value to null
+            }
+        } catch (e: ExecutionException) {
+            null to (e.cause ?: e)
+        } catch (e: TimeoutException) {
+            null to IllegalStateException("chart guard worker pool timed out after ${MAP_TIMEOUT_SECONDS}s", e)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null to e
+        }
+    }
+
+    private fun <R> collectMapFutures(
+        futures: List<Future<TimedResult<R>>>,
+        deadlineNanos: Long,
+    ): Pair<List<R>, Throwable?> {
+        val results = ArrayList<R>(futures.size)
+        for (future in futures) {
+            val (value, failure) = awaitMapFuture(future, deadlineNanos)
+            if (failure != null) return results to failure
+            @Suppress("UNCHECKED_CAST")
+            results.add(value as R)
+        }
+        return results to null
+    }
+
+    private fun drainMapPool(pool: ExecutorService): Pair<Throwable?, Boolean> {
+        pool.shutdownNow()
+        val (terminated, drainInterrupted) = awaitTerminationUninterruptibly(pool, EXECUTOR_DRAIN_SECONDS)
+        val drainError =
+            if (terminated) {
+                null
+            } else {
+                IllegalStateException("chart guard worker pool did not drain within ${EXECUTOR_DRAIN_SECONDS}s").also {
+                    sandboxUnquiesced = it
+                }
+            }
+        return drainError to drainInterrupted
+    }
+
+    @Suppress("TooGenericExceptionCaught") // capture primary failure so drain errors attach without masking
+    private fun <T, R> mapBounded(
+        items: List<T>,
+        work: (T) -> R,
+    ): List<R> {
+        requireSandboxQuiesced()
+        if (items.isEmpty()) return emptyList()
+        val pool = newDaemonPool(minOf(workerCount(), items.size))
+        var primaryFailure: Throwable? = null
+        var drainError: Throwable? = null
+        var interrupted = false
+        var results: List<R> = emptyList()
+        try {
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(MAP_TIMEOUT_SECONDS)
+            val futures = items.map { item -> pool.submit(Callable { TimedResult(work(item), System.nanoTime()) }) }
+            val (collected, failure) = collectMapFutures(futures, deadlineNanos)
+            results = collected
+            primaryFailure = failure
+            if (failure is InterruptedException) interrupted = true
+        } catch (err: Throwable) {
+            primaryFailure = err
+        } finally {
+            val (error, drainInterrupted) = drainMapPool(pool)
+            drainError = error
+            if (interrupted || drainInterrupted) Thread.currentThread().interrupt()
+        }
+        val toThrow =
+            when {
+                primaryFailure != null -> primaryFailure.also { if (drainError != null) it.addSuppressed(drainError) }
+                drainError != null -> drainError
+                else -> null
+            }
+        toThrow?.let { throw it }
+        return results
+    }
+
+    private fun workerCount(): Int =
+        (System.getProperty("dp.chart.guard.workers")?.toIntOrNull() ?: DEFAULT_WORKERS).coerceIn(1, MAX_WORKERS)
 
     @Test
     fun `Node emitted every fixture of every test type at the same frames, and the product's guards do not see them`() {
@@ -65,20 +227,26 @@ class JsRenderedTestTypesTest {
 
     @Test
     fun `(i) each test type's picture in the sandbox is Node's, byte for byte`() {
-        var compared = 0
-        val different = mutableListOf<String>()
-        for ((fixture, frames) in pictures) {
-            val name = fixture.substringBefore('/')
-            val inputs = frames.map { emitted("$fixture/$it.input.json") }
+        val batches =
+            pictures.entries
+                .groupBy { it.key.substringBefore('/') }
+                .flatMap { (name, list) -> list.chunked(IDENTITY_BATCH_FIXTURES).map { name to it } }
+        val outcomes =
+            mapBounded(batches) { (name, batch) ->
+                val flatFrames = batch.flatMap { (fixture, frames) -> frames.map { fixture to it } }
+                val inputs = flatFrames.map { (fixture, frame) -> emitted("$fixture/$frame.input.json") }
 
-            @Suppress("UNCHECKED_CAST")
-            val answers = sandbox.evaluate(typeSource(name) + "\n" + RENDER_ALL, mapOf("inputs" to inputs)) as List<String>
-            answers.size shouldBe frames.size
-            frames.forEachIndexed { i, frame ->
-                compared++
-                if (answers[i] != emitted("$fixture/$frame.output.json")) different += "$fixture/$frame"
+                @Suppress("UNCHECKED_CAST")
+                val answers = evaluateSandbox(typeSource(name) + "\n" + RENDER_ALL, mapOf("inputs" to inputs)) as List<String>
+                answers.size shouldBe flatFrames.size
+                val diffs =
+                    flatFrames.mapIndexedNotNull { i, (fixture, frame) ->
+                        if (answers[i] != emitted("$fixture/$frame.output.json")) "$fixture/$frame" else null
+                    }
+                flatFrames.size to diffs
             }
-        }
+        val compared = outcomes.sumOf { it.first }
+        val different = outcomes.flatMap { it.second }
         println(
             "JsRenderedTestTypesTest identity: ${typeNames().size} test types, " +
                 "${pictures.size} fixtures x $FRAMES frames = $compared pictures",
@@ -86,6 +254,24 @@ class JsRenderedTestTypesTest {
         different shouldBe emptyList()
         compared shouldBeGreaterThanOrEqual IDENTITY_FLOOR
     }
+
+    /**
+     * One fixture at one height per evaluation (35 frames): each stays well inside the product's 10 s budget
+     * while six run at once. A whole fixture (175 frames) ran past it under full-gate load (2026-12-11).
+     */
+    private fun sweepBatches(heights: List<Int>): List<SweepBatch> =
+        pictures.keys
+            .groupBy { it.substringBefore('/') }
+            .flatMap { (name, fixtures) ->
+                fixtures
+                    .map { fixture ->
+                        mapOf(
+                            "fixture" to fixture,
+                            "base" to emitted("$fixture/960x540.input.json"),
+                            "expect" to expectedMarks(name, fixture.substringAfter('/')),
+                        )
+                    }.flatMap { item -> heights.map { height -> SweepBatch(name, listOf(item), height) } }
+            }
 
     @Test
     fun `(ii) every test-type fixture at the sweep's 35 widths and 5 heights meets I1 to I5 in the sandbox`() {
@@ -98,27 +284,41 @@ class JsRenderedTestTypesTest {
         // The Node sweep's lists (invariants.test.mjs, types.test.mjs through geometry.mjs), as emit.mjs wrote them.
         widths shouldBe (240..1600 step 40).toList()
         heights shouldBe listOf(100, 140, 200, 240, 480)
-        val seen = IntArray(4)
-        val violations = mutableListOf<String>()
-        for (fixture in pictures.keys) {
-            val name = fixture.substringBefore('/')
-            val base = emitted("$fixture/960x540.input.json")
-            val expect = expectedMarks(name, fixture.substringAfter('/'))
-            for (h in heights) {
+        val slowestSweepNanos = AtomicLong(0)
+        val batches = sweepBatches(heights)
+        val outcomes =
+            mapBounded(batches) { batch ->
+                val started = System.nanoTime()
+
                 @Suppress("UNCHECKED_CAST")
                 val r =
-                    sandbox.evaluate(
-                        typeSource(name) + "\n" + SWEEP,
-                        mapOf("base" to base, "widths" to widths, "h" to h, "expect" to expect),
+                    evaluateSandbox(
+                        typeSource(batch.typeName) + "\n" + SWEEP,
+                        mapOf("items" to batch.items, "widths" to widths, "heights" to listOf(batch.height)),
                         withInvariants = true,
                     ) as Map<String, Any?>
-                listOf("pictures", "rendered", "texts", "marks").forEachIndexed { i, k -> seen[i] += (r[k] as Number).toInt() }
-                (r["violations"] as List<*>).forEach { violations += "$fixture $it" }
+                slowestSweepNanos.accumulateAndGet(System.nanoTime() - started) { a, b -> maxOf(a, b) }
+                val counts =
+                    intArrayOf(
+                        (r["pictures"] as Number).toInt(),
+                        (r["rendered"] as Number).toInt(),
+                        (r["texts"] as Number).toInt(),
+                        (r["marks"] as Number).toInt(),
+                    )
+                val batchViolations = (r["violations"] as List<*>).map { it.toString() }
+                counts to batchViolations
             }
+        val seen = IntArray(4)
+        val violations = mutableListOf<String>()
+        for ((counts, batchViolations) in outcomes) {
+            for (i in seen.indices) seen[i] += counts[i]
+            violations += batchViolations
         }
+        val slowestMillis = TimeUnit.NANOSECONDS.toMillis(slowestSweepNanos.get())
         println(
             "JsRenderedTestTypesTest sweep: ${pictures.size} fixtures x ${widths.size * heights.size} frames = ${seen[0]} pictures " +
-                "(${seen[1]} rendered), ${seen[2]} texts, ${seen[3]} marks",
+                "(${seen[1]} rendered), ${seen[2]} texts, ${seen[3]} marks; slowest of ${batches.size} evaluations " +
+                "$slowestMillis ms of the ${JsRenderedSandbox.LIMITS.wallClock.toMillis()} ms budget",
         )
         violations.take(12) shouldBe emptyList()
         seen[0] shouldBe pictures.size * widths.size * heights.size
@@ -131,7 +331,7 @@ class JsRenderedTestTypesTest {
     @Test
     fun `(iii) the engine's sine and cosine in the sandbox are Node's, byte for byte, at 5761 angles`() {
         val node = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/trig.json")
-        val sandboxText = sandbox.evaluate(TRIG, null) as String
+        val sandboxText = evaluateSandbox(TRIG, null) as String
         val angles = JSON.readTree(node).size()
         println("JsRenderedTestTypesTest trig: $angles angles")
         sandboxText shouldBe node
@@ -141,7 +341,7 @@ class JsRenderedTestTypesTest {
     @Test
     fun `the checker's arc bounds in the sandbox - an arc bulging out of the frame is I2, the boxes are the hand's`() {
         @Suppress("UNCHECKED_CAST")
-        val r = sandbox.evaluate(ARCS, null, withInvariants = true) as Map<String, Any?>
+        val r = evaluateSandbox(ARCS, null, withInvariants = true) as Map<String, Any?>
         r["escaping"] shouldBe listOf(60, 10, 80, 90)
         r["narrow"] shouldBe listOf("I2")
         r["wide"] shouldBe 0
@@ -156,8 +356,8 @@ class JsRenderedTestTypesTest {
         source.split(G7_ANCHOR).size shouldBe 2
         val input = emitted("test_plain/legend-top/300x180.input.json")
         val given = mapOf("input" to input)
-        val planted = sandbox.evaluate(source.replace(G7_ANCHOR, G7_PLANT) + "\n" + CHECK_ONE, given, withInvariants = true)
-        val clean = sandbox.evaluate(source + "\n" + CHECK_ONE, given, withInvariants = true)
+        val planted = evaluateSandbox(source.replace(G7_ANCHOR, G7_PLANT) + "\n" + CHECK_ONE, given, withInvariants = true)
+        val clean = evaluateSandbox(source + "\n" + CHECK_ONE, given, withInvariants = true)
 
         @Suppress("UNCHECKED_CAST")
         val bad = planted as List<Map<String, Any?>>
@@ -172,8 +372,8 @@ class JsRenderedTestTypesTest {
         val source = typeSource("test_grid")
         source.split(G7_ANCHOR).size shouldBe 2
         val given = mapOf("input" to emitted("test_grid/legend-top/300x180.input.json"))
-        val planted = sandbox.evaluate(source.replace(G7_ANCHOR, G7_GRID_PLANT) + "\n" + CHECK_ONE, given, withInvariants = true)
-        val clean = sandbox.evaluate(source + "\n" + CHECK_ONE, given, withInvariants = true)
+        val planted = evaluateSandbox(source.replace(G7_ANCHOR, G7_GRID_PLANT) + "\n" + CHECK_ONE, given, withInvariants = true)
+        val clean = evaluateSandbox(source + "\n" + CHECK_ONE, given, withInvariants = true)
 
         @Suppress("UNCHECKED_CAST")
         val bad = planted as List<Map<String, Any?>>
@@ -187,7 +387,7 @@ class JsRenderedTestTypesTest {
     fun `rounds 3 to 5 - the second value axis on R1 to R6's inputs in the sandbox is Node's, byte for byte`() {
         val probes = ChartGuardFiles.repoFile("${ChartGuardFiles.MODULE}/src/test/js/second-axis-probes.js").readText()
         val node = ChartGuardFiles.repoFile("${ChartGuardFiles.MODULE}/src/test/js/second-axis-probes.json").readText().removeSuffix("\n")
-        val sandboxText = sandbox.evaluate(probes + "\nreturn secondAxisProbes(JsRendered);", null) as String
+        val sandboxText = evaluateSandbox(probes + "\nreturn secondAxisProbes(JsRendered);", null) as String
         val count = JSON.readTree(node).size()
         println("JsRenderedTestTypesTest second-axis probes: $count probes, ${node.length} characters")
         sandboxText shouldBe node
@@ -217,8 +417,25 @@ class JsRenderedTestTypesTest {
             .asInt(-1)
     }
 
+    private data class SweepBatch(
+        val typeName: String,
+        val items: List<Map<String, Any>>,
+        val height: Int,
+    )
+
     private companion object {
         const val TYPES = "co/datapipelines/jsrendered/test/types"
+
+        /**
+         * Evaluations share one isolate and slow each other: alone, the sweep's slowest evaluation was 1.5 s at 1
+         * worker, 1.6 s at 3 and 3.0 s at 6 (2026-12-11), and at 6 one ran past the 10 s budget under full-gate load.
+         */
+        const val DEFAULT_WORKERS = 3
+        const val MAX_WORKERS = 6
+        const val IDENTITY_BATCH_FIXTURES = 6
+        const val MAP_TIMEOUT_SECONDS = 300L
+        const val EXECUTOR_DRAIN_SECONDS = 30L
+        const val CLOSE_TIMEOUT_MILLIS = 2_000L
 
         /**
          * Brief 1049's three test types, brief 1052's test_marks, brief 1051's five (test_points, test_grid, test_two_axes,
@@ -258,22 +475,33 @@ class JsRenderedTestTypesTest {
             return input.inputs.map(function (t) { return JSON.stringify(JsRendered.render(JSON.parse(t))); });
             """.trimIndent()
 
-        /** One height of the sweep: the fixture's emitted input at every width, through the checker, with I3. */
+        /** Bounded same-type fixture batch across every height and width, through the checker, with I3. */
         val SWEEP =
             """
             var out = { pictures: 0, rendered: 0, texts: 0, marks: 0, violations: [] };
-            for (var i = 0; i < input.widths.length; i++) {
-              var w = input.widths[i], h = input.h, given = JSON.parse(input.base);
-              given.frame = { w: w, h: h };
-              var r = JsRendered.render(given), v = G.violations(r.primitives, w, h);
-              out.pictures++; out.texts += v.texts; out.marks += v.marks;
-              var bad = v.violations.map(function (x) { return x.inv + " at " + w + "x" + h + ": " + x.what; });
-              if (r.state === "rendered") {
-                out.rendered++;
-                if (r.summary.marks !== input.expect) bad.push("I3 at " + w + "x" + h + ": summary.marks " + r.summary.marks + ", the fixture expects " + input.expect);
-                if (v.marks !== r.summary.marks) bad.push("I3 at " + w + "x" + h + ": summary.marks " + r.summary.marks + ", the primitives hold " + v.marks);
+            for (var f = 0; f < input.items.length; f++) {
+              var item = input.items[f];
+              for (var hi = 0; hi < input.heights.length; hi++) {
+                var h = input.heights[hi];
+                for (var i = 0; i < input.widths.length; i++) {
+                  var w = input.widths[i], given = JSON.parse(item.base);
+                  given.frame = { w: w, h: h };
+                  var r = JsRendered.render(given), v = G.violations(r.primitives, w, h);
+                  out.pictures++; out.texts += v.texts; out.marks += v.marks;
+                  var pfx = item.fixture + " ", at = " at " + w + "x" + h + ": ";
+                  var bad = v.violations.map(function (x) { return pfx + x.inv + at + x.what; });
+                  if (r.state === "rendered") {
+                    out.rendered++;
+                    if (r.summary.marks !== item.expect) {
+                      bad.push(pfx + "I3" + at + "summary.marks " + r.summary.marks + ", the fixture expects " + item.expect);
+                    }
+                    if (v.marks !== r.summary.marks) {
+                      bad.push(pfx + "I3" + at + "summary.marks " + r.summary.marks + ", the primitives hold " + v.marks);
+                    }
+                  }
+                  for (var bi = 0; bi < bad.length; bi++) out.violations.push(bad[bi]);
+                }
               }
-              out.violations = out.violations.concat(bad);
             }
             return out;
             """.trimIndent()

@@ -82,6 +82,7 @@ class StagingAdmissionStartupTest {
             .withInitializer { context ->
                 val registry = context as GenericApplicationContext
                 registry.registerBeanDefinition(ConfigValidatorPrecedence.VALIDATOR, RootBeanDefinition(Any::class.java))
+                registry.registerBeanDefinition(ConfigValidatorPrecedence.ORG_CONTEXT, RootBeanDefinition(Any::class.java))
                 registry.registerBeanDefinition(
                     ConfigValidatorPrecedence.STAGING_FACTORY,
                     RootBeanDefinition(Any::class.java).apply { setDependsOn("somethingElse") },
@@ -101,6 +102,8 @@ class StagingAdmissionStartupTest {
                 // An existing dependsOn is kept, and the validator is added once.
                 val stagingDependsOn = factory.getBeanDefinition(ConfigValidatorPrecedence.STAGING_FACTORY).dependsOn.orEmpty()
                 stagingDependsOn.toList() shouldBe listOf("somethingElse", ConfigValidatorPrecedence.VALIDATOR)
+                val orgDependsOn = factory.getBeanDefinition(ConfigValidatorPrecedence.ORG_CONTEXT).dependsOn.orEmpty()
+                orgDependsOn.toList() shouldBe listOf(ConfigValidatorPrecedence.VALIDATOR)
             }
     }
 

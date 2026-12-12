@@ -47,7 +47,7 @@ class DependenciesConfigConsumedTest {
             .withUserConfiguration(DependenciesConfiguration::class.java, Collaborators::class.java)
             .withPropertyValues(
                 "datapipelines.release.dependencies.max-resolve-batch-size=2",
-                "datapipelines.release.dependencies.metadata-timeout-seconds=7",
+                "datapipelines.release.dependencies.metadata-timeout-seconds=$METADATA_TIMEOUT_SECONDS",
                 "datapipelines.release.dependencies.statement-timeout-seconds=3",
             )
 
@@ -69,9 +69,11 @@ class DependenciesConfigConsumedTest {
 
             tree.nodes.size shouldBe WIDTH + 1
             pipelines.calls.map { it.size } shouldBe listOf(1) + List(WIDTH / 2) { 2 }
-            // The system clock runs: the first read starts a little under the configured 7 s.
-            remaining.first() shouldBeLessThanOrEqualTo Duration.ofSeconds(7)
-            remaining.first() shouldBeGreaterThan Duration.ofSeconds(6)
+            // The system clock runs, so the first read starts under the configured deadline. The floor sits far below it
+            // (under gate load more than a second passed before the first read) yet above every other value the bean could
+            // have read by mistake: the statement bound (3 s, default 5 s). The ceiling rules out the 30 s default.
+            remaining.first() shouldBeLessThanOrEqualTo Duration.ofSeconds(METADATA_TIMEOUT_SECONDS)
+            remaining.first() shouldBeGreaterThan Duration.ofSeconds(DEADLINE_FLOOR_SECONDS)
             statementBounds.toSet() shouldBe setOf(Duration.ofSeconds(3))
         }
     }
@@ -126,6 +128,12 @@ class DependenciesConfigConsumedTest {
 
     private companion object {
         const val WIDTH = 300
+
+        /** Configured deadline: apart from the 30 s default and the 3 s and 5 s statement bounds. */
+        const val METADATA_TIMEOUT_SECONDS = 20L
+
+        /** Half the deadline: room for a slow first read, still above both statement bounds. */
+        const val DEADLINE_FLOOR_SECONDS = 10L
 
         /**
          * A metadata DataSource whose relaxed connections admit savepoints: the production tree reads speculatively inside

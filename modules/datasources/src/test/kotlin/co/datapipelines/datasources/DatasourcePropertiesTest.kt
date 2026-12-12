@@ -1,9 +1,10 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.typesystem.Dialect
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
-import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -76,26 +77,17 @@ class DatasourcePropertiesTest {
         errors.size shouldBe 2
     }
 
+    /** #994's temporary refusal, lifted by #1229: the pinned driver throws mid-stream, so the key is an operator's to set. */
     @Test
-    fun `994 - properties_jdbc jdbc_stream_results is refused on a DUCKDB datasource`() {
-        streamResultsErrors(Dialect.DUCKDB) shouldContain DatasourceErrorCodes.PROPERTIES_INVALID
-    }
-
-    @Test
-    fun `994 - properties_jdbc jdbc_stream_results is refused on a LAKE datasource`() {
-        streamResultsErrors(Dialect.LAKE) shouldContain DatasourceErrorCodes.PROPERTIES_INVALID
-    }
-
-    /**
-     * #994, TEMPORARY CORRECTNESS exception (datasources.md §5.6): the pinned DuckDB driver ends a streamed cursor
-     * silently when the engine fails mid-stream, so the key is refused in the properties carrier (any case).
-     */
-    private fun streamResultsErrors(dialect: Dialect): List<String> {
-        val parsed = DatasourceProperties.fromRaw(mapOf("jdbc" to mapOf("JDBC_Stream_Results" to "true")))
-        return DatasourceValidator(driverAvailable = { true })
-            .validate(Fixtures.forDialect(dialect, properties = parsed), isCreate = true)
-            .errors
-            .map { it.code }
+    fun `1229 - properties_jdbc jdbc_stream_results is accepted on DUCKDB and LAKE`() {
+        listOf(Dialect.DUCKDB, Dialect.LAKE).forEach { dialect ->
+            val parsed = DatasourceProperties.fromRaw(mapOf("jdbc" to mapOf("jdbc_stream_results" to "true")))
+            val errors =
+                DatasourceValidator(driverAvailable = { true })
+                    .validate(Fixtures.forDialect(dialect, properties = parsed), isCreate = true)
+                    .errors
+            withClue("$dialect") { errors.map { it.code } shouldNotContain DatasourceErrorCodes.PROPERTIES_INVALID }
+        }
     }
 
     @Test

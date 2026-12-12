@@ -194,6 +194,143 @@ class ExplainPlanParserTest {
     }
 
     @Test
+    fun `duckdb 2_0 - an ungrouped aggregate answers SEQ_SCAN and the root's 1-row estimate`() {
+        val plan =
+            """
+            ╭─ Ungrouped Aggregate ───────────╮
+            │ Aggregates: sum_no_overflow(#0) │
+            │ ~1 row                          │
+            ╰────────────────┬────────────────╯
+            ╭─ Projection ───┴────────────────╮
+            │ Projections: i                  │
+            │ ~3,000 rows                     │
+            ╰────────────────┬────────────────╯
+            ╭─ Seq Scan ─────┴────────────────╮
+            │ Table: memory.main.t            │
+            │ Type: Sequential Scan           │
+            │ Projections: i                  │
+            │ ~3,000 rows                     │
+            ╰─────────────────────────────────╯
+            """.trimIndent()
+
+        val summary =
+            ExplainPlanParser.summarize(
+                Dialect.DUCKDB,
+                listOf("explain_key", "explain_value"),
+                listOf(listOf("physical_plan", plan)),
+            )
+
+        assertAll(
+            { summary.scan shouldBe "SEQ_SCAN" },
+            { summary.estimatedRows shouldBe "1" },
+        )
+    }
+
+    @Test
+    fun `duckdb 2_0 - a root scan reads its title from the plan's first line`() {
+        val plan =
+            """
+            ╭─ Seq Scan ────────────────────────╮
+            │ Table: memory.main.t            │
+            │ Type: Sequential Scan           │
+            │ Projections: i                  │
+            │ ~3,000 rows                     │
+            ╰─────────────────────────────────╯
+            """.trimIndent()
+
+        val summary =
+            ExplainPlanParser.summarize(
+                Dialect.DUCKDB,
+                listOf("explain_key", "explain_value"),
+                listOf(listOf("physical_plan", plan)),
+            )
+
+        assertAll(
+            { summary.scan shouldBe "SEQ_SCAN" },
+            { summary.estimatedRows shouldBe "3000" },
+        )
+    }
+
+    @Test
+    fun `duckdb 2_0 - a join answers its first scan node from side-by-side boxes`() {
+        val plan =
+            """
+            ╭─ Projection ───────────────────────╮
+            │ Projections: i, p, id, v           │
+            │ ~3,000 rows                        │
+            ╰──────────────────┬─────────────────╯
+            ╭─ Hash Join ──────┴─────────────────╮
+            │ Join Type: INNER                   │
+            │ Conditions: CAST(id AS BIGINT) = i │
+            │ ~3,000 rows                        │
+            ╰──────────────────┬─────────────────╯
+                               ├────────────────────────────────╮
+            ╭─ Seq Scan ───────┴─────────────────╮  ╭─ Seq Scan ┴───────────╮
+            │ Table: memory.main.k               │  │ Table: memory.main.t  │
+            │ Type: Sequential Scan              │  │ Type: Sequential Scan │
+            │ Projections: id, v                 │  │ Projections: i, p     │
+            │ ~200,000 rows                      │  │ ~3,000 rows           │
+            ╰────────────────────────────────────╯  ╰───────────────────────╯
+            """.trimIndent()
+
+        val summary =
+            ExplainPlanParser.summarize(
+                Dialect.DUCKDB,
+                listOf("explain_key", "explain_value"),
+                listOf(listOf("physical_plan", plan)),
+            )
+
+        assertAll(
+            { summary.scan shouldBe "SEQ_SCAN" },
+        )
+    }
+
+    @Test
+    fun `duckdb 2_0 - a read parquet box answers the pruning marker, else its node name`() {
+        val prunedPlan =
+            """
+            ╭─ Read Parquet ─────────╮
+            │ Function: READ_PARQUET │
+            │ Projections: i, p      │
+            │ File Filters: p = 1    │
+            │ Scanning Files: 1/3    │
+            │ ~1,000 rows            │
+            ╰────────────────────────╯
+            """.trimIndent()
+        val unprunedPlan =
+            """
+            ╭─ Read Parquet ─────────╮
+            │ Function: READ_PARQUET │
+            │ Projections: i, p      │
+            │ ~3,000 rows            │
+            ╰────────────────────────╯
+            """.trimIndent()
+
+        val pruned =
+            ExplainPlanParser.summarize(
+                Dialect.LAKE,
+                listOf("explain_key", "explain_value"),
+                listOf(listOf("physical_plan", prunedPlan)),
+            )
+        val unpruned =
+            ExplainPlanParser.summarize(
+                Dialect.LAKE,
+                listOf("explain_key", "explain_value"),
+                listOf(listOf("physical_plan", unprunedPlan)),
+            )
+
+        assertAll(
+            { pruned.scan shouldBe "partition_prune 1/3" },
+            { pruned.partitionsScanned shouldBe 1 },
+            { pruned.partitionsTotal shouldBe 3 },
+            { pruned.estimatedRows shouldBe "1000" },
+            { unpruned.scan shouldBe "READ_PARQUET" },
+            { unpruned.partitionsScanned shouldBe null },
+            { unpruned.partitionsTotal shouldBe null },
+        )
+    }
+
+    @Test
     fun `sqlite - the detail column distinguishes SCAN from SEARCH`() {
         val labels = listOf("id", "parent", "notused", "detail")
 

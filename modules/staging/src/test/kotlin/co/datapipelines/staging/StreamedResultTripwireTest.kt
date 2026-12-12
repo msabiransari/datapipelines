@@ -1,61 +1,49 @@
 package co.datapipelines.staging
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
-import java.sql.Connection
 import java.sql.DriverManager
-import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.Properties
 
 /**
- * #994 decision 3, the tripwire for the temporary guard: plain DuckDB on the pinned driver, streamed results on, no
- * staging code. An engine error raised after the first streamed chunk ENDS the cursor — `next()` returns false and
- * nothing is thrown (probed on 1.5.6.0, 2026-11-15; the report is the store's
- * notes/evidence/994-duckdb-streamed-short-result/upstream-report.md). This asserts today's defect on purpose: when a
- * driver bump turns it red, the driver throws mid-stream and the guard is no longer needed — remove
- * StreamedReadGuard.kt with its callers, the `pipeline.staging.result_incomplete` code, and the temporary refusal of
- * `jdbc_stream_results` (RefusedPropertyKeys, datasources.md §5.6), in that lane. Never delete or loosen it to make a
- * bump green.
+ * #1229, the regression test that replaced #994's tripwire: plain DuckDB on the pinned driver, streamed results on, no
+ * staging code. An engine error raised after the first streamed chunks must THROW from a later `next()`. Every
+ * 1.5 driver ended the cursor instead (`next()` answered false), so a failed read passed as a shorter one, and staging
+ * carried a guard for it. A red here means a driver that ends a failed read silently: every streamed read in the
+ * product, the managed append's scans included, depends on this, so never loosen it to make a bump green.
+ *
+ * [FAIL_AT] lies far enough past the engine's streaming buffer that the statement executes and rows are read first: at
+ * 300,000 rows driver 2.0.1.0 raises the error from `executeQuery`, which would prove nothing about a fetch.
  */
 class StreamedResultTripwireTest {
     @Test
-    fun `an engine error after the first streamed chunk still ends the cursor without an exception`() {
+    fun `an engine error after rows were streamed throws from a later next`() {
         val props = Properties().apply { setProperty("jdbc_stream_results", "true") }
-        val (rows, thrown) = DriverManager.getConnection("jdbc:duckdb:", props).use { connection -> drain(connection) }
-        withClue(MESSAGE + " (thrown after $rows rows: ${thrown?.message?.lineSequence()?.first()})") { thrown shouldBe null }
-        withClue("non-vacuity: the read ended short of the rows the statement produces") {
-            (rows in 1 until FAIL_AT + 1) shouldBe true
+        DriverManager.getConnection("jdbc:duckdb:", props).use { connection ->
+            connection.createStatement().use { statement ->
+                // Outside the shouldThrow: an error here is a failed execute, not the failed fetch under test.
+                statement.executeQuery(SQL).use { rs ->
+                    var rows = 0L
+                    val thrown =
+                        withClue("the cursor ended without the engine's error") {
+                            shouldThrow<SQLException> { while (rs.next()) rows++ }
+                        }
+                    println("streamed result: the fetch threw after $rows rows")
+                    withClue("rows read before the failing fetch") { (rows in 1..FAIL_AT) shouldBe true }
+                    thrown.message.orEmpty() shouldContain ENGINE_ERROR
+                }
+            }
         }
-    }
-
-    /** Drains [SQL] on [connection]: the rows read, and what the driver threw (null when nothing). */
-    private fun drain(connection: Connection): Pair<Long, SQLException?> {
-        val rows = LongArray(1)
-        return try {
-            connection.createStatement().use { statement -> statement.executeQuery(SQL).use { rs -> countInto(rs, rows) } }
-            rows[0] to null
-        } catch (e: SQLException) {
-            rows[0] to e
-        }
-    }
-
-    /** Counts into [rows] as it goes, so the count survives a throw from `next()`. */
-    private fun countInto(
-        rs: ResultSet,
-        rows: LongArray,
-    ) {
-        while (rs.next()) rows[0]++
     }
 
     private companion object {
-        const val ROWS = 400_000L
-        const val FAIL_AT = 300_000L
-        const val SQL = "SELECT CASE WHEN range < $FAIL_AT THEN range ELSE error('boom') END AS v FROM range($ROWS)"
-        const val MESSAGE =
-            "the pinned DuckDB driver now throws when the engine fails mid-stream: remove #994's temporary guard " +
-                "(StreamedReadGuard.kt and its callers, pipeline.staging.result_incomplete, the jdbc_stream_results " +
-                "refusal) — see the store's notes/evidence/994-duckdb-streamed-short-result/upstream-report.md"
+        const val ROWS = 4_000_000L
+        const val FAIL_AT = 3_000_000L
+        const val ENGINE_ERROR = "dp1229 mid-stream"
+        const val SQL = "SELECT CASE WHEN range < $FAIL_AT THEN range ELSE error('$ENGINE_ERROR') END AS v FROM range($ROWS)"
     }
 }

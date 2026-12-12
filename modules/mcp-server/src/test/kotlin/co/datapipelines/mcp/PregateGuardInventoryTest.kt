@@ -85,7 +85,7 @@ class PregateGuardInventoryTest {
     @Test
     fun `every test class that reads beyond its module is registered in the lane check or exempted with intent`() {
         val root = repoRoot()
-        val inventory = GuardInventory.scan(root, trackedFiles(root))
+        val inventory = realTreeInventory
         val registry = GuardRegistry.parse(File(root, REGISTRY_PATH).readLines())
         val exemptions = GuardExemptions.parse(File(root, EXEMPTIONS_PATH).readLines())
         val verdict = GuardInventory.judge(inventory, registry, exemptions)
@@ -106,8 +106,7 @@ class PregateGuardInventoryTest {
 
     @Test
     fun `the scan sees every idiom the tree uses today`() {
-        val root = repoRoot()
-        val rows = GuardInventory.scan(root, trackedFiles(root)).rows.associateBy { it.className }
+        val rows = realTreeInventory.rows.associateBy { it.className }
         val expected =
             mapOf(
                 // The incident class: a git ls-files walk of the whole tree.
@@ -446,6 +445,11 @@ class PregateGuardInventoryTest {
         }
 
         private const val GIT_TIMEOUT_SECONDS = 60L
+
+        private val realTreeInventory: Inventory by lazy {
+            val root = repoRoot()
+            GuardInventory.scan(root, trackedFiles(root))
+        }
     }
 }
 

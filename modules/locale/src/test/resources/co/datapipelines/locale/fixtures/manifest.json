@@ -1,0 +1,6 @@
+[
+  { "key": "fixture.rows", "kind": "plural", "arguments": [], "family": "fixture" },
+  { "key": "fixture.rows-in", "kind": "plural", "arguments": ["table"], "family": "fixture" },
+  { "key": "fixture.moved", "kind": "plain", "arguments": ["name", "place"], "family": "fixture" },
+  { "key": "fixture.ready", "kind": "plain", "arguments": [], "family": "fixture" }
+]

@@ -76,6 +76,12 @@ class TemplateDryRendererImpl(
         return SqlBindScanner.scan(version.body)
     }
 
+    /** #1245 — [SqlBindScanner] over the pinned closure ([ClosureBindScan]). */
+    override fun boundParametersInClosure(
+        workspaceId: java.util.UUID,
+        refs: Collection<TemplateRef>,
+    ): List<String> = ClosureBindScan.scan(engines.registryFor(workspaceId), refs)
+
     /** #1135 r3 F2 — the guarded/declared scan over the pinned closure ([ClosureInterpolationScan]). */
     override fun interpolatedParametersInClosure(
         workspaceId: java.util.UUID,

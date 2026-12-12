@@ -74,6 +74,7 @@ class SqlProbeLakeTest {
             { result.plan shouldNotBe null },
             { result.plan!!.partitionsScanned shouldBe null },
             { result.plan!!.partitionsTotal shouldBe null },
+            { result.plan!!.scan shouldBe "READ_PARQUET" },
         )
     }
 

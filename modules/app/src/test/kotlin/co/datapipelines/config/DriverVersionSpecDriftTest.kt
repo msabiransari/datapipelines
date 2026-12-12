@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 import java.io.File
 import java.util.Properties
 
@@ -23,12 +24,15 @@ import java.util.Properties
  * re-probed, and the per-row rehearsal proves the row would name exactly its current list (owner's rule: a guard
  * that can fail, an allowlist with intent).
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DriverVersionSpecDriftTest {
     private val files by lazy { trackedFiles() }
+    private val currentCatalog by lazy { catalog() }
+    private val baselineReport by lazy { PinDrift.scan(ROWS, currentCatalog, files, ALLOW) }
 
     @Test
     fun `every pinned driver version literal outside its row's authority is current, provenance-dated or owned`() {
-        val report = PinDrift.scan(ROWS, catalog(), files, ALLOW)
+        val report = baselineReport
         println(report.render())
         withClue("non-vacuity: scanned files") { (report.scanned >= SCAN_FLOOR) shouldBe true }
         ROW_FLOOR.forEach { (alias, floor) ->
@@ -47,9 +51,9 @@ class DriverVersionSpecDriftTest {
     /** The hypothetical is derived from the pin (#936 D2), so no DuckDB bump edits this rehearsal. */
     @Test
     fun `the DuckDB bump rehearsal - a catalog at the next patch names the ARG, CORE and every unmarked statement`() {
-        val today = PinDrift.scan(ROWS, catalog(), files, ALLOW)
-        val next = nextPatch(catalog().getValue(DUCKDB.alias))
-        val bumped = PinDrift.scan(ROWS, catalog() + (DUCKDB.alias to next), files, ALLOW)
+        val today = baselineReport
+        val next = nextPatch(currentCatalog.getValue(DUCKDB.alias))
+        val bumped = PinDrift.scan(ROWS, currentCatalog + (DUCKDB.alias to next), files, ALLOW)
         println("BUMP REHEARSAL (catalog duckdb-jdbc = $next): ${bumped.red.size} red\n" + bumped.red.joinToString("\n"))
         val red = bumped.red.filter { it.alias == DUCKDB.alias }.map { "${it.path}:${it.line}" }
         red shouldContain "Dockerfile:${lineOf("Dockerfile", "ARG DUCKDB_CORE_VERSION=")}"
@@ -81,10 +85,10 @@ class DriverVersionSpecDriftTest {
 
     @Test
     fun `the H2 and SQLite bump rehearsals name exactly their rows' current lists`() {
-        val today = PinDrift.scan(ROWS, catalog(), files, ALLOW)
+        val today = baselineReport
         val rehearsals = mapOf(H2.alias to "2.3.233", SQLITE_JDBC.alias to "3.49.2.0")
         rehearsals.forEach { (alias, hypothetical) ->
-            val bumped = PinDrift.scan(ROWS, catalog() + (alias to hypothetical), files, ALLOW)
+            val bumped = PinDrift.scan(ROWS, currentCatalog + (alias to hypothetical), files, ALLOW)
             println("BUMP REHEARSAL ($alias = $hypothetical): ${bumped.red.size} red\n" + bumped.red.joinToString("\n"))
             withClue("no provenance-marked line is red at the $alias bump") {
                 bumped.red

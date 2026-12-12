@@ -12,6 +12,7 @@ import com.microsoft.playwright.Request
 import com.microsoft.playwright.Response
 import com.microsoft.playwright.TimeoutError
 import com.microsoft.playwright.Tracing
+import com.microsoft.playwright.options.LoadState
 import de.mkammerer.argon2.Argon2Factory
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -21,12 +22,19 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.util.Base64
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 /**
@@ -62,27 +70,103 @@ abstract class BrowserSuite {
 
     @BeforeEach
     fun freshPage() {
+        tracingThisTest = false
         context = newBrowserContext()
         page = context.newPage().patient()
     }
 
     @AfterEach
-    fun closePage() {
-        // The trace covers exactly one test; stopped here (and saved) if one was started.
-        if (tracingThisTest) {
-            context.tracing().stop(Tracing.StopOptions().setPath(tracePath()))
-            tracingThisTest = false
+    fun closePage(testInfo: TestInfo) {
+        // The trace covers one test and is saved with a collision-safe name before context.close()
+        // so any test, Spring teardown, CSP, or class-level connection-budget failure retains its trace.
+        // Always close the primary context and any distinct secondary contexts opened via newSession() /
+        // newBrowserContext(), preserving any close failure without closing a failed primary context twice.
+        var teardownFailure: Throwable? = null
+        try {
+            if (tracingThisTest) {
+                tracingThisTest = false
+                if (::context.isInitialized) {
+                    context.tracing().stop(Tracing.StopOptions().setPath(tracePath(testInfo)))
+                }
+            }
+        } catch (err: Throwable) {
+            teardownFailure = err
         }
-        context.close()
+        val closeError = closeAllOpenContexts()
+        if (closeError != null) {
+            if (teardownFailure == null) teardownFailure = closeError else teardownFailure.addSuppressed(closeError)
+        }
         // 188 (#188): ZERO Content-Security-Policy violations across every page every test
         // visited — the live counterpart of InlineScriptAuditTest. Chromium reports a refused
         // inline script, handler or style as a console error naming the policy; every page
         // any context of this suite opens is watched (newBrowserContext), and the test that
         // caused one fails here by name, with the page URL and the browser's own sentence.
         val violations = drainCspViolations()
-        if (violations.isNotEmpty()) {
-            throw AssertionError("Content-Security-Policy violations during this test:\n" + violations.joinToString("\n"))
+        val cspError =
+            if (violations.isNotEmpty()) {
+                AssertionError("Content-Security-Policy violations during this test:\n" + violations.joinToString("\n"))
+            } else {
+                null
+            }
+        if (teardownFailure != null) {
+            if (cspError != null) teardownFailure.addSuppressed(cspError)
+            throw teardownFailure
         }
+        if (cspError != null) throw cspError
+    }
+
+    private fun closeAllOpenContexts(): Throwable? {
+        val primary = if (::context.isInitialized) context else null
+        var (firstFailure, connectionBusy) = primary?.let(::closeContextBounded) ?: (null to false)
+        var sawHalfClosedContext = false
+        if (!connectionBusy) {
+            val (closable, sawHalfClosed) = collectClosableRemainingContexts(primary)
+            sawHalfClosedContext = sawHalfClosed
+            val (mergedFailure, busy) = closeExtraContexts(closable, firstFailure)
+            firstFailure = mergedFailure
+            connectionBusy = busy
+        }
+        val hadTrackedCloseFailure = consumeFailedContextCloseFlag()
+        if (firstFailure != null || hadTrackedCloseFailure || sawHalfClosedContext) {
+            retirePoisonedBrowser(skipBrowserRpc = connectionBusy)
+        } else {
+            clearTrackedContextCloses()
+        }
+        return firstFailure
+    }
+
+    private fun closeExtraContexts(
+        closable: List<BrowserContext>,
+        initialFailure: Throwable?,
+    ): Pair<Throwable?, Boolean> {
+        var firstFailure = initialFailure
+        for (extra in closable) {
+            val (err, busy) = closeContextBounded(extra)
+            if (err != null) {
+                val existing = firstFailure
+                if (existing == null) firstFailure = err else existing.addSuppressed(err)
+            }
+            if (busy) return firstFailure to true
+        }
+        return firstFailure to false
+    }
+
+    private fun collectClosableRemainingContexts(primary: BrowserContext?): Pair<List<BrowserContext>, Boolean> {
+        val snapshot =
+            synchronized(browserLock) {
+                runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty()
+            }
+        val closable = ArrayList<BrowserContext>(snapshot.size)
+        var sawHalfClosed = false
+        for (raw in snapshot) {
+            if (raw === primary) continue
+            if (wasContextCloseAttempted(raw) || isRawContextClosingOrClosed(raw)) {
+                sawHalfClosed = true
+            } else {
+                closable.add(raw)
+            }
+        }
+        return closable to sawHalfClosed
     }
 
     /** Subclass tests call this FIRST so a failing run leaves a diagnoseable trace. */
@@ -91,10 +175,37 @@ abstract class BrowserSuite {
         tracingThisTest = true
     }
 
-    private fun tracePath() =
-        Paths.get("build", "reports", "browser-traces", "trace-${System.currentTimeMillis()}.zip").also {
-            it.parent.toFile().mkdirs()
+    /**
+     * Explicit, bounded readiness for public marketing and docs geometry/contrast checks:
+     * waits for `load`, then uses Playwright's timeout-bounded `waitForFunction` (never an
+     * unbounded Promise in `evaluate`) until every `link[data-late-style]` is flipped to
+     * `media="all"` and loaded, `document.fonts` is loaded, eager or in-viewport images
+     * are complete, and finite entrance animations have settled. On timeout, reports the route
+     * without an unbounded RPC into a potentially stalled renderer.
+     */
+    protected fun waitForSitePageReady(on: Page = page) {
+        on.waitForLoadState(LoadState.LOAD)
+        named(on, "site page readiness (${on.url()})", ::siteReadyFacts) {
+            on.waitForFunction(SITE_READY_PREDICATE_JS)
         }
+    }
+
+    private fun siteReadyFacts(on: Page): String =
+        "url=${on.url()} (page readiness predicate did not settle: late styles, fonts, visible images, or entrance animations)"
+
+    private fun tracePath(testInfo: TestInfo): java.nio.file.Path {
+        val rawName =
+            buildString {
+                testInfo.testClass.ifPresent { append(it.simpleName).append('-') }
+                testInfo.testMethod.ifPresent { append(it.name) }
+            }.ifBlank { "test" }
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(MAX_TRACE_NAME_CHARS)
+        val seq = TRACE_SEQUENCE.incrementAndGet()
+        val pid = ProcessHandle.current().pid()
+        return Paths
+            .get("build", "reports", "browser-traces", "trace-$safeName-p$pid-$seq-${System.currentTimeMillis()}.zip")
+            .also { it.parent.toFile().mkdirs() }
+    }
 
     private var tracingThisTest = false
 
@@ -750,6 +861,83 @@ abstract class BrowserSuite {
         /** #825: the create form's name input and submit button, ONE spelling for the shared create flow. */
         private const val WORKSPACE_NAME_INPUT = "form[action*='/workspaces/create'] input[name=name]"
         private const val WORKSPACE_CREATE_SUBMIT = "form[action*='/workspaces/create'] button[type=submit]"
+        private const val MAX_TRACE_NAME_CHARS = 80
+        private val TRACE_SEQUENCE = AtomicLong(0L)
+
+        private const val SITE_READY_PREDICATE_JS =
+            """
+            () => {
+              if (document.readyState !== 'complete') return false;
+              const sheetReady = (link) => {
+                if (!link.sheet) return false;
+                if (link.href && window.performance && performance.getEntriesByName) {
+                  const entries = performance.getEntriesByName(link.href, 'resource');
+                  if (entries.length > 0) {
+                    const last = entries[entries.length - 1];
+                    if (typeof last.responseStatus === 'number' && last.responseStatus >= 400) return false;
+                  }
+                }
+                try {
+                  return link.sheet.cssRules.length > 0;
+                } catch (_crossOrigin) {
+                  return true;
+                }
+              };
+              const lateLinks = Array.from(document.querySelectorAll('link[data-late-style]'));
+              for (const link of lateLinks) {
+                if (link.media !== 'all' || link.disabled || !sheetReady(link)) return false;
+              }
+              const styleLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"]:not([data-late-style])'));
+              for (const link of styleLinks) {
+                if (link.disabled) continue;
+                const media = (link.media || '').trim();
+                const active = !media || media === 'all' || media === 'screen' || (window.matchMedia && window.matchMedia(media).matches);
+                if (active && !sheetReady(link)) return false;
+              }
+              const vh = window.innerHeight || document.documentElement.clientHeight;
+              for (const img of Array.from(document.images)) {
+                if (img.complete) continue;
+                const rect = img.getBoundingClientRect();
+                const inView = rect.bottom >= 0 && rect.top <= vh && rect.width > 0 && rect.height > 0;
+                if (img.loading !== 'lazy' || inView) return false;
+              }
+              const layoutRoot = document.body || document.documentElement;
+              if (layoutRoot && layoutRoot.getBoundingClientRect) {
+                void layoutRoot.getBoundingClientRect();
+              }
+              if (document.fonts && document.fonts.status !== 'loaded') return false;
+              if ('IntersectionObserver' in window) {
+                const viewKey = (window.innerWidth || 0) + 'x' + (window.innerHeight || 0) +
+                  '@' + (window.scrollX || 0) + ',' + (window.scrollY || 0);
+                let gate = window.__dpSiteReadyIo;
+                if (!gate || gate.key !== viewKey) {
+                  if (gate && gate.observer) gate.observer.disconnect();
+                  gate = { key: viewKey, settled: false, observer: null };
+                  window.__dpSiteReadyIo = gate;
+                  const obs = new IntersectionObserver(() => {
+                    obs.disconnect();
+                    gate.observer = null;
+                    setTimeout(() => {
+                      requestAnimationFrame(() => {
+                        if (window.__dpSiteReadyIo === gate) gate.settled = true;
+                      });
+                    }, 0);
+                  });
+                  gate.observer = obs;
+                  obs.observe(document.documentElement);
+                  return false;
+                }
+                if (!gate.settled) return false;
+              }
+              if (document.getAnimations) {
+                for (const anim of document.getAnimations()) {
+                  const timing = anim.effect && anim.effect.getComputedTiming ? anim.effect.getComputedTiming() : null;
+                  if ((anim.playState === 'running' || anim.pending) && timing && timing.iterations !== Infinity) return false;
+                }
+              }
+              return true;
+            }
+            """
 
         private fun randomSecret(): String =
             Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { SECURE_RANDOM.nextBytes(it) })
@@ -761,11 +949,107 @@ abstract class BrowserSuite {
         private var browserHolder: Browser? = null
 
         @JvmStatic
-        protected fun newBrowserContext(): BrowserContext = browser.newContext().watchingCsp()
+        protected fun newBrowserContext(): BrowserContext = createBrowserContext(null)
 
         /** A context with options — a public-site arm's reduced motion, dark scheme or no-JS posture (145). */
         @JvmStatic
-        protected fun newBrowserContext(options: Browser.NewContextOptions): BrowserContext = browser.newContext(options).watchingCsp()
+        protected fun newBrowserContext(options: Browser.NewContextOptions): BrowserContext = createBrowserContext(options)
+
+        private val closeAttemptedContexts: MutableSet<BrowserContext> =
+            Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
+        private val closeFailedContexts: MutableSet<BrowserContext> =
+            Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
+        @JvmStatic
+        private fun wasContextCloseAttempted(raw: BrowserContext): Boolean = closeAttemptedContexts.contains(raw)
+
+        @JvmStatic
+        private fun isRawContextClosingOrClosed(raw: BrowserContext): Boolean =
+            runCatching {
+                val field = raw.javaClass.getDeclaredField("closingOrClosed")
+                field.trySetAccessible() && field.getBoolean(raw)
+            }.getOrDefault(false)
+
+        @JvmStatic
+        private fun consumeFailedContextCloseFlag(): Boolean {
+            val hadFailure = closeFailedContexts.isNotEmpty()
+            closeFailedContexts.clear()
+            closeAttemptedContexts.clear()
+            return hadFailure
+        }
+
+        @JvmStatic
+        private fun clearTrackedContextCloses() {
+            closeFailedContexts.clear()
+            closeAttemptedContexts.clear()
+        }
+
+        private fun trackBrowserContext(raw: BrowserContext): BrowserContext =
+            Proxy.newProxyInstance(
+                BrowserContext::class.java.classLoader,
+                arrayOf(BrowserContext::class.java),
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "equals" -> {
+                        proxy === args?.getOrNull(0) || raw === args?.getOrNull(0)
+                    }
+
+                    "hashCode" -> {
+                        System.identityHashCode(raw)
+                    }
+
+                    "toString" -> {
+                        raw.toString()
+                    }
+
+                    "close" -> {
+                        if (!closeAttemptedContexts.add(raw)) {
+                            null
+                        } else {
+                            invokeRawContextClose(raw, method, args)
+                        }
+                    }
+
+                    else -> {
+                        try {
+                            if (args == null) method.invoke(raw) else method.invoke(raw, *args)
+                        } catch (e: InvocationTargetException) {
+                            throw e.targetException
+                        }
+                    }
+                }
+            } as BrowserContext
+
+        private fun invokeRawContextClose(
+            raw: BrowserContext,
+            method: java.lang.reflect.Method,
+            args: Array<out Any?>?,
+        ): Any? =
+            try {
+                if (args == null) method.invoke(raw) else method.invoke(raw, *args)
+            } catch (e: InvocationTargetException) {
+                closeFailedContexts.add(raw)
+                throw e.targetException
+            } catch (err: Throwable) {
+                closeFailedContexts.add(raw)
+                throw err
+            }
+
+        private fun createBrowserContext(options: Browser.NewContextOptions?): BrowserContext {
+            val active = browser
+            val created =
+                try {
+                    if (options == null) active.newContext() else active.newContext(options)
+                } catch (_: RuntimeException) {
+                    // Playwright's Java client can keep isConnected == true after an abrupt driver
+                    // transport exit; invalidate and relaunch once before propagating any failure.
+                    closeBrowser()
+                    val relaunched = browser
+                    if (options == null) relaunched.newContext() else relaunched.newContext(options)
+                }
+            return trackBrowserContext(created.watchingCsp())
+        }
 
         /** The CSP violations seen since the last drain — see [closePage]. Static: one per test JVM. */
         private val cspViolations = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -784,14 +1068,16 @@ abstract class BrowserSuite {
                         // Preview URLs carry capabilities: preserve the console, never the page's query.
                         val safeLocation = sourceUrl.substringBefore('?') + location.removePrefix(sourceUrl)
                         val event = "${page.url().substringBefore('?')} — ${message.type()} location=$safeLocation — $text"
+                        // Record CSP violations before diagnostic file I/O so an I/O failure can never hide one.
+                        if (text.contains("Content Security Policy")) {
+                            cspViolations += event
+                        }
                         Files.writeString(
                             consolePath,
                             "$event\n",
                             StandardOpenOption.CREATE,
                             StandardOpenOption.APPEND,
                         )
-                        if (!text.contains("Content Security Policy")) return@onConsoleMessage
-                        cspViolations += event
                     }
                 }
             }
@@ -800,23 +1086,113 @@ abstract class BrowserSuite {
         @JvmStatic
         protected fun drainCspViolations(): List<String> = cspViolations.toList().also { cspViolations.clear() }
 
+        private val browserLock = Any()
+        private var browserShutdownRegistered = false
+
         private val browser: Browser
-            get() {
-                if (browserHolder == null) {
-                    playwright = Playwright.create()
-                    browserHolder =
-                        playwright!!.chromium().launch(BrowserType.LaunchOptions().setHeadless(true))
+            get() =
+                synchronized(browserLock) {
+                    if (browserHolder?.isConnected != true) {
+                        runCatching { browserHolder?.close() }
+                        browserHolder = null
+                        runCatching { playwright?.close() }
+                        playwright = null
+                        val created = Playwright.create()
+                        playwright = created
+                        browserHolder = created.chromium().launch(BrowserType.LaunchOptions().setHeadless(true))
+                        if (!browserShutdownRegistered) {
+                            browserShutdownRegistered = true
+                            Runtime.getRuntime().addShutdownHook(
+                                Thread(::closeBrowser, "browser-suite-playwright-shutdown"),
+                            )
+                        }
+                    }
+                    checkNotNull(browserHolder)
                 }
-                return browserHolder!!
+
+        /**
+         * Closes the fork JVM's shared Chromium and Playwright driver at worker JVM exit instead of
+         * after every subclass (`@AfterAll`), avoiding 160+ redundant browser launches per run while
+         * keeping per-test `BrowserContext` isolation and CSP draining in `closePage`.
+         */
+        @JvmStatic
+        fun closeBrowser() =
+            synchronized(browserLock) {
+                clearTrackedContextCloses()
+                runCatching { browserHolder?.close() }
+                browserHolder = null
+                runCatching { playwright?.close() }
+                playwright = null
             }
 
+        private const val CONTEXT_CLOSE_JOIN_MS = 5_000L
+        private const val POISONED_BROWSER_CLOSE_JOIN_MS = 2_000L
+
         @JvmStatic
-        @AfterAll
-        fun closeBrowser() {
-            browserHolder?.close()
-            browserHolder = null
-            playwright?.close()
-            playwright = null
+        private fun closeContextBounded(target: BrowserContext): Pair<Throwable?, Boolean> {
+            if (!Proxy.isProxyClass(target.javaClass) && !closeAttemptedContexts.add(target)) return null to false
+            val thrown = AtomicReference<Throwable?>(null)
+            val closer =
+                Thread(
+                    {
+                        try {
+                            target.close()
+                        } catch (err: Throwable) {
+                            thrown.set(err)
+                        }
+                    },
+                    "browser-suite-close-context",
+                ).apply { isDaemon = true }
+            closer.start()
+            try {
+                closer.join(CONTEXT_CLOSE_JOIN_MS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return interrupted to closer.isAlive
+            }
+            if (closer.isAlive) {
+                return TimeoutException("Playwright BrowserContext.close() did not complete within ${CONTEXT_CLOSE_JOIN_MS}ms") to true
+            }
+            return thrown.get() to false
+        }
+
+        /**
+         * Detaches a browser whose context failed to close so the next test launches a clean instance,
+         * running the potentially wedged close calls on a bounded daemon thread. When a context close
+         * timed out or was interrupted while still polling the single-threaded Playwright Connection,
+         * skip the browser RPC and close Playwright's PipeTransport directly so the wedged thread unblocks cleanly.
+         */
+        @JvmStatic
+        private fun retirePoisonedBrowser(skipBrowserRpc: Boolean = false) {
+            clearTrackedContextCloses()
+            val (staleBrowser, stalePlaywright) =
+                synchronized(browserLock) {
+                    val b = browserHolder
+                    val p = playwright
+                    browserHolder = null
+                    playwright = null
+                    b to p
+                }
+            if (staleBrowser == null && stalePlaywright == null) return
+            val closer =
+                Thread(
+                    {
+                        if (!skipBrowserRpc) {
+                            runCatching { staleBrowser?.close() }
+                        }
+                        runCatching { stalePlaywright?.close() }
+                    },
+                    "browser-suite-retire-poisoned",
+                ).apply { isDaemon = true }
+            closer.start()
+            val wasInterrupted = Thread.interrupted()
+            try {
+                closer.join(POISONED_BROWSER_CLOSE_JOIN_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                if (wasInterrupted) Thread.currentThread().interrupt()
+            }
         }
 
         /**

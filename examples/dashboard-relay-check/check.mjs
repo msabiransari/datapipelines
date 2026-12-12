@@ -293,6 +293,20 @@ function apiRequest(route, id, opts) {
   const headers = { ...browserHeaders(route === "file" ? "file" : route, { ...o, method }), ...(o.headers || {}) };
   return new Promise((resolve) => {
     const t0 = Date.now();
+    const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
+    let sentMono = null;
+    let sentHr = null;
+    let socketReady = false;
+    let endDispatched = false;
+    const stampSent = () => {
+      const now = performance.now();
+      const nowHr = hrNow();
+      if (sentMono === null || now < sentMono) sentMono = now;
+      if (sentHr === null || nowHr < sentHr) sentHr = nowHr;
+    };
+    const tryStampSent = () => {
+      if (socketReady && endDispatched) stampSent();
+    };
     const req = httpModule.request(
       { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
       (res) => {
@@ -312,7 +326,9 @@ function apiRequest(route, id, opts) {
           done = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, tHeaders, tFirst, tEnd: Date.now(),
+            ended, errCode: errCode || null, t0, sentMono, sentHr,
+            endedMono: performance.now(), endedHr: hrNow(),
+            tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
             text: () => Buffer.concat(chunks).toString("utf8"),
           });
@@ -325,11 +341,30 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
+    req.on("socket", (sock) => {
+      const onReady = () => {
+        socketReady = true;
+        tryStampSent();
+      };
+      if (sock.encrypted) {
+        if (sock.secureConnecting || sock.connecting) sock.once("secureConnect", onReady);
+        else onReady();
+      } else if (sock.connecting) {
+        sock.once("connect", onReady);
+      } else {
+        onReady();
+      }
+    });
+    const markSent = () => {
+      stampSent();
+    };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
       resolve({
-        networkError: e.code || e.message, t0, ended: "error", status: 0, headers: {},
+        networkError: e.code || e.message, t0, sentMono, sentHr,
+        endedMono: performance.now(), endedHr: hrNow(),
+        ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
         body: () => Buffer.alloc(0), text: () => "",
       });
@@ -339,9 +374,23 @@ function apiRequest(route, id, opts) {
         // a genuine two-chunk request: Transfer-Encoding: chunked, no Content-Length
         const half = Math.floor(o.body.length / 2);
         req.write(o.body.subarray(0, half));
-        setTimeout(() => { try { req.end(o.body.subarray(half)); } catch { /* already gone */ } }, 30);
-      } else req.end(o.body);
-    } else req.end();
+        setTimeout(() => {
+          try {
+            endDispatched = true;
+            tryStampSent();
+            req.end(o.body.subarray(half), markSent);
+          } catch { /* already gone */ }
+        }, 30);
+      } else {
+        endDispatched = true;
+        tryStampSent();
+        req.end(o.body, markSent);
+      }
+    } else {
+      endDispatched = true;
+      tryStampSent();
+      req.end(markSent);
+    }
   });
 }
 
@@ -531,7 +580,7 @@ async function waitRecord(id, pred, timeoutMs) {
   const t0 = Date.now();
   for (;;) {
     const hits = await recordsNow(id);
-    const hit = hits.find((r) => !pred || pred(r));
+    const hit = hits.find((r, idx, arr) => !pred || pred(r, idx, arr));
     if (hit) return hit;
     if (Date.now() - t0 > timeoutMs) return null;
     await delay(50);
@@ -731,14 +780,35 @@ async function main() {
   // be found and bound; without --observations the duration cannot be measured and the check
   // says so (D6: an unmeasured property is UNVERIFIED, not passed).
   if (probeMode) {
+    // Mint a fresh per-probe dashboard UUID so the relay's R24 log line (`g.dashboard`) carries
+    // independent 128-bit evidence tying any single matching log line directly to THIS driven
+    // probe request rather than a concurrent parameters exchange on ID.main.
+    const probeDashboard = crypto.randomUUID();
     const token = obsClaim ? publishToken(OPT.observations, "R9.connect-timer", {
-      request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
-      route: "parameters", dashboard: ID.main, stream: false,
+      request_id: "POST " + apiPath("parameters", probeDashboard).slice(OPT.basePath.length),
+      route: "parameters", dashboard: probeDashboard, stream: false,
     }) : null;
     const bound = T.connectMs + T.late + 5000;
+    const probePreWindowCorr = new Set();
+    const probeLogStart = OPT.logFile ? (() => {
+      try {
+        const preBuf = fs.readFileSync(OPT.logFile);
+        for (const line of preBuf.toString("utf8").split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("{")) continue;
+          try {
+            const g = JSON.parse(trimmed);
+            if (typeof g.correlation === "string" && g.correlation) probePreWindowCorr.add(g.correlation);
+          } catch { /* not JSON */ }
+        }
+        return preBuf.length;
+      } catch {
+        return 0;
+      }
+    })() : null;
     const t0 = Date.now();
     const answer = await Promise.race([
-      apiRequest("parameters", ID.main, {
+      apiRequest("parameters", probeDashboard, {
         body: JSON.stringify({ relay_check_case: token }),
         headers: token ? { "if-none-match": `relay-check-validator-${token}` } : {},
         timeoutMs: bound,
@@ -761,6 +831,9 @@ async function main() {
     } else if (answer.networkError === "timeout") {
       status = "FAIL";
       text = `the relay never gave up within ${bound} ms — the connect deadline looks removed`;
+    } else if (answer.status === 404 && code === "proxy.not_found") {
+      status = "UNVERIFIED";
+      text = `the relay refused the probe's per-run dashboard id ${probeDashboard} with 404 proxy.not_found — allow '*' on your test relay during --expect-pending-connect so the relay's log line is uniquely bound to the driven request`;
     } else if (answer.status !== 502 && answer.status !== 504) {
       status = "FAIL";
       text = `the relay answered ${answer.status} ${code || "(no envelope)"} — its upstream answered instead of staying pending; point the relay's upstream (DP_BASE_URL) at http://127.0.0.1:${OPT.expectPendingConnectPort}`;
@@ -770,51 +843,91 @@ async function main() {
     } else {
       const rec = await waitForObservation(OPT.observations, token, bound);
       // The record binds to the DIAL, not just to the token: the exchange it must describe is
-      // the one this mode issued — the parameters POST above. A tokened, caseed record that
-      // names a different exchange (a wrong route, a wrong dashboard, a request this run never
-      // issued — the round-5 probe-wrong-request counterexample) is another exchange's
-      // timeline, and measuring it would certify a deadline this run never observed. The
-      // correlation binds to the same dial through the relay's own log: the pending upstream
-      // never answers, so the 502 envelope the dial received carries no correlation id to read
-      // back — the log line for THIS run's parameters exchange (route + dashboard, logged when
-      // the relay abandoned the dial, before the record was even written) is the only
-      // independent account of which correlation the dial owned, and a record wearing a
-      // correlation that appears nowhere (the round-6 probe-wrong-correlation counterexample)
-      // is not this dial's record either. With no --log — or a log that carries no parameters
-      // line for this dashboard — the correlation stays unbound rather than guessed, and the
-      // check says so below: the record is refused as unverifiable, naming the relay's log as
-      // the missing independent account (D6: a property nobody can vouch for is not verified).
+      // the one this mode issued — the parameters POST to `probeDashboard` above. Because
+      // `probeDashboard` is minted fresh per probe run and carried on the HTTP request URL, the
+      // relay's R24 log line (`g.dashboard === probeDashboard`) independently ties any matching
+      // log line to THIS driven request rather than a concurrent parameters exchange on ID.main.
       const dialCorrelations = new Set();
-      if (OPT.logFile && rec) {
-        let logText = null;
-        try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* not written yet */ }
-        if (logText !== null) {
-          for (const line of logText.split("\n")) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith("{")) continue;
-            try {
-              const g = JSON.parse(trimmed);
-              if (g.route === "parameters" && g.dashboard === ID.main && typeof g.correlation === "string" && g.correlation) dialCorrelations.add(g.correlation);
-            } catch { /* not JSON */ }
+      let probeAmbiguous = null;
+      if (OPT.logFile && rec && probeLogStart !== null && typeof answer.status === "number" && answer.status > 0) {
+        const deadline = Date.now() + 2000;
+        let matchingLineCount = 0;
+        const collectProbeLines = () => {
+          let logBuf = null;
+          try { logBuf = fs.readFileSync(OPT.logFile); } catch { return 0; }
+          dialCorrelations.clear();
+          let count = 0;
+          if (logBuf !== null && logBuf.length >= probeLogStart) {
+            const logText = logBuf.subarray(probeLogStart).toString("utf8");
+            for (const line of logText.split("\n")) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("{")) continue;
+              try {
+                const g = JSON.parse(trimmed);
+                if (
+                  g.route === "parameters" &&
+                  g.dashboard === probeDashboard &&
+                  g.status === answer.status &&
+                  typeof g.correlation === "string" &&
+                  g.correlation &&
+                  !probePreWindowCorr.has(g.correlation)
+                ) {
+                  count++;
+                  dialCorrelations.add(g.correlation);
+                }
+              } catch { /* not JSON */ }
+            }
           }
+          return count;
+        };
+        for (;;) {
+          matchingLineCount = collectProbeLines();
+          if (Date.now() > deadline) break;
+          await delay(50);
+        }
+        const finalCount = collectProbeLines();
+        matchingLineCount = Math.max(matchingLineCount, finalCount);
+        if (matchingLineCount > 1 || dialCorrelations.size > 1) {
+          probeAmbiguous = `the pending-connect window's log scan found ${Math.max(matchingLineCount, dialCorrelations.size)} parameters lines for dashboard ${JSON.stringify(probeDashboard)} completing with status ${answer.status}, and the driver issued exactly one probe request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
+          dialCorrelations.clear();
         }
       }
       // C4 (r9): the correlations this scan found are the ones the token's exchange actually
       // traveled under — bound to the ledger entry before the record is read, so the token
       // names THIS dial's evidence, never another exchange's.
       bindTokenCorrelations(token, dialCorrelations);
-      const bad = rec ? validateObservation(rec, obsClaim, {
+      const bad = probeAmbiguous ? null : (rec ? validateObservation(rec, obsClaim, {
         token,
         case: "R9.connect-timer",
-        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        request_id: "POST " + apiPath("parameters", probeDashboard).slice(OPT.basePath.length),
         route: "parameters",
-        dashboard: ID.main,
+        dashboard: probeDashboard,
         stream: false,
         ...(dialCorrelations.size > 0 ? { correlations: dialCorrelations } : {}),
-      }) : "no observation record was left for this dial";
-      if (bad) {
+      }) : "no observation record was left for this dial");
+      let obsConflict = null;
+      if (!probeAmbiguous && !bad && rec && dialCorrelations.size === 1) {
+        const allObs = typeof readObservationRecords === "function" ? (readObservationRecords() || []) : [];
+        const sameTokenCount = allObs.filter((r) => r && r.token === token).length;
+        if (sameTokenCount > 1) {
+          obsConflict = `records.jsonl holds ${sameTokenCount} observation records wearing this probe's token — one probe dial writes one tokened record`;
+        } else if (
+          allObs.some(
+            (r) => r && r.token !== token && (r.correlation_id === rec.correlation_id || r.dashboard === probeDashboard),
+          )
+        ) {
+          obsConflict = "another observation record in records.jsonl shares this probe's correlation or per-run dashboard id — an exchange recorded outside the tokened record cannot certify this dial";
+        }
+      }
+      if (probeAmbiguous) {
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} and its record arrived, but ${probeAmbiguous}`;
+      } else if (bad) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} but ${bad}`;
+      } else if (obsConflict) {
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} and its record arrived, but ${obsConflict}`;
       } else if (dialCorrelations.size === 0) {
         // C4 (r7): the record arrived and validates, but the dial's correlation was never
         // bound to anything this run can see. The pending upstream never answers, so the 502
@@ -1113,6 +1226,12 @@ async function main() {
   }
 
   // R9.no-headers + R10 are slow-gated (brief line 66).
+  // Both clocks are measured strictly on stand-in's own intra-process performance.now() timeline
+  // (excluding pre-relay delay and downstream browser return travel, C4):
+  // - R9.no-headers starts once the upstream connection is usable (after TCP connect and any TLS
+  //   handshake, docs/dashboard-relay.md §4 & §7), using connMono..closedMono.
+  // - R10.non-stream-total starts at the upstream request's dial ("the dial included", §4–§5),
+  //   using acceptMono..closedMono so TLS handshake and post-connect request write are included.
   async function runNoHeaders() {
     // C4: the stimulus is a STREAM on the visualizations route. Only the relay's headers
     // deadline can cut a stream that has not answered yet — the answer deadline arms on the
@@ -1124,9 +1243,10 @@ async function main() {
     const rec = (await recordsFor(ID.noHeaders)).at(-1);
     let code = null;
     try { code = JSON.parse(Buffer.concat(s.chunks).toString("utf8")).error.code; } catch { /* not an envelope */ }
-    // C4: the browser-side clock includes the answer's travel back; the stand-in's own clock
-    // (request open to request close) is the honest measurement of when the relay cut.
-    const cutAt = rec && rec.mono != null && rec.closedMono != null ? rec.closedMono - rec.mono : null;
+    // C4: the browser-side clock includes the answer's travel back; the stand-in's post-connect
+    // clock (connection complete to upstream close) is the honest measurement of R9's headers cut.
+    const startMono = rec ? (rec.connMono ?? rec.mono) : null;
+    const cutAt = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const inWindow = cutAt !== null && cutAt >= T.headersMs - T.early && cutAt <= T.headersMs + T.late;
     const answered = s.status !== null && s.status !== undefined;
     const ok = answered && s.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null && inWindow;
@@ -1143,12 +1263,159 @@ async function main() {
   async function runTrickle() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
     await pollRecords();
-    const rec = (await recordsFor(ID.trickle)).at(-1);
-    const cutAt = rec && rec.mono != null && rec.closedMono != null ? rec.closedMono - rec.mono : null;
-    const inWindow = cutAt !== null && cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
-    const ok = a.ended === "error" && inWindow;
-    sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
-      `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
+    let rec = (await recordsFor(ID.trickle)).at(-1);
+    if (rec && rec.closedMono === null) {
+      const targetSeq = rec.seq;
+      rec =
+        (await waitRecord(
+          ID.trickle,
+          (r) => r.seq === targetSeq && r.closedMono !== null,
+          5000,
+        )) || (await recordsFor(ID.trickle)).at(-1);
+    }
+    const startMono = rec ? (rec.mono ?? rec.acceptMono) : null;
+    const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
+    const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
+    // Certify the R10 window causally against the dial-inclusive timer contract (§4–§5):
+    // - `t_req` (when the relay starts R10 after reading `{}` and before dialing) lies in
+    //   `[reqFloorHr, startHr]`, where `reqFloorHr` comes from client connected-socket dispatch
+    //   (`a.sentHr`) and `startHr` is stand-in HTTP request arrival (`rec.reqHr`, never an
+    //   earlier pre-warmed TCP accept timestamp that can precede `t_req`).
+    // - `t_cut` lies in `[lastPassedWriteHr, min(rec.closedHr, a.endedHr)]`, where
+    //   `lastPassedWriteHr` comes strictly from complete CSPRNG-authenticated 1 KiB drip lines
+    //   that actually arrived at the checker (never unreceived post-cut write attempts).
+    // Consequently `provenOpenCut = lastPassedWriteHr - startHr` is an exact causal lower bound on
+    // `t_cut - t_req` (proving `FAIL` when `> ceiling` and certifying the floor when `>= floor`),
+    // while `dialCloseUpper = min(rec.closedHr, a.endedHr) - reqFloorHr` is a dial-inclusive causal
+    // upper bound (proving an early-cut `FAIL` only when `< floor`).
+    const inferredSentHr =
+      a.sentHr != null
+        ? a.sentHr
+        : a.endedHr != null && clientCut !== null
+          ? a.endedHr - clientCut
+          : null;
+    const startHr = rec ? (rec.reqHr ?? rec.acceptHr) : null;
+    const reqFloorHr =
+      inferredSentHr !== null && startHr != null
+        ? Math.min(inferredSentHr, startHr)
+        : inferredSentHr ?? startHr;
+    const rawBody =
+      typeof a.text === "function"
+        ? a.text()
+        : typeof a.text === "string"
+          ? a.text
+          : Array.isArray(a.chunks)
+            ? Buffer.concat(a.chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from((c && c.data) || [])))).toString("utf8")
+            : "";
+    const hasWitnessTable =
+      Boolean(
+        startHr != null &&
+        rec &&
+        Array.isArray(rec.trickleTokens) &&
+        Array.isArray(rec.trickleWriteHrs) &&
+        rec.trickleTokens.length > 0 &&
+        rec.trickleTokens.length === rec.trickleWriteHrs.length,
+      );
+    const padExpected = "x".repeat(999);
+    const expectedLine = (idx) => `${rec.trickleTokens[idx]}:${String(idx).padStart(6, "0")}:${padExpected}`;
+    let witnessIntact = false;
+    let provenOpenCut = null;
+    if (hasWitnessTable && a.status === 200 && a.bytes > 0 && rawBody.length > 0) {
+      const nlIdx = rawBody.lastIndexOf("\n");
+      const completeLines = nlIdx >= 0 ? rawBody.slice(0, nlIdx).split("\n") : [];
+      const trailing = nlIdx >= 0 ? rawBody.slice(nlIdx + 1) : rawBody;
+      let valid = completeLines.length <= rec.trickleTokens.length;
+      for (let j = 0; valid && j < completeLines.length; j++) {
+        if (completeLines[j] !== expectedLine(j) || typeof rec.trickleWriteHrs[j] !== "number") {
+          valid = false;
+        }
+      }
+      if (valid && trailing.length > 0) {
+        if (
+          completeLines.length >= rec.trickleTokens.length ||
+          !expectedLine(completeLines.length).startsWith(trailing)
+        ) {
+          valid = false;
+        }
+      }
+      witnessIntact = valid;
+      if (valid && completeLines.length > 0) {
+        provenOpenCut = Math.max(0, rec.trickleWriteHrs[completeLines.length - 1] - startHr);
+      }
+    }
+    const hrCloseCut =
+      startHr != null && rec && rec.closedHr != null && a.endedHr != null
+        ? Math.min(rec.closedHr, a.endedHr) - startHr
+        : null;
+    const closeUpper =
+      standInCut !== null && hrCloseCut !== null
+        ? Math.min(standInCut, hrCloseCut)
+        : standInCut;
+    const hrDialCloseUpper =
+      reqFloorHr != null && rec && rec.closedHr != null && a.endedHr != null
+        ? Math.min(rec.closedHr, a.endedHr) - reqFloorHr
+        : null;
+    const dialCloseUpper =
+      hrDialCloseUpper !== null
+        ? clientCut !== null
+          ? Math.min(hrDialCloseUpper, clientCut)
+          : hrDialCloseUpper
+        : clientCut !== null && closeUpper !== null
+          ? Math.max(clientCut, closeUpper)
+          : closeUpper ?? clientCut;
+    const floor = T.answerMs - T.early;
+    const ceiling = T.answerMs + T.late;
+    const upperCut =
+      standInCut !== null && clientCut !== null
+        ? Math.max(standInCut, clientCut)
+        : null;
+    const provenEarly = dialCloseUpper !== null && dialCloseUpper < floor;
+    const provenLate = provenOpenCut !== null && provenOpenCut > ceiling;
+    const witnessFailed = a.status !== 200 || !(a.bytes > 0) || !hasWitnessTable || !witnessIntact;
+    let status;
+    let cutAt;
+    if (
+      a.ended !== "error" ||
+      witnessFailed ||
+      closeUpper === null ||
+      dialCloseUpper === null ||
+      upperCut === null ||
+      provenEarly ||
+      provenLate
+    ) {
+      status = "FAIL";
+      cutAt = provenLate
+        ? Math.max(provenOpenCut, upperCut ?? provenOpenCut)
+        : provenEarly
+          ? dialCloseUpper
+          : upperCut ?? dialCloseUpper ?? closeUpper;
+    } else if (provenOpenCut !== null && provenOpenCut >= floor && upperCut <= ceiling) {
+      status = "PASS";
+      cutAt = Math.max(provenOpenCut, closeUpper);
+    } else {
+      status = "UNVERIFIED";
+      cutAt = provenOpenCut !== null && provenOpenCut < floor ? provenOpenCut : upperCut;
+    }
+    let detail;
+    if (status === "UNVERIFIED") {
+      const floorUncertified = provenOpenCut === null || provenOpenCut < floor;
+      const ceilingUncertified = upperCut > ceiling;
+      const shownWitness = provenOpenCut === null ? "none" : `${provenOpenCut} ms`;
+      if (floorUncertified && ceilingUncertified) {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.early}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
+      } else if (floorUncertified) {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with dial-inclusive close upper bound ${dialCloseUpper} ms and close ceiling ${upperCut} ms (<= ${ceiling} ms ceiling), but the last authenticated drip witness was written at ${shownWitness} (< ${floor} ms floor), leaving the lower bound uncertified; ${a.bytes} bytes arrived`;
+      } else {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with authenticated drip witness at ${provenOpenCut} ms (>= ${floor} ms floor, <= ${ceiling} ms ceiling), but the close upper bound reached ${upperCut} ms (> ${ceiling} ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; ${a.bytes} bytes arrived`;
+      }
+    } else if (a.ended === "error" && (a.status !== 200 || !(a.bytes > 0))) {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with status ${a.status} and ${a.bytes} bytes before any authenticated drip witness arrived (expected 200 cut at ${T.answerMs} ± ${T.early}/${T.late})`;
+    } else if (a.ended === "error" && (!hasWitnessTable || !witnessIntact)) {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with missing or corrupted authenticated drip witness; ${a.bytes} bytes arrived`;
+    } else {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`;
+    }
+    sub("R10", "R10.non-stream-total", status, detail);
   }
   async function runStreamIdle() {
     const s = openStream("visualizations", ID.silent, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
@@ -3164,6 +3431,7 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
            heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}, hop heartbeat ${ID.hopHeartbeat}
   upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}, idle-reset ${ID.idleReset}
   twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
+  pending-connect probe (--expect-pending-connect): one fresh v4 UUID per run (allow '*' on the test relay)
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 The S5 pause-evidence fixture (only the instrumented exchange asks for it): /vendor/fonts/relay-check/pause-evidence.bin

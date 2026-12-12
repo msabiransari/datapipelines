@@ -22,7 +22,8 @@
 // Standalone full-profile round (production timers + --slow, ~4 minutes; gradle never runs it):
 //   RELAY_CHECK_PROFILE=full node --test modules/web/src/test/js/dashboard-relay-check.test.mjs
 
-import { test, after } from "node:test";
+import { describe, test as nodeTest, after } from "node:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -70,16 +71,33 @@ if (!STANDIN_DEFAULT) {
 
 // ------------------------------------------------------------------------------------------------ plants
 
+const surgeryCache = new Map();
+let surgerySeq = 0;
+
+function writeCheckedPlant(name, src) {
+  const cached = surgeryCache.get(name);
+  if (cached) {
+    if (cached.src !== src) {
+      throw new Error(`plant ${name}: conflicting source transformations registered under the same name`);
+    }
+    return cached.file;
+  }
+  const file = path.join(TMP, `proxy-${name}.mjs`);
+  const tmpFile = path.join(TMP, `.proxy-${name}.${process.pid}-${++surgerySeq}.mjs`);
+  fs.writeFileSync(tmpFile, src);
+  execFileSync(process.execPath, ["--check", tmpFile], { stdio: "pipe" });
+  fs.renameSync(tmpFile, file);
+  surgeryCache.set(name, { file, src });
+  return file;
+}
+
 function surgery(name, anchor, replacement, source = PROXY_REF) {
   const src = fs.readFileSync(source, "utf8");
   const count = src.split(anchor).length - 1;
   if (count !== 1) {
     throw new Error(`plant ${name}: its anchor appears ${count} times in ${path.basename(source)}, expected exactly 1`);
   }
-  const file = path.join(TMP, `proxy-${name}.mjs`);
-  fs.writeFileSync(file, src.replace(anchor, replacement));
-  execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
-  return file;
+  return writeCheckedPlant(name, src.replace(anchor, replacement));
 }
 
 // The multi-site plants (the instrumentation, the faults planted on top of it, the R20 rewrite)
@@ -95,10 +113,7 @@ function surgeryAll(name, pairs, source = PROXY_REF) {
     }
     src = src.replace(anchor, replacement);
   }
-  const file = path.join(TMP, `proxy-${name}.mjs`);
-  fs.writeFileSync(file, src);
-  execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
-  return file;
+  return writeCheckedPlant(name, src);
 }
 
 const PUMP_WRITE = "          if (res.write(chunk)) {";
@@ -169,6 +184,40 @@ const NOCLOSE = surgeryAll("no-upstream-close", [
   [
     "            await waitForDrain();\n            if (finished || finalized) return;",
     "            await waitForDrain();\n            if (finished || finalized) continue; // NOCLOSE PLANT: keep reading, discard",
+  ],
+]);
+
+// R10 trickle timing regression plant:
+// - PLANT_R10_UPSTREAM_CLOSE_DELAY_MS delays closing the trickle upstream socket after downstream
+//   `res.destroy()`, forcing `runTrickle()` to observe `rec.closedMono === null` on its initial
+//   `pollRecords()` and poll `waitRecord` until upstream closure settles.
+// - PLANT_R10_PREWARM_MS opens the trickle upstream TCP connection immediately after reading the
+//   browser request body (post-dispatch) and waits before entering `relayUpstream` (where the R10
+//   `answerTimer` starts), exercising pre-warmed socket acceptance before timer start.
+const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
+  [
+    'import fs from "node:fs";',
+    'import fs from "node:fs";\nimport net from "node:net";',
+  ],
+  [
+    "    const { path, headers, passHeaders, setHeaders, stream, cors, meta } = opts;",
+    "    const { path, headers, passHeaders, setHeaders, stream, cors, meta, createConnection } = opts;",
+  ],
+  [
+    "    const destroyUpstream = () => {\n      if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n      if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n    };",
+    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
+  ],
+  [
+    "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {",
+    "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers, ...(createConnection ? { createConnection } : {}) }, (response) => {",
+  ],
+  [
+    "        for await (const chunk of upstreamRes) {\n          if (finished || finalized) return;",
+    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
+  ],
+  [
+    "  await relayUpstream(req, res, {\n    path: relPath,",
+    '  if (!globalThis.__r10WarmSocket && process.env.PLANT_R10_EARLY_PREWARM === "1") {\n    const u = new URL(dpOrigin);\n    const s = net.createConnection({ host: u.hostname, port: Number(u.port) });\n    s.on("error", () => {});\n    globalThis.__r10WarmSocket = s;\n  }\n  let prewarmedSocket = null;\n  if (relPath.includes("aaaaaaaaaa32") && globalThis.__r10WarmSocket) {\n    prewarmedSocket = globalThis.__r10WarmSocket;\n    globalThis.__r10WarmSocket = null;\n  } else if (relPath.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_PREWARM_MS || "0") > 0) {\n    const u = new URL(dpOrigin);\n    prewarmedSocket = net.createConnection({ host: u.hostname, port: Number(u.port) });\n    prewarmedSocket.on("error", () => {});\n    await new Promise((r) => setTimeout(r, Number(process.env.PLANT_R10_PREWARM_MS)));\n  }\n  await relayUpstream(req, res, {\n    createConnection: prewarmedSocket ? () => prewarmedSocket : undefined,\n    path: relPath,',
   ],
 ]);
 
@@ -885,7 +934,15 @@ const OBS_FAULTS = {
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
 // an entry is either a single [anchor, replacement] pair (every fault above) or a list of
 // pairs (the r11 concurrent-exchange faults, which compose the delay with the re-wear)
-const faultPath = (name) => surgeryAll(`fault-${name}`, [...OBS_SITES, ...(Array.isArray(OBS_FAULTS[name][0]) ? OBS_FAULTS[name] : [OBS_FAULTS[name]])]);
+const faultPathCache = new Map();
+const faultPath = (name) => {
+  let file = faultPathCache.get(name);
+  if (!file) {
+    file = surgeryAll(`fault-${name}`, [...OBS_SITES, ...(Array.isArray(OBS_FAULTS[name][0]) ? OBS_FAULTS[name] : [OBS_FAULTS[name]])]);
+    faultPathCache.set(name, file);
+  }
+  return file;
+};
 
 // R20: the JSON answers are buffered and rewritten — the envelope loses its correlation_id
 // while the status, headers and byte counts stay honest, which is exactly the passage R20
@@ -1264,7 +1321,39 @@ function acquireSeq() {
   slotsHeld.add(seq);
   return seq;
 }
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const activeWork = new Set();
+const currentSignalStore = new AsyncLocalStorage();
+let suiteTearingDown = false;
+// Bind every test (ordinary, full, and slotGuard) to its owning t.signal via AsyncLocalStorage
+// so timed-out tests cancel in-flight rounds/checkers and refuse to schedule further work.
+const test = (name, optsOrFn, maybeFn) => {
+  if (typeof optsOrFn === "function") {
+    return nodeTest(name, (t) => currentSignalStore.run(t.signal, () => optsOrFn(t)));
+  }
+  return nodeTest(name, optsOrFn, (t) => currentSignalStore.run(t.signal, () => maybeFn(t)));
+};
+function trackWork(promise) {
+  activeWork.add(promise);
+  return promise.finally(() => activeWork.delete(promise));
+}
+function isAbortError(e) {
+  return Boolean(e && (e.name === "AbortError" || e.code === "ABORT_ERR"));
+}
+const delay = (ms, signal) => new Promise((resolve) => {
+  if (signal && signal.aborted) {
+    resolve();
+    return;
+  }
+  const onAbort = () => {
+    clearTimeout(timer);
+    resolve();
+  };
+  const timer = setTimeout(() => {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+});
 const slug = (s) => s.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 const tail = (s, n = 2500) => (s.length > n ? "…" + s.slice(-n) : s);
 const failLines = (out) => (out.match(/^FAIL (\S+).*$/gm) || []).map((l) => l.slice(5).trim().split(/\s+/)[0]);
@@ -1284,9 +1373,61 @@ async function assertPortFree(port, what) {
 }
 
 function killChild(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  child.kill("SIGKILL");
-  return new Promise((resolve) => child.once("exit", resolve));
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (child._groupKillError) {
+      return Promise.reject(child._groupKillError);
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      child.off("error", onError);
+      fn(val);
+    };
+    const onExit = () => {
+      if (child._groupKillError) finish(reject, child._groupKillError);
+      else finish(resolve);
+    };
+    const onError = (err) => {
+      if (child.exitCode !== null || child.signalCode !== null || child.pid == null) {
+        // Already exited or spawn failed before creating an OS child process.
+        if (child._groupKillError) finish(reject, child._groupKillError);
+        else finish(resolve);
+      } else {
+        // Child was spawned and has not exited: never treat an error (e.g. EPERM) as exit.
+        finish(reject, err instanceof Error ? err : new Error(String(err)));
+      }
+    };
+    child.once("exit", onExit);
+    child.once("error", onError);
+    timer = setTimeout(() => {
+      finish(reject, child._groupKillError || new Error(`child pid ${child.pid} did not exit within ${SLOT_RELEASE_WAIT_MS} ms after SIGKILL`));
+    }, SLOT_RELEASE_WAIT_MS);
+    try {
+      if (child._stopCheckerGroup) {
+        child._stopCheckerGroup();
+      } else if (child._isDetachedChecker && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (e) {
+          if (e && e.code !== "ESRCH") {
+            if (!child._groupKillError) child._groupKillError = e;
+            child.kill("SIGKILL");
+          }
+        }
+      } else {
+        child.kill("SIGKILL");
+      }
+    } catch (err) {
+      onError(err);
+    }
+  });
 }
 
 // The end of a slot's life, and the ONE place a slot leaves slotsHeld: every child is killed and
@@ -1301,7 +1442,11 @@ const SLOT_RELEASE_PROBE_MS = 10;
 // again, and the longest time from the last child's exit to the probe that found the last port free.
 const slotStats = { releases: 0, waited: 0, longestMs: 0 };
 async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS, probe = portFree } = {}) {
-  await Promise.all(children.map(killChild));
+  const killResults = await Promise.allSettled(children.map(killChild));
+  const killFailure = killResults.find((r) => r.status === "rejected");
+  if (killFailure) {
+    throw new Error(`could not confirm all slot ${seq} children exited (${killFailure.reason?.message || killFailure.reason}) - slot ${seq} stays leased`);
+  }
   // ONE budget for the lease, on the monotonic clock: every probe is judged against it when it
   // completes, whatever it found - a port seen free only after the budget keeps the slot leased.
   const started = performance.now();
@@ -1332,70 +1477,94 @@ async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEA
 // One owner for a block's slots: leased here and handed back here, whatever the body does. The
 // body gets one lease per slot ({ seq, children, ports }) and names on it each port it will use
 // before it uses it, and each child the moment it has one.
-async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
-  const leases = [];
-  // Whether the body failed is a fact of its own, never read from the reason: a body may reject with
-  // undefined, or with any other value.
-  let failed = false;
-  let failure;
-  let value;
+async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS, signal = null } = {}) {
+  const effectiveSignal = signal ?? currentSignalStore.getStore() ?? null;
+  if (suiteTearingDown) {
+    throw Object.assign(new Error("slot lease refused after suite teardown started"), { name: "AbortError" });
+  }
+  if (effectiveSignal && effectiveSignal.aborted) {
+    throw Object.assign(new Error("slot lease cancelled before start"), { name: "AbortError" });
+  }
+  let finishWork;
+  const workToken = new Promise((resolve) => { finishWork = resolve; });
+  activeWork.add(workToken);
   try {
-    for (let i = 0; i < n; i++) leases.push({ seq: acquireSeq(), children: [], ports: [] });
-    value = await body(...leases);
-  } catch (e) {
-    failed = true;
-    failure = e;
-  }
-  // ONE conversion of any reason to text, the body's and every cleanup's alike: always a plain string, never a throw. An
-  // Error gives its message, read once, anything else its own text; when the classification, the read or the conversion
-  // throws, the value's tag; when even the tag throws, a fixed text.
-  const textOf = (reason) => {
+    const leases = [];
+    // Whether the body failed is a fact of its own, never read from the reason: a body may reject with
+    // undefined, or with any other value.
+    let failed = false;
+    let failure;
+    let value;
     try {
-      return String(reason instanceof Error ? reason.message : reason);
-    } catch {
-      // the tag below
+      for (let i = 0; i < n; i++) leases.push({ seq: acquireSeq(), children: [], ports: [] });
+      value = await body(...leases);
+    } catch (e) {
+      failed = true;
+      failure = e;
     }
-    try {
-      return Object.prototype.toString.call(reason);
-    } catch {
-      return "[unprintable rejection]";
-    }
-  };
-  // every lease is settled before anything is reported: one slot's failure never strands another. The
-  // release is given the lease's children and ports and the block's wait, nothing else found on a lease.
-  const settled = await Promise.allSettled(leases.map((lease) => releaseSlot(lease.seq, { children: lease.children, ports: lease.ports, waitMs })));
-  const cleanup = settled.filter((r) => r.status === "rejected").map((r) => textOf(r.reason));
-  if (failed) {
-    // the block's own failure is the one reported, unchanged; when the cleanup failed too, its failures are added to it
-    if (!cleanup.length) throw failure;
-    // ONE combined text, the body's first, joined from plain strings only, and the same text whoever carries it
-    const combined = `${textOf(failure)}\n(and at cleanup: ${cleanup.join("; ")})`;
-    // The body's own Error carries it only when its message is an own, writable string - learned from the descriptor, so no
-    // accessor of the reason runs - and the written text reads back whole. Anything else - another reason, an accessor, a
-    // write that throws, is silently dropped or cannot be read back - goes into a new Error whose own cause is the reason.
-    let carrier = null;
-    try {
-      const before = failure instanceof Error ? Object.getOwnPropertyDescriptor(failure, "message") : undefined;
-      if (before && before.writable === true && typeof before.value === "string") {
-        failure.message = combined;
-        const after = Object.getOwnPropertyDescriptor(failure, "message");
-        if (after && after.value === combined) carrier = failure;
+    // ONE conversion of any reason to text, the body's and every cleanup's alike: always a plain string, never a throw. An
+    // Error gives its message, read once, anything else its own text; when the classification, the read or the conversion
+    // throws, the value's tag; when even the tag throws, a fixed text.
+    const textOf = (reason) => {
+      try {
+        return String(reason instanceof Error ? reason.message : reason);
+      } catch {
+        // the tag below
       }
-    } catch {
-      // the classification, the inspection, the write or its read-back threw: the new Error below carries the text
+      try {
+        return Object.prototype.toString.call(reason);
+      } catch {
+        return "[unprintable rejection]";
+      }
+    };
+    // every lease is settled before anything is reported: one slot's failure never strands another. The
+    // release is given the lease's children and ports and the block's wait, nothing else found on a lease.
+    const settled = await Promise.allSettled(leases.map((lease) => releaseSlot(lease.seq, { children: lease.children, ports: lease.ports, waitMs })));
+    const cleanup = settled.filter((r) => r.status === "rejected").map((r) => textOf(r.reason));
+    if (failed) {
+      // the block's own failure is the one reported, unchanged; when the cleanup failed too, its failures are added to it
+      if (!cleanup.length) throw failure;
+      // ONE combined text, the body's first, joined from plain strings only, and the same text whoever carries it
+      const combined = `${textOf(failure)}\n(and at cleanup: ${cleanup.join("; ")})`;
+      // The body's own Error carries it only when its message is an own, writable string - learned from the descriptor, so no
+      // accessor of the reason runs - and the written text reads back whole. Anything else - another reason, an accessor, a
+      // write that throws, is silently dropped or cannot be read back - goes into a new Error whose own cause is the reason.
+      let carrier = null;
+      try {
+        const before = failure instanceof Error ? Object.getOwnPropertyDescriptor(failure, "message") : undefined;
+        if (before && before.writable === true && typeof before.value === "string") {
+          failure.message = combined;
+          const after = Object.getOwnPropertyDescriptor(failure, "message");
+          if (after && after.value === combined) carrier = failure;
+        }
+      } catch {
+        // the classification, the inspection, the write or its read-back threw: the new Error below carries the text
+      }
+      throw carrier ?? new Error(combined, { cause: failure });
     }
-    throw carrier ?? new Error(combined, { cause: failure });
+    // a block that returned is judged on its ports: a lease that named none was handed back without
+    // the wait, so the block forgot to name the port it used (a block that failed may have had none yet)
+    const unnamed = leases.filter((lease) => lease.ports.length === 0).map((lease) => `slot ${lease.seq} was leased and no port was named for it`);
+    if (cleanup.length || unnamed.length) throw new Error([...cleanup, ...unnamed].join("; "));
+    return value;
+  } finally {
+    activeWork.delete(workToken);
+    finishWork();
   }
-  // a block that returned is judged on its ports: a lease that named none was handed back without
-  // the wait, so the block forgot to name the port it used (a block that failed may have had none yet)
-  const unnamed = leases.filter((lease) => lease.ports.length === 0).map((lease) => `slot ${lease.seq} was leased and no port was named for it`);
-  if (cleanup.length || unnamed.length) throw new Error([...cleanup, ...unnamed].join("; "));
-  return value;
 }
 
-function spawnRelay(source, env, logFile, name, startMs = 15000) {
+function spawnRelay(source, env, logFile, name, startMs = 15000, signal = null, lease = null) {
+  signal = signal ?? currentSignalStore.getStore() ?? null;
+  const ABORT_STOP_MS = 5000;
   return new Promise((resolve, reject) => {
+    if ((typeof suiteTearingDown !== "undefined" && suiteTearingDown) || (signal && signal.aborted)) {
+      reject(Object.assign(new Error(`${name}: cancelled before relay start`), { name: "AbortError" }));
+      return;
+    }
     const child = spawn(process.execPath, [source], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    // Register with the caller's lease BEFORE waiting for readiness so cancellation + EPERM
+    // during startup never lets releaseSlot free the slot while the relay is still alive.
+    if (lease) lease.children.push(child);
     let out = "";
     let err = "";
     // The start deadline is terminal: the relay is stopped and the start fails from 'exit' below,
@@ -1412,10 +1581,70 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
     // Collecting output is not startup work: every chunk of stdout still reaches the log.
     let state = null;
     let startFailure = null;
+    let aborted = false;
+    let killError = null;
+    let stopTimer = null;
     const deadline = performance.now() + startMs;
+    const clearStopTimer = () => {
+      if (stopTimer !== null) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
+    };
+    const armStopTimer = () => {
+      if (stopTimer !== null) return;
+      stopTimer = setTimeout(() => {
+        stopTimer = null;
+        if (state !== "expired") return;
+        state = "failed";
+        clearTimeout(timer);
+        cleanupSignal();
+        if (!child._groupKillError && child.pid != null && child.exitCode === null && child.signalCode === null) {
+          child._groupKillError = killError || new Error(`${name}: relay did not exit within ${ABORT_STOP_MS} ms after termination`);
+        }
+        reject(startFailure);
+      }, ABORT_STOP_MS);
+    };
+    const onAbort = () => {
+      if (state === "started" || state === "exited" || state === "failed") return;
+      aborted = true;
+      clearTimeout(timer);
+      cleanupSignal();
+      if (state === "expired") {
+        // Deadline already expired and SIGKILL was sent: settle immediately if SIGKILL already
+        // failed (e.g. EPERM) or spawn failed; otherwise bound the remaining exit wait.
+        if (killError || child.pid == null) {
+          clearStopTimer();
+          state = "failed";
+          reject(startFailure);
+          return;
+        }
+        armStopTimer();
+        return;
+      }
+      state = "expired";
+      startFailure = Object.assign(new Error(`${name}: cancelled during relay startup`), { name: "AbortError" });
+      armStopTimer();
+      try {
+        child.kill("SIGKILL");
+      } catch (e) {
+        if (e && e.code !== "ESRCH" && child.pid != null && child.exitCode === null && child.signalCode === null) {
+          killError = e instanceof Error ? e : new Error(String(e));
+          child._groupKillError = killError;
+          clearStopTimer();
+          state = "failed";
+          reject(startFailure);
+        }
+      }
+    };
+    const cleanupSignal = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
     const expire = (decidedBy) => {
       state = "expired"; // before the kill: a kill that reports an error at once finds the start decided
       startFailure = Object.assign(new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`), { decidedBy });
+      if (typeof child.pid === "number") armStopTimer();
       child.kill("SIGKILL");
     };
     const timer = setTimeout(() => {
@@ -1432,22 +1661,43 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
       }
       state = "started";
       clearTimeout(timer);
+      clearStopTimer();
+      cleanupSignal();
       resolve({ child, out: () => out + err });
     });
     child.stderr.on("data", (d) => {
       err += d.toString();
     });
     // Before any decision an error is a spawn that failed (Node emits it instead of an exit): the start fails with it now.
-    // After one it is a kill's error or later: consumed, and the decision stands - a stop still ends only at the exit.
+    // After one it is a kill's error or later: recorded so cancellation or the bounded stop timer settles
+    // promptly while marking child._groupKillError so releaseSlot retains the lease.
     child.on("error", (e) => {
+      if (state === "expired") {
+        if (!killError) killError = e instanceof Error ? e : new Error(String(e));
+        if (child.pid != null && child.exitCode === null && child.signalCode === null) {
+          child._groupKillError = killError;
+        }
+        if (aborted) {
+          state = "failed";
+          clearTimeout(timer);
+          clearStopTimer();
+          cleanupSignal();
+          reject(startFailure);
+        }
+        return;
+      }
       if (state !== null) return;
       state = "failed";
       clearTimeout(timer);
+      clearStopTimer();
+      cleanupSignal();
       reject(e);
     });
     child.once("exit", (code) => {
       if (state !== null && state !== "expired") return;
       clearTimeout(timer);
+      clearStopTimer();
+      cleanupSignal();
       const expired = state === "expired";
       state = "exited";
       reject(expired ? startFailure : new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
@@ -1455,45 +1705,320 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
   });
 }
 
+function waitForStandInReady(standIn, pattern, label, timeoutMs = 10000, signal = null) {
+  signal = signal ?? currentSignalStore.getStore() ?? null;
+  // Keep a passive error listener attached through caller cleanup so a late async spawn error
+  // (e.g. ENOENT) after abort/timeout cannot crash Node before finally/killChild runs.
+  standIn.on("error", () => {});
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(Object.assign(new Error(`${label}: cancelled before stand-in ready`), { name: "AbortError" }));
+      return;
+    }
+    let seen = "";
+    let done = false;
+    const deadline = performance.now() + timeoutMs;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      standIn.stdout.off("data", onData);
+      standIn.off("error", onError);
+      standIn.off("exit", onExit);
+    };
+    const settle = (fn, val) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      fn(val);
+    };
+    const onAbort = () => settle(reject, Object.assign(new Error(`${label}: cancelled while waiting for stand-in`), { name: "AbortError" }));
+    const onError = (e) => settle(reject, e);
+    const onExit = (code) => settle(reject, new Error(`${label}: the stand-in exited with code ${code} during startup\n${tail(seen)}`));
+    const onData = (d) => {
+      seen += d.toString();
+      const m = seen.match(pattern);
+      if (m) {
+        if (performance.now() >= deadline) {
+          settle(reject, new Error(`${label}: the stand-in did not start within ${timeoutMs / 1000} s`));
+        } else {
+          settle(resolve, m);
+        }
+      }
+    };
+    const timer = setTimeout(() => settle(reject, new Error(`${label}: the stand-in did not start within ${timeoutMs / 1000} s`)), timeoutMs);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    standIn.on("error", onError);
+    standIn.stdout.on("data", onData);
+    standIn.once("exit", onExit);
+  });
+}
+
 // The check (and the stand-in it spawns) run in their own process group, so a hang is killed
 // whole: process.kill(-pid, SIGKILL) takes the stand-in with the check. The harness never
 // relies on the check's own cleanup.
-function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000 }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [exe, ...args], {
-      env: { ...process.env, RELAY_CHECK_PROFILE: "fast", ...env },
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
+const DRIVER_DRAIN_MS = 5000;
+const CHECK_CLOSE_DRAIN_MS = 5000;
+const CHECK_CLOSE_ON_KILL_ERR_MS = 500;
+function spawnCheckerGroup(exe, args, env) {
+  const options = { env: { ...process.env, RELAY_CHECK_PROFILE: "fast", ...env }, detached: true };
+  // The POSIX group/pipe handshake uses sh. Keep direct launch on Windows.
+  if (process.platform === "win32") return spawn(process.execPath, [exe, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  // The group leader reaps both children on success. Its guard owns the control
+  // socket while the checker runs, so losing the leader or caller still stops the
+  // group. Both signal their own group; neither needs a saved numeric group id.
+  const start = `
+    trap 'kill -KILL 0' TERM
+    ( IFS= read -r ack <&3 && [ "$ack" = drained ] || kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
+    guard=$!
+    "$@" </dev/null 3>&- &
+    # A lost caller makes status writes fail; the leader must still signal the group.
+    trap '' PIPE
+    wait "$!"
+    status=$?
+    if [ "$status" -ge 128 ]; then kill -KILL 0; fi
+    printf '.' >&3 || kill -KILL 0
+    exec 1>&- 2>&-
+    wait "$guard" || kill -KILL 0
+    printf '%s\\n' "$status" >&3 || kill -KILL 0
+    kill -KILL 0
+  `;
+  const child = spawn("/bin/sh", ["-c", start, "relay-check-group", process.execPath, exe, ...args], {
+    ...options,
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+  });
+  const control = child.stdio[3];
+  let report = "";
+  let acknowledged = false;
+  let stopped = false;
+  child._stopCheckerGroup = () => {
+    if (stopped) return;
+    stopped = true;
+    // Full close also delivers EOF when the workstation forbids socket half-close.
+    control.destroy();
+    child.kill("SIGTERM");
+  };
+  // The leader publishes the real status only after its two waits and our output
+  // acknowledgement. Its final group signal also stops descendants with closed stdio.
+  child._acknowledgedChecker = () => acknowledged;
+  child._completedCheckerStatus = () => {
+    const status = /^\.(\d+)\n$/.exec(report);
+    return acknowledged && !stopped && status ? Number(status[1]) : null;
+  };
+  const afterOutput = () => {
+    if (report !== "." || !child.stdout.readableEnded || !child.stderr.readableEnded || acknowledged || stopped) return;
+    acknowledged = true;
+    control.write("drained\n", (error) => {
+      if (error) { child._groupKillError = error; child._stopCheckerGroup(); }
     });
+  };
+  control.on("data", (data) => { report += data.toString(); afterOutput(); });
+  child.stdout.once("end", afterOutput);
+  child.stderr.once("end", afterOutput);
+  child.once("exit", (_code, signal) => { if (signal && !acknowledged) child._stopCheckerGroup(); });
+  control.on("error", (error) => { child._groupKillError = error; child._stopCheckerGroup(); });
+  control.once("end", () => {
+    control.destroy();
+    if (!acknowledged && !stopped) {
+      child._groupKillError = new Error("checker group control lost before cleanup");
+      child._stopCheckerGroup();
+    }
+  });
+  return child;
+}
+function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000, signal = null, lease = null, drainResponse = false }) {
+  signal = signal ?? currentSignalStore.getStore() ?? null;
+  return trackWork(new Promise((resolve, reject) => {
+    if (suiteTearingDown) {
+      reject(Object.assign(new Error("the check was refused after suite teardown started"), { name: "AbortError" }));
+      return;
+    }
+    if (signal && signal.aborted) {
+      reject(Object.assign(new Error("the check was cancelled before start"), { name: "AbortError" }));
+      return;
+    }
+    const child = spawnCheckerGroup(exe, args, env);
+    child._isDetachedChecker = true;
+    if (lease) {
+      for (const l of (Array.isArray(lease) ? lease : [lease])) l.children.push(child);
+    }
+    const deadline = performance.now() + timeoutMs;
+    const ac = new AbortController();
     let out = "";
     let err = "";
     let driverError = null;
+    let driverCompleted = !during;
     let settled = false;
-    const finish = (fn, value) => {
+    let childExited = false;
+    let childClosed = false;
+    let groupKilledBeforeExit = false;
+    let killError = null;
+    let driverPromise = Promise.resolve();
+    const childDone = new Promise((res) => {
+      child.once("close", res);
+      child.on("error", () => { if (child.pid == null) res(); });
+    });
+    const killGroup = () => {
+      if (child._stopCheckerGroup) {
+        child._stopCheckerGroup();
+        groupKilledBeforeExit = true;
+        return;
+      }
+      // Never signal a retired/reaped process group after the child has already exited/closed.
+      if (childExited || childClosed) return;
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          groupKilledBeforeExit = true;
+        } catch (e) {
+          if (e && e.code !== "ESRCH") {
+            if (!killError) killError = e;
+            child._groupKillError = killError;
+            try { child.kill("SIGKILL"); } catch { /* captured in killError */ }
+          } else {
+            groupKilledBeforeExit = true;
+          }
+        }
+      }
+    };
+    const cleanupParentSignal = () => {
+      if (signal) signal.removeEventListener("abort", onParentAbort);
+    };
+    const finish = (fn, value, { normalClose = false, terminate = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      fn(value);
+      cleanupParentSignal();
+      if (terminate) killGroup();
+      // Most drivers must have applied their complete stimulus at checker close. D6's
+      // checker reports the exact record it observed while the driver drains the response.
+      const drainingResponse = normalClose && drainResponse;
+      if (normalClose && during && !drainingResponse && !driverCompleted && !driverError) {
+        driverError = new Error("during() driver did not complete before the check exited");
+      }
+      if (!drainingResponse) ac.abort();
+      let closeTimedOut = false;
+      let closeTimer = null;
+      const closeBoundMs = killError ? CHECK_CLOSE_ON_KILL_ERR_MS : CHECK_CLOSE_DRAIN_MS;
+      const waitChild = childClosed
+        ? Promise.resolve()
+        : Promise.race([
+          childDone,
+          new Promise((res) => {
+            closeTimer = setTimeout(() => {
+              closeTimedOut = true;
+              res();
+            }, closeBoundMs);
+          }),
+        ]);
+      const finalize = () => {
+        clearTimeout(closeTimer);
+        if (killError || (closeTimedOut && !childClosed)) {
+          const reason = killError
+            ? `checker group kill failed (${killError.code || killError.message})`
+            : `checker did not close within ${closeBoundMs} ms after termination`;
+          if (!child._groupKillError) child._groupKillError = new Error(reason);
+          if (fn === reject && value instanceof Error) {
+            value.message = `${value.message} (${reason})`;
+          }
+        }
+        fn(value);
+      };
+      if (!during) {
+        if (childClosed) {
+          finalize();
+        } else {
+          waitChild.finally(finalize);
+        }
+        return;
+      }
+      let drainTimedOut = false;
+      let drainTimer = null;
+      const drainTimeout = new Promise((res) => {
+        drainTimer = setTimeout(() => {
+          drainTimedOut = true;
+          ac.abort();
+          res();
+        }, DRIVER_DRAIN_MS);
+      });
+      Promise.all([waitChild, Promise.race([driverPromise, drainTimeout])]).finally(() => {
+        clearTimeout(drainTimer);
+        if (drainTimedOut) {
+          const timeoutErr = new Error(`during() driver did not settle within ${DRIVER_DRAIN_MS} ms after the check ended`);
+          if (!driverError) driverError = timeoutErr;
+          // Retain the slot lease while an undrained driver is still active in the background.
+          if (!child._groupKillError) child._groupKillError = timeoutErr;
+        }
+        finalize();
+      });
     };
+    const onParentAbort = () => {
+      finish(reject, Object.assign(new Error("the check was cancelled (group-killed)"), { name: "AbortError" }), { terminate: true });
+    };
+    if (signal) signal.addEventListener("abort", onParentAbort, { once: true });
     const timer = setTimeout(() => {
-      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
-      finish(reject, new Error(`the check did not finish within ${timeoutMs} ms (group-killed; its output so far:\n${tail(out + err)})`));
+      finish(reject, new Error(`the check did not finish within ${timeoutMs} ms (group-killed; its output so far:\n${tail(out + err)})`), { terminate: true });
     }, timeoutMs);
     child.stdout.on("data", (d) => { out += d.toString(); });
     child.stderr.on("data", (d) => { err += d.toString(); });
+    child.on("error", (spawnErr) => {
+      if (settled || childClosed) return;
+      if (child.pid == null) finish(reject, spawnErr);
+    });
     // resolve on 'close', not 'exit': the check prints its whole report in one burst just
     // before process.exit, and 'exit' can fire while that burst is still in the pipe — a
     // race that once ate an entire green round's output under the matrix's pool(6) load.
-    child.once("close", (code) => finish(resolve, { code, out, err, driverError }));
+    child.once("exit", (_code, exitSig) => {
+      childExited = true;
+      if (exitSig != null && !groupKilledBeforeExit && !child._acknowledgedChecker?.() && !child._groupKillError) {
+        child._groupKillError = new Error(`checker terminated by signal ${exitSig} without process-group termination`);
+      }
+    });
+    child.once("close", (code, closeSig) => {
+      childExited = true;
+      childClosed = true;
+      const payloadStatus = closeSig === "SIGKILL" ? child._completedCheckerStatus?.() : null;
+      if (payloadStatus != null) code = payloadStatus;
+      else if (closeSig != null && !groupKilledBeforeExit) {
+        const sigErr = child._groupKillError || new Error(`checker terminated by signal ${closeSig} without process-group termination`);
+        child._groupKillError = sigErr;
+        finish(reject, sigErr, { terminate: false });
+        return;
+      }
+      if (child._completedCheckerStatus && child.pid && closeSig === null) {
+        child._groupKillError ??= new Error(`checker group cleanup exited ${code} without its terminal signal`);
+      }
+      if (child._groupKillError) {
+        finish(reject, child._groupKillError);
+        return;
+      }
+      if (!settled && performance.now() >= deadline) {
+        finish(
+          reject,
+          new Error(`the check did not finish within ${timeoutMs} ms (closed past deadline; its output so far:\n${tail(out + err)})`),
+          { terminate: false },
+        );
+        return;
+      }
+      finish(resolve, { code, out, err, get driverError() { return driverError; } }, { normalClose: true });
+    });
     if (during) {
-      Promise.resolve()
-        .then(() => during(child))
-        .catch((e) => {
-          driverError = e;
-          try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
-        });
+      driverPromise = trackWork(
+        Promise.resolve()
+          .then(() => during(child, { signal: ac.signal }))
+          .then(() => {
+            if (!childExited && !childClosed && !ac.signal.aborted) driverCompleted = true;
+          })
+          .catch((e) => {
+            if (ac.signal.aborted && isAbortError(e)) return;
+            if (!driverError) driverError = e;
+            if (!settled && !childExited && !childClosed) {
+              killGroup();
+              if (killError) finish(reject, e);
+            }
+          }),
+      );
     }
-  });
+  }));
 }
 
 function fastEnv(relayPort, standInPort, over = {}) {
@@ -1514,10 +2039,27 @@ function fastEnv(relayPort, standInPort, over = {}) {
 
 // A round: one slot, its relay and the check, the slot handed back through withSlots whatever happens.
 async function round(name, options) {
-  return withSlots(1, (lease) => roundOn(lease, name, options));
+  const effectiveSignal = options?.signal ?? currentSignalStore.getStore() ?? null;
+  return trackWork(withSlots(1, (lease) => roundOn(lease, name, effectiveSignal && !options?.signal ? { ...options, signal: effectiveSignal } : options), { signal: effectiveSignal }));
 }
 
-async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, verify }) {
+// A round that also needs one pending/fixture port on the disjoint EXTRA_PORT_BASE band of the same lease.
+async function roundWithExtraPort(name, buildOptions, { signal = null } = {}) {
+  const effectiveSignal = signal ?? currentSignalStore.getStore() ?? null;
+  return trackWork(withSlots(1, async (lease) => {
+    const extraPort = EXTRA_PORT_BASE + lease.seq;
+    lease.ports.push(extraPort);
+    await assertPortFree(extraPort, "pending fixture");
+    const opts = buildOptions(extraPort);
+    return roundOn(lease, name, effectiveSignal && !opts.signal ? { ...opts, signal: effectiveSignal } : opts);
+  }, { signal: effectiveSignal }));
+}
+
+async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, signal = null, verify }) {
+  signal = signal ?? currentSignalStore.getStore() ?? null;
+  if (signal && signal.aborted) {
+    throw Object.assign(new Error(`${name}: cancelled before round start`), { name: "AbortError" });
+  }
   const relayPort = RELAY_PORT_BASE + lease.seq;
   const standInPort = STANDIN_PORT_BASE + lease.seq;
   lease.ports.push(relayPort, standInPort);
@@ -1535,9 +2077,7 @@ async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = 
   // stand-in), so it may be a function of them; args may too (the probe rounds point
   // --expect-pending-connect at the round's own relay port).
   const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
-  const relay = await spawnRelay(source, { ...base, ...extra }, log, name);
-  lease.children.push(relay.child);
-  await delay(150);
+  const relay = await spawnRelay(source, { ...base, ...extra }, log, name, 15000, signal, lease);
   const r = await runCheck({
     // omitLog: the round-7 no-log counterexample withholds --log from the CHECK (the relay
     // still writes its own log via spawnRelay — only the check's independent account of the
@@ -1550,6 +2090,8 @@ async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = 
     exe,
     during,
     timeoutMs,
+    signal,
+    lease,
   });
   if (r.driverError) {
     assert.fail(`${name}: the during() driver failed: ${r.driverError.message}\n---- check output (tail) ----\n${tail(r.out + r.err)}`);
@@ -1594,21 +2136,74 @@ function parseJson(text, name) {
   return JSON.parse(text.slice(i));
 }
 
-async function pool(rounds, width) {
+// Drain an http/https request and reject on request/response errors, premature closure, or abort.
+function sendHttpRequest(mod, options, body, pickResult = () => undefined) {
+  return new Promise((resolve, reject) => {
+    const signal = options.signal ?? currentSignalStore.getStore() ?? null;
+    const reqOpts = signal && !options.signal ? { ...options, signal } : options;
+    let settled = false;
+    let activeRes = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      const err = signal.reason instanceof Error ? signal.reason : new Error("request aborted");
+      req.destroy(err);
+      activeRes?.destroy(err);
+      finish(reject, err);
+    };
+    if (signal?.aborted) {
+      const err = signal.reason instanceof Error ? signal.reason : new Error("request aborted");
+      reject(err);
+      return;
+    }
+    const req = mod.request(reqOpts, (res) => {
+      activeRes = res;
+      res.on("error", (err) => finish(reject, err));
+      res.once("aborted", () => finish(reject, new Error("response aborted prematurely")));
+      res.once("close", () => {
+        if (!res.complete) finish(reject, new Error("response closed prematurely"));
+      });
+      res.once("end", () => {
+        if (!res.complete) finish(reject, new Error("response ended prematurely"));
+        else finish(resolve, pickResult(res));
+      });
+      res.resume();
+    });
+    req.on("error", (err) => finish(reject, err));
+    req.once("close", () => {
+      if (!activeRes && !settled) finish(reject, new Error("request closed before response"));
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    req.end(body);
+  });
+}
+
+async function pool(rounds, width, { signal = null } = {}) {
+  const effectiveSignal = signal ?? currentSignalStore.getStore() ?? null;
   const failures = [];
   let next = 0;
+  let executed = 0;
   const lanes = Array.from({ length: Math.min(width, rounds.length) }, async () => {
-    while (next < rounds.length) {
+    while (next < rounds.length && !(effectiveSignal && effectiveSignal.aborted)) {
       const i = next++;
+      executed++;
       try {
-        await rounds[i]();
+        await currentSignalStore.run(effectiveSignal, () => rounds[i]({ signal: effectiveSignal }));
       } catch (e) {
         failures.push(`${i + 1}. ${String(e && e.message ? e.message : e).split("\n").slice(0, 10).join(" | ")}`);
         keepTmp = true;
       }
     }
   });
-  await Promise.all(lanes);
+  await trackWork(Promise.all(lanes));
+  if (effectiveSignal && effectiveSignal.aborted) {
+    assert.fail(`pool cancelled after ${executed} of ${rounds.length} rounds`);
+  }
+  assert.equal(executed, rounds.length, `pool executed ${executed} of ${rounds.length} scheduled rounds`);
   if (failures.length) {
     assert.fail(`${failures.length} of ${rounds.length} rounds failed:\n  ${failures.join("\n  ")}`);
   }
@@ -1625,7 +2220,12 @@ after(() => {
   );
 });
 
-after(() => {
+after(async () => {
+  suiteTearingDown = true;
+  // Drain any in-flight cancelled work before deciding whether to remove TMP.
+  while (activeWork.size > 0) {
+    await Promise.allSettled([...activeWork]);
+  }
   // remove the scratch directory
   if (keepTmp) {
     console.error(`dashboard-relay-check self-test: keeping the scratch directory for diagnosis: ${TMP}`);
@@ -1639,24 +2239,62 @@ after(() => {
 // A guard test of the slot lease. Its ports come from the lease like a round's, so it never meets a round; its releases are
 // kept out of the rounds' statistics.
 function slotGuard(title, options, fn) {
-  return test(`slot lease: ${title}`, options, async () => {
+  return test(`slot lease: ${title}`, options, (t) => trackWork((async () => {
     slotGuardRunning = true;
     try {
-      await fn();
+      await fn(t);
     } finally {
       slotGuardRunning = false;
     }
-  });
+  })()));
 }
 
 // A child that holds one port; resolves once it listens.
-function startListener(port) {
-  return new Promise((resolve, reject) => {
+function startListener(port, signal = null, lease = null) {
+  signal = signal ?? currentSignalStore.getStore() ?? null;
+  return trackWork(new Promise((resolve, reject) => {
+    if (suiteTearingDown || (signal && signal.aborted)) {
+      reject(Object.assign(new Error(`listener on port ${port}: cancelled before start`), { name: "AbortError" }));
+      return;
+    }
     const src = `require("node:net").createServer().listen(${port}, "127.0.0.1", () => console.log("listening"))`;
     const child = spawn(process.execPath, ["-e", src], { stdio: ["ignore", "pipe", "inherit"] });
-    child.stdout.once("data", () => resolve(child));
-    child.once("exit", (code) => reject(new Error(`the listener on port ${port} exited with code ${code} before it listened`)));
-  });
+    // Register with the caller's lease BEFORE waiting for readiness so cancellation + EPERM
+    // during startup never lets releaseSlot free the slot while the listener is still alive.
+    if (lease) lease.children.push(child);
+    let done = false;
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      child.stdout.off("data", onData);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    const settle = (fn, val) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      fn(val);
+    };
+    const onData = () => settle(resolve, child);
+    const onError = (e) => settle(reject, e);
+    const onExit = (code) => settle(reject, new Error(`the listener on port ${port} exited with code ${code} before it listened`));
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      // Keep an error listener attached while draining so a late async spawn error (e.g. ENOENT)
+      // cannot become an unhandled 'error' event before killChild settles.
+      child.on("error", () => {});
+      cleanup();
+      killChild(child).then(
+        () => reject(Object.assign(new Error(`listener on port ${port}: cancelled during startup`), { name: "AbortError" })),
+        (err) => reject(err),
+      );
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    child.stdout.once("data", onData);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  }));
 }
 const childAlive = (child) => child.exitCode === null && child.signalCode === null;
 const pidAlive = (pid) => {
@@ -1712,14 +2350,18 @@ function holdLoopUntil(ready, minMs, capMs = 10000) {
   }
 }
 
-slotGuard("a slot is handed back only after its child is gone and its port can be bound", { timeout: 120000 }, async () => {
+slotGuard("a slot is handed back only after its child is gone and its port can be bound", { timeout: 120000 }, async (t) => {
   for (let i = 0; i < 50; i++) {
+    if (suiteTearingDown || t.signal?.aborted) {
+      throw Object.assign(new Error(`iteration ${i}: cancelled`), { name: "AbortError" });
+    }
     const seq = acquireSeq();
     const port = RELAY_PORT_BASE + seq;
+    const spawned = { children: [] };
     let child;
     try {
       await assertPortFree(port, "relay (slot guard)");
-      child = await startListener(port);
+      child = await startListener(port, t.signal, spawned);
       const seen = await atRemoval(
         () => ({ alive: childAlive(child), free: portFree(port) }),
         () => releaseSlot(seq, { children: [child], ports: [port] }),
@@ -1728,12 +2370,12 @@ slotGuard("a slot is handed back only after its child is gone and its port can b
       assert.equal(seen[0].alive, false, `iteration ${i}: slot ${seq} was handed back while its child was still alive`);
       assert.equal(await seen[0].free, true, `iteration ${i}: slot ${seq} was handed back while port ${port} was still bound`);
     } finally {
-      if (child) await killChild(child); // a red guard must END: a child left alive keeps this file's process from exiting
+      for (const c of spawned.children) await killChild(c); // a red guard must END: a child left alive keeps this file's process from exiting
     }
   }
 });
 
-slotGuard("a holder that outlives its child keeps the slot until its port can be bound", { timeout: 30000 }, async () => {
+slotGuard("a holder that outlives its child keeps the slot until its port can be bound", { timeout: 30000 }, async (t) => {
   const seq = acquireSeq();
   const port = STANDIN_PORT_BASE + seq;
   await assertPortFree(port, "stand-in (slot guard)");
@@ -1744,10 +2386,7 @@ slotGuard("a holder that outlives its child keeps the slot until its port can be
     + `{ stdio: ["pipe", "pipe", "inherit"] }); g.stdout.once("data", () => console.log("the grandchild listens")); setInterval(() => {}, 1000);`;
   const child = spawn(process.execPath, ["-e", parent], { stdio: ["ignore", "pipe", "inherit"] });
   try {
-    await new Promise((resolve, reject) => {
-      child.stdout.once("data", resolve);
-      child.once("exit", (code) => reject(new Error(`the child exited with code ${code} before its grandchild listened`)));
-    });
+    await waitForStandInReady(child, /the grandchild listens\r?\n/, "grandchild slot guard", 10000, t.signal);
     assert.equal(await portFree(port), false, "readiness: the grandchild must hold the port before the release starts");
     const seen = await atRemoval(() => ({ free: portFree(port) }), () => releaseSlot(seq, { children: [child], ports: [port] }));
     assert.equal(seen.length, 1, "the release must take the slot out of the lease set exactly once");
@@ -1755,7 +2394,7 @@ slotGuard("a holder that outlives its child keeps the slot until its port can be
   } finally {
     await killChild(child);
     await waitPortFree(port);
-    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { children: [child], ports: [port] });
   }
 });
 
@@ -1826,10 +2465,9 @@ setTimeout(() => process.exit(0), 8000);
             // start from the loop's check phase: from there a due timer is delivered before bytes already waiting on a pipe
             // (measured on Node v24.21.0; from a timer's own callback it is the reverse)
             await new Promise((resolve) => setImmediate(resolve));
-            const starting = spawnRelay(source, { SLOT_GUARD_PORT: String(port), SLOT_GUARD_PID_FILE: pidFile }, path.join(TMP, `slot-guard-${kind}-relay.log`), "slot guard", 300);
+            const starting = spawnRelay(source, { SLOT_GUARD_PORT: String(port), SLOT_GUARD_PID_FILE: pidFile }, path.join(TMP, `slot-guard-${kind}-relay.log`), "slot guard", 300, null, lease);
             held = holdLoopUntil(() => readPid() > 0, 400);
-            const relay = await starting;
-            lease.children.push(relay.child);
+            await starting;
           }),
           /slot guard: the relay did not start within 0\.3 s/,
           `${kind}: the start's own failure must be the error reported`,
@@ -1854,15 +2492,16 @@ slotGuard("every slot of a block is settled, and the block's own failure is the 
   {
     let first;
     let seqs;
+    let leaseAChildren = [];
     try {
       await assert.rejects(
         withSlots(2, async (one, two) => {
           seqs = [one.seq, two.seq];
+          leaseAChildren = one.children;
           const port = RELAY_PORT_BASE + one.seq;
           one.ports.push(port);
           two.ports.push(RELAY_PORT_BASE + two.seq);
-          first = await startListener(port);
-          one.children.push(first);
+          first = await startListener(port, null, one);
           throw new Error("the second relay did not start");
         }),
         (e) => {
@@ -1873,7 +2512,7 @@ slotGuard("every slot of a block is settled, and the block's own failure is the 
       assert.equal(childAlive(first), false, "(a) the first child must be stopped when the block fails after it");
       assert.deepEqual(seqs.map((s) => slotsHeld.has(s)), [false, false], "(a) both slots must be handed back");
     } finally {
-      if (first) await killChild(first);
+      for (const c of leaseAChildren) await killChild(c);
     }
   }
   // (b) one slot's port stays taken: the other slot's child still exits and its slot comes back; the first stays leased
@@ -1883,18 +2522,19 @@ slotGuard("every slot of a block is settled, and the block's own failure is the 
     let b;
     let portA;
     let childB;
+    let leaseBChildren = [];
     try {
       await assert.rejects(
         withSlots(2, async (one, two) => {
           a = one.seq;
           b = two.seq;
+          leaseBChildren = two.children;
           portA = RELAY_PORT_BASE + a;
           one.ports.push(portA);
           await holdPort(holder, portA);
           const portB = RELAY_PORT_BASE + b;
           two.ports.push(portB);
-          childB = await startListener(portB);
-          two.children.push(childB);
+          childB = await startListener(portB, null, two);
         }, { waitMs: 300 }),
         (e) => {
           assert.match(e.message, new RegExp(`^port ${portA} could not be bound \\d+ ms after its holder was stopped - slot ${a} stays leased$`));
@@ -1905,10 +2545,10 @@ slotGuard("every slot of a block is settled, and the block's own failure is the 
       assert.equal(slotsHeld.has(b), false, "(b) the other slot must be handed back");
       assert.equal(slotsHeld.has(a), true, "(b) the slot whose port is taken must stay leased");
     } finally {
-      if (childB) await killChild(childB);
       await closeServer(holder);
       if (slotsHeld.has(a)) await releaseSlot(a, { ports: [portA] });
-      if (slotsHeld.has(b)) await releaseSlot(b, { ports: [RELAY_PORT_BASE + b] });
+      if (slotsHeld.has(b)) await releaseSlot(b, { children: leaseBChildren, ports: [RELAY_PORT_BASE + b] });
+      else for (const c of leaseBChildren) await killChild(c);
     }
   }
   // (c) the block fails AND its cleanup fails: the block's failure is reported first, the cleanup's added to it
@@ -2050,11 +2690,10 @@ setTimeout(() => process.exit(0), 8000);
           await assertPortFree(port, "relay (slot guard)");
           await new Promise((resolve) => setTimeout(resolve, 0)); // the timers phase
           const env = { SLOT_GUARD_PID_FILE: pidFile, SLOT_GUARD_STAMP_FILE: stampFile, SLOT_GUARD_SAY_AFTER_MS: String(START_MS + 100) };
-          const starting = spawnRelay(source, env, path.join(TMP, "slot-guard-overdue-relay.log"), "slot guard", START_MS);
+          const starting = spawnRelay(source, env, path.join(TMP, "slot-guard-overdue-relay.log"), "slot guard", START_MS, null, lease);
           armedBy = process.hrtime.bigint(); // the deadline was armed inside the call: it is no later than this + START_MS
           held = holdLoopUntil(() => fs.existsSync(stampFile), START_MS + 100);
-          const relay = await starting;
-          lease.children.push(relay.child);
+          await starting;
         }));
         failure = ended.fulfilled ? null : ended.reason;
       },
@@ -2100,8 +2739,7 @@ setTimeout(() => process.exit(0), 8000);
     const port = RELAY_PORT_BASE + lease.seq;
     lease.ports.push(port);
     const t0 = performance.now();
-    const relay = await spawnRelay(source, { SLOT_GUARD_AGAIN_FILE: againFile, SLOT_GUARD_SAID_FILE: saidFile }, path.join(TMP, "slot-guard-twice-relay.log"), "slot guard", START_MS);
-    lease.children.push(relay.child);
+    const relay = await spawnRelay(source, { SLOT_GUARD_AGAIN_FILE: againFile, SLOT_GUARD_SAID_FILE: saidFile }, path.join(TMP, "slot-guard-twice-relay.log"), "slot guard", START_MS, null, lease);
     await delay(Math.max(0, START_MS + 50 - (performance.now() - t0))); // the deadline has passed
     fs.writeFileSync(againFile, "");
     await until(() => fs.existsSync(saidFile), "the fixture never said it listens a second time");
@@ -2412,6 +3050,7 @@ async function startupDouble({ spawnThrows = null, onKill = null, logThrows = nu
     }
   }
   const [spawnRelayCopy] = rebuildFrom([spawnRelay], {
+    currentSignalStore: { getStore: () => null },
     spawn: () => {
       note("spawn");
       if (spawnThrows) throw spawnThrows;
@@ -2719,6 +3358,9 @@ function leaseDouble(release = null) {
       now += ms;
     },
     slotsHeld: held,
+    activeWork: new Set(),
+    currentSignalStore: { getStore: () => null },
+    suiteTearingDown: false,
     slotGuardRunning: true,
     slotStats: { releases: 0, waited: 0, longestMs: 0 },
     portFree: async (port) => port !== 9001,
@@ -2897,7 +3539,7 @@ slotGuard("the combined report converts every cleanup reason the same way, in le
 
 // ------------------------------------------------------------------------------------------------ A.0 the CLI's own refusals
 
-test("usage refusals: no arguments, a pasted dpk key, an unreachable relay", { timeout: 30000 }, async () => {
+test("usage refusals: no arguments, a pasted dpk key, an unreachable relay", { timeout: 30000 }, async (t) => currentSignalStore.run(t.signal, async () => {
   {
     const r = await runCheck({ args: [] });
     assert.equal(r.code, 2, "no arguments must exit 2 with the usage text");
@@ -2918,14 +3560,51 @@ test("usage refusals: no arguments, a pasted dpk key, an unreachable relay", { t
     });
     assert.equal(r.code, 2, "an unreachable relay must exit 2");
     assert.match(r.out + r.err, /could not reach the relay at http:\/\/127\.0\.0\.1:1/);
-    await delay(300);
+    await delay(300, t.signal);
     await assertPortFree(STANDIN_DEFAULT, "stand-in (the unreachable-relay run must not orphan it)");
   }
-});
+}));
 
+// ------------------------------------------------------------------------------------------------ qualification window (#21..#52)
+// Every test below leases its ports from PORT_SLOTS (40) via withSlots/round/roundWithExtraPort and
+// writes only to disjoint TMP paths or unique makeObsDir directories; none touches STANDIN_DEFAULT
+// (tested above) or nextSeq() raw. Running #21..#52 under bounded suite concurrency overlaps the
+// 30 non-matrix tests and H3's 90 s production heartbeat window with C2's 664-round matrix while
+// keeping peak simultaneous slot leases (14 + 8 + 5 + 4 + 4 = 35) safely below PORT_SLOTS (40).
+let tlsCertsCache = null;
+const tlsCerts = () => {
+  if (tlsCertsCache) return tlsCertsCache;
+  const cert = path.join(TMP, "standin-cert.pem");
+  const key = path.join(TMP, "standin-key.pem");
+  const certB = path.join(TMP, "standin-cert-b.pem");
+  const keyB = path.join(TMP, "standin-key-b.pem");
+  for (const [c, k] of [[cert, key], [certB, keyB]]) {
+    execFileSync(
+      "openssl",
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+      { stdio: "pipe" },
+    );
+  }
+  tlsCertsCache = { cert, key, certB, keyB };
+  return tlsCertsCache;
+};
+const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.availableParallelism() : 0;
+// Preserve top-level leaf filtering, including runtimes that filter a suite before
+// visiting its children. A filtered invocation never needs an overlapping window.
+const hasNameFilter = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg)) ||
+  /--test-(name|skip)-pattern/.test(process.env.NODE_OPTIONS || "");
+const OVERLAP_C2_AND_H3 = !FULL && !hasNameFilter && Number(process.versions.node.split(".")[0]) >= 22 && HOST_PARALLELISM >= 8;
+if (OVERLAP_C2_AND_H3) {
+  tlsCerts();
+  for (const name of OBS_FAULT_NAMES) faultPath(name);
+}
+if (OVERLAP_C2_AND_H3) describe("parallelizable qualification window", { concurrency: 5 }, registerQualificationWindow);
+else registerQualificationWindow();
+
+function registerQualificationWindow() {
 // ------------------------------------------------------------------------------------------------ A.1 the reference relay is clean
 
-test("A.1 the reference relay is clean at both terminal states", { timeout: 90000 }, async () => {
+test("A.1 the reference relay is clean at both terminal states", { timeout: 90000 }, async (t) => {
   const obsJson = makeObsDir("a1-instrumented-json");
   const obsHuman = makeObsDir("a1-instrumented-human");
   let humanOut = "";
@@ -3057,7 +3736,7 @@ test("A.1 the reference relay is clean at both terminal states", { timeout: 9000
       },
     }),
   ];
-  await pool(rounds, 4);
+  await pool(rounds, 4, { signal: t.signal });
 
   // human/JSON identity: every sub-check the human output prints appears in the JSON with the
   // same status (R19 prints its single sentence as the rule line itself, and R16's second sub
@@ -3084,7 +3763,7 @@ test("A.1 the reference relay is clean at both terminal states", { timeout: 9000
 
 // ------------------------------------------------------------------------------------------------ A.1b
 
-test("A.1b a relay that does not host the client's files", { timeout: 40000 }, async () => {
+test("A.1b a relay that does not host the client's files", { timeout: 40000 }, async (t) => {
   const rounds = [
     () => round("A.1b files off", {
       relayEnv: { RELAY_CLIENT_FILES: "off" },
@@ -3108,12 +3787,12 @@ test("A.1b a relay that does not host the client's files", { timeout: 40000 }, a
       },
     }),
   ];
-  await pool(rounds, 2);
+  await pool(rounds, 2, { signal: t.signal });
 });
 
 // ------------------------------------------------------------------------------------------------ A.4 the plants
 
-test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { timeout: 150000 }, async () => {
+test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { timeout: 150000 }, async (t) => {
   const trafficFile = (n) => {
     const p = path.join(TMP, `traffic-${n}.log`);
     try { fs.unlinkSync(p); } catch { /* fresh */ }
@@ -3187,6 +3866,66 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  FAIL R10\.non-stream-total /m, "the trickle finishes normally at ~810 ms - outside the [290,400] window");
         assert.match(out, /^  PASS R10\.stream-idle /m, "the silence cut is a different timer and stays green");
         assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 answer-260 early cut", {
+      relayEnv: { RELAY_ANSWER_MS: "260" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "an early 260 ms non-stream cut fails below the 290 ms floor");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 answer-450 late cut", {
+      relayEnv: { RELAY_ANSWER_MS: "450" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "a late 450 ms non-stream cut fails above the 400 ms ceiling");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 R10 pending upstream close polls waitRecord", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_UPSTREAM_CLOSE_DELAY_MS: "180" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1, "delayed upstream close leaves R10 unverified (exit 1), never an uncaught exit 2");
+        assert.doesNotMatch(out, /TypeError|\? ms/, "waitRecord must poll until closedMono settles without throwing");
+        assert.match(out, /^  UNVERIFIED R10\.non-stream-total .*leaving the upper bound uncertified; \d+ bytes arrived$/m);
+        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m);
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    () => round("A.4 R10 post-dispatch prewarmed socket early cut", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_PREWARM_MS: "65", RELAY_ANSWER_MS: "260" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R10\.non-stream-total .*leaving the lower bound uncertified; \d+ bytes arrived$/m);
+        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m, "pre-timer socket warm time after browser dispatch must not credit an early 260 ms cut");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    () => round("A.4 R10 long-prewarmed pooled socket valid cut", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_EARLY_PREWARM: "1", RELAY_ANSWER_MS: "300" },
+      args: ["--only", "R10,R13"],
+      verify: (code, out) => {
+        assert.equal(code, 1, "partial run (--only R10,R13) exits 1 while R10 and R13 subchecks pass");
+        assert.match(out, /^  PASS R13\.stream-hash /m);
+        assert.match(out, /^  PASS R10\.non-stream-total /m, "a pooled socket pre-warmed >2 s earlier (>850 ms fast totalMs) still drips across the cut window");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^PASS R10$/m);
       },
     }),
     () => round("A.4 silence-600000", {
@@ -3434,7 +4173,7 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
       },
     }),
   ];
-  await pool(rounds, 8);
+  await pool(rounds, 8, { signal: t.signal });
 });
 
 // Regression: the LATE plant exists to delay streaming SSE frames/heartbeats (R14/R15/R10.idle-reset/
@@ -3545,7 +4284,7 @@ test("A.4 late-frame plant: small chunks on a non-stream file route do not trip 
 
 // ------------------------------------------------------------------------------------------------ C2 the report's own integrity
 
-test("C2 a missing or doubled subcheck makes the run refuse to be complete", { timeout: 90000 }, async () => {
+test("C2 a missing or doubled subcheck makes the run refuse to be complete", { timeout: 90000 }, async (t) => {
   const rounds = [
     // A mandatory subcheck that never records: the checker owes it a verdict, so the run must
     // be INCOMPLETE, not quietly green. The round runs UNSCOPED because a scoped run marks an
@@ -3587,7 +4326,7 @@ test("C2 a missing or doubled subcheck makes the run refuse to be complete", { t
       },
     }),
   ];
-  await pool(rounds, 3);
+  await pool(rounds, 3, { signal: t.signal });
 });
 
 // #1124, R7: the end user's id is fixture-owned (the owner's amendment to #1121, inherited by
@@ -3611,9 +4350,11 @@ const r7JsonRows = (stdout, name) => {
   const j = parseJson(stdout, name);
   return j.rules.find((r) => r.rule === "R7").subchecks.map((x) => ({ id: x.id, status: x.status, text: x.text }));
 };
-test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends nor judges it (T1-T4, E-2 to E-5)", { timeout: 240000 }, async () => {
-  const forwarded = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
-  const fixed = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
+const END_USER_FORWARDED = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
+const END_USER_FIXED = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
+test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends nor judges it (T1-T4, E-2 to E-5)", { timeout: 240000 }, async (t) => {
+  const forwarded = END_USER_FORWARDED;
+  const fixed = END_USER_FIXED;
   const seen = {};
   const human = (key, source) => () => round(`1124 ${key} human`, {
     source,
@@ -3706,7 +4447,7 @@ test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends 
       },
     }),
   ];
-  await pool(rounds, 4);
+  await pool(rounds, 4, { signal: t.signal });
   // T1/T2: the reference's row, the same in both forms.
   const reference = seen["reference human"];
   assert.ok(reference && reference.length >= 2, "the reference's R7 rows were read");
@@ -3741,7 +4482,7 @@ test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends 
 // verdict: a sub that goes missing while its exchange ran is reported "never ran", which is
 // the central rejection this matrix proves. R24 rides no exchange (its region runs whenever
 // --log is given), so its rounds are unscoped.
-test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 9 * 60 * 1000 }, async () => {
+test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 9 * 60 * 1000 }, async (t) => {
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
     ["R6", "R6.headers"], ["R6", "R6.bodies"],
@@ -3801,18 +4542,21 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     assert.equal(j.exit_code, 1, `${id} ${mode} json: the JSON's own exit_code must agree with the process exit`);
     assert.ok(j.incomplete_reasons.some((r) => r.includes(matrixJsonFragment(id, mode))), `${id} ${mode} json: the reason must be named: ${JSON.stringify(j.incomplete_reasons)}`);
   };
+  const c2Round = (name, options) => round(name, { ...options, signal: t.signal });
+  const c2RoundWithExtraPort = (name, buildOptions) =>
+    roundWithExtraPort(name, (p) => ({ ...buildOptions(p), signal: t.signal }));
   const rounds = [];
   for (const [rule, id] of ids) {
     const args = rule === "R24" ? [] : ["--only", rule];
     for (const mode of MODES) {
-      rounds.push(() => round(`C2 matrix ${mode} ${id}`, {
+      rounds.push(() => c2Round(`C2 matrix ${mode} ${id}`, {
         exe: C2_MATRIX,
         args,
         checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
         timeoutMs: 60000,
         verify: verifyMatrix(id, mode),
       }));
-      rounds.push(() => round(`C2 matrix ${mode} ${id} json`, {
+      rounds.push(() => c2Round(`C2 matrix ${mode} ${id} json`, {
         exe: C2_MATRIX,
         args: [...args, "--json"],
         checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
@@ -3835,7 +4579,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     for (const mode of MODES) {
       rounds.push(async () => {
         const obs = makeObsDir(`matrix-${id}-${mode}`, { schedule });
-        await round(`C2 matrix ${mode} ${id}`, {
+        await c2Round(`C2 matrix ${mode} ${id}`, {
           exe: C2_MATRIX,
           source: INSTRUMENTED,
           relayEnv: obsEnv(obs.dir, obs.runId),
@@ -3847,7 +4591,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       });
       rounds.push(async () => {
         const obs = makeObsDir(`matrix-${id}-${mode}-json`, { schedule });
-        await round(`C2 matrix ${mode} ${id} json`, {
+        await c2Round(`C2 matrix ${mode} ${id} json`, {
           exe: C2_MATRIX,
           source: INSTRUMENTED,
           relayEnv: obsEnv(obs.dir, obs.runId),
@@ -3865,7 +4609,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // S5.pause-resume — a files-off relay can never satisfy it (the round-3 inventory did).
   {
     const obs = makeObsDir("matrix-files-off", { schedule: OBS_SCHEDULE_R18 });
-    rounds.push(() => round("C2 matrix files-off owes no S5.pause-resume", {
+    rounds.push(() => c2Round("C2 matrix files-off owes no S5.pause-resume", {
       source: INSTRUMENTED,
       relayEnv: { ...obsEnv(obs.dir, obs.runId), RELAY_CLIENT_FILES: "off" },
       args: ["--observations", obs.dir, "--relay-build", BUILD, "--second-sign-in-header", "X-Example-User: person-2"],
@@ -3884,59 +4628,40 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // or alters the one row that universe exists to produce.
   for (const mode of MODES) {
     rounds.push(async () => {
-      await withSlots(1, async (lease) => {
-        const p = EXTRA_PORT_BASE + lease.seq;
-        lease.ports.push(p);
-        await assertPortFree(p, "pending fixture");
-        const obs = makeObsDir(`matrix-probe-${mode}`, { schedule: [{ case: "R9.connect-timer" }] });
-        await round(`C2 matrix ${mode} R9.connect-timer`, {
-          exe: C2_MATRIX,
-          source: INSTRUMENTED,
-          relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
-          args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
-          checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: mode },
-          timeoutMs: 30000,
-          verify: verifyMatrix("R9.connect-timer", mode),
-        });
-      });
+      const obs = makeObsDir(`matrix-probe-${mode}`, { schedule: [{ case: "R9.connect-timer" }] });
+      await c2RoundWithExtraPort(`C2 matrix ${mode} R9.connect-timer`, (p) => ({
+        exe: C2_MATRIX,
+        source: INSTRUMENTED,
+        relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+        args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+        checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: mode },
+        timeoutMs: 30000,
+        verify: verifyMatrix("R9.connect-timer", mode),
+      }));
     });
     rounds.push(async () => {
-      await withSlots(1, async (lease) => {
-        const p = EXTRA_PORT_BASE + lease.seq;
-        lease.ports.push(p);
-        await assertPortFree(p, "pending fixture");
-        const obs = makeObsDir(`matrix-probe-${mode}-json`, { schedule: [{ case: "R9.connect-timer" }] });
-        await round(`C2 matrix ${mode} R9.connect-timer json`, {
-          exe: C2_MATRIX,
-          source: INSTRUMENTED,
-          relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
-          args: ["--expect-pending-connect", String(p), "--json", "--observations", obs.dir, "--relay-build", BUILD],
-          checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: mode },
-          timeoutMs: 30000,
-          verify: verifyMatrixJson("R9.connect-timer", mode),
-        });
-      });
+      const obs = makeObsDir(`matrix-probe-${mode}-json`, { schedule: [{ case: "R9.connect-timer" }] });
+      await c2RoundWithExtraPort(`C2 matrix ${mode} R9.connect-timer json`, (p) => ({
+        exe: C2_MATRIX,
+        source: INSTRUMENTED,
+        relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+        args: ["--expect-pending-connect", String(p), "--json", "--observations", obs.dir, "--relay-build", BUILD],
+        checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: mode },
+        timeoutMs: 30000,
+        verify: verifyMatrixJson("R9.connect-timer", mode),
+      }));
     });
   }
 
   // ---- the full profile's TLS row: mandatory only in a full-profile run, judged from the
   // relay's TLS handshake observation records against the check's own trusted/untrusted
-  // pair (fresh throwaway certificates, like the TLS test's — never committed).
-  const cert = path.join(TMP, "matrix-cert.pem");
-  const key = path.join(TMP, "matrix-key.pem");
-  const certB = path.join(TMP, "matrix-cert-b.pem");
-  const keyB = path.join(TMP, "matrix-key-b.pem");
-  for (const [c, k] of [[cert, key], [certB, keyB]]) {
-    execFileSync(
-      "openssl",
-      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-      { stdio: "pipe" },
-    );
-  }
+  // pair (shared cached throwaway certificates — never committed, and never regenerating
+  // synchronously via execFileSync while concurrent rounds are forwarding relay stdout).
+  const { cert, key, certB, keyB } = tlsCerts();
   for (const mode of MODES) {
     rounds.push(async () => {
       const obs = makeObsDir(`matrix-tls-${mode}`);
-      await round(`C2 matrix ${mode} R9.tls`, {
+      await c2Round(`C2 matrix ${mode} R9.tls`, {
         exe: C2_MATRIX,
         source: INSTRUMENTED,
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
@@ -3948,7 +4673,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     });
     rounds.push(async () => {
       const obs = makeObsDir(`matrix-tls-${mode}-json`);
-      await round(`C2 matrix ${mode} R9.tls json`, {
+      await c2Round(`C2 matrix ${mode} R9.tls json`, {
         exe: C2_MATRIX,
         source: INSTRUMENTED,
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
@@ -3969,7 +4694,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   for (const mode of MODES) {
     rounds.push(async () => {
       const obs = makeObsDir(`matrix-full-connect-${mode}`);
-      await round(`C2 matrix full-connect ${mode} R9.connect-timer`, {
+      await c2Round(`C2 matrix full-connect ${mode} R9.connect-timer`, {
         exe: C2_MATRIX,
         source: INSTRUMENTED,
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
@@ -3981,7 +4706,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     });
     rounds.push(async () => {
       const obs = makeObsDir(`matrix-full-connect-${mode}-json`);
-      await round(`C2 matrix full-connect ${mode} R9.connect-timer json`, {
+      await c2Round(`C2 matrix full-connect ${mode} R9.connect-timer json`, {
         exe: C2_MATRIX,
         source: INSTRUMENTED,
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
@@ -4005,7 +4730,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     ["R25", "R25.wildcard-credentials"],
   ]) {
     for (const mode of MODES) {
-      rounds.push(() => round(`C2 matrix ${mode} ${id}`, {
+      rounds.push(() => c2Round(`C2 matrix ${mode} ${id}`, {
         exe: C2_MATRIX,
         relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
         args: ["--only", "R25", "--origin", ORIGIN],
@@ -4013,7 +4738,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
         timeoutMs: 60000,
         verify: verifyMatrix(id, mode),
       }));
-      rounds.push(() => round(`C2 matrix ${mode} ${id} json`, {
+      rounds.push(() => c2Round(`C2 matrix ${mode} ${id} json`, {
         exe: C2_MATRIX,
         relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
         args: ["--only", "R25", "--origin", ORIGIN, "--json"],
@@ -4025,7 +4750,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   }
   // the un-planted baseline in the planted round's own shape: the three rows record PASS
   // against the reference relay, and the partial run's only incompleteness is its own scope.
-  rounds.push(() => round("C2 matrix origin baseline", {
+  rounds.push(() => c2Round("C2 matrix origin baseline", {
     relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
     args: ["--only", "R25", "--origin", ORIGIN],
     timeoutMs: 60000,
@@ -4042,7 +4767,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // and its three R25 rows sit at PASS beside the R18 pair.
   rounds.push(async () => {
     const obs = makeObsDir("matrix-origin-files-off", { schedule: OBS_SCHEDULE_R18 });
-    await round("C2 matrix origin files-off completes", {
+    await c2Round("C2 matrix origin files-off completes", {
       source: INSTRUMENTED,
       relayEnv: { ...obsEnv(obs.dir, obs.runId), RELAY_CLIENT_FILES: "off", RELAY_ALLOWED_ORIGIN: ORIGIN },
       args: ["--observations", obs.dir, "--relay-build", BUILD, "--origin", ORIGIN, "--second-sign-in-header", "X-Example-User: person-2"],
@@ -4059,7 +4784,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     });
   });
   // an outcome outside the five the report defines is an internal bug, reported as one
-  rounds.push(() => round("C2 matrix invalid outcome", {
+  rounds.push(() => c2Round("C2 matrix invalid outcome", {
     exe: C2_MATRIX,
     args: ["--only", "R13"],
     checkEnv: { RELAY_CHECK_C2_TARGET: "R13.stream-hash", RELAY_CHECK_C2_MODE: "invalid" },
@@ -4073,7 +4798,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // rounds pin what the twins do not: the refusal's rule-level drag — an altered subcheck
   // pulls its rule's own verdict off green (or onto FAIL), so a program reading the JSON
   // cannot take the run as passing at the rule level either.
-  rounds.push(() => round("C2 matrix alter json", {
+  rounds.push(() => c2Round("C2 matrix alter json", {
     exe: C2_MATRIX,
     args: ["--only", "R16", "--json"],
     checkEnv: { RELAY_CHECK_C2_TARGET: "R16.heartbeat-arrival", RELAY_CHECK_C2_MODE: "alter" },
@@ -4088,7 +4813,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   }));
   rounds.push(async () => {
     const obs = makeObsDir("matrix-json-obs", { schedule: OBS_SCHEDULE_R18 });
-    await round("C2 matrix obs alter json", {
+    await c2Round("C2 matrix obs alter json", {
       exe: C2_MATRIX,
       source: INSTRUMENTED,
       relayEnv: obsEnv(obs.dir, obs.runId),
@@ -4104,12 +4829,84 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       },
     });
   });
-  await pool(rounds, 6);
+  assert.equal(rounds.length, 664, `C2 matrix expected 664 rounds, got ${rounds.length}`);
+  await pool(rounds, OVERLAP_C2_AND_H3 ? 14 : 6, { signal: t.signal });
+});
+
+// H3 stays MANUAL under --through-hops: runs beside C2's matrix on capable hosts so its 90 s
+// production heartbeat wait overlaps with the matrix instead of adding serial tail, and runs
+// its three independent rounds concurrently so the two fast 3 s checks overlap the 90 s check.
+test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 240000 }, async (t) => {
+  await pool([
+    () => round("H3 hop round", {
+      args: ["--through-hops"],
+      timeoutMs: 90000,
+      signal: t.signal,
+      verify: (code, out) => {
+        assert.equal(code, 1, "a partial (hop-only) run still exits 1");
+        assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
+        assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
+        assert.match(out, /PASS H3\.heartbeat-arrival /, "the hop check's own heartbeat observation ran and passed");
+        assert.match(out, /heartbeat comments arrived over the whole 3000 ms window/, "the long window (3 s fast) is the arrival evidence");
+        assert.match(out, /distinct from R16's short 300 ms \/ 1500 ms disconnect evidence/, "the short arrival evidence is distinguished from the long window");
+        assert.match(out, /settings a person must collect from each hop/, "the per-hop cutoff settings stay a person's to collect");
+        assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
+        assert.match(out, /run again with --slow/);
+      },
+    }),
+    // the machine reading agrees with the page (round 5, the h3-json-aggregate counterexample):
+    // the JSON's rules[].status must be the verdict the human row printed, not the aggregate a
+    // PASSing heartbeat subcheck would lift it to — a pipeline consuming --json must never be
+    // told a hop PASS the person holding the page never had.
+    () => round("H3 hop JSON round", {
+      args: ["--through-hops", "--json"],
+      timeoutMs: 90000,
+      signal: t.signal,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1, "a partial (hop-only) run still exits 1");
+        const j = parseJson(ctx.stdout, "H3 hop JSON round");
+        const h3 = j.rules.find((r) => r.rule === "H3");
+        assert.ok(h3, "the JSON has an H3 row");
+        assert.equal(h3.status, "MANUAL", "the JSON's H3 status is the row's verdict, not the aggregate the heartbeat PASS would lift it to");
+        const verdictSub = h3.subchecks.find((s) => s.id === "H3");
+        assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
+        assert.equal(verdictSub.status, "MANUAL");
+        const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
+        assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
+        assert.equal(hbSub.status, "PASS", "the heartbeat evidence passing is exactly the condition that must NOT lift the JSON status");
+        assert.match(hbSub.text, /over the whole 3000 ms window/, "the fast window is the arrival evidence");
+      },
+    }),
+    // and at the production shape the same holds: the full profile's 90 s heartbeat window with
+    // the relay's own production timers is the run a real person holds — the JSON must stay
+    // MANUAL there too. Scoped to H3 so the long window is the round's only cost.
+    () => round("H3 long-window JSON round", {
+      fast: false,
+      args: ["--only", "H3", "--json"],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 115000,
+      signal: t.signal,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1, "a scoped (--only H3) run still exits 1");
+        const j = parseJson(ctx.stdout, "H3 long-window JSON round");
+        const h3 = j.rules.find((r) => r.rule === "H3");
+        assert.ok(h3, "the JSON has an H3 row");
+        assert.equal(h3.status, "MANUAL", "the 90 s production window does not change the verdict");
+        const verdictSub = h3.subchecks.find((s) => s.id === "H3");
+        assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
+        assert.equal(verdictSub.status, "MANUAL");
+        const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
+        assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
+        assert.equal(hbSub.status, "PASS", "the long window's heartbeat evidence passed");
+        assert.match(hbSub.text, /over the whole 90000 ms window/, "the arrival evidence is the full profile's 90 s window");
+      },
+    }),
+  ], 3, { signal: t.signal });
 });
 
 // ------------------------------------------------------------------------------------------------ printSetup
 
-test("printSetup: the manifest flow is one claim per run", { timeout: 90000 }, async () => {
+test("printSetup: the manifest flow is one claim per run", { timeout: 90000 }, async (t) => currentSignalStore.run(t.signal, async () => {
   const dir = path.join(TMP, "printsetup");
   fs.mkdirSync(dir, { recursive: true });
   {
@@ -4176,11 +4973,11 @@ test("printSetup: the manifest flow is one claim per run", { timeout: 90000 }, a
       },
     });
   }
-});
+}));
 
 // ------------------------------------------------------------------------------------------------ D6/D6-2 the observation contract
 
-test("D6 the observation contract refuses every fault it exists to catch", { timeout: 120000 }, async () => {
+test("D6 the observation contract refuses every fault it exists to catch", { timeout: 120000 }, async (t) => {
   const emptyDir = path.join(TMP, "obs-d6-empty");
   fs.mkdirSync(emptyDir, { recursive: true });
   const wrongBuild = makeObsDir("d6-wrong-build", { schedule: OBS_SCHEDULE_R18 });
@@ -4570,11 +5367,8 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         const logB = path.join(TMP, "d6-two-relays-b.log");
         // A: instrumented, sharing the manifest, with a dead upstream - a 502 still finalizes,
         // so it writes the record the check will read. B: the plain reference the check talks to.
-        const a = await spawnRelay(INSTRUMENTED, { ...fastEnv(pA, spA), ...obsEnv(obsDir, runId) }, logA, "relay A");
-        leaseA.children.push(a.child);
-        const b = await spawnRelay(PROXY_REF, fastEnv(pB, spB), logB, "relay B");
-        leaseB.children.push(b.child);
-        await delay(150);
+        await spawnRelay(INSTRUMENTED, { ...fastEnv(pA, spA), ...obsEnv(obsDir, runId) }, logA, "relay A", 15000, null, leaseA);
+        await spawnRelay(PROXY_REF, fastEnv(pB, spB), logB, "relay B", 15000, null, leaseB);
         const r = await runCheck({
           args: [
             "--relay", `http://127.0.0.1:${pB}`,
@@ -4585,29 +5379,29 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
             "--observations", obsDir,
             "--relay-build", BUILD,
           ],
-          during: async () => {
+          lease: [leaseB, leaseA],
+          drainResponse: true,
+          during: async (_child, { signal } = {}) => {
             // wait for the check to publish the R18.retained token, then make relay A answer
             // it: the POST body is where a runtime route's token rides (R7).
             const tokenFile = path.join(obsDir, "tokens.json");
             const deadline = Date.now() + 30000;
             let token = null;
-            while (Date.now() < deadline) {
+            while (Date.now() < deadline && !signal?.aborted) {
               try {
                 const entries = JSON.parse(fs.readFileSync(tokenFile, "utf8"));
                 const found = entries.filter((e) => e.case === "R18.retained");
                 if (found.length) { token = found.at(-1).token; break; }
               } catch { /* not written yet, or mid-write */ }
-              await delay(25);
+              await delay(25, signal);
             }
+            if (signal?.aborted) return;
             assert.ok(token, "the check never published an R18.retained token");
-            await new Promise((resolve, reject) => {
-              const req = http.request(
-                { hostname: "127.0.0.1", port: pA, path: "/api/v1/dashboards/11111111-1111-4111-8111-111111111111/runtime/parameters", method: "POST", headers: { "x-example-user": "person-1", "content-type": "application/json" } },
-                (res) => { res.resume(); res.once("end", resolve); },
-              );
-              req.on("error", reject);
-              req.end(JSON.stringify({ relay_check_case: token }));
-            });
+            await sendHttpRequest(
+              http,
+              { hostname: "127.0.0.1", port: pA, path: "/api/v1/dashboards/11111111-1111-4111-8111-111111111111/runtime/parameters", method: "POST", headers: { "x-example-user": "person-1", "content-type": "application/json" }, signal },
+              JSON.stringify({ relay_check_case: token }),
+            );
           },
           timeoutMs: 60000,
         });
@@ -4622,7 +5416,7 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
       });
     },
   ];
-  await pool(rounds, 4);
+  await pool(rounds, 4, { signal: t.signal });
 });
 
 // ------------------------------------------------------------------------------------------------ R18 ordered completion waits for the end
@@ -4681,94 +5475,14 @@ test("R18.ordered-completion: the verdict waits for the stream's end", { timeout
 // row's verdict too (the r4 review's h3-json-aggregate counterexample — the page said MANUAL
 // while the JSON said PASS), both at the fast window and at the full profile's 90 s window
 // with production relay timers.
-test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 240000 }, async () => {
-  await round("H3 hop round", {
-    args: ["--through-hops"],
-    timeoutMs: 90000,
-    verify: (code, out) => {
-      assert.equal(code, 1, "a partial (hop-only) run still exits 1");
-      assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
-      assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
-      assert.match(out, /PASS H3\.heartbeat-arrival /, "the hop check's own heartbeat observation ran and passed");
-      assert.match(out, /heartbeat comments arrived over the whole 3000 ms window/, "the long window (3 s fast) is the arrival evidence");
-      assert.match(out, /distinct from R16's short 300 ms \/ 1500 ms disconnect evidence/, "the short arrival evidence is distinguished from the long window");
-      assert.match(out, /settings a person must collect from each hop/, "the per-hop cutoff settings stay a person's to collect");
-      assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
-      assert.match(out, /run again with --slow/);
-    },
-  });
-  // the machine reading agrees with the page (round 5, the h3-json-aggregate counterexample):
-  // the JSON's rules[].status must be the verdict the human row printed, not the aggregate a
-  // PASSing heartbeat subcheck would lift it to — a pipeline consuming --json must never be
-  // told a hop PASS the person holding the page never had.
-  await round("H3 hop JSON round", {
-    args: ["--through-hops", "--json"],
-    timeoutMs: 90000,
-    verify: (code, out, ctx) => {
-      assert.equal(code, 1, "a partial (hop-only) run still exits 1");
-      const j = parseJson(ctx.stdout, "H3 hop JSON round");
-      const h3 = j.rules.find((r) => r.rule === "H3");
-      assert.ok(h3, "the JSON has an H3 row");
-      assert.equal(h3.status, "MANUAL", "the JSON's H3 status is the row's verdict, not the aggregate the heartbeat PASS would lift it to");
-      const verdictSub = h3.subchecks.find((s) => s.id === "H3");
-      assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
-      assert.equal(verdictSub.status, "MANUAL");
-      const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
-      assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
-      assert.equal(hbSub.status, "PASS", "the heartbeat evidence passing is exactly the condition that must NOT lift the JSON status");
-      assert.match(hbSub.text, /over the whole 3000 ms window/, "the fast window is the arrival evidence");
-    },
-  });
-  // and at the production shape the same holds: the full profile's 90 s heartbeat window with
-  // the relay's own production timers is the run a real person holds — the JSON must stay
-  // MANUAL there too. Scoped to H3 so the long window is the round's only cost.
-  await round("H3 long-window JSON round", {
-    fast: false,
-    args: ["--only", "H3", "--json"],
-    checkEnv: { RELAY_CHECK_PROFILE: "full" },
-    timeoutMs: 115000,
-    verify: (code, out, ctx) => {
-      assert.equal(code, 1, "a scoped (--only H3) run still exits 1");
-      const j = parseJson(ctx.stdout, "H3 long-window JSON round");
-      const h3 = j.rules.find((r) => r.rule === "H3");
-      assert.ok(h3, "the JSON has an H3 row");
-      assert.equal(h3.status, "MANUAL", "the 90 s production window does not change the verdict");
-      const verdictSub = h3.subchecks.find((s) => s.id === "H3");
-      assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
-      assert.equal(verdictSub.status, "MANUAL");
-      const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
-      assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
-      assert.equal(hbSub.status, "PASS", "the long window's heartbeat evidence passed");
-      assert.match(hbSub.text, /over the whole 90000 ms window/, "the arrival evidence is the full profile's 90 s window");
-    },
-  });
-});
+// H3 moved above into the "C2 matrix and H3 hop window" describe block so its 90 s window
+// overlaps with C2's width-6 matrix on capable hosts.
 
 // ------------------------------------------------------------------------------------------------ TLS
+// tlsCerts() is declared at module scope above registerQualificationWindow() so both the fast TLS
+// guards and the standalone FULL section share the single synchronously cached certificate pair.
 
-// The TLS test's certificates, generated lazily once per suite run and shared by the test and
-// the guard tests extracted below it (tests in one file run serially, so the lazy helper cannot
-// race). Two throwaway certificates, regenerated every run and never committed: the trusted one
-// the relay's CA store includes, and the fixture's own, which the relay must NOT trust.
-let tlsCertsCache = null;
-const tlsCerts = () => {
-  if (tlsCertsCache) return tlsCertsCache;
-  const cert = path.join(TMP, "standin-cert.pem");
-  const key = path.join(TMP, "standin-key.pem");
-  const certB = path.join(TMP, "standin-cert-b.pem");
-  const keyB = path.join(TMP, "standin-key-b.pem");
-  for (const [c, k] of [[cert, key], [certB, keyB]]) {
-    execFileSync(
-      "openssl",
-      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-      { stdio: "pipe" },
-    );
-  }
-  tlsCertsCache = { cert, key, certB, keyB };
-  return tlsCertsCache;
-};
-
-test("TLS: the full profile verifies the relay's own TLS handshake upstream", { timeout: 5 * 60 * 1000 }, async () => {
+test("TLS: the full profile verifies the relay's own TLS handshake upstream", { timeout: 5 * 60 * 1000 }, async (t) => {
   // two throwaway certificates (regenerated every run; never committed): the trusted one the
   // relay's CA store includes, and the fixture's own, which the relay must NOT trust
   const { cert, key, certB, keyB } = tlsCerts();
@@ -4780,6 +5494,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   //    handshake before any HTTP byte. A PASS now certifies BOTH halves on this run's own wire.
   const obs = makeObsDir("tls");
   await round("TLS round", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
     args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
@@ -4801,40 +5516,28 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   //    fixture's certificate answers 502, the fixture never sees a completed request, and the
   //    observation record shows the refused handshake. This round is green on both the old and
   //    the new checker — it proves the fixture, not the checker.
-  {
-    const fixPort = EXTRA_PORT_BASE + nextSeq();
-    const drivePort = RELAY_PORT_BASE + nextSeq();
+  await withSlots(1, async (lease) => {
+    const fixPort = EXTRA_PORT_BASE + lease.seq;
+    const drivePort = RELAY_PORT_BASE + lease.seq;
+    lease.ports.push(fixPort, drivePort);
     await assertPortFree(fixPort, "fixture stand-in");
     await assertPortFree(drivePort, "drive relay");
     const driveObs = makeObsDir("tls-direct");
     const driveLog = path.join(TMP, "tls-direct-relay.log");
     try { fs.unlinkSync(driveLog); } catch { /* fresh */ }
     const standIn = spawn(process.execPath, [STAND_IN, "--port", String(fixPort), "--control-port", "0", "--tls", "--tls-cert", certB, "--tls-key", keyB], { stdio: ["ignore", "pipe", "pipe"] });
-    const controlPort = await new Promise((resolve, reject) => {
-      let seen = "";
-      const timer = setTimeout(() => reject(new Error("TLS direct: the fixture stand-in did not start within 10 s")), 10000);
-      standIn.stdout.on("data", (d) => {
-        seen += d.toString();
-        const m = seen.match(/listening on (\S+) control 127\.0\.0\.1:(\d+)/);
-        if (m) { clearTimeout(timer); resolve(Number(m[2])); }
-      });
-      standIn.once("exit", (code) => { clearTimeout(timer); reject(new Error(`TLS direct: the fixture stand-in exited with code ${code} during startup\n${tail(seen)}`)); });
-    });
-    const relay = await spawnRelay(INSTRUMENTED, { ...fastEnv(drivePort, fixPort, { DP_BASE_URL: `https://127.0.0.1:${fixPort}` }), ...obsEnv(driveObs.dir, driveObs.runId) }, driveLog, "TLS direct relay");
-    try {
-      await delay(150);
-      const res = await fetch(`http://127.0.0.1:${drivePort}/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/config`, { headers: { "X-Example-User": "person-1" } });
-      assert.equal(res.status, 502, "the relay answers 502: it cannot verify the fixture's certificate");
-      await res.text();
-      const control = await fetch(`http://127.0.0.1:${controlPort}/records?id=00000000-0000-4000-8000-000000000001`);
-      assert.equal((await control.json()).records.length, 0, "the fixture never saw a completed request: the refusal happens in the relay");
-      const records = fs.readFileSync(path.join(driveObs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-      assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_refused")), "the observation record shows the refused handshake");
-    } finally {
-      await killChild(relay.child);
-      await killChild(standIn);
-    }
-  }
+    lease.children.push(standIn);
+    const readyMatch = await waitForStandInReady(standIn, /listening on (\S+) control 127\.0\.0\.1:(\d+)\r?\n/, "TLS direct", 10000, t.signal);
+    const controlPort = Number(readyMatch[2]);
+    await spawnRelay(INSTRUMENTED, { ...fastEnv(drivePort, fixPort, { DP_BASE_URL: `https://127.0.0.1:${fixPort}` }), ...obsEnv(driveObs.dir, driveObs.runId) }, driveLog, "TLS direct relay", 15000, t.signal, lease);
+    const res = await fetch(`http://127.0.0.1:${drivePort}/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/config`, { headers: { "X-Example-User": "person-1" }, signal: t.signal });
+    assert.equal(res.status, 502, "the relay answers 502: it cannot verify the fixture's certificate");
+    await res.text();
+    const control = await fetch(`http://127.0.0.1:${controlPort}/records?id=00000000-0000-4000-8000-000000000001`, { signal: t.signal });
+    assert.equal((await control.json()).records.length, 0, "the fixture never saw a completed request: the refusal happens in the relay");
+    const records = fs.readFileSync(path.join(driveObs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_refused")), "the observation record shows the refused handshake");
+  }, { signal: t.signal });
   // 2b. the fixture says which listener served each record (#1154): a test that owns the fixture —
   //     its main port and its control port both leased — posts straight to it over https three
   //     times, each request under a correlation of its own: before the untrusted window, inside it
@@ -4849,29 +5552,19 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     await assertPortFree(ctlPort, "wire fixture control");
     const standIn = spawn(process.execPath, [STAND_IN, "--port", String(fixPort), "--control-port", String(ctlPort), "--tls", "--tls-cert", cert, "--tls-key", key, "--tls-untrusted-cert", certB, "--tls-untrusted-key", keyB], { stdio: ["ignore", "pipe", "pipe"] });
     lease.children.push(standIn);
-    await new Promise((resolve, reject) => {
-      let seen = "";
-      const timer = setTimeout(() => reject(new Error("TLS wire: the fixture stand-in did not start within 10 s")), 10000);
-      standIn.stdout.on("data", (d) => {
-        seen += d.toString();
-        if (/listening on \S+ control 127\.0\.0\.1:\d+/.test(seen)) { clearTimeout(timer); resolve(); }
-      });
-      standIn.once("exit", (code) => { clearTimeout(timer); reject(new Error(`TLS wire: the fixture stand-in exited with code ${code} during startup\n${tail(seen)}`)); });
-    });
+    await waitForStandInReady(standIn, /listening on \S+ control 127\.0\.0\.1:\d+\r?\n/, "TLS wire", 10000, t.signal);
     const control = async (method, pathname, body) => {
-      const res = await fetch(`http://127.0.0.1:${ctlPort}${pathname}`, method === "POST" ? { method, body: JSON.stringify(body) } : {});
+      const res = await fetch(`http://127.0.0.1:${ctlPort}${pathname}`, method === "POST" ? { method, body: JSON.stringify(body), signal: t.signal } : { signal: t.signal });
       assert.equal(res.status, 200, `TLS wire: the fixture's control answered ${res.status} to ${method} ${pathname}`);
       return res.json();
     };
     // one connection per request (agent: false), so no socket outlives a listener swap
-    const post = (correlation) => new Promise((resolve, reject) => {
-      const req = https.request(
-        { host: "127.0.0.1", port: fixPort, method: "POST", path: "/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/parameters", rejectUnauthorized: false, agent: false, headers: { "content-type": "application/json", "dp-correlation-id": correlation } },
-        (res) => { res.resume(); res.once("end", () => resolve(res.statusCode)); },
-      );
-      req.on("error", reject);
-      req.end("{}");
-    });
+    const post = (correlation) => sendHttpRequest(
+      https,
+      { host: "127.0.0.1", port: fixPort, method: "POST", path: "/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/parameters", rejectUnauthorized: false, agent: false, headers: { "content-type": "application/json", "dp-correlation-id": correlation }, signal: t.signal },
+      "{}",
+      (res) => res.statusCode,
+    );
     const markOf = (records, correlation) => {
       const mine = records.filter((r) => r.headers && r.headers["dp-correlation-id"] === correlation);
       assert.equal(mine.length, 1, `TLS wire: exactly one record carries correlation ${correlation}`);
@@ -4890,13 +5583,14 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     const all = (await control("GET", "/records?since=0")).records;
     assert.deepEqual([before, inside, afterRestore].map((c) => markOf(all, c)), [false, true, false], "TLS wire: before, inside and after the window the records read untrusted false, true, false");
     assert.equal(open.untrusted.requests, 1, "TLS wire: the untrusted listener counted the one request it served");
-  });
+  }, { signal: t.signal });
 
   // 3. the honest refusal: the relay was NOT given the fixture's certificate, so every TLS
   //    handshake it attempts upstream is refused. R9.tls must FAIL (a relay that cannot verify
   //    its upstream is misconfigured), naming the trust-store fix.
   const refObs = makeObsDir("tls-refused");
   await round("TLS honest refusal", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(refObs.dir, refObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}` }),
     args: ["--only", "R9", "--observations", refObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", certB, "--stand-in-tls-key", keyB],
@@ -4916,6 +5610,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   //    authorized=false handshake as CERT_NOT_VERIFIED, and R9.tls must still FAIL.
   const accObs = makeObsDir("tls-acceptance");
   await round("TLS acceptance plant", {
+    signal: t.signal,
     source: TLS_ACCEPTANCE,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(accObs.dir, accObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
     args: ["--only", "R9", "--observations", accObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", certB, "--stand-in-tls-key", keyB],
@@ -4935,17 +5630,19 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   const fakeObs = makeObsDir("tls-fake-record");
   let fakeRelayPort = 0;
   await round("TLS fake record", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort) => { fakeRelayPort = relayPort; return {}; },
     args: ["--only", "R9", "--observations", fakeObs.dir, "--relay-build", BUILD],
     checkEnv: { RELAY_CHECK_PROFILE: "full" },
-    during: async () => {
+    during: async (_child, { signal } = {}) => {
       const claimed = path.join(fakeObs.dir, "manifest.claimed.json");
       const start = Date.now();
-      while (Date.now() - start < 30000) {
+      while (Date.now() - start < 30000 && !signal?.aborted) {
         if (fs.existsSync(claimed)) break;
-        await delay(25);
+        await delay(25, signal);
       }
+      if (signal?.aborted) return;
       assert.ok(fs.existsSync(claimed), "TLS fake record: the check never claimed the observation directory");
       fs.appendFileSync(
         path.join(fakeObs.dir, "records.jsonl"),
@@ -4989,22 +5686,24 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   let boundRelayPort = 0;
   const boundLog = path.join(TMP, "tls-bound-but-malformed-record-relay.log");
   await round("TLS bound but malformed record", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort) => { boundRelayPort = relayPort; return {}; },
     args: ["--only", "R9", "--observations", boundObs.dir, "--relay-build", BUILD],
     checkEnv: { RELAY_CHECK_PROFILE: "full" },
-    during: async () => {
+    during: async (_child, { signal } = {}) => {
       const claimed = path.join(boundObs.dir, "manifest.claimed.json");
       const start = Date.now();
-      while (Date.now() - start < 30000) {
+      while (Date.now() - start < 30000 && !signal?.aborted) {
         if (fs.existsSync(claimed)) break;
-        await delay(25);
+        await delay(25, signal);
       }
+      if (signal?.aborted) return;
       assert.ok(fs.existsSync(claimed), "TLS bound-malformed: the check never claimed the observation directory");
       // a REAL correlation: one the relay itself logged for a request this run served
       let corr = null;
       const logStart = Date.now();
-      while (Date.now() - logStart < 30000) {
+      while (Date.now() - logStart < 30000 && !signal?.aborted) {
         try {
           for (const line of fs.readFileSync(boundLog, "utf8").split("\n")) {
             const trimmed = line.trim();
@@ -5016,8 +5715,9 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
           }
         } catch { /* not written yet */ }
         if (corr) break;
-        await delay(25);
+        await delay(25, signal);
       }
+      if (signal?.aborted) return;
       assert.ok(corr, "TLS bound-malformed: the relay never logged a correlation id for this run");
       fs.appendFileSync(
         path.join(boundObs.dir, "records.jsonl"),
@@ -5070,6 +5770,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   let wrongExRelayPort = 0;
   const wrongExLog = path.join(TMP, "tls-wrong-exchange-relay.log");
   await round("TLS wrong exchange", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => {
       wrongExRelayPort = relayPort;
@@ -5077,18 +5778,19 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     },
     args: ["--only", "R9", "--observations", wrongExObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
     checkEnv: { RELAY_CHECK_PROFILE: "full" },
-    during: async () => {
+    during: async (_child, { signal } = {}) => {
       const claimed = path.join(wrongExObs.dir, "manifest.claimed.json");
       const start = Date.now();
-      while (Date.now() - start < 30000) {
+      while (Date.now() - start < 30000 && !signal?.aborted) {
         if (fs.existsSync(claimed)) break;
-        await delay(25);
+        await delay(25, signal);
       }
+      if (signal?.aborted) return;
       assert.ok(fs.existsSync(claimed), "TLS wrong exchange: the check never claimed the observation directory");
       // a REAL correlation: one the relay itself logged for a request this run served
       let corr = null;
       const logStart = Date.now();
-      while (Date.now() - logStart < 30000) {
+      while (Date.now() - logStart < 30000 && !signal?.aborted) {
         try {
           for (const line of fs.readFileSync(wrongExLog, "utf8").split("\n")) {
             const trimmed = line.trim();
@@ -5100,8 +5802,9 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
           }
         } catch { /* not written yet */ }
         if (corr) break;
-        await delay(25);
+        await delay(25, signal);
       }
+      if (signal?.aborted) return;
       assert.ok(corr, "TLS wrong exchange: the relay never logged a correlation id for this run");
       fs.appendFileSync(
         path.join(wrongExObs.dir, "records.jsonl"),
@@ -5169,9 +5872,10 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   // The three rounds pool: each drives its own relay and stand-in on its own ports, and the
   // per-round cost is real (TLS handshakes, floods), so pooling keeps the wall time bounded.
   await pool([
-    () => {
+    ({ signal } = {}) => {
       const obs = makeObsDir("tls-published-wrong-case");
       return round("TLS published wrong case", {
+        signal,
         source: faultPath("tls-published-wrong-case"),
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
         args: ["--only", "R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
@@ -5188,9 +5892,10 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
         },
       });
     },
-    () => {
+    ({ signal } = {}) => {
       const obs = makeObsDir("tls-unrelated-untokened-case");
       return round("TLS unrelated untokened case", {
+        signal,
         source: faultPath("tls-unrelated-untokened-case"),
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
         args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
@@ -5205,9 +5910,10 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
         },
       });
     },
-    () => {
+    ({ signal } = {}) => {
       const obs = makeObsDir("tls-release-invalid-completed");
       return round("TLS release invalid completed", {
+        signal,
         source: faultPath("tls-release-invalid-completed"),
         relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
         args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
@@ -5222,7 +5928,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
         },
       });
     },
-  ], 3);
+  ], 3, { signal: t.signal });
 
   // 7. the untrusted half withheld: exactly round 1's topology, but the person did not pass the
   //    untrusted pair, so the check never drove the refusal. Trusted handshakes alone must NOT
@@ -5230,6 +5936,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   //    trusted handshakes alone. The verdict is UNVERIFIED, with the reason naming the flags.
   const withheldObs = makeObsDir("tls-untrusted-withheld");
   await round("TLS untrusted half withheld", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(withheldObs.dir, withheldObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
     args: ["--only", "R9", "--observations", withheldObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key],
@@ -5254,6 +5961,7 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   fs.writeFileSync(bothCerts, fs.readFileSync(cert, "utf8") + fs.readFileSync(certB, "utf8"));
   const accBothObs = makeObsDir("tls-untrusted-accepted");
   await round("TLS untrusted accepted", {
+    signal: t.signal,
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(accBothObs.dir, accBothObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: bothCerts }),
     args: ["--only", "R9", "--observations", accBothObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
@@ -5491,26 +6199,26 @@ test("TLS qualification mutation red: binding removed, the r9 defect returns", {
 // round-trip away, so this second request rides trusted TLS again — then POSTs the same
 // parameters route the driven dial used, and leaves its own evidence for the verify steps:
 // the request's outcome and the issue window the substitution must fall inside.
-const tlsSecondExchange = (obs, getRp) => async () => {
+const tlsSecondExchange = (obs, getRp) => async (_child, { signal } = {}) => {
   const deadline = Date.now() + 10000;
-  while (!fs.existsSync(path.join(obs.dir, "delayed"))) {
+  while (!fs.existsSync(path.join(obs.dir, "delayed")) && !signal?.aborted) {
     if (Date.now() > deadline) throw new Error("no driven dial: the delay marker never landed");
-    await delay(5);
+    await delay(5, signal);
   }
-  await delay(150);
+  if (signal?.aborted) return;
+  await delay(150, signal);
+  if (signal?.aborted) return;
   const driven = JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
   const issuedAt = Date.now();
   // the accept header is the browser's own duty: R7.closed-set inspects every API request of
   // the run (the relay forwards the browser's accept upstream), so a driver request without
   // one would manufacture a violation the relay never made
-  const res = await new Promise((resolve, reject) => {
-    const req = http.request(
-      { hostname: "127.0.0.1", port: getRp(), path: driven.request_id.slice(5), method: "POST", headers: { "x-example-user": "person-1", "accept": "application/json", "content-type": "application/json" } },
-      (r) => { r.resume(); r.once("end", () => resolve(r)); },
-    );
-    req.on("error", reject);
-    req.end("{}");
-  });
+  const res = await sendHttpRequest(
+    http,
+    { hostname: "127.0.0.1", port: getRp(), path: driven.request_id.slice(5), method: "POST", headers: { "x-example-user": "person-1", "accept": "application/json", "content-type": "application/json" }, signal },
+    "{}",
+    (r) => r,
+  );
   assert.equal(res.statusCode, 200, "the second genuine request rides trusted TLS: it must complete");
   fs.writeFileSync(path.join(obs.dir, "extra-request.json"), JSON.stringify({ status: res.statusCode, issuedAt, completedAt: Date.now() }));
 };
@@ -5612,13 +6320,15 @@ test("TLS qualification guard: a second same-status line in the window (the r11 
     args: ["--only", "R7,R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
     checkEnv: { RELAY_CHECK_PROFILE: "full" },
     timeoutMs: 60000,
-    during: async () => {
+    during: async (_child, { signal } = {}) => {
       const deadline = Date.now() + 10000;
-      while (!fs.existsSync(path.join(obs.dir, "delayed"))) {
+      while (!fs.existsSync(path.join(obs.dir, "delayed")) && !signal?.aborted) {
         if (Date.now() > deadline) throw new Error("no driven dial: the delay marker never landed");
-        await delay(5);
+        await delay(5, signal);
       }
-      await delay(150);
+      if (signal?.aborted) return;
+      await delay(150, signal);
+      if (signal?.aborted) return;
       // a second line with the driven request's own response status lands inside the window:
       // the log alone cannot tell which completion is the request the checker drove
       const driven = JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
@@ -5663,26 +6373,20 @@ test("TLS qualification mutation red: association removed, the concurrent copy i
 
 // ------------------------------------------------------------------------------------------------ the connect-deadline probe
 
-test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling honestly", { timeout: 3 * 60 * 1000 }, async () => {
+test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling honestly", { timeout: 3 * 60 * 1000 }, async (t) => currentSignalStore.run(t.signal, async () => {
   // The tool hosts the pending listener itself: a loopback child with backlog 1 and a blocked
   // event loop, its accept queue filled with held connections, so the relay's dials stay
   // pending — deterministically, on any network, without dialing any external address. The
   // duration is measured from the relay's own monotonic observation record (dial_start →
   // released), never from browser wall time.
   const probeSchedule = [{ case: "R9.connect-timer" }];
-  const fixPort = async () => {
-    const p = EXTRA_PORT_BASE + nextSeq();
-    await assertPortFree(p, "pending fixture");
-    return p;
-  };
 
   // 1. the honest measurement: the relay cuts its pending dial at its 100 ms fast ceiling and
   //    the duration lands inside the window; the record itself shows a dial that never
   //    completed, which is what makes the measurement connect-deadline evidence.
   {
-    const p = await fixPort();
     const obs = makeObsDir("probe-in-window", { schedule: probeSchedule });
-    await round("probe in window", {
+    await roundWithExtraPort("probe in window", (p) => ({
       source: INSTRUMENTED,
       relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
       args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5697,7 +6401,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.deepEqual(r7HumanRows(out), [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-1: one MANUAL R7.end-user line with its sentence");
         assert.match(out, /^RESULT: .* — INCOMPLETE: the run stopped after the connect-deadline probe \(--expect-pending-connect\)$/m, "E-1: the probe's one incomplete reason, as before");
       },
-    });
+    }));
     const records = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const mine = records.filter((r) => r.case === "R9.connect-timer");
     assert.equal(mine.length, 1, "exactly one record is tokened to the probe's case");
@@ -5710,9 +6414,8 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
   // 2. a deadline shorter than the profile's ceiling: the duration lands before the window
   //    opens, and the probe must call the deadline misconfigured instead of crediting it.
   {
-    const p = await fixPort();
     const obs = makeObsDir("probe-too-short", { schedule: probeSchedule });
-    await round("probe deadline too short", {
+    await roundWithExtraPort("probe deadline too short", (p) => ({
       source: INSTRUMENTED,
       relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "50" }),
       args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5722,16 +6425,15 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  FAIL R9\.connect-timer /m);
         assert.match(out, /too early for the 100 ms ceiling \(± 10\/100\) — either the connect deadline is configured too short, or the upstream refused instantly instead of staying pending/);
       },
-    });
+    }));
   }
 
   // 3. an answer deadline shorter than the connect ceiling: the total-answer timer fires first
   //    and the browser gets a 504 while the dial is still pending — a different misconfiguration,
   //    and the probe must name it instead of reading the 504 as a connect-deadline PASS.
   {
-    const p = await fixPort();
     const obs = makeObsDir("probe-answer-first", { schedule: probeSchedule });
-    await round("probe answer deadline first", {
+    await roundWithExtraPort("probe answer deadline first", (p) => ({
       source: INSTRUMENTED,
       relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "600" }),
       args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5741,7 +6443,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  FAIL R9\.connect-timer /m);
         assert.match(out, /cut its pending dial after \d+ ms with 504 proxy\.upstream_timeout — the total-answer deadline fired first/);
       },
-    });
+    }));
   }
 
   // 4. a deadline that never fires: the relay holds the dial past the probe's bound. Every relay
@@ -5749,8 +6451,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
   //    would answer 504 from that timer and the probe would report the wrong finding (a foreign
   //    deadline fired) instead of no deadline at all.
   {
-    const p = await fixPort();
-    await round("probe deadline removed", {
+    await roundWithExtraPort("probe deadline removed", (p) => ({
       relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "600000", RELAY_HEADERS_MS: "600000", RELAY_ANSWER_MS: "600000", RELAY_SILENCE_MS: "600000" }),
       args: ["--expect-pending-connect", String(p)],
       timeoutMs: 30000,
@@ -5759,14 +6460,13 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  FAIL R9\.connect-timer /m);
         assert.match(out, /the relay never gave up within 5200 ms — the connect deadline looks removed/);
       },
-    });
+    }));
   }
 
   // 5a. no --observations: the 502 arrives but the duration cannot be measured without the
   //     relay's record, and the check must say UNVERIFIED instead of guessing (D6).
   {
-    const p = await fixPort();
-    await round("probe without observations", {
+    await roundWithExtraPort("probe without observations", (p) => ({
       source: INSTRUMENTED,
       relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${p}` }),
       args: ["--expect-pending-connect", String(p)],
@@ -5776,16 +6476,15 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
         assert.match(out, /the dial's duration could not be measured without the relay's observation record — re-run with --observations/);
       },
-    });
+    }));
   }
 
   // 5b. an uninstrumented relay (the reference build) with --observations: it answers the 502 in
   //     window but leaves no observation record, and the duration stays unmeasured — UNVERIFIED,
   //     not a wall-time guess.
   {
-    const p = await fixPort();
     const obs = makeObsDir("probe-no-record", { schedule: probeSchedule });
-    await round("probe without a record", {
+    await roundWithExtraPort("probe without a record", (p) => ({
       relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
       args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
       timeoutMs: 30000,
@@ -5794,7 +6493,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
         assert.match(out, /but no observation record was left for this dial/);
       },
-    });
+    }));
   }
 
   // 5c–5f (the round-5/6/7 counterexamples: probe-wrong-request, probe-wrong-correlation,
@@ -5807,9 +6506,8 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
   //    5 s connect, the check's full-profile tolerances), measured the same way. This round
   //    runs in BOTH suites: it is the one that proves the production number, not the fast one.
   {
-    const p = await fixPort();
     const obs = makeObsDir("probe-full-profile", { schedule: probeSchedule });
-    await round("probe full profile in window", {
+    await roundWithExtraPort("probe full profile in window", (p) => ({
       source: INSTRUMENTED,
       fast: false,
       relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
@@ -5821,54 +6519,40 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  PASS R9\.connect-timer /m);
         assert.match(out, /stayed pending \d+ ms before the relay abandoned it with 502 proxy\.upstream_unreachable \(expected 5000 ± 100\/1000, measured from the relay's own monotonic dial_start → released events\)/);
       },
-    });
+    }));
   }
 
   // 7. the wiring fault: the relay's upstream is an answering stand-in (this round starts one
   //    itself; a probe-mode check never starts its own), so the dial never pends and the probe
   //    must refuse to measure — naming the fix, not blaming the deadline.
-  {
-    const p = await fixPort();
-    const ansPort = EXTRA_PORT_BASE + nextSeq();
+  await withSlots(2, async (leaseA, leaseB) => {
+    const p = EXTRA_PORT_BASE + leaseA.seq;
+    const ansPort = EXTRA_PORT_BASE + leaseB.seq;
+    leaseA.ports.push(p);
+    leaseB.ports.push(ansPort);
+    await assertPortFree(p, "pending fixture");
     await assertPortFree(ansPort, "answering stand-in");
     const standIn = spawn(process.execPath, [STAND_IN, "--port", String(ansPort), "--control-port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
-    try {
-      await new Promise((resolve, reject) => {
-        let seen = "";
-        const timer = setTimeout(() => reject(new Error("probe wiring: the answering stand-in did not start within 10 s")), 10000);
-        standIn.stdout.on("data", (d) => {
-          seen += d.toString();
-          if (/listening on/.test(seen)) { clearTimeout(timer); resolve(); }
-        });
-        standIn.once("exit", (code2) => { clearTimeout(timer); reject(new Error(`probe wiring: the answering stand-in exited with code ${code2} during startup\n${tail(seen)}`)); });
-      });
-      await round("probe wiring fault", {
-        relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${ansPort}` }),
-        args: ["--expect-pending-connect", String(p)],
-        timeoutMs: 30000,
-        verify: (code, out) => {
-          assert.equal(code, 1);
-          assert.match(out, /^  FAIL R9\.connect-timer /m);
-          assert.match(out, /its upstream answered instead of staying pending; point the relay's upstream \(DP_BASE_URL\) at http:\/\/127\.0\.0\.1:\d+/);
-        },
-      });
-    } finally {
-      await killChild(standIn);
-    }
-  }
-});
+    leaseB.children.push(standIn);
+    await waitForStandInReady(standIn, /listening on [^\r\n]*\r?\n/, "probe wiring", 10000, t.signal);
+    await roundOn(leaseA, "probe wiring fault", {
+      signal: t.signal,
+      relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${ansPort}` }),
+      args: ["--expect-pending-connect", String(p)],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.connect-timer /m);
+        assert.match(out, /its upstream answered instead of staying pending; point the relay's upstream \(DP_BASE_URL\) at http:\/\/127\.0\.0\.1:\d+/);
+      },
+    });
+  }, { signal: t.signal });
+}));
 
 // The probe qualification guards (C7, r8): each counterexample round whose verify pins one of
 // the probe's refusals is its OWN test, so --test-name-pattern reaches it alone and no other
-// assertion can abort the suite before the guard's own assertion runs. They were sequential
-// awaits inside the probe test above — a failure of an earlier round's assertion would have
-// hidden the guard's state entirely. Each guard leases its own pending-fixture port through
-// the module-level helper below (tests in one file run serially, so portSeq cannot race).
-const probeGuardPort = async () => {
-  const p = EXTRA_PORT_BASE + nextSeq();
-  await assertPortFree(p, "pending fixture");
-  return p;
-};
+// assertion can abort the suite before the guard's own assertion runs. Each guard leases its
+// pending-fixture port alongside its relay/stand-in ports on one slot through roundWithExtraPort.
 const probeGuardSchedule = [{ case: "R9.connect-timer" }];
 
 // 5c. the round-5 probe-wrong-request counterexample: the record arrives, tokened and caseed
@@ -5877,9 +6561,8 @@ const probeGuardSchedule = [{ case: "R9.connect-timer" }];
 //     exchange's timeline and call it this dial's deadline; the probe binds the record to the
 //     dial it actually made, and the verdict is UNVERIFIED, never a PASS.
 test("R9.connect-timer qualification guard: probe-wrong-request", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-wrong-request", { schedule: probeGuardSchedule });
-  await round("probe wrong request", {
+  await roundWithExtraPort("probe wrong request", (p) => ({
     source: faultPath("probe-wrong-request"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5890,7 +6573,7 @@ test("R9.connect-timer qualification guard: probe-wrong-request", { timeout: 600
       assert.match(out, /the observation record's request_id is "GET \/unrelated", not "POST \/api\/v1\/dashboards\/[^"]+\/runtime\/parameters"/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record from another exchange must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 // 5d. the round-6 probe-wrong-correlation counterexample: the record arrives, tokened and
@@ -5901,9 +6584,8 @@ test("R9.connect-timer qualification guard: probe-wrong-request", { timeout: 600
 //     to it. Measuring a fabricated (or another exchange's) timeline would certify a
 //     deadline this run never observed.
 test("R9.connect-timer qualification guard: probe-wrong-correlation", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-wrong-correlation", { schedule: probeGuardSchedule });
-  await round("probe wrong correlation", {
+  await roundWithExtraPort("probe wrong correlation", (p) => ({
     source: faultPath("probe-wrong-correlation"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5914,7 +6596,7 @@ test("R9.connect-timer qualification guard: probe-wrong-correlation", { timeout:
       assert.match(out, /the observation record's correlation_id "unrelated-correlation" is not one this run saw for this exchange/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record wearing a correlation this run never issued must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 // 5e. the round-6 probe-negative-release counterexample: the record is this dial's own —
@@ -5924,9 +6606,8 @@ test("R9.connect-timer qualification guard: probe-wrong-correlation", { timeout:
 //     dial_start from released without qualifying the measurement certifies a deadline from
 //     a record that already lied.
 test("R9.connect-timer qualification guard: probe-negative-release", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-negative-release", { schedule: probeGuardSchedule });
-  await round("probe negative release", {
+  await roundWithExtraPort("probe negative release", (p) => ({
     source: faultPath("probe-negative-release"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5937,7 +6618,7 @@ test("R9.connect-timer qualification guard: probe-negative-release", { timeout: 
       assert.match(out, /released event carries an invalid retained byte count \(-1\)/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a negative release measurement must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 // 5f. the round-7 no-log counterexample: exactly 5d's wrong-correlation producer, but the
@@ -5949,9 +6630,8 @@ test("R9.connect-timer qualification guard: probe-negative-release", { timeout: 
 //     UNVERIFIED — never a PASS measured from the record's own clock (the pre-fix state:
 //     the wrong-correlation record measured 101 ms and certified the deadline).
 test("R9.connect-timer qualification guard: probe-no-log", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-no-log", { schedule: probeGuardSchedule });
-  await round("probe without the relay's log", {
+  await roundWithExtraPort("probe without the relay's log", (p) => ({
     source: faultPath("probe-wrong-correlation"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5964,7 +6644,7 @@ test("R9.connect-timer qualification guard: probe-no-log", { timeout: 60000 }, a
       assert.match(out, /the relay's log \(--log <file>, with the parameters line for this dashboard\) is the only independent account/, "the reason says what to re-run with");
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record that cannot be cross-checked must never measure the deadline");
     },
-  });
+  }));
 });
 
 // The r8 counterexamples (the r7 verdict's C4 remainders, correction 2): a record that is
@@ -5976,9 +6656,8 @@ test("R9.connect-timer qualification guard: probe-no-log", { timeout: 60000 }, a
 // deadline was measured from a record that had already lied. The plants re-seq and re-mono
 // the events so every other validation still passes: ONLY the measurement schema fires.
 test("R9.connect-timer qualification guard: probe-invalid-completed (the r8 counterexample)", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-invalid-completed", { schedule: probeGuardSchedule });
-  await round("probe invalid completed measurement", {
+  await roundWithExtraPort("probe invalid completed measurement", (p) => ({
     source: faultPath("probe-invalid-completed"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -5989,13 +6668,12 @@ test("R9.connect-timer qualification guard: probe-invalid-completed (the r8 coun
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record is not judgeable evidence of this dial: a completed event is missing its read\/written byte measurements/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a lying measurement must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 test("R9.connect-timer qualification guard: probe-invalid-read (the r8 counterexample)", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-invalid-read", { schedule: probeGuardSchedule });
-  await round("probe invalid read measurement", {
+  await roundWithExtraPort("probe invalid read measurement", (p) => ({
     source: faultPath("probe-invalid-read"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -6006,7 +6684,7 @@ test("R9.connect-timer qualification guard: probe-invalid-read (the r8 counterex
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record is not judgeable evidence of this dial: a read_completed event carries an invalid byte count/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a lying measurement must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 // The r9 probe counterexamples (the r8 verdict's correction 2): a record that is this
@@ -6021,9 +6699,8 @@ test("R9.connect-timer qualification guard: probe-invalid-read (the r8 counterex
 // after the release — a stage a dial that never connected cannot have. None is a
 // measurement of anything, so the verdict is UNVERIFIED in every case.
 test("R9.connect-timer qualification guard: probe-duplicate-release-invalid (the r9 counterexample)", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-duplicate-release-invalid", { schedule: probeGuardSchedule });
-  await round("probe duplicate release invalid", {
+  await roundWithExtraPort("probe duplicate release invalid", (p) => ({
     source: faultPath("probe-duplicate-release-invalid"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -6034,13 +6711,12 @@ test("R9.connect-timer qualification guard: probe-duplicate-release-invalid (the
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record is not judgeable evidence of this dial: a released event carries an invalid retained byte count \(-1\)/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a lying measurement must never certify this dial's deadline");
     },
-  });
+  }));
 });
 
 test("R9.connect-timer qualification guard: probe-duplicate-dial (the r9 counterexample)", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-duplicate-dial", { schedule: probeGuardSchedule });
-  await round("probe duplicate dial", {
+  await roundWithExtraPort("probe duplicate dial", (p) => ({
     source: faultPath("probe-duplicate-dial"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -6051,13 +6727,12 @@ test("R9.connect-timer qualification guard: probe-duplicate-dial (the r9 counter
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record for this dial shows 2 dial_start and 1 released events — a pending dial is exactly one dial_start and one release, so the record is not judgeable evidence of its duration/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record that is not one dial must never measure the deadline");
     },
-  });
+  }));
 });
 
 test("R9.connect-timer qualification guard: probe-write-after-release (the r9 counterexample)", { timeout: 60000 }, async () => {
-  const p = await probeGuardPort();
   const obs = makeObsDir("probe-write-after-release", { schedule: probeGuardSchedule });
-  await round("probe write after release", {
+  await roundWithExtraPort("probe write after release", (p) => ({
     source: faultPath("probe-write-after-release"),
     relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
     args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
@@ -6068,8 +6743,9 @@ test("R9.connect-timer qualification guard: probe-write-after-release (the r9 co
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record for this dial shows a writer_paused event a pending dial cannot carry — the dial never connected, so there is no writer to pause and no stage may sit between dial_start and released or follow the release; the record is not judgeable evidence of its duration/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record with a stage the dial never reached must never measure the deadline");
     },
-  });
+  }));
 });
+}
 
 // ------------------------------------------------------------------------------------------------ the full profile (standalone only)
 
@@ -6175,7 +6851,7 @@ if (FULL) {
       args: ["--only", "R7,R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
       checkEnv: { RELAY_CHECK_PROFILE: "full", ...checkEnv },
       timeoutMs: 60000,
-      during: during ? () => during({ obs, rp: () => rp, log }) : undefined,
+      during: during ? (_child, { signal } = {}) => during({ obs, rp: () => rp, log, signal }) : undefined,
       verify: (code, out) => {
         assert.equal(code, 1, "a partial run (--only) exits 1");
         return verify(out, { obs, log });
@@ -6185,25 +6861,27 @@ if (FULL) {
   // The delay fault's marker (the driven record's write is scheduled, held a second) and 150 ms:
   // tls-restore is a control round-trip away, so whatever the driver does next lands inside the
   // checker's scan window and before the scan starts (it waits for the held record).
-  const tls1154AfterMarker = async (obs) => {
+  const tls1154AfterMarker = async (obs, signal = null) => {
     const deadline = Date.now() + 10000;
-    while (!fs.existsSync(path.join(obs.dir, "delayed"))) {
+    while (!fs.existsSync(path.join(obs.dir, "delayed")) && !signal?.aborted) {
       if (Date.now() > deadline) throw new Error("no driven dial: the delay marker never landed");
-      await delay(5);
+      await delay(5, signal);
     }
-    await delay(150);
-    return JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
+    if (signal?.aborted) return null;
+    await delay(150, signal);
+    if (signal?.aborted) return null;
+    const driven = JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
+    assert.ok(driven?.token, "the delay marker was published without its driven R9.tls-untrusted token");
+    return driven;
   };
   // A genuine second exchange on the driven route, through the relay; the accept header is the
   // browser's own duty (R7.closed-set inspects every API request of the run).
-  const tls1154Post = (rp, driven, body, extraHeaders = {}) => new Promise((resolve, reject) => {
-    const req = http.request(
-      { host: "127.0.0.1", port: rp, path: driven.request_id.slice(5), method: "POST", headers: { "x-example-user": "person-1", accept: "application/json", "content-type": "application/json", ...extraHeaders } },
-      (res) => { res.resume(); res.once("end", () => resolve(res.statusCode)); },
-    );
-    req.on("error", reject);
-    req.end(body);
-  });
+  const tls1154Post = (rp, driven, body, extraHeaders = {}, signal = null) => sendHttpRequest(
+    http,
+    { host: "127.0.0.1", port: rp, path: driven.request_id.slice(5), method: "POST", headers: { "x-example-user": "person-1", accept: "application/json", "content-type": "application/json", ...extraHeaders }, signal },
+    body,
+    (res) => res.statusCode,
+  );
   const tls1154DrivenCorrelation = (obs) => JSON.parse(fs.readFileSync(path.join(obs.dir, "driven-original.json"), "utf8")).correlation_id;
   const tls1154LogLines = (log) => fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
   const tls1154CorrOf = (line) => { try { return JSON.parse(line).correlation; } catch { return null; } };
@@ -6226,10 +6904,12 @@ if (FULL) {
   const tls1154Records = (obs) => fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   // The counterexample's driver: a second genuine exchange answers the driven refusal's own status
   // (502) through the trusted listener, then the driven exchange's own line is omitted.
-  const tls1154ResidualThenOmit = (body) => async ({ obs, rp, log }) => {
-    const driven = await tls1154AfterMarker(obs);
-    assert.equal(await tls1154Post(rp(), driven, body, { "x-check-residual": "yes" }), 502, "the second genuine exchange answers 502 through the trusted listener");
-    await delay(100);
+  const tls1154ResidualThenOmit = (body) => async ({ obs, rp, log, signal }) => {
+    const driven = await tls1154AfterMarker(obs, signal);
+    if (!driven || signal?.aborted) return;
+    assert.equal(await tls1154Post(rp(), driven, body, { "x-check-residual": "yes" }, signal), 502, "the second genuine exchange answers 502 through the trusted listener");
+    await delay(100, signal);
+    if (signal?.aborted) return;
     tls1154OmitLine(obs, log);
   };
   const tls1154OmissionLanded = (obs, rewear) => {
@@ -6269,9 +6949,10 @@ if (FULL) {
   full("TLS qualification guard: a second same-status exchange the fixture served on its trusted listener (the #1154 two-line window)", { timeout: 120000 }, async () => {
     await tls1154Round("TLS 1154 two-line window", {
       fault: "tls-1154-two-line",
-      during: async ({ obs, rp }) => {
-        const driven = await tls1154AfterMarker(obs);
-        assert.equal(await tls1154Post(rp(), driven, "{}", { "x-check-residual": "yes" }), 502, "the second genuine exchange answers 502 through the trusted listener");
+      during: async ({ obs, rp, signal }) => {
+        const driven = await tls1154AfterMarker(obs, signal);
+        if (!driven || signal?.aborted) return;
+        assert.equal(await tls1154Post(rp(), driven, "{}", { "x-check-residual": "yes" }, signal), 502, "the second genuine exchange answers 502 through the trusted listener");
       },
       verify: (out) => {
         assert.match(out, /R9\.tls's observation record is not judgeable \(its token's exchange was never bound to its correlation: the untrusted window's log scan found 2 parameters lines for dashboard .+ completing with status 502, and the driver observed exactly one request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted\)$/m, `the log's own ambiguity refusal runs before the fixture is asked (${tls1154Line(out)})`);
@@ -6283,9 +6964,10 @@ if (FULL) {
   full("TLS qualification guard: an honest refusal whose log line stands twice (the #1154 duplicate line)", { timeout: 120000 }, async () => {
     await tls1154Round("TLS 1154 duplicate line", {
       fault: "tls-driven-record-delayed",
-      during: async ({ obs, log }) => {
-        await tls1154AfterMarker(obs);
-        await delay(100);
+      during: async ({ obs, log, signal }) => {
+        if (!(await tls1154AfterMarker(obs, signal)) || signal?.aborted) return;
+        await delay(100, signal);
+        if (signal?.aborted) return;
         tls1154DupLine(obs, log);
       },
       verify: (out) => {
@@ -6298,9 +6980,10 @@ if (FULL) {
     await tls1154Round("TLS 1154 duplicate line accepted", {
       fault: "tls-driven-record-delayed",
       trustBoth: true,
-      during: async ({ obs, log }) => {
-        await tls1154AfterMarker(obs);
-        await delay(100);
+      during: async ({ obs, log, signal }) => {
+        if (!(await tls1154AfterMarker(obs, signal)) || signal?.aborted) return;
+        await delay(100, signal);
+        if (signal?.aborted) return;
         tls1154DupLine(obs, log);
       },
       verify: (out) => {
@@ -6323,9 +7006,10 @@ if (FULL) {
     await tls1154Round("TLS 1154 incidental token line omitted", {
       fault: "tls-1154-incidental-token-delayed",
       trustBoth: true,
-      during: async ({ obs, log }) => {
-        await tls1154AfterMarker(obs);
-        await delay(100);
+      during: async ({ obs, log, signal }) => {
+        if (!(await tls1154AfterMarker(obs, signal)) || signal?.aborted) return;
+        await delay(100, signal);
+        if (signal?.aborted) return;
         tls1154OmitLine(obs, log);
       },
       verify: (out) => {
@@ -6338,9 +7022,10 @@ if (FULL) {
     await tls1154Round("TLS 1154 two exact matches line omitted", {
       fault: "tls-1154-two-exact-delayed",
       trustBoth: true,
-      during: async ({ obs, log }) => {
-        await tls1154AfterMarker(obs);
-        await delay(100);
+      during: async ({ obs, log, signal }) => {
+        if (!(await tls1154AfterMarker(obs, signal)) || signal?.aborted) return;
+        await delay(100, signal);
+        if (signal?.aborted) return;
         tls1154OmitLine(obs, log);
       },
       verify: (out) => {
@@ -6354,10 +7039,12 @@ if (FULL) {
     await tls1154Round("TLS 1154 exact match beside undecidable", {
       fault: "tls-driven-record-delayed",
       trustBoth: true,
-      during: async ({ obs, rp, log }) => {
-        const driven = await tls1154AfterMarker(obs);
-        assert.equal(await tls1154Post(rp(), driven, JSON.stringify({ pad: "x".repeat(70000) })), 200, "the second exchange (a 70,000-byte body) completes through the trusted listener");
-        await delay(100);
+      during: async ({ obs, rp, log, signal }) => {
+        const driven = await tls1154AfterMarker(obs, signal);
+        if (!driven || signal?.aborted) return;
+        assert.equal(await tls1154Post(rp(), driven, JSON.stringify({ pad: "x".repeat(70000) }), {}, signal), 200, "the second exchange (a 70,000-byte body) completes through the trusted listener");
+        await delay(100, signal);
+        if (signal?.aborted) return;
         tls1154OmitLine(obs, log);
       },
       verify: (out) => {
@@ -6469,9 +7156,10 @@ if (FULL) {
         fault: "tls-driven-record-delayed",
         trustBoth: true,
         exe,
-        during: async ({ obs, log }) => {
-          await tls1154AfterMarker(obs);
-          await delay(100);
+        during: async ({ obs, log, signal }) => {
+          if (!(await tls1154AfterMarker(obs, signal)) || signal?.aborted) return;
+          await delay(100, signal);
+          if (signal?.aborted) return;
           tls1154DupLine(obs, log);
         },
         verify: (out) => assert.match(out, TLS1154_FAIL_UNTRUSTED, `${k}: the final read never costs a measured FAIL (${tls1154Line(out)})`),
