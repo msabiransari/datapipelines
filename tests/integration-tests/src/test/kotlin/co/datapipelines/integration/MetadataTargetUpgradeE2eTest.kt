@@ -72,6 +72,8 @@ class MetadataTargetUpgradeE2eTest {
         MetadataLogins.provision(metadata.jdbcUrl, metadata.username, metadata.password)
         app = boot(manifest(BUSINESS to READER_PASSWORD, MOVED_MATCHING to READER_PASSWORD, MOVED_CHANGED to READER_PASSWORD))
         bootLog = output.all
+        // This scratch database is not one E2eSession.jwt knows, and V71 only exists after boot: seed the admin's MFA factor here (#1237).
+        E2eSession.seedAuthenticator(metadata.jdbcUrl, metadata.username, metadata.password, ADMIN)
         // Bootstrap registers a datasource for the installation; a workspace sees it once it is granted.
         sql(
             metadata,
@@ -96,7 +98,7 @@ class MetadataTargetUpgradeE2eTest {
                 listOf(rows.getString(1), rows.getString(2)) shouldContainExactly listOf(MetadataLogins.RUNTIME, MetadataLogins.RUNTIME)
             }
         }
-        scalar("SELECT max(version::int)::text FROM flyway_schema_history WHERE success") shouldBe "70"
+        scalar("SELECT max(version::int)::text FROM flyway_schema_history WHERE success") shouldBe "71"
         scalar("SELECT display_name FROM users WHERE id = '$ADMIN'") shouldBe "Admin before the split"
         admin().get("/api/v1/datasources/$OLD_TARGET").statusCode() shouldBe 200
     }

@@ -185,11 +185,15 @@ class DependenciesGoldenE2eTest {
     private class GoldenWorld(
         private val port: Int,
     ) {
+        // The users first: E2eSession.jwt seeds the member's MFA factor only for a row that exists (#1237).
+        init {
+            seedRows()
+        }
+
         private val admin = session(ADMIN, "admin")
         private val fx = FamilyRootsFixture(port, admin, WORKSPACE_ID, DATASOURCE)
 
         fun collect(): Map<String, Answer> {
-            seedRows()
             val registrar = FamilyRootsFixture(port, session(SUPER_ADMIN, "super_admin"), WORKSPACE_ID, DATASOURCE)
             listOf(DATASOURCE to false, READONLY_DATASOURCE to true).forEach { (name, readonly) ->
                 registrar.send("POST", "/api/v1/datasources", datasourceBody(name, readonly)).expect("datasource $name", HTTP_CREATED)

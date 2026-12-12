@@ -9,7 +9,6 @@ import co.datapipelines.auth.AuthorizationUnavailableException
 import co.datapipelines.auth.BidiSanitizer
 import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.CsrfInvalidException
-import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaChallengePurpose
 import co.datapipelines.auth.MfaSeedVersionMismatchException
 import co.datapipelines.auth.MfaService
@@ -18,7 +17,6 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.auth.SessionRequiredException
-import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.sessionCookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -51,7 +49,6 @@ import org.springframework.web.servlet.ModelAndView
 @Controller
 class MfaUiController(
     private val mfaService: MfaService,
-    private val userRepository: UserRepository,
     private val sameOriginGuard: SameOriginGuard,
     private val authProperties: AuthProperties,
     private val clientAddressResolver: ClientAddressResolver,
@@ -257,8 +254,7 @@ class MfaUiController(
     ): ModelAndView {
         noStore(response)
         val principal = requireSessionPrincipal()
-        val user = userRepository.findById(principal.userId)
-        val requiresPassword = principal.loginMethod != LoginMethod.OIDC && user?.hasLocalPassword == true
+        val requiresPassword = mfaService.replacementRequiresPassword(principal)
         val model =
             buildMap<String, Any> {
                 put("accountLabel", accountLabel(principal.displayName, principal.email))
@@ -561,8 +557,7 @@ class MfaUiController(
         principal: AuthenticatedPrincipal,
         errorMessage: String,
     ): Map<String, Any> {
-        val user = userRepository.findById(principal.userId)
-        val requiresPassword = principal.loginMethod != LoginMethod.OIDC && user?.hasLocalPassword == true
+        val requiresPassword = mfaService.replacementRequiresPassword(principal)
         return mapOf(
             "accountLabel" to accountLabel(principal.displayName, principal.email),
             "requiresPassword" to requiresPassword,

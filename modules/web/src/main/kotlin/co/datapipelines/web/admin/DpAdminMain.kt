@@ -195,7 +195,7 @@ object DpAdminMain {
         try {
             closeContext(ctx)
         } catch (e: Exception) {
-            err.println("dp-admin: closing the context failed (${e.javaClass.simpleName}); the result above stands.")
+            err.println("dp-admin: closing the context failed (${e.javaClass.simpleName}); the exit code and the result are unchanged.")
         }
         return outcome
     }

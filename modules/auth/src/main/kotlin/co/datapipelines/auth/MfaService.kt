@@ -317,6 +317,14 @@ class MfaService(
     }
 
     /**
+     * Whether the replacement form asks for the current password: a session that did not sign in
+     * through OIDC, for a member who holds a local password. The same live read
+     * [verifyFreshPrimaryForReplace] decides with, so the form and the check agree.
+     */
+    fun replacementRequiresPassword(principal: AuthenticatedPrincipal): Boolean =
+        principal.loginMethod != LoginMethod.OIDC && userRepository.findById(principal.userId)?.hasLocalPassword == true
+
+    /**
      * `POST /auth/mfa/replace` (`stage=start`): verifies fresh primary proof plus a valid TOTP
      * code from the current active factor (advancing its monotonic step!), then creates a bound
      * `REPLACE` transaction carrying a fresh sealed pending seed.

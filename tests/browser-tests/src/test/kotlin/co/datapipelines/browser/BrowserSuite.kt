@@ -140,7 +140,11 @@ abstract class BrowserSuite {
             on.click("form button[type=submit]")
         }
         if (mfaSecretsByEmail.containsKey(email.lowercase())) {
-            on.waitForURL { url -> URI(url).path != "/login" || !URI(url).query.isNullOrBlank() }
+            // The first wait after the submit is where a sign-in that never lands stops, so it carries
+            // the landing step's name (#831), not a bare Playwright timeout (#1237).
+            named(on, "the post-login landing (**/dashboard)") {
+                on.waitForURL { url -> URI(url).path != "/login" || !URI(url).query.isNullOrBlank() }
+            }
             if (URI(on.url()).path == "/auth/mfa/challenge") {
                 completeMfaChallenge(on, email)
             }

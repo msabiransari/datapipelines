@@ -101,6 +101,19 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a session whose person no longer exists is auth principal_deactivated, as before MFA, and the cookie is cleared`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns null
+
+        val (request, response) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.PRINCIPAL_DEACTIVATED
+        (stashed as PrincipalDeactivatedException).userId shouldBe userId
+    }
+
+    @Test
     fun `a legacy session without MFA claims fails closed with auth mfa_required and clears the cookie`() {
         val legacy =
             jwtService.issue(

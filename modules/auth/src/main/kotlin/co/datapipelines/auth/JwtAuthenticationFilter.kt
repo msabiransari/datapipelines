@@ -111,9 +111,11 @@ class JwtAuthenticationFilter(
         userId: UUID,
         tokenEpoch: Int,
     ): LiveSessionAuthority {
+        // A user the store no longer has is not live (PrincipalLiveness, auth.md §9): the same
+        // `auth.principal_deactivated` a deactivated person's session answers, cookie cleared.
         val authority =
             mfaRepository.readLiveSessionAuthority(userId)
-                ?: throw SessionInvalidException("Session subject no longer exists")
+                ?: throw PrincipalDeactivatedException(userId)
         val problem: AuthException? =
             when {
                 !authority.isHuman -> {
