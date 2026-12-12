@@ -37,19 +37,27 @@ internal object PinDrift {
         allow: List<AllowRow>,
     ): PinReport {
         val lines = files.associate { it.path to it.text.split('\n') }
+        val ownersByPath = computeOwnersByPath(lines, allow)
         val versions = mutableSetOf<String>()
         val rendered = mutableListOf<String>()
         val claims = mutableListOf<Claim>()
         rows.forEach { row ->
             val pinned = checkNotNull(catalog[row.alias]) { "no catalog version for ${row.alias}" }
-            val rowVersions =
-                setOf(pinned, row.short(pinned)) +
-                    lines.flatMap { (path, text) ->
-                        text.filter { line -> allow.none { it.owns(path, line) } }.flatMap { captures(row, it) }
-                    }
+            val rowVersions = mutableSetOf(pinned, row.short(pinned))
+            val contextHits = scanContextHits(row, lines, ownersByPath, rowVersions)
             versions += rowVersions
-            val alternatives = rowVersions.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
-            claimsFor(row, Regex("""(?<![0-9.])v?($alternatives)(?![0-9]|\.[0-9])"""), lines, allow, claims, rendered)
+            val versionList = rowVersions.sortedByDescending { it.length }
+            val alternatives = versionList.joinToString("|") { Regex.escape(it) }
+            claimsFor(
+                row,
+                Regex("""(?<![0-9.])v?($alternatives)(?![0-9]|\.[0-9])"""),
+                versionList,
+                lines,
+                ownersByPath,
+                contextHits,
+                claims,
+                rendered,
+            )
         }
         val (literals, ambiguous) = resolveClaims(claims, lines)
         val free = literals.filter { it.second == null }.map { it.first }
@@ -72,26 +80,77 @@ internal object PinDrift {
         )
     }
 
+    /** Pre-filters path allowlist once per file, preserving exact ordered first-owner selection and object identity. */
+    private fun computeOwnersByPath(
+        lines: Map<String, List<String>>,
+        allow: List<AllowRow>,
+    ): Map<String, Array<AllowRow?>?> =
+        lines.mapValues { (path, text) ->
+            val fileAllows = allow.filter { it.matchesPath(path) }
+            if (fileAllows.isEmpty()) {
+                null
+            } else {
+                Array(text.size) { index ->
+                    val line = text[index]
+                    fileAllows.firstOrNull { it.matchesLine(line) }
+                }
+            }
+        }
+
+    /** Scans context patterns once per row; unowned lines discover versions while all lines retain context for resolution. */
+    private fun scanContextHits(
+        row: PinRow,
+        lines: Map<String, List<String>>,
+        ownersByPath: Map<String, Array<AllowRow?>?>,
+        rowVersions: MutableSet<String>,
+    ): Map<String, Map<Int, Set<String>>> {
+        val contextHits = HashMap<String, HashMap<Int, Set<String>>>()
+        lines.forEach { (path, text) ->
+            val fileOwners = ownersByPath[path]
+            text.forEachIndexed { index, line ->
+                val captured = captures(row, line).toSet()
+                if (captured.isNotEmpty()) {
+                    contextHits.getOrPut(path) { HashMap() }[index] = captured
+                    if (fileOwners == null || fileOwners[index] == null) {
+                        rowVersions += captured
+                    }
+                }
+            }
+        }
+        return contextHits
+    }
+
     /** Every claim one row makes: bare matches of its alternatives, plus an owned line's own context captures. */
+    @Suppress("LongParameterList")
     private fun claimsFor(
         row: PinRow,
         bare: Regex,
+        versionList: List<String>,
         lines: Map<String, List<String>>,
-        allow: List<AllowRow>,
+        ownersByPath: Map<String, Array<AllowRow?>?>,
+        contextHits: Map<String, Map<Int, Set<String>>>,
         claims: MutableList<Claim>,
         rendered: MutableList<String>,
     ) {
+        val renderedPattern = row.renderedBy
         lines.forEach { (path, text) ->
+            val fileOwners = ownersByPath[path]
+            val fileContext = contextHits[path]
+            val checkRendered = renderedPattern != null && path.contains("/src/main/")
             text.forEachIndexed { index, line ->
-                val owner = allow.firstOrNull { it.owns(path, line) }
-                val contextVersions = captures(row, line).toSet()
-                val found =
-                    bare.findAll(line).map { it.groupValues[1] }.toSet() +
-                        (if (owner != null) contextVersions else emptySet())
+                val owner = fileOwners?.get(index)
+                val contextVersions = fileContext?.get(index).orEmpty()
+                val bareHits =
+                    if (versionList.any { it in line }) {
+                        bare.findAll(line).map { it.groupValues[1] }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                val found = if (owner != null && contextVersions.isNotEmpty()) bareHits + contextVersions else bareHits
                 found.forEach { version ->
                     claims += Claim(Literal(path, index + 1, version, line, row.alias), owner, version in contextVersions)
                 }
-                if (path.contains("/src/main/") && row.renderedBy?.containsMatchIn(line) == true) {
+                if (checkRendered && renderedPattern.containsMatchIn(line)) {
                     rendered += "$path:${index + 1} (rendered by ${row.alias})"
                 }
             }
@@ -194,10 +253,14 @@ internal data class AllowRow(
     val reason: String,
     val line: Regex? = null,
 ) {
+    fun matchesPath(file: String): Boolean = path.containsMatchIn(file)
+
+    fun matchesLine(text: String): Boolean = line?.containsMatchIn(text) ?: true
+
     fun owns(
         file: String,
         text: String,
-    ): Boolean = path.containsMatchIn(file) && (line?.containsMatchIn(text) ?: true)
+    ): Boolean = matchesPath(file) && matchesLine(text)
 
     /** `<path>[:<line>] — <reason>`: the row as a reader finds it in the allowlist. */
     override fun toString(): String = "${path.pattern}${line?.let { ":${it.pattern}" }.orEmpty()} — $reason"

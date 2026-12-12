@@ -163,6 +163,7 @@ class CommonConventionsPluginTest {
                 // never download a toolchain. (Dependency resolution is separate:
                 // compile-bearing probes resolve from Maven Central — see KDoc.)
                 "-Porg.gradle.java.installations.paths=$jdk21Home",
+                "-Pkotlin.compiler.execution.strategy=in-process",
             )
 
     @Test

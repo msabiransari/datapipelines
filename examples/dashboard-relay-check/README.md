@@ -94,6 +94,7 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
            heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa24, big 48 MiB aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa25, long aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa33, hop heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa35
   upstream timing: redirect aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30, no-headers aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa31, trickle aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa32, idle-reset aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa34
   twenty held together: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40 .. aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa59
+  pending-connect probe (--expect-pending-connect): one fresh v4 UUID per run (allow '*' on the test relay)
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
+import java.nio.channels.OverlappingFileLockException
 import java.nio.charset.MalformedInputException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -87,6 +88,74 @@ class OwnedProcessRunTest {
         assertEquals(7, runCommand("printf 'stdout\\n'; printf 'stderr\\n' >&2; exit 7"))
         assertEquals(listOf("stdout", "stderr"), Files.readAllLines(log))
         assertFalse(Files.exists(record))
+    }
+
+    @Test
+    fun shortLivedChildrenAreReapedWhileThePayloadRuns() {
+        val launch =
+            if (OwnedProcessCommand.usesLinuxSubreaper) {
+                // The intermediary exits before the background child, which must then be reaped by the supervisor.
+                """sh -c 'sleep 0.1 & echo $!' > child"""
+            } else {
+                """sleep 0.1 & echo $! > child; wait $!"""
+            }
+        val command =
+            """
+            $launch
+            read -r child < child || exit 18
+            for ((i=0; i<100; i++)); do
+                kill -0 "${'$'}child" 2>/dev/null || exit 7
+                sleep 0.05
+            done
+            exit 19
+            """.trimIndent()
+        assertEquals(7, runCommand(command), "short-lived child still occupied its PID until the payload exited")
+    }
+
+    @Test
+    fun normalExitDrainsChildrenUnderThePlatformOwner() {
+        val adopt = OwnedProcessCommand.usesLinuxSubreaper
+        val runner = if (adopt) runnerWithDelayedObservation() else OwnedProcessRun()
+        val command =
+            if (adopt) {
+                """echo $$ > root; while [ ! -e go ]; do sleep 0.01; done; sleep 10 & echo $! > child; exit 7"""
+            } else {
+                // ProcessHandle observes live trees. Keep the parent until the child's identity is persisted.
+                """sleep 10 & child=$!; echo "${'$'}child" > child; until grep -q "^${'$'}child " owner; do sleep 0.01; done; exit 7"""
+            }
+        assertEquals(7, runner.run(listOf("sh", "-c", command), dir, log, BOUND, record))
+        val childPid = Files.readString(dir.resolve("child")).trim().toLong()
+        assertFalse(ProcessHandle.of(childPid).map { it.isAlive }.orElse(false), "surviving child $childPid")
+        assertFalse(Files.exists(record))
+    }
+
+    private fun runnerWithDelayedObservation(): OwnedProcessRun {
+        val readyFile = dir.resolve("root")
+        var released = false
+        return OwnedProcessRun(nanoTime = {
+            if (!released) {
+                released = true
+                await("root waiting to fork") { Files.exists(readyFile) && Files.size(readyFile) > 0 }
+                val rootPid = Files.readString(readyFile).trim().toLong()
+                Files.createFile(dir.resolve("go"))
+                await("root exit before next observation") { !ProcessHandle.of(rootPid).map { it.isAlive }.orElse(false) }
+            }
+            System.nanoTime()
+        })
+    }
+
+    @Test
+    fun batchesShareLockAndStreamOutputOnFailure() {
+        Files.writeString(log, "stale")
+        val runner = OwnedProcessRun()
+        runner.withRecord(record) { session ->
+            Files.writeString(log, "")
+            assertEquals(0, session.run(listOf("sh", "-c", "echo passed"), dir, log, BOUND, append = true))
+            assertThrows<OverlappingFileLockException> { runCommand("echo trespass") }
+            val failed = session.run(listOf("sh", "-c", "echo partial; exit 7"), dir, log, BOUND, append = true)
+            assertEquals(7, failed)
+            assertEquals(listOf("passed", "partial"), Files.readAllLines(log))
+        }
     }
 
     @Test

@@ -7,7 +7,7 @@
 # only when the diff changes a gradle.lockfile, gradle/libs.versions.toml or
 # gradle/verification-metadata.xml; its exits follow the gate's mapping (200 = offline skip).
 # A failed stage names the HotSpot report of a crashed test JVM it left (#773).
-# --lint-only / --lint-fix [base] (#1147) run stage 1 alone under the same lock, ktlintFormat first
+# --lint-only / --lint-fix [base] (#1147) run stage 1 alone under the lint lock, ktlintFormat first
 # for --lint-fix; their own two files, never a lane verdict (DEVELOPMENT.md §9.4 "Lint first").
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -100,6 +100,9 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
     fi
   done
   pgplan::args 1 largs
+  local -a common=("${PG_COMMON[@]}")
+  pregate_lint_width largs
+  pregate_lint_width common
   echo "Lint first base=$BASE ($PG_BASE_SOURCE) merge-base=$PG_MB head=$PG_HEAD — stage 1 only; never a lane verdict"
   if [ "$fix" -eq 1 ]; then
     # Path identity is the raw path, never git's display form (PG_FILES): one inventory selects
@@ -110,7 +113,8 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
     if [ "${#projects[@]}" -gt 0 ]; then
       tasks=("${projects[@]/%/:ktlintFormat}")
       pregate_lint_hashes before || { echo 'lint: cannot hash the working tree' >&2; return 1; }
-      ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; fmt_rc=$?
+      verification::run_stage ./gradlew "${tasks[@]}" --continue "${common[@]}" >> "$log" 2>&1; fmt_rc=$?
+      verification::require_stage_owner "$fmt_rc" "$log"
       pregate_lint_hashes after || { echo 'lint: cannot hash the working tree' >&2; return 1; }
       for p in "${PG_RAW_FILES[@]}"; do planned["$p"]=1; done
       for p in "${!after[@]}"; do
@@ -137,7 +141,8 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   fi
   porcelain="$(git status --porcelain)" || return 1
   dirty="$(printf '%s' "$porcelain" | grep -c '')"
-  ./gradlew "${largs[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; lint_rc=$?
+  verification::run_stage ./gradlew "${largs[@]}" >> "$log" 2>&1; lint_rc=$?
+  verification::require_stage_owner "$lint_rc" "$log"
   finish="$(pgres::now_ms)" || return 1
   outcome=FAIL
   [ "$lint_rc" -ne 0 ] || outcome=PASS
@@ -147,6 +152,16 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   printf 'full log: %s\n' "$log"
   printf '%s\n' "$line" >> "$verdict" || { echo 'LINT-ONLY FAIL: cannot append the lint verdict' >&2; return 1; }
   [ "$outcome" = PASS ]
+}
+# A lint may run beside a gate (the lint lock): at most PREGATE_LINT_WORKERS Gradle workers, in
+# place of the plan's width, so it adds little load to the gate's timing-sensitive tests.
+PREGATE_LINT_WORKERS=4
+pregate_lint_width() { # <array name>
+  local -n _args="$1"; local i
+  for i in "${!_args[@]}"; do
+    [[ ${_args[$i]} =~ ^--max-workers=([0-9]+)$ ]] || continue
+    (( 10#${BASH_REMATCH[1]} <= PREGATE_LINT_WORKERS )) || _args[i]="--max-workers=$PREGATE_LINT_WORKERS"
+  done
 }
 # The content hash of every tracked and untracked (not ignored) regular file, into the named
 # associative array (raw path → sha256): what --lint-fix compares before and after the formatter
@@ -181,6 +196,7 @@ source "$ROOT/scripts/lib/verification-lock.sh"
 # The relay suite binds the same port ranges in every worktree. Older checkouts
 # also take a verification slot, so taking both protects their runs as well.
 lock_kind=pregate
+[ -z "$lint" ] || lock_kind=lint
 if [[ -z $lint && -f modules/web/src/test/js/dashboard-relay-check.test.mjs && " ${PG_2[*]} " == *' :modules:web:check '* ]]; then
   lock_kind=pregate-relay
 fi
@@ -290,13 +306,14 @@ for stage in "${PG_STAGES[@]}"; do
       # The step's start marker: a HotSpot report not older than it is this step's (#773).
       : > "$RUN_DIR/stage-$stage.start" || snap=1
       if [ "$stage" = 0 ]; then
-        "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        verification::run_stage "${args[@]}" > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
       else
-        ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        verification::run_stage ./gradlew "${args[@]}" > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
         if [[ $stage == 2 && $PG_JOIN_TESTS == 1 ]]; then joined_tests_ran=1; fi
       fi
       # Preserve the actual stage log before any later stage or invocation overwrites it.
       cp "$LOGDIR/${logs[$stage]}" "$RUN_DIR/${logs[$stage]}" || snap=1
+      verification::require_stage_owner "$rc" "$LOGDIR/${logs[$stage]}"
     else
       status=not-run; rc=125
     fi

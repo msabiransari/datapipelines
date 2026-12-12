@@ -1,11 +1,13 @@
 package co.datapipelines.application.charts
 
 import co.datapipelines.scripting.Availability
+import co.datapipelines.scripting.CompiledScript
 import co.datapipelines.scripting.EvaluationLimits
 import co.datapipelines.scripting.JavaScriptEngine
 import co.datapipelines.scripting.JavaScriptRuntime
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The js-rendered engine in the server's sandbox, for what the chart guards read BESIDE the product's entry (brief 985
@@ -26,6 +28,7 @@ import java.time.Duration
 internal class JsRenderedSandbox : AutoCloseable {
     private val runtime = JavaScriptRuntime()
     private val engine = JavaScriptEngine(runtime)
+    private val compiledScripts = ConcurrentHashMap<String, CompiledScript>()
 
     init {
         val availability = runtime.availability()
@@ -40,8 +43,9 @@ internal class JsRenderedSandbox : AutoCloseable {
         input: Any?,
         withInvariants: Boolean = false,
     ): Any? {
-        val checker = if (withInvariants) ChartGuardFiles.resource(GEOMETRY) + "\nvar G = JsRenderedInvariants(JsRendered);\n" else ""
-        val script = engine.compile(JsRenderedChartEngine.TEXT + ";\n" + checker + tail)
+        val checker = if (withInvariants) geometrySource + "\nvar G = JsRenderedInvariants(JsRendered);\n" else ""
+        val body = JsRenderedChartEngine.TEXT + ";\n" + checker + tail
+        val script = compiledScripts.computeIfAbsent(body) { engine.compile(it) }
         return engine.evaluate(script, input, LIMITS)
     }
 
@@ -53,6 +57,8 @@ internal class JsRenderedSandbox : AutoCloseable {
 
         /** The invariant checker the Node suites run (`src/test/js/geometry.js`), from the engine module's test data. */
         const val GEOMETRY = "co/datapipelines/jsrendered/test/geometry.js"
+
+        private val geometrySource: String by lazy { ChartGuardFiles.resource(GEOMETRY) }
     }
 }
 
