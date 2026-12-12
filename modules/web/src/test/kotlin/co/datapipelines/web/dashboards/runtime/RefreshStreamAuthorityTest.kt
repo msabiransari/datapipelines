@@ -163,23 +163,23 @@ class RefreshStreamAuthorityTest {
                 authMethod = AuthMethod.API_KEY,
                 keyId = keyId,
                 workspace = opening,
-                keyRole = KeyRole.DASHBOARD_RUNNER,
+                keyRole = KeyRole.DASHBOARD_VIEWER,
             )
         every { apiKeys.findById(keyId) } returns
             ApiKey(
                 id = keyId,
                 userId = userId,
-                createdBy = userId,
                 name = "dash",
                 keyHash = "hash",
-                scopes = emptySet(),
-                workspaceId = opening.id,
-                kind = ApiKeyKind.DASHBOARD,
-                role = KeyRole.DASHBOARD_RUNNER,
-                expiresAt = null,
-                revokedAt = null,
-                lastUsedAt = null,
+                isRevoked = false,
                 createdAt = Instant.EPOCH,
+                lastUsedAt = null,
+                expiresAt = null,
+                workspaceId = opening.id,
+                workspaceName = opening.name,
+                kind = ApiKeyKind.DASHBOARD,
+                role = KeyRole.DASHBOARD_VIEWER,
+                createdBy = userId,
             )
         every { liveness.check(userId, PrincipalLiveness.Pin(opening.id, opening.name)) } returns null
 

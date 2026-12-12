@@ -233,8 +233,9 @@ class MfaService(
                 memberIdToInvalidate = user.id
                 executePasswordChangeTx(challenge, user, currentPassword, newPassword, now, status)
             } ?: PasswordStepResult.MissingOrExpired
-        if (memberIdToInvalidate != null && (outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.Error)) {
-            authCache.invalidateUser(memberIdToInvalidate!!)
+        val invalidateId = memberIdToInvalidate
+        if (invalidateId != null && (outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.Error)) {
+            authCache.invalidateUser(invalidateId)
         }
         return outcome
     }
