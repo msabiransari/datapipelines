@@ -80,6 +80,45 @@ class SameOriginGuardTest {
     }
 
     @Test
+    fun `rejects Origin carrying URL components or blank value as invalid_origin (#1237 r9 C3)`() {
+        val invalidOrigins =
+            listOf(
+                "http://localhost:8080/path",
+                "http://localhost:8080/",
+                "http://localhost:8080?x=1",
+                "http://localhost:8080#frag",
+                "http://user@localhost:8080",
+                "",
+                "   ",
+                "null",
+                "ftp://localhost:8080",
+            )
+        invalidOrigins.forEach { bad ->
+            val req = request("http", "localhost", 8080).apply { addHeader("Origin", bad) }
+            shouldThrow<CsrfInvalidException> { guard.requireSameOrigin(req) }.details["reason"] shouldBe "invalid_origin"
+        }
+    }
+
+    @Test
+    fun `admits valid Origin with or without port and uppercase scheme or host (#1237 r9 C3)`() {
+        val upperWithPort = request("http", "localhost", 8080).apply { addHeader("Origin", "HTTP://LOCALHOST:8080") }
+        guard.requireSameOrigin(upperWithPort)
+
+        val upperNoPort = request("http", "127.0.0.1", 8080).apply { addHeader("Origin", "HTTPS://APP.EXAMPLE.COM") }
+        guard.requireSameOrigin(upperNoPort)
+    }
+
+    @Test
+    fun `rejects blank Referer alone as invalid_referer and admits absent headers (#1237 r9 C3)`() {
+        listOf("", "   ", "not a uri ://").forEach { bad ->
+            val req = request("http", "localhost", 8080).apply { addHeader("Referer", bad) }
+            shouldThrow<CsrfInvalidException> { guard.requireSameOrigin(req) }.details["reason"] shouldBe "invalid_referer"
+        }
+
+        guard.requireSameOrigin(request("http", "localhost", 8080))
+    }
+
+    @Test
     fun `enforces Referer origin when Origin header is absent`() {
         val foreignReferer =
             request("http", "localhost", 8080).apply {

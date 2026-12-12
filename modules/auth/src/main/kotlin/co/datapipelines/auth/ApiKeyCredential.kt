@@ -82,10 +82,19 @@ object ApiKeyCredential {
  * rejected key ends the request with the key's own 401, and no cookie authenticates behind
  * it. A bad header can therefore no longer reach a cookie session at all, which is what
  * makes presence-keyed exemption sound rather than merely convenient — the exemption and the
- * only credential it could have protected can never both be live on one request.
+ * only credential it could have protected can never both be live on one request. A public
+ * handler that acts on its own cookie (such as the `/auth/mfa/` routes) is outside that
+ * argument, which is why the MFA paths are excluded by path below (#1237 r9 D2).
  */
 class ApiKeyCredentialMatcher : RequestMatcher {
-    override fun matches(request: HttpServletRequest): Boolean =
-        !request.getHeader(ApiKeyCredential.HEADER).isNullOrBlank() ||
-            request.appPath() == ApiKeyCredential.MCP_PATH
+    override fun matches(request: HttpServletRequest): Boolean {
+        val path = request.appPath()
+        if (path.startsWith(MFA_PATH_PREFIX)) return false
+        return !request.getHeader(ApiKeyCredential.HEADER).isNullOrBlank() ||
+            path == ApiKeyCredential.MCP_PATH
+    }
+
+    companion object {
+        const val MFA_PATH_PREFIX = "/auth/mfa/"
+    }
 }

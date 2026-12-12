@@ -3,6 +3,7 @@ package co.datapipelines.auth
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.springframework.mock.web.MockHttpServletRequest
 import java.io.File
 
 /** Pins both CSRF descriptions to the matcher constructors in the real filter-chain call (#515). */
@@ -39,6 +40,25 @@ class SecurityConfigCsrfExemptionParityTest {
         withClue("scratch call must expose the added matcher missing from the class KDoc") {
             missingFromKdoc(scratch) shouldBe (missingFromKdoc(source) + "FourthCredentialMatcher")
         }
+    }
+
+    @Test
+    fun `ApiKeyCredentialMatcher never exempts MFA routes even when DP-API-Key is present (#1237 r9 C2)`() {
+        val matcher = ApiKeyCredentialMatcher()
+        val mfaPaths = listOf("/auth/mfa/password", "/auth/mfa/enroll", "/auth/mfa/challenge", "/auth/mfa/cancel", "/auth/mfa/replace")
+        mfaPaths.forEach { path ->
+            val req = MockHttpServletRequest("POST", path).apply { addHeader(ApiKeyCredential.HEADER, "dpk_AAAAAAAAAAAA.secret") }
+            withClue("MFA route $path must never be CSRF-exempt by DP-API-Key") {
+                matcher.matches(req) shouldBe false
+            }
+        }
+        val apiReq =
+            MockHttpServletRequest(
+                "POST",
+                "/api/v1/pipelines",
+            ).apply { addHeader(ApiKeyCredential.HEADER, "dpk_AAAAAAAAAAAA.secret") }
+        matcher.matches(apiReq) shouldBe true
+        matcher.matches(MockHttpServletRequest("POST", ApiKeyCredential.MCP_PATH)) shouldBe true
     }
 
     private fun assertKdocParity(text: String) {

@@ -45,14 +45,16 @@ class SameOriginGuard(
             return "cross_site"
         }
         val allowed = allowedOrigins(request)
-        val origin = request.getHeader(ORIGIN)?.trim()
-        if (!origin.isNullOrEmpty()) {
-            val normalized = normalizeOrigin(origin) ?: return "invalid_origin"
+        val rawOrigin = request.getHeader(ORIGIN)
+        if (rawOrigin != null) {
+            val normalized = parseStrictOrigin(rawOrigin.trim()) ?: return "invalid_origin"
             return if (normalized !in allowed) "origin_mismatch" else null
         }
-        val referer = request.getHeader(REFERER)?.trim()
-        if (!referer.isNullOrEmpty()) {
-            val normalized = normalizeOrigin(referer) ?: return "invalid_referer"
+        val rawReferer = request.getHeader(REFERER)
+        if (rawReferer != null) {
+            val trimmed = rawReferer.trim()
+            if (trimmed.isEmpty()) return "invalid_referer"
+            val normalized = extractUrlOrigin(trimmed) ?: return "invalid_referer"
             return if (normalized !in allowed) "referer_mismatch" else null
         }
         return null
@@ -65,7 +67,7 @@ class SameOriginGuard(
             authProperties.baseUrl
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let(::normalizeOrigin)
+                ?.let(::extractUrlOrigin)
                 ?.let(::add)
         }
 
@@ -80,7 +82,30 @@ class SameOriginGuard(
         return canonicalOrigin("https", request.serverName, port)
     }
 
-    private fun normalizeOrigin(raw: String): String? {
+    /**
+     * Strict serialized-origin parser (#1237 r9 D3): accepts only `scheme://host` or
+     * `scheme://host:port` with scheme `http` or `https`. Rejects blank, `null`, any path (a lone
+     * `/` included), query, fragment, userinfo, or unparseable syntax.
+     */
+    private fun parseStrictOrigin(raw: String): String? {
+        if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val hasForbiddenParts =
+            uri.rawUserInfo != null ||
+                uri.rawQuery != null ||
+                uri.rawFragment != null ||
+                !uri.rawPath.isNullOrEmpty()
+        if (hasForbiddenParts) return null
+        val expectedAuthority = if (uri.port >= 0) "${uri.host}:${uri.port}" else uri.host
+        if (!raw.equals("${uri.scheme}://$expectedAuthority", ignoreCase = true)) return null
+        return canonicalOrigin(scheme, host, uri.port)
+    }
+
+    /** Extracts the serialized origin of a full URL (`Referer` or configured `base-url`). */
+    private fun extractUrlOrigin(raw: String): String? {
         if (raw.equals("null", ignoreCase = true)) return null
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
