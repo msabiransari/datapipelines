@@ -1036,6 +1036,33 @@ class DashboardErrorReferenceE2eTest {
             "Session JWT past its expiry",
             "Your session has expired. Please sign in again.",
         )
+        // #1237 — a session without authenticator assurance. The epoch-2 token is minted AFTER the
+        // viewer's epoch-1 factor exists (reading VIEWER seeds it) and with seeding off, so it writes
+        // no factor row of its own: the person's active factor is at epoch 1, the token claims 2.
+        check(VIEWER.isNotEmpty()) { "minting the viewer's session seeds its epoch-1 factor" }
+        listOf(
+            "no assurance claims" to
+                (
+                    E2eSession.jwt(E2E_SECRET, VIEWER_ID, "viewer@dberr.test", WORKSPACE, includeMfaClaims = false) to
+                        "Session lacks valid MFA assurance claims"
+                ),
+            "another epoch than the person's factor" to
+                (
+                    E2eSession.jwt(E2E_SECRET, VIEWER_ID, "viewer@dberr.test", WORKSPACE, mfaEpoch = 2, seedAuthenticator = false) to
+                        "Session MFA assurance is no longer valid"
+                ),
+        ).forEach { (where, case) ->
+            refuse(
+                "401 mfa required: $where",
+                get(config(ERROR), session = case.first),
+                "any",
+                null,
+                401,
+                "auth.mfa_required",
+                case.second,
+                "Authenticator verification is required. Please sign in again.",
+            )
+        }
         refuse(
             "401 a session whose person no longer exists",
             get(config(ERROR), session = E2eSession.jwt(E2E_SECRET, uuid(), "gone@dberr.test", WORKSPACE)),
