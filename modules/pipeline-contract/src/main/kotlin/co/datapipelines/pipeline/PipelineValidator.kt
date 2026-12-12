@@ -115,20 +115,23 @@ class PipelineValidator(
         ParameterRules.check(pipeline, collector)
         ChecksRules.check(pipeline, datasources, workspaceId, collector)
         SettingsRules.check(pipeline, nodeTimeoutMaxSeconds, nodeTimeoutSeconds, nodeQueryTimeoutMaxSeconds, collector)
+        // §7.2's one precedence, shared by the three rule groups that type a reference to a Context key.
+        val providers =
+            ContextProviders.of(pipeline, orgContext, calculatorKinds) { templates.scriptContract(workspaceId, it.template) }
         CompositionRules.check(
             pipeline,
             pipelines,
             pipelineNames,
             maxCompositionDepth,
             workspaceId,
-            orgContext,
+            providers,
             collector,
             allowDraftPipelineReferences = allowDraftPipelineReferences,
         )
-        CalculatorRules.check(pipeline, orgContext, templates, workspaceId, collector, calculatorKinds)
+        CalculatorRules.check(pipeline, providers, templates, workspaceId, collector, calculatorKinds)
         // §12.13 AFTER §12.10 (7c, #7): the script rules read the writer map the calculator
         // rules establish — a value-mode SCRIPT's `context_key` is a writer of the same kind.
-        ScriptRules.check(pipeline, orgContext, templates, workspaceId, collector, calculatorKinds)
+        ScriptRules.check(pipeline, providers, templates, workspaceId, collector)
         LakeDeliveryRules.check(pipeline, datasources, workspaceId, collector)
         return collector.toResult()
     }

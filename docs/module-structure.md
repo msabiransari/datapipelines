@@ -1,6 +1,6 @@
 # Module Structure Specification
 
-**Status:** v1.33 (frozen contract — additive-only changes after this point)
+**Status:** v1.35 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** (all other specs — this spec operationalizes them into code structure)
 **Last updated:** 2026-12-11
@@ -51,6 +51,7 @@ datapipelines/
 │   ├── js-rendered/                     # the chart engine — the product's own JavaScript, layer 0, #985 (§5.24)
 │   ├── calculators/                     # [Calculators catalog] — pure kinds, layer 0 (§5.14)
 │   ├── scripting/                       # Script engine seam, layer 0 (§5.15)
+│   ├── locale/                          # the shipped message packs of the presentation locale, layer 1, #1247 (§5.25)
 │   ├── pipeline-contract/               # [Pipeline Contract spec]
 │   ├── templates/                       # [Templates spec]
 │   ├── datasources/                     # [Datasources spec]
@@ -82,6 +83,7 @@ datapipelines/
 | `log-capture` | (this spec, §5.23) | TEST-ONLY (#756): the one shared Logback snapshot capture — `SnapshotListAppender` (appends and snapshot reads under the list's own monitor, #362/#391), `capturingLogEvents(logger, …)` and the root-logger `capturingLogs(…)`. Consumed by `testImplementation` alone; `verifyModuleDependencies` refuses any other edge into it. Logback only, no internal dependencies. | — (no persistence) |
 | `js-rendered` | the js-rendered charts design record (this spec, §5.24) | The chart engine (#985, F1): the product's own JavaScript that turns a chart document plus its rows into primitives (`rect`, `line`, `path`, `circle`, `text`, `group`), never markup — classic script files on one namespace, `JsRendered`, in the fixed order of `LOAD-ORDER.txt`, run unchanged in a browser page and in the server's GraalJS sandbox; one template per chart type (`types/bar.js`). `JsRenderedEngineFiles` lists and concatenates the files for a JVM caller. No internal and no external dependency, no bundler, no npm. | — (no persistence) |
 | `scripting` | (this spec, §5.15) | The script engine seam: `ScriptEngine` (JSONata in-process; JavaScript in a GraalJS isolate, #8), one registry wired in web and injected into the validator, test runner and node support, the evaluation pool, the type gate, canonical JSON. Pure library — evaluates untrusted script bodies with no I/O surface. | — (no persistence) |
+| `locale` | (this spec, §5.25; the DP Locale design record) | The shipped message packs of the deployment's presentation locale (#1247): English (US) and Arabic (UAE) as JSON resources, their manifest, the one validator the build and the running product share, text direction, whole-message substitution and integral plurals; and the typed display of values, money, dates and times (#1248). Plain text only: no HTML, no Spring, no request. | — |
 | `pipeline-contract` | [pipeline-contract.md](pipeline-contract.md) | Pipeline JSON model, validation, ExecutionContext type. | `PipelineRepository` → `pipelines`, `pipeline_versions` |
 | `templates` | [templates.md](templates.md) | Freemarker integration, library macros, template registry, versioning. | `TemplateRepository` → `templates`, `template_versions` |
 | `datasources` | [datasources.md](datasources.md) | Connection registry, HikariCP pools, dialect adapters, credential encryption. | `DatasourceRepository` → `datasources` |
@@ -131,6 +133,9 @@ layer 1 — typesystem (auth also persistence)
 ┌──────────────┐ ┌─────────────┐ ┌──────────────┐ ┌───────────┐ ┌────────┐
 │ calculators  │ │  scripting  │ │ datasources  │ │  staging  │ │  auth  │  ← typesystem
 └──────────────┘ └─────────────┘ └──────────────┘ └───────────┘ └────────┘  auth ← typesystem, pipeline-contract (the SearchNeedle rule only), persistence
+┌──────────────┐
+│    locale    │  ← typesystem (the presentation message packs, §5.25)
+└──────────────┘
 
 layer 2
 ┌───────────────────┐
@@ -179,7 +184,7 @@ layer 8
 
 layer 9
 ┌──────────────┐
-│     app      │  ← web only
+│     app      │  ← web, datasources, typesystem
 └──────────────┘
 
 layer 10 — the test suites
@@ -204,6 +209,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `persistence` | `log-capture` |
 | `calculators` | `typesystem` |
 | `scripting` | `typesystem` |
+| `locale` | `typesystem` |
 | `pipeline-contract` | `typesystem`, `calculators` |
 | `templates` | `typesystem`, `pipeline-contract`, `scripting` |
 | `datasources` | `typesystem`, `persistence`, `log-capture` |
@@ -235,9 +241,10 @@ Notes on the shape (explanatory, not additional rules):
 - `dag` does **not** list `auth`: the executor is handed an already-authenticated principal by its caller. `mcp-server` **does** list `auth` (it authenticates its own transport, [MCP Server §3.2](mcp-server.md)) and `dag` (the `pipelines_execute` / `executions_*` tools drive the executor directly rather than looping back through HTTP).
 - `web` lists everything it touches **explicitly**. It could reach most of these transitively through `mcp-server`; declaring them is what makes the table checkable.
 - `application` is where a use case goes when it needs MORE THAN ONE aggregate. The rule, in one sentence: **cross-aggregate use cases live in `application`; single-aggregate ones live with the aggregate that owns them.** `PipelineService` is therefore in `pipeline-contract`, and `ExecutionLauncher` — which needs the pipeline aggregate AND `dag`'s reservation store — is in `application`. Nothing in `application` may import a `web` or `mcp` type; `ArchitectureGuardTest` fails the build on one.
-- `app` lists `web` for its main sources and `log-capture` for its tests. It contains `main()`, configuration (including the single `metadataTransactionManager`, §8.5), logback config, and the Flyway migrations (§3.1) — no domain code. Since #1135 it also lists `datasources` for exactly one thing: the logback configuration's `IdentityStatementLogFilter` reads `IdentityStatementScope`, the thread mark the read-only lease sets while a statement binds an end user's id, so driver and pool diagnostics are refused at the log boundary before they are formatted; its tests list `typesystem` for the one `Dialect` the boundary test's datasource names.
+- `app` lists `web` for its main sources and `log-capture` for its tests. It contains `main()`, configuration (including the single `metadataTransactionManager`, §8.5), logback config, and the Flyway migrations (§3.1) — no domain code. Since #1135 it also lists `datasources` for exactly one thing: the logback configuration's `IdentityStatementLogFilter` reads `IdentityStatementScope`, the thread mark the read-only lease sets while a statement binds an end user's id, so driver and pool diagnostics are refused at the log boundary before they are formatted; `typesystem` supplies the supported presentation locale registry to startup validation and `Dialect` to the boundary test.
 - `log-capture` (#756) is the one **test-only** module: the shared Logback snapshot capture that replaced nine module-local test-source copies. It is listed in the nine rows whose test sources capture logs (`persistence`, `datasources`, `auth`, `dag`, `parameters`, `lake`, `web`, `app`, `tests/integration-tests`), and every one of those edges is a `testImplementation`: `verifyModuleDependencies` fails when any configuration whose name does not start with `test` declares it (its `testOnlyModules` set), so test tooling never reaches a runtime classpath. `persistence`'s row is therefore no longer empty, but its main sources still have no internal dependency. The §4.3 "no `common` module" rule is unchanged: this module holds one fixture and carries its own guard.
 - `js-rendered` (#985) has no internal dependencies: the chart engine is JavaScript resources and one Kotlin object that lists them, and it must sit below every module that draws a chart. It is NOT test-only (unlike `log-capture`). `application` declares it from main sources since #986 (F2): `JsRenderedChartEngine`, the `ChartEngine` port's implementation, loads the engine files as the scripting module's trusted-code program (§5.15). Its tests add one `testImplementation` edge to the consumable `jsRenderedTestData` configuration (Node's emitted results and the invariant checker) for the chart guards (§5.24). `web` declares it from main sources since #987 (F3): `ui/JsRenderedAssetConfig` serves the engine's files to the page from this module's resources, in the order `JsRenderedEngineFiles` gives, so the page and the server run the same files. Since #1064 `ui/ClientLibraryConfig` also serves the datapipelines-dashboard client an embedding page loads: `/js/datapipelines.js`, the engine's files in the order `JsRenderedEngineFiles` gives followed by the runtime's five files, and `/css/datapipelines.css`, the product's six stylesheets, joined from the same classpath sources once per process — no generated file and no new edge.
+- `locale` (#1247) lists `typesystem` alone: the supported locale tags (`SupportedPresentationLocales`) and the logical types live there. It is the producer of presentation text, so every surface that shows some sits above it, and it knows none of them. Web, MCP, auth and Spring stay off its row; a consumer adds its own edge to `locale` when it ships.
 - A module may use `api(project(...))` instead of `implementation(...)` only where its own public API exposes the other module's types (e.g. `pipeline-contract` exposes `ColumnSchema` from `typesystem`). The allowed-set is the same either way.
 
 **Enforcement:** a Gradle verification task compares each subproject's declared project dependencies against this table and fails the build on any extra entry. Adding an edge means editing this table first — that is the review gate.
@@ -536,7 +543,7 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 
 ### 5.10 `app`
 
-**Dependencies (internal):** `web` (transitively pulls everything); `datasources` (#1135: the log boundary's `IdentityStatementLogFilter` reads the lease's `IdentityStatementScope` — logging configuration, no domain code).
+**Dependencies (internal).** `web` assembles the application, `datasources` supplies the identity scope used by the log filter, and `typesystem` supplies the shared locale registry used by startup validation.
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter`
@@ -883,6 +890,33 @@ build's `allowedInternalDependencies` map carries the same closed set).
 **Tests.** The Node suite (geometry and cases, the four states and their sentences, numbers and dates, the invariants I1–I5 and I7 over every chart fixture at widths 240–1,600 by 40 at heights 100, 140, 200, 240 and 480, the fit at the compact and full level boundaries and their neighbours at each valid larger text size (`fit.test.mjs`, #985 R1) and tick text that keeps each tick's value (R2), the caps, the text and the writers, the look table and the look contract's rows, the frozen corpus, and the x label row over the `_layout` fixtures: label-row inputs that are not chart documents, never given to `render` and counted apart from the chart fixtures). `JsRenderedEngineFilesTest` (the names are `LOAD-ORDER.txt`'s lines, every listed file exists and every engine file is listed, the concatenation). In `application` (`charts/`): `ChartTypeRegistryTest` (R-REG — six sets of chart types equal, the enum's channel descriptor equal to the template's node for node, five fixtures per type with the empty case), `JsRenderedIdentityTest` (I6 — the PRODUCT's chart entry's answer byte-identical to `jsRenderedEmit`'s for every chart fixture and frame (#986 D10), I1/I2/I4/I5 over that answer, the on-fill helper's choices equal, small-value tick text read back by the test's own decimal reader), `JsRenderedSourceGuardTest` (R-BAN — none of the 23 banned patterns in the engine's code, markup strings in the string writer only; the product's program is exactly these files in load order plus its entry, the entry clean, the Source counted). `ChartTypeRegistryTest` reads the registry through the product's entry too.
 
 **Types for tests only (#1049, D5; the record's O-17).** A test type is one classic script in the template's form under `src/test/js/types/<name>.js` (a name starting `test_`; it may add a frame of its own), with fixtures under `src/test/fixtures/_types/<name>/*.json`, each a chart fixture plus `expect: {marks}` written by hand. The underscore keeps them out of the chart fixtures, the product's identity index and the registry guard; they reach the test class path only (`co/datapipelines/jsrendered/test/types/`), never a jar or a page. In Node, `engine.mjs`'s `engineWith(names, edit)` loads the engine and the named test types in one context and `typeFixtures(name)` reads their fixtures; `frames.test.mjs`, `trig.test.mjs` and `types.test.mjs` test the frames, the arithmetic and the invariants I1–I5 and I7 over every test-type fixture at the sweep's 175 frames. In `application`, `JsRenderedTestTypesTest` evaluates each test type after the product's program in the sandbox under the product's limits: every emitted test-type picture byte for byte as Node's, the same sweep through the shared checker, and `trig.json` recomputed byte for byte; `JsRenderedSourceGuardTest` scans the test types' files with the 23 R-BAN patterns too. The shared checker bounds an arc of a path by its circle's axis points on the arc, not by its end point alone. A later lane adds a file and a fixture directory and edits no harness function.
+
+### 5.25 `locale`
+
+**Dependencies (internal):** `typesystem`, nothing else. **Dependencies (external):** none of its own; the JSON stack comes with `typesystem`, and the number data is the JDK's CLDR.
+
+**What it is (#1247, the DP Locale design record §4).** The message packs for the deployment's one presentation locale, and the code that loads, checks and prints them. A pack is the shipped messages of one supported tag; `SupportedPresentationLocales` (`typesystem`) is the list of tags. The text it returns is plain: a consumer escapes a whole message once, for the place it prints it.
+
+**Resources.** `/co/datapipelines/locale/messages/` holds exactly three files: `en-US.json`, `ar-AE.json` and `manifest.json`. A pack maps a key to a string, or for a plural message to an object of strings by plural category. The manifest is a JSON array; each entry declares a message with four members: `key`, `kind` (`plain` or `plural`), `arguments` (the names of its placeholders) and `family` (the consumer that owns it). A consumer's lane adds its entries to the manifest and its texts to both packs; a key ships with the consumer that prints it.
+
+**Public API (package `co.datapipelines.locale`):**
+- `MessageCatalogs.forLocale(locale)` — the catalog of a supported locale. Its tag must be exactly a supported one; there is no fallback language, and no way to name a path, a raw tag or a class loader.
+- `MessageCatalog` — `locale`, `direction`, `key(name)` (the only source of a `MessageKey`) and `message(key, arguments, count)`.
+- `TextDirection` — `LTR` or `RTL`; `value` is the HTML `dir` value. It is set in code for each tag, never in a pack.
+- `SitePresentations.create(settings)` (#1248) — the deployment's `SitePresentation`, from `PresentationSettings(locale, zone, domestic)`. A consuming Spring module makes one from its validated startup configuration; nothing here knows Spring.
+- `SitePresentation` (#1248) — `settings`, `direction`, `validateField(field, shape)`, `format(field, value, rowCurrency)` and `message(key, arguments, count)`. It is immutable and safe to share between threads. A consumer validates each field it projects before it reads a row, so that an empty result is checked too, and then formats each value. `format` returns `DisplayText(text, datetime)`: plain text, and for a date, time or instant the canonical value for an element's machine form.
+- `DisplayField`, `DisplayPreset` and `MoneyDescriptor` (#1248) — how one field is displayed; [Type System §13](type-system.md#13-presentation) says what each admits and looks like. `nullable` is the shape's own yes or no: nothing turns a `ColumnSchema`, whose `nullable` may be absent, into a field.
+- `CanonicalValue.ofWire(encoded)` (#1248) — a value as `JsonEncoder.encode` returned it.
+- `InvalidPresentationField`, `LocalCurrencyUnconfigured`, `PresentationValueMismatch` and `PresentationLimitExceeded` (#1248) — a descriptor the library does not admit; a local amount where no currency is configured; a row's value that is not one of its field; a number of more than `MAX_NUMERIC_DIGITS` (1,024) digits. None has an error code or names the field: the surface that called adds both. None quotes a row's value.
+- `PresentationCallError` — every invalid call: a locale without a pack, a value that is not a wire value, an unknown key, the wrong arguments, a count that is missing, negative, passed as an argument, or given to a plain message. It is a programming error without an error code; a surface answers it with its generic 500. Its message names keys and arguments, never an argument's value.
+
+**Substitution.** A placeholder is an ASCII name in single braces: `{name}`. Any other brace in a pack is refused. One pass fills every placeholder; an argument's own braces and markup come out as they went in. A plural message takes a nonnegative whole count, which selects the branch and fills `{count}`, grouped for the pack's locale. English uses `one` for exactly 1, otherwise `other`. Arabic uses `zero`, `one` and `two` for exactly 0, 1 and 2, then reads the remainder by 100: `few` for 3 to 10, `many` for 11 to 99, otherwise `other`.
+
+**Formatting (#1248).** Numbers, dates and currency come from the JDK's CLDR data for the pack's locale, so a Java upgrade can change what a visitor reads; the packaged goldens below are where it shows. A mutable formatter is made for each call, and the process's default locale and time zone are neither read nor changed. A direction mark in a formatter's output is part of the text. A digit limit is checked before a number is expanded.
+
+**The check.** `LocalePacks` refuses a missing or unexpected file, invalid UTF-8 or JSON, a duplicate member, a key that a pack lacks or the manifest does not declare, the wrong shape, a missing or unused plural category, a stray brace, an undeclared placeholder and an unused argument, and reports everything it found at once. The `validateLocalePacks` task runs it over `src/main/resources`; `jar` and `check` depend on that task, so a broken pack is never packaged. The running product checks the packs it was shipped with again, when it first loads them.
+
+**Tests:** unit tests over synthetic plural packs (test resources only, because the shipped packs hold only keys a consumer prints), in a JVM whose defaults are `ar-EG` and `Pacific/Kiritimati`; and `packagedCatalogTest`, a consumer of the built JAR with its own source set (`src/test/packaged/kotlin`) and none of the module's own class or resource directories on its classpath. That suite holds what every type displays in both languages (`PresentationGoldens`), as hand-written text compared code point by code point, and runs it again on eight threads.
 
 ## 6. Version Catalog
 
@@ -1390,6 +1424,8 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.35 | 1248 (#1248, DP Locale typed presentation) | **§5.25:** `locale` gains the typed display — `SitePresentations`, its field descriptors, values and errors. `typesystem` becomes an `api` dependency, because a descriptor names a `LogicalType`. No new module or edge. |
+| 2026-12-11 | v1.34 | 1247 (#1247, DP Locale message packs) | New layer-1 module `locale`, the shipped message packs of the presentation locale (§3 list and matrix row, §4.1 box, §4.2 row `typesystem` and note, new §5.25). No consumer declares it yet. |
 | 2026-12-11 | v1.33 | 1229 (#1229) | **§5.1:** the shared DuckDB JDBC guard includes standing refusals for reviewed engine capabilities. |
 | 2026-12-09 | v1.32 | 1142 (#1142, js-rendered build verification) | **§5.24.** The Node tasks await their process trees on cancellation, timeout or a wait failure. A later run reaps the recorded processes before writing its log. |
 | 2026-11-26 | v1.31 | 1131 (#1131, js-rendered, the owner's 2026-11-24 ruling) | **§5.24:** the minimal per-side inset — `cartesian.insets` caps the cartesian `minimal` level's inset at a quarter of each side (`min(max(edge, kept), W/4)` horizontally, `min(max(edge, kept), H/4)` vertically), the `bare` frame's fit rule uses the same horizontal inset, and the `polar`/`none`/`radial` frames keep the single `max(edge, kept)`; the kept reach and dot scaling (#1128) are unchanged. No new module, edge or dependency. |

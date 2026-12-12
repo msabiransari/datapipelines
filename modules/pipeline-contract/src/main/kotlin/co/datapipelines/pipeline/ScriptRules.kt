@@ -1,7 +1,6 @@
 package co.datapipelines.pipeline
 
 import co.datapipelines.pipeline.PipelineErrorCodes.Validation
-import co.datapipelines.typesystem.LogicalType
 import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
 
@@ -35,36 +34,22 @@ import java.util.UUID
 internal object ScriptRules {
     fun check(
         pipeline: Pipeline,
-        orgContext: OrgContext,
+        providers: ContextProviders,
         templates: TemplateDryRenderer,
         workspaceId: UUID,
         into: FailureCollector,
-        kinds: (String) -> co.datapipelines.calculators.CalculatorKind? = co.datapipelines.calculators.CalculatorRegistry::find,
     ) {
         val contracts =
             pipeline.nodes
                 .filter { it.type == NodeType.SCRIPT }
                 .associate { it.id to templates.scriptContract(workspaceId, it.template) }
-        // The Context-key writers, first writer wins — §12.10's own rule, widened to the
-        // value-mode SCRIPT keys (a script's `context_key` obeys every calculator rule).
-        val keyToWriter =
-            pipeline.nodes
-                .flatMap { node -> writtenKeys(node).map { it to node.id } }
-                .groupBy({ it.first }, { it.second })
-                .mapValues { (_, ids) -> ids.first() }
         val objectKeys =
-            keyToWriter
-                .filter { (key, writerId) ->
+            providers.keyToWriter
+                .filter { (_, writerId) ->
                     pipeline.node(writerId)?.type == NodeType.SCRIPT &&
                         contracts[writerId]?.output is ScriptContractView.Output.Obj
                 }.keys
-        val writers = keyToWriter.values
-        val ancestors = Ancestry.of(pipeline, writers)
-        val staged = StagedTables.of(pipeline)
-        val deploymentKeys = orgContext.keys + ContextKeys.PLATFORM
-
-        val ruleContext =
-            RuleContext(pipeline, contracts, deploymentKeys, keyToWriter, objectKeys, ancestors, staged, kinds)
+        val ruleContext = RuleContext(pipeline, contracts, providers, objectKeys, StagedTables.of(pipeline))
         pipeline.nodes.forEachIndexed { index, node ->
             if (node.type == NodeType.SCRIPT) {
                 checkScriptNode(index, node, contracts[node.id], ruleContext, into)
@@ -77,31 +62,15 @@ internal object ScriptRules {
 
     /**
      * Everything the §12.13 rules read about the rest of the pipeline, derived once in
-     * [check] — one value threaded through the rule functions instead of seven parameters
-     * (the same derivation §12.10 builds for the calculators, widened to the SCRIPT keys).
+     * [check] — one value threaded through the rule functions instead of five parameters.
      */
     private class RuleContext(
         val pipeline: Pipeline,
         val contracts: Map<String, ScriptContractView?>,
-        val deploymentKeys: Set<String>,
-        val keyToWriter: Map<String, String>,
+        val providers: ContextProviders,
         val objectKeys: Set<String>,
-        val ancestors: Ancestry,
         val staged: StagedTables,
-        val kinds: (String) -> co.datapipelines.calculators.CalculatorKind?,
     )
-
-    /** Every Context key [node] writes — the calculator shapes plus a value-mode SCRIPT's `context_key`. */
-    private fun writtenKeys(node: Node): List<String> =
-        buildList {
-            node.contextKey
-                ?.takeUnless { it.isBlank() }
-                ?.let(::add)
-            node.contextKeys
-                ?.values
-                ?.filter { it.isNotBlank() }
-                ?.let(::addAll)
-        }
 
     // ---------------------------------------------------------------- the node
 
@@ -279,16 +248,16 @@ internal object ScriptRules {
         // An object-valued key (R4) binds ONLY here — a SCRIPT value input — and fits no
         // declared LogicalType, so the type check does not apply to it.
         if (key in ruleContext.objectKeys) {
-            checkOrdering(path, node, key, ruleContext.keyToWriter, ruleContext.ancestors, into)
+            ruleContext.providers.unorderedWriter(node.id, key)?.let { ContextProviders.unordered(path, node, key, it, into) }
             return
         }
         checkValueInputType(path, node, name, input, key, ruleContext, into)
     }
 
     /**
-     * The value input's type resolution (§3.1): the Context tier the key lives in — platform
-     * type, org key as STRING, declared parameter — else the writer's resolved output, with
-     * §12.10's unknown and ordering refusals on the way.
+     * The value input's type resolution (§3.1): whatever supplies the key to THIS node in §7.2's order
+     * ([ContextProviders]), with §12.10's unknown and ordering refusals on the way. A supplier whose type only the run
+     * knows skips the check rather than guesses (the §12.10 convention).
      */
     private fun checkValueInputType(
         path: String,
@@ -299,38 +268,22 @@ internal object ScriptRules {
         ruleContext: RuleContext,
         into: FailureCollector,
     ) {
-        val declaredType =
-            when {
-                key in ContextKeys.PLATFORM_TYPES -> ContextKeys.PLATFORM_TYPES.getValue(key)
-                key in ruleContext.deploymentKeys -> LogicalType.STRING
-                else -> ruleContext.pipeline.parameters[key]?.type
-            }
-        if (declaredType == null) {
-            val writer = ruleContext.keyToWriter[key]
-            when {
-                writer == null -> {
-                    into.add(
-                        Validation.SCRIPT_INPUT_UNKNOWN,
-                        path,
-                        "SCRIPT node '${node.id.truncateForError()}' input '$name' references '\$$key', which names " +
-                            "no Context key: it is not an org or platform key, not a declared parameter, and no node writes it.",
-                        mapOf("node" to node.id.truncateForError(), "input" to name, "reference" to key.truncateForError()),
-                    )
-                    return
-                }
-
-                writer != node.id && !ruleContext.ancestors.reaches(node.id, writer) -> {
-                    unordered(path, node, key, writer, into)
-                    return
-                }
-            }
+        val provider = ruleContext.providers.resolve(node.id, key)
+        if (provider == null) {
+            into.add(
+                Validation.SCRIPT_INPUT_UNKNOWN,
+                path,
+                "SCRIPT node '${node.id.truncateForError()}' input '$name' references '\$$key', which names " +
+                    "no Context key: it is not an org or platform key, not a declared parameter, and no node writes it.",
+                mapOf("node" to node.id.truncateForError(), "input" to name, "reference" to key.truncateForError()),
+            )
+            return
         }
-        val referenceType =
-            declaredType
-                ?: ruleContext.keyToWriter[key]
-                    ?.let { writerId -> ruleContext.pipeline.node(writerId) }
-                    ?.let { writer -> writerOutputType(writer, key, ruleContext) }
-                ?: return
+        if (provider is ContextProvider.Unordered) {
+            ContextProviders.unordered(path, node, key, provider.writer, into)
+            return
+        }
+        val referenceType = provider.type ?: return
         if (referenceType != input.type) {
             into.add(
                 Validation.SCRIPT_INPUT_CONTRACT,
@@ -346,32 +299,6 @@ internal object ScriptRules {
             )
         }
     }
-
-    /**
-     * The type one of [writer]'s keys resolves to — a calculator kind's output (§12.10's own
-     * derivation), or a value-mode SCRIPT's declared contract output. Null when neither
-     * pins one: the type check skips rather than guesses (the §12.10 convention).
-     */
-    private fun writerOutputType(
-        writer: Node,
-        key: String,
-        ruleContext: RuleContext,
-    ): LogicalType? =
-        when (writer.type) {
-            NodeType.CALCULATOR -> {
-                writer.kind
-                    ?.let(ruleContext.kinds)
-                    ?.let { kind -> calculatorOutputEntries(writer, kind).firstOrNull { it.first == key }?.second }
-            }
-
-            NodeType.SCRIPT -> {
-                (ruleContext.contracts[writer.id]?.output as? ScriptContractView.Output.Value)?.type
-            }
-
-            else -> {
-                null
-            }
-        }
 
     private fun checkTableInput(
         path: String,
@@ -402,39 +329,6 @@ internal object ScriptRules {
             )
         }
     }
-
-    private fun checkOrdering(
-        path: String,
-        node: Node,
-        key: String,
-        keyToWriter: Map<String, String>,
-        ancestors: Ancestry,
-        into: FailureCollector,
-    ) {
-        val writer = keyToWriter[key] ?: return
-        if (writer != node.id && !ancestors.reaches(node.id, writer)) {
-            unordered(path, node, key, writer, into)
-        }
-    }
-
-    private fun unordered(
-        path: String,
-        node: Node,
-        key: String,
-        writer: String,
-        into: FailureCollector,
-    ) = into.add(
-        Validation.CALCULATOR_INPUT_UNORDERED,
-        path,
-        "'${key.truncateForError()}' is written by node '${writer.truncateForError()}', which " +
-            "'${node.id.truncateForError()}' does not depend on. Add '${writer.truncateForError()}' to its " +
-            "depends_on — sequencing is topology, not array order.",
-        mapOf(
-            "node" to node.id.truncateForError(),
-            "context_key" to key.truncateForError(),
-            "written_by" to writer.truncateForError(),
-        ),
-    )
 
     // ---------------------------------------------------------------- output
 
@@ -590,7 +484,7 @@ internal object ScriptRules {
             )
             return
         }
-        val other = ruleContext.keyToWriter[key]
+        val other = ruleContext.providers.keyToWriter[key]
         if (other != null && other != node.id && ruleContext.pipeline.node(other)?.type == NodeType.SCRIPT) {
             // Reported here only when the OTHER writer is a SCRIPT too — a collision with a
             // CALCULATOR is §12.10's verdict on the calculator node (its writer map includes
@@ -631,7 +525,7 @@ internal object ScriptRules {
                                 "nodes[$index].template",
                                 node,
                                 key,
-                                ruleContext.keyToWriter,
+                                ruleContext.providers.keyToWriter,
                                 "bound as :$key in its SQL — an object value has no SQL bind channel (R4)",
                                 into,
                             )
@@ -646,7 +540,7 @@ internal object ScriptRules {
                                 "nodes[$index].inputs.${input.truncateForError()}",
                                 node,
                                 key,
-                                ruleContext.keyToWriter,
+                                ruleContext.providers.keyToWriter,
                                 "a calculator input is a scalar channel — an object has no canonical reading (R4)",
                                 into,
                             )
@@ -662,7 +556,7 @@ internal object ScriptRules {
                                 "nodes[$index].parameters.${parameter.truncateForError()}",
                                 node,
                                 key,
-                                ruleContext.keyToWriter,
+                                ruleContext.providers.keyToWriter,
                                 "a composition parameter is a scalar channel (R4)",
                                 into,
                             )

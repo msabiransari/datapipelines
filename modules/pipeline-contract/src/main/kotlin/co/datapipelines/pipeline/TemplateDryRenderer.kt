@@ -81,6 +81,17 @@ interface TemplateDryRenderer {
     ): List<String>
 
     /**
+     * #1245 — [boundParameters] over each of [refs]' whole pinned import closure: the roots and every library their
+     * `imports` pin, transitively, each `{id, version}` of [workspaceId] read once. The same text scan, so it stays
+     * conservative — a bind in a comment, a literal or a macro nobody calls counts. A pin that resolves to no stored
+     * version contributes nothing here; [lookup] and the render report it. The default scans the roots only.
+     */
+    fun boundParametersInClosure(
+        workspaceId: UUID,
+        refs: Collection<TemplateRef>,
+    ): List<String> = refs.distinct().flatMap { boundParameters(workspaceId, it) }.distinct()
+
+    /**
      * #1135 D3 — can the referenced template's EXECUTABLE SQL bind `:`[name]? Unlike [boundParameters] (a text scan of
      * one body, which reports a `:word` in a comment and misses a bind inside an imported macro), the answer is read from
      * the parsed structure of the pinned closure, every branch independently and every called macro's output composed

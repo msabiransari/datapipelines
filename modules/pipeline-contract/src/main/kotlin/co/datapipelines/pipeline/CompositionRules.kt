@@ -50,13 +50,13 @@ internal object CompositionRules {
         names: PipelineNames,
         maxDepth: Int,
         workspaceId: java.util.UUID,
-        org: OrgContext,
+        providers: ContextProviders,
         into: FailureCollector,
         allowDraftPipelineReferences: Boolean = false,
     ) {
         pipeline.nodes.forEachIndexed { index, node ->
             if (node.type == NodeType.PIPELINE) {
-                checkNode(pipeline, index, node, pipelines, names, workspaceId, org, into, allowDraftPipelineReferences)
+                checkNode(pipeline, index, node, pipelines, names, workspaceId, providers, into, allowDraftPipelineReferences)
             }
         }
         checkDepth(pipeline, pipelines, maxDepth, workspaceId, into)
@@ -70,7 +70,7 @@ internal object CompositionRules {
         pipelines: PipelineResolver,
         names: PipelineNames,
         workspaceId: java.util.UUID,
-        org: OrgContext,
+        providers: ContextProviders,
         into: FailureCollector,
         allowDraftPipelineReferences: Boolean,
     ) {
@@ -111,7 +111,7 @@ internal object CompositionRules {
         }
         val resolved = resolve(ref, pipelines, names, workspaceId, index, into) ?: return
         checkReferenceLifecycle(index, node, ref, resolved, into, allowDraftPipelineReferences)
-        checkParameters(pipeline, index, node, resolved.pipeline, org, into)
+        checkParameters(index, node, resolved.pipeline, providers, into)
         checkOutput(index, node, resolved.pipeline, into)
     }
 
@@ -236,11 +236,10 @@ internal object CompositionRules {
      * mapped — the mapping is always this explicit entry, or the child's node computes its own.
      */
     private fun checkParameters(
-        pipeline: Pipeline,
         index: Int,
         node: Node,
         child: Pipeline,
-        org: OrgContext,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
         val supplied = node.parameters.orEmpty()
@@ -265,18 +264,17 @@ internal object CompositionRules {
             val declared = child.parameters[key]
             when {
                 declared != null -> {
-                    checkValue(pipeline, index, node, key, value, Target.parameter(declared), org, into)
+                    checkValue(index, node, key, value, Target.parameter(declared), providers, into)
                 }
 
                 key in childOutputKeys -> {
                     checkValue(
-                        pipeline,
                         index,
                         node,
                         key,
                         value,
                         Target.contextOutput(childOutputKeys.getValue(key)),
-                        org,
+                        providers,
                         into,
                     )
                 }
@@ -319,15 +317,10 @@ internal object CompositionRules {
     }
 
     /**
-     * The `${ref}` resolution against the PARENT's Context tiers (078 A5-composition), in
-     * [Pipeline]'s precedence: a declared parameter, then a CALCULATOR `context_key` (type via
-     * `calculatorOutputs()`), then the deployment tiers — a platform key typed by
-     * [ContextKeys.PLATFORM_TYPES], an org key always STRING (§0.2). A parameter/calculator-key
-     * collision is §12.10's refusal, so the order between the first two can never mask one; a
-     * declared parameter shadows an org key at run (tier 3 over tier 1), as it does here.
+     * The `${ref}` resolution against the PARENT's Context tiers (078 A5-composition), in [ContextProviders]' one order.
      *
-     * [type] is null when the tier pins none — an ANY-output parent calculator key, typed only
-     * by the run — and the type check then skips rather than guesses (the A6 convention).
+     * [type] is null when the tier pins none at save — an ANY-output parent calculator key, or an ordinary SCRIPT key the
+     * contract types at the node — and the type check then skips rather than guesses (the A6 convention).
      * [descriptor] is non-null only for a parent PARAMETER tier (#264): a parameter declares
      * precision and scale, and the lossless rule needs them; the other tiers carry a bare
      * LogicalType and stay type-only.
@@ -338,15 +331,13 @@ internal object CompositionRules {
         val description: String,
     ) {
         companion object {
-            fun resolve(
+            fun of(
                 name: String,
-                pipeline: Pipeline,
-                calculatorOutputs: Map<String, LogicalType?>,
-                org: OrgContext,
-            ): ParentTier? =
-                when {
-                    name in pipeline.parameters -> {
-                        val declared = pipeline.parameters.getValue(name)
+                provider: ContextProvider,
+            ): ParentTier =
+                when (provider) {
+                    is ContextProvider.Declared -> {
+                        val declared = provider.parameter
                         ParentTier(
                             declared.type,
                             TypeDescriptor(declared.type, declared.precision, declared.scale),
@@ -354,20 +345,20 @@ internal object CompositionRules {
                         )
                     }
 
-                    name in calculatorOutputs -> {
-                        ParentTier(calculatorOutputs.getValue(name), null, "parent calculator output '$name'")
+                    is ContextProvider.Written -> {
+                        ParentTier(provider.type.takeIf { provider.checkedAtSave }, null, "parent calculator output '$name'")
                     }
 
-                    name in ContextKeys.PLATFORM_TYPES -> {
-                        ParentTier(ContextKeys.PLATFORM_TYPES.getValue(name), null, "platform key '$name'")
+                    is ContextProvider.Platform -> {
+                        ParentTier(provider.type, null, "platform key '$name'")
                     }
 
-                    name in org.keys -> {
-                        ParentTier(LogicalType.STRING, null, "org key '$name'")
+                    ContextProvider.Org -> {
+                        ParentTier(ContextProvider.Org.type, null, "org key '$name'")
                     }
 
-                    else -> {
-                        null
+                    is ContextProvider.Unordered -> {
+                        error("an unordered writer is refused before its tier is read")
                     }
                 }
         }
@@ -375,19 +366,18 @@ internal object CompositionRules {
 
     @Suppress("LongParameterList")
     private fun checkValue(
-        pipeline: Pipeline,
         index: Int,
         node: Node,
         key: String,
         value: JsonNode,
         target: Target,
-        org: OrgContext,
+        providers: ContextProviders,
         into: FailureCollector,
     ) {
         val reference = value.takeIf { it.isTextual }?.asText()?.let { PARAMETER_REFERENCE.matchEntire(it) }
         val path = "nodes[$index].parameters.${key.truncateForError()}"
         if (reference != null) {
-            checkReference(pipeline, node, key, reference.groupValues[1], target, org, path, into)
+            checkReference(node, key, reference.groupValues[1], target, providers, path, into)
         } else {
             checkLiteral(index, node, key, value, target, path, into)
         }
@@ -399,24 +389,20 @@ internal object CompositionRules {
      */
     @Suppress("LongParameterList")
     private fun checkReference(
-        pipeline: Pipeline,
         node: Node,
         key: String,
         parentName: String,
         target: Target,
-        org: OrgContext,
+        providers: ContextProviders,
         path: String,
         into: FailureCollector,
     ) {
-        // 7c (#7): the parent's value-mode SCRIPT keys resolve as a tier too, untyped
-        // (ANY) like an ANY-output calculator key — the contract types them, not the body.
-        val tier =
-            ParentTier.resolve(
-                parentName,
-                pipeline,
-                pipeline.calculatorOutputs() + pipeline.scriptOutputKeys().associateWith { null },
-                org,
-            )
+        val provider = providers.resolve(node.id, parentName)
+        if (provider is ContextProvider.Unordered) {
+            ContextProviders.unordered(path, node, parentName, provider.writer, into)
+            return
+        }
+        val tier = provider?.let { ParentTier.of(parentName, it) }
         if (mismatched(tier, target)) {
             into.add(
                 Validation.PIPELINE_PARAMETER_TYPE_MISMATCH,
@@ -695,7 +681,7 @@ internal object CompositionRules {
     }
 
     /** §12.9 — the whole `${ref}` reference form; a value is a literal or this, nothing in between. */
-    private val PARAMETER_REFERENCE = Regex("^\\$\\{([a-z_][a-z0-9_]*)\\}$")
+    internal val PARAMETER_REFERENCE = Regex("^\\$\\{([a-z_][a-z0-9_]*)\\}$")
 
     /** The shared validator (P28), the same judge [ParameterRules]' defaults answer to. */
     private val VALIDATOR = PipelineParameterValidator.validator

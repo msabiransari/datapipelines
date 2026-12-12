@@ -55,6 +55,8 @@ class AppConfiguration {
  *   is always defined, so its absence refuses startup here rather than silently dropping the link;
  * - the bean of class [LAKE_PROPERTIES_CLASS], bound by `LakeAutoConfiguration` only while the lake is enabled —
  *   linked when defined. Named as a string because `modules/lake` is not on this module's compile classpath.
+ *
+ * [ORG_CONTEXT] projects validated organization settings and is always defined.
  */
 internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
     // SpreadOperator: `setDependsOn` is a Java varargs setter with no array overload; the copy is of a handful of
@@ -66,9 +68,12 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
             "#804: no '$STAGING_FACTORY' bean definition — the staging admission consumer was renamed or removed; " +
                 "update ConfigValidatorPrecedence so the §7 report still runs before it."
         }
+        check(beanFactory.containsBeanDefinition(ORG_CONTEXT)) {
+            "No '$ORG_CONTEXT' bean definition. Update ConfigValidatorPrecedence to order the organization settings projection."
+        }
         val lakeProperties =
             beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == LAKE_PROPERTIES_CLASS }
-        (listOf(STAGING_FACTORY) + lakeProperties).forEach { name ->
+        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties).forEach { name ->
             val definition = beanFactory.getBeanDefinition(name)
             val existing = definition.dependsOn.orEmpty()
             if (VALIDATOR !in existing) definition.setDependsOn(*existing, VALIDATOR)
@@ -81,6 +86,9 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
 
         /** `DomainConfiguration.stagingFactory`'s bean name (modules/web). */
         const val STAGING_FACTORY = "stagingFactory"
+
+        /** `OrgConfiguration.orgContext`'s bean name (modules/web). */
+        const val ORG_CONTEXT = "orgContext"
 
         /** The lake's `@ConfigurationProperties` class (modules/lake), bound only while the lake is enabled. */
         const val LAKE_PROPERTIES_CLASS = "co.datapipelines.lake.LakeProperties"

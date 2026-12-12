@@ -523,6 +523,8 @@ class TemplateWorkspaceBrowserTest : BrowserSuite() {
         // The {R,D} shape: the header's one destructive is DISCARD; the draft's purge is its
         // row's ⋯ menu on the Versions tab (102 §B.1). The redirect contract is the same.
         openWorkspace(name, query = "v2")
+        // The tab click needs the tab glue, not just the markup openWorkspace waits for (#1263).
+        TemplateWorkspaceReady.wait(page)
         page.locator("#tw-tab-versions").click()
         val draftRow =
             page

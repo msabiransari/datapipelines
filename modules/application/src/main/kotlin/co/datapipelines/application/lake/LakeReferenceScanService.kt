@@ -15,6 +15,7 @@ import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.Parameter
 import co.datapipelines.pipeline.ParameterBinder
 import co.datapipelines.pipeline.PipelineDeserializer
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplateRef
@@ -26,6 +27,7 @@ import co.datapipelines.templates.NodeSqlResolver
 import co.datapipelines.templates.TemplateCompleteness
 import co.datapipelines.templates.TemplateCompletenessClassifier
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.typesystem.ParameterCardinality
@@ -42,11 +44,12 @@ import org.springframework.jdbc.core.namedparam.NamedParameterUtils
  * A SITE is a pipeline node whose `source` is a LAKE datasource (a PIPELINE node is its child's own version, scanned
  * when that version is; CALCULATOR and SCRIPT nodes run no SQL), or a parameter-set selector whose `source.datasource`
  * is LAKE. Each is (1) rendered the way the editor renders it — [NodeSqlResolver] with no inputs (the §12.6 sample
- * fallback), or [SelectorProbe.render] against the org tier, the date samples and a type sample per parent — (2) handed
- * to the engine's own parser ([SqlTableReferenceExtractor], `json_serialize_sql` on a parse-only connection), (3)
- * classified by its template body ([TemplateCompletenessClassifier]), and (4) resolved against the datasource's registry
- * ([LakeTableReferenceResolver]) and its OWN default catalog ([LakeDefaultCatalogs], #790 — read from the URL, never
- * the parse engine's). A version's status is its weakest site's ([LakeScanStatus]).
+ * fallback; a key another node of the pipeline writes is rendered from its §12.6 sample, so such a node is indexed and
+ * never blocks the release), or [SelectorProbe.render] against the org tier, the date samples and a type sample per
+ * parent — (2) handed to the engine's own parser ([SqlTableReferenceExtractor], `json_serialize_sql` on a parse-only
+ * connection), (3) classified by its template body ([TemplateCompletenessClassifier]), and (4) resolved against the
+ * datasource's registry ([LakeTableReferenceResolver]) and its OWN default catalog ([LakeDefaultCatalogs], #790 — read
+ * from the URL, never the parse engine's). A version's status is its weakest site's ([LakeScanStatus]).
  *
  * ## What it never does
  *
@@ -120,26 +123,39 @@ class LakeReferenceScanService(
                 .filter { datasources.dialectOf(it.source, version.workspaceId) == Dialect.LAKE }
                 .map { node ->
                     val site = Site(nodeId = node.id, selector = null, datasource = node.source, template = node.template)
-                    when (
-                        val resolution =
-                            nodeSql.resolve(
-                                version.workspaceId,
-                                version.entityId,
-                                node.id,
-                                version.version,
-                                parameterInputs = null,
-                                pipelineLens = ReadLens.Everything,
-                                templateLens = ReadLens.Everything,
-                            )
-                    ) {
-                        is NodeSqlResolution.Rendered -> parsed(version, site, resolution.positionalSql)
-                        is NodeSqlResolution.TemplateMissing -> site.unscannable(KIND_TEMPLATE_MISSING)
-                        is NodeSqlResolution.RenderFailed -> site.unscannable(KIND_RENDER_FAILED)
-                        is NodeSqlResolution.ParameterRejected -> site.unscannable(KIND_RENDER_FAILED)
-                        is NodeSqlResolution.NodeMissing, is NodeSqlResolution.ChildPipeline -> site.unscannable(KIND_RENDER_FAILED)
-                    }
+                    scanPipelineSite(version, node.id, site)
                 }
         return record.name to sites
+    }
+
+    private fun scanPipelineSite(
+        version: ScannedVersion,
+        nodeId: String,
+        site: Site,
+    ): SiteScan {
+        val resolution =
+            try {
+                nodeSql.resolve(
+                    version.workspaceId,
+                    version.entityId,
+                    nodeId,
+                    version.version,
+                    parameterInputs = null,
+                    pipelineLens = ReadLens.Everything,
+                    templateLens = ReadLens.Everything,
+                    sampleWriterKeys = true,
+                )
+            } catch (e: DatapipelinesException) {
+                if (e.code != PipelineErrorCodes.Node.SQL_PARAMETER_MISSING) throw e
+                return site.unscannable(KIND_RENDER_FAILED)
+            }
+        return when (resolution) {
+            is NodeSqlResolution.Rendered -> parsed(version, site, resolution.positionalSql)
+            is NodeSqlResolution.TemplateMissing -> site.unscannable(KIND_TEMPLATE_MISSING)
+            is NodeSqlResolution.RenderFailed -> site.unscannable(KIND_RENDER_FAILED)
+            is NodeSqlResolution.ParameterRejected -> site.unscannable(KIND_RENDER_FAILED)
+            is NodeSqlResolution.NodeMissing, is NodeSqlResolution.ChildPipeline -> site.unscannable(KIND_RENDER_FAILED)
+        }
     }
 
     private fun selectorSites(version: ScannedVersion): Pair<String, List<SiteScan>> {
@@ -277,9 +293,11 @@ class LakeReferenceScanService(
         /**
          * Bumped whenever the scanner's answer for the same content can change (a classifier narrowing, a resolver rule);
          * the boot backfill re-scans every row below it (metadata-db §4.41 `scanner_version`). 2 (#790): `c.s.t` resolves
-         * against the site's datasource's own default catalog, no longer the parse engine's `memory`.
+         * against the site's datasource's own default catalog, no longer the parse engine's `memory`. 3 (#1245, #1256): a
+         * site renders over the deployment's org and platform values, and a key another node writes takes its sample; a
+         * row stored `unscannable` for either reason is scanned again.
          */
-        const val SCANNER_VERSION = 2
+        const val SCANNER_VERSION = 3
 
         /** The scanner's own reason kinds beside the classifier's ([TemplateCompletenessClassifier.Kind]). */
         const val KIND_RENDER_FAILED = "render_failed"

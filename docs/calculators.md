@@ -71,11 +71,14 @@ time phrase gets its interpretation.
 | `org_fiscal_start_date` | STRING | `MM-DD`; the fiscal year's first day |
 | `org_week_start` | STRING | `monday` or `sunday` |
 | `org_timezone` | STRING | IANA zone id |
+| `org_locale` | STRING | Canonical deployment locale, always available |
+| `org_currency_code` | STRING | ISO 4217 currency code, available when configured |
 | `current_date` | DATE | Today, in `org_timezone`, fixed at execution start |
 | `current_timestamp` | TIMESTAMP | The execution's start instant |
 | `execution_id` | STRING | This execution's id |
 
-Anything else must be a declared pipeline `parameter` or another calculator's `context_key`. The
+Use `calculators_list` to see which organization keys the deployment supplies. A reference to an
+unavailable key needs a declared pipeline parameter or an ordered node output of the same name. The
 full precedence table is [Pipeline Contract §7.2](pipeline-contract.md).
 
 ---

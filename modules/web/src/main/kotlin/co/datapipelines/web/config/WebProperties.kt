@@ -4,6 +4,7 @@ import co.datapipelines.executor.ErrorDetail
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.SupportedPresentationLocales
 import co.datapipelines.typesystem.body.StructuredBodyLimits
 import org.springframework.boot.context.properties.ConfigurationProperties
 import java.time.Duration
@@ -507,8 +508,7 @@ data class ExecutionsProperties(
  * The `datapipelines.org.*` keys ([Configuration §3.21](../../../../../../../docs/configuration.md),
  * calculators design §0.1).
  *
- * Organisation facts — currency, fiscal year start, week start, timezone — are configuration,
- * not pipeline data. Every value here enters every execution's Context as an `org_*` key
+ * Organisation settings enter the execution Context as `org_*` keys
  * (§0.2 tier 1), so a node binds `:org_currency_symbol` and a CALCULATOR node references
  * `$org_fiscal_start_date` without any pipeline declaring anything.
  *
@@ -530,11 +530,14 @@ data class OrgProperties(
     val weekStart: String = "monday",
     /** An IANA zone id. `current_date` is evaluated in it (§0.2 tier 2). */
     val timezone: String = "UTC",
+    /** The deployment's presentation language and region. */
+    val locale: String = SupportedPresentationLocales.DEFAULT_TAG,
 ) {
     /** `datapipelines.org.currency.*`. */
     data class Currency(
         val name: String = "Dollar",
         val symbol: String = "$",
+        val code: String = "",
     )
 
     /** The org tier of the execution Context, as every consumer addresses it (§0.2 tier 1). */
@@ -544,7 +547,12 @@ data class OrgProperties(
             currencySymbol = currency.symbol,
             fiscalStartDate = fiscalStartDate,
             weekStart = weekStart,
-            timezone = timezone,
+            timezone = timezone.trim(),
+            locale =
+                checkNotNull(SupportedPresentationLocales.canonicalOrNull(locale)) {
+                    "The organization locale must be validated before creating OrgContext."
+                },
+            currencyCode = currency.code,
         )
 }
 

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -38,8 +39,17 @@ import java.util.UUID
  * The fixture is rigged so a wrong value cannot pass: `fiscal_quarter(2026-08-14, "09-15")`
  * computes 4 where the calendar quarter is 3, and the caller-supplied override is 1 — three
  * distinct quarter values, each with its own rows.
+ *
+ * This class keys its own context because it sets the deployment locale, timezone and currency code.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@TestPropertySource(
+    properties = [
+        "datapipelines.org.locale=AR-ae",
+        "datapipelines.org.timezone=Asia/Dubai",
+        "datapipelines.org.currency.code=AED",
+    ],
+)
 class CalculatorSurfaceE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
@@ -226,6 +236,47 @@ class CalculatorSurfaceE2eTest : SharedTwoProviderOidcE2eBase() {
         error["code"].asText() shouldBe "pipeline.execution.calculator_keys_partial"
     }
 
+    @Test
+    @Order(7)
+    fun `locale headers and query cannot replace deployment settings or a typed pipeline parameter`() {
+        val template = "test/calc_locale_settings.sql"
+        createTemplate(
+            template,
+            "H2",
+            "Deployment settings",
+            "SELECT 1 AS id, CAST(:org_locale AS VARCHAR) || '/' || CAST(:org_currency_code AS VARCHAR) AS label",
+        )
+        val nodes =
+            listOf(
+                mapOf(
+                    "id" to "read_settings",
+                    "type" to "DQL",
+                    "source" to H2_DATASOURCE,
+                    "template" to mapOf("id" to template, "version" to 1),
+                    "output" to mapOf("target" to "caller"),
+                ),
+            )
+        val plain = createPipeline("test/calc_deployment_locale", "Deployment locale", nodes)
+        val shadowed =
+            createPipeline(
+                "test/calc_declared_locale",
+                "Declared locale",
+                nodes,
+                parameters = mapOf("org_locale" to mapOf("type" to "INTEGER", "description" to "Typed key", "default" to 7)),
+            )
+        listOf(plain to "ar-AE", shadowed to 7).forEach { (pipeline, expected) ->
+            val events = execute(pipeline, emptyMap(), requestLocale = "fr-FR")
+            events.last().first shouldBe "data_ready"
+            val id = events.last().second["execution_id"].asText()
+            assertResultRows(id, listOf(1 to "$expected/AED"))
+            val context = executionGet(id).path("parameters")
+            context.path("org_locale") shouldBe mapper.valueToTree<JsonNode>(expected)
+            context.path("org_currency_code").asText() shouldBe "AED"
+            context.path("org_currency_name").asText() shouldBe "Dollar"
+            context.path("org_currency_symbol").asText() shouldBe "$"
+        }
+    }
+
     private fun windowPipelineId(): String = requireNotNull(windowPipelineId) { "Order(4) creates the window pipeline this leg reads" }
 
     /** `GET /executions/{id}` → `data`, parsed — the REST surface, not the DB. */
@@ -305,16 +356,19 @@ class CalculatorSurfaceE2eTest : SharedTwoProviderOidcE2eBase() {
     private fun execute(
         pipelineId: String,
         parameters: Map<String, Any>,
+        requestLocale: String? = null,
     ): List<Pair<String, JsonNode>> =
         assertTimeoutPreemptively(Duration.ofMinutes(SSE_BUDGET_MINUTES)) {
+            val query = requestLocale?.let { "?locale=$it" }.orEmpty()
             val request =
                 HttpRequest
-                    .newBuilder(URI.create("http://localhost:$port/api/v1/pipelines/$pipelineId/execute"))
+                    .newBuilder(URI.create("http://localhost:$port/api/v1/pipelines/$pipelineId/execute$query"))
                     .header("Cookie", E2eSession.cookieHeader(ADMIN_SESSION))
                     .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
                     .header("DP-Correlation-Id", UUID.randomUUID().toString())
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
+                    .apply { if (requestLocale != null) header("Accept-Language", "de-DE") }
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(mapOf("parameters" to parameters))))
                     .build()
             val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
@@ -364,6 +418,7 @@ class CalculatorSurfaceE2eTest : SharedTwoProviderOidcE2eBase() {
         name: String,
         displayName: String,
         nodes: List<Map<String, Any?>>,
+        parameters: Map<String, Map<String, Any>> = emptyMap(),
     ): String {
         val bodyJson =
             mapper.writeValueAsString(
@@ -372,7 +427,7 @@ class CalculatorSurfaceE2eTest : SharedTwoProviderOidcE2eBase() {
                     "name" to name,
                     "display_name" to displayName,
                     "description" to "Calculator surface E2E pipeline",
-                    "parameters" to emptyMap<String, String>(),
+                    "parameters" to parameters,
                     "nodes" to nodes,
                 ),
             )

@@ -413,11 +413,12 @@ datapipelines:
     demo-api-key: ${DATAPIPELINES_DEMO_API_KEY:dpk_DEMOPUBLIC42.THISKEYISPUBLICBYDESIGNDEMOONLYREADONLY222222222}
 
   # Organisation facts (configuration.md §3.21, calculators design §0.1). Every value below
-  # enters every execution's Context as `org_<path with dots and dashes as _>` — a node binds
+  # enters the execution's Context as `org_<path with dots and dashes as _>` — a node binds
   # it as `:org_currency_symbol`, a CALCULATOR node references it as `$org_fiscal_start_date`.
-  # These change once a decade; restart-to-change is the accepted trade. A bad value refuses
-  # startup (§7): `fiscal-start-date` must be a real `MM-DD` calendar day, `week-start` is
-  # `monday`|`sunday`, `timezone` is an IANA id, and neither currency field may be blank.
+  # Restart to apply changes. Startup validates all settings (§7). The fiscal-start-date
+  # must be a real `MM-DD` calendar day, `week-start` is
+  # `monday`|`sunday`, `timezone` is an IANA id, and currency name and symbol may not be blank.
+  # Locale accepts en-US and ar-AE. An empty currency code means unconfigured.
   #
   # APPENDED AFTER the whole `datapipelines:` tree, never inserted between its children: a
   # 2-space block placed mid-tree closes its predecessor and silently re-parents whatever
@@ -426,9 +427,11 @@ datapipelines:
     currency:
       name: ${DATAPIPELINES_ORG_CURRENCY_NAME:Dollar}
       symbol: ${DATAPIPELINES_ORG_CURRENCY_SYMBOL:$}
+      code: ${DATAPIPELINES_ORG_CURRENCY_CODE:}
     fiscal-start-date: ${DATAPIPELINES_ORG_FISCAL_START_DATE:01-01}
     week-start: ${DATAPIPELINES_ORG_WEEK_START:monday}
     timezone: ${DATAPIPELINES_ORG_TIMEZONE:UTC}
+    locale: ${DATAPIPELINES_ORG_LOCALE:en-US}
   # Published endpoints (074, R-EP5) — a released pipeline served as GET /api/<category>/<version>/<path> (rest-api §19).
   # Appended after the whole datapipelines: tree on purpose: a block inserted between two
   # existing ones reparents its followers silently (MISTAKES.md, the YAML entry).
