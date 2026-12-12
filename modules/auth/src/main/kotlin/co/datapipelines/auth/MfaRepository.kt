@@ -14,6 +14,16 @@ import java.util.UUID
  *
  * Every table reference is schema-qualified (`public.*`) and every value is bound. All authority
  * reads bypass `AuthCache`.
+ *
+ * ## Canonical row-lock order (#1237 r2 C6, r9 D8b)
+ * Every transaction that locks multiple MFA tables or multiple rows follows one order so
+ * concurrent sign-ins, recoveries, key retirements and purges cannot form a deadlock cycle:
+ * 1. `public.member_mfa_challenges` FIRST: multi-row updates ([invalidateOpenChallenges],
+ *    [closeExpiredOldKeySetups]) acquire rows in ascending `id` order (`ORDER BY id FOR UPDATE`);
+ *    single-row writers lock at most one row ([findChallengeForUpdate]); retention
+ *    ([purgeExpiredChallengesBatch]) uses `FOR UPDATE SKIP LOCKED` and never waits.
+ * 2. `public.member_authenticators` SECOND (one row per member).
+ * 3. `public.member_mfa_enrollment_authorizations` THIRD.
  */
 @Suppress("TooManyFunctions") // one focused SQL statement per persistence operation
 class MfaRepository(
@@ -229,7 +239,10 @@ class MfaRepository(
             .single()
     }
 
-    /** Invalidates every open challenge for [memberId] and wipes any pending sealed seed. */
+    /**
+     * Invalidates every open challenge for [memberId] and wipes any pending sealed seed, locking
+     * rows in ascending `id` order to match [closeExpiredOldKeySetups] (#1237 r9 D8b).
+     */
     fun invalidateOpenChallenges(
         memberId: UUID,
         now: Instant,
@@ -240,7 +253,15 @@ class MfaRepository(
                SET consumed_at = :now,
                    pending_secret_sealed = NULL,
                    pending_encryption_key_version = NULL
-             WHERE member_id = :memberId
+             WHERE id IN (
+                   SELECT id
+                     FROM public.member_mfa_challenges
+                    WHERE member_id = :memberId
+                      AND consumed_at IS NULL
+                    ORDER BY id
+                      FOR UPDATE
+             )
+               AND member_id = :memberId
                AND consumed_at IS NULL
             """.trimIndent(),
             MapSqlParameterSource()
@@ -431,19 +452,6 @@ class MfaRepository(
                 .addValue("expiresAt", Timestamp.from(newExpiresAt)),
         ) == 1
 
-    fun clearPendingSeed(challengeId: UUID) {
-        jdbc.update(
-            """
-            UPDATE public.member_mfa_challenges
-               SET pending_secret_sealed = NULL,
-                   pending_encryption_key_version = NULL
-             WHERE id = :id
-               AND consumed_at IS NULL
-            """.trimIndent(),
-            MapSqlParameterSource("id", challengeId),
-        )
-    }
-
     /** Atomically increments `failed_attempts` and returns the new attempt count. */
     fun incrementChallengeFailures(challengeId: UUID): Int =
         jdbc
@@ -628,7 +636,8 @@ class MfaRepository(
 
     /**
      * Bounded purge of expired challenges ONLY (`expires_at <= :cutoff`), retaining consumed
-     * replay markers through their original validity window.
+     * replay markers through their original validity window. Uses `FOR UPDATE SKIP LOCKED` so a
+     * row held by an in-flight renewal or verification is skipped without waiting (#1237 r9 D8a).
      */
     fun purgeExpiredChallengesBatch(
         cutoff: Instant,
@@ -641,9 +650,11 @@ class MfaRepository(
                    SELECT id
                      FROM public.member_mfa_challenges
                     WHERE expires_at <= :cutoff
-                    ORDER BY expires_at
+                    ORDER BY expires_at, id
                     LIMIT :limit
+                      FOR UPDATE SKIP LOCKED
              )
+               AND expires_at <= :cutoff
             """.trimIndent(),
             MapSqlParameterSource()
                 .addValue("cutoff", Timestamp.from(cutoff))

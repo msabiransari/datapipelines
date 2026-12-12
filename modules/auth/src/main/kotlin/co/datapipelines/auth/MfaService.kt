@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
@@ -188,7 +189,7 @@ class MfaService(
         )
     }
 
-    /** Loads and validates an open pre-session transaction for GET rendering (no mutation except clearing stale pending seed). */
+    /** Loads and validates an open pre-session transaction for GET rendering (read-only; writes nothing, #1237 r9 D6a). */
     fun inspectPreSession(
         rawTxToken: String?,
         expectedPurpose: MfaChallengePurpose,
@@ -204,22 +205,71 @@ class MfaService(
         return checkFactorAlignment(challenge, user, expectedPurpose)
     }
 
-    /** Handles `POST /auth/mfa/password`: reuses `LocalPasswordService.changeOwn`, rotates pre-session, never issues `dp_session`. */
+    /**
+     * Handles `POST /auth/mfa/password`: locks the open `LOGIN_PASSWORD` transaction, runs
+     * `LocalPasswordService.changeOwn`, consumes the challenge, and inserts the successor in ONE
+     * PostgreSQL transaction (#1237 r9 D4). Never issues `dp_session`. Failure outcomes (wrong
+     * current password, policy, locked) commit so the failure counter and audit row persist.
+     */
     fun changePasswordPreSession(
         rawTxToken: String?,
         currentPassword: String,
         newPassword: String,
         confirmPassword: String,
     ): PasswordStepResult {
-        val challenge = loadOpenChallenge(rawTxToken) ?: return PasswordStepResult.MissingOrExpired
-        if (challenge.purpose != MfaChallengePurpose.LOGIN_PASSWORD) return PasswordStepResult.MissingOrExpired
-        val user = userRepository.findById(challenge.memberId) ?: return PasswordStepResult.MissingOrExpired
-        if (!user.isHuman || !user.isActive) return PasswordStepResult.UserInactive
-        if (newPassword != confirmPassword) return PasswordStepResult.Error("The new passwords do not match.")
+        if (rawTxToken.isNullOrBlank()) return PasswordStepResult.MissingOrExpired
+        val txDigest = MfaTokens.sha256Hex(rawTxToken)
+        val now = clock()
+        var memberIdToInvalidate: UUID? = null
+        val outcome =
+            tx.execute { status ->
+                val challenge = repository.findChallengeForUpdate(txDigest) ?: return@execute PasswordStepResult.MissingOrExpired
+                if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.LOGIN_PASSWORD) {
+                    return@execute PasswordStepResult.MissingOrExpired
+                }
+                val user = userRepository.findById(challenge.memberId) ?: return@execute PasswordStepResult.MissingOrExpired
+                if (!user.isHuman || !user.isActive) return@execute PasswordStepResult.UserInactive
+                if (newPassword != confirmPassword) return@execute PasswordStepResult.Error("The new passwords do not match.")
+                memberIdToInvalidate = user.id
+                executePasswordChangeTx(challenge, user, currentPassword, newPassword, now, status)
+            } ?: PasswordStepResult.MissingOrExpired
+        if (memberIdToInvalidate != null && (outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.Error)) {
+            authCache.invalidateUser(memberIdToInvalidate!!)
+        }
+        return outcome
+    }
 
-        return when (val change = localPasswordService.changeOwn(user.id, currentPassword, newPassword)) {
+    @Suppress("LongParameterList")
+    private fun executePasswordChangeTx(
+        challenge: MfaChallenge,
+        user: User,
+        currentPassword: String,
+        newPassword: String,
+        now: Instant,
+        status: TransactionStatus,
+    ): PasswordStepResult =
+        when (val change = localPasswordService.changeOwn(user.id, currentPassword, newPassword)) {
             is LocalPasswordService.ChangeResult.Success -> {
-                rotateAfterPasswordChange(challenge)
+                val consumed = repository.consumeChallenge(challenge.id, now)
+                val freshUser = if (consumed) userRepository.findById(challenge.memberId) else null
+                if (freshUser == null) {
+                    status.setRollbackOnly()
+                    PasswordStepResult.MissingOrExpired
+                } else {
+                    val nextPurpose = nextLoginPurpose(freshUser, challenge.loginMethod)
+                    val next =
+                        createTransaction(
+                            memberId = freshUser.id,
+                            purpose = nextPurpose,
+                            loginMethod = challenge.loginMethod,
+                            provider = challenge.provider,
+                            primaryAuthenticatedAt = challenge.primaryAuthenticatedAt,
+                            returnTo = challenge.returnTo,
+                            handoffId = challenge.handoffId,
+                            now = now,
+                        )
+                    PasswordStepResult.Rotated(next)
+                }
             }
 
             is LocalPasswordService.ChangeResult.WrongCurrentPassword -> {
@@ -241,7 +291,6 @@ class MfaService(
                 )
             }
         }
-    }
 
     /**
      * `POST /auth/mfa/enroll` (`stage=start`): consumes a single-use 15-minute enrollment
@@ -314,12 +363,11 @@ class MfaService(
     }
 
     /**
-     * Whether the replacement form asks for the current password: a session that did not sign in
-     * through OIDC, for a member who holds a local password. The same live read
-     * [verifyFreshPrimaryForReplace] decides with, so the form and the check agree.
+     * Whether the replacement form asks for the current password (#1237 r9 D9a): strictly follows
+     * how the session authenticated (`LoginMethod.PWD`), agreeing with
+     * [verifyFreshPrimaryForReplace].
      */
-    fun replacementRequiresPassword(principal: AuthenticatedPrincipal): Boolean =
-        principal.loginMethod != LoginMethod.OIDC && userRepository.findById(principal.userId)?.hasLocalPassword == true
+    fun replacementRequiresPassword(principal: AuthenticatedPrincipal): Boolean = principal.loginMethod == LoginMethod.PWD
 
     /**
      * `POST /auth/mfa/replace` (`stage=start`): verifies fresh primary proof plus a valid TOTP
@@ -425,31 +473,17 @@ class MfaService(
             tx.execute {
                 val target = userRepository.findById(targetMemberId)
                 if (target == null || !target.isHuman) return@execute null
-                // Lock order (C6): challenge rows, then the authenticator row, then enrollment authorizations.
-                repository.invalidateOpenChallenges(targetMemberId, now)
-                val newEpoch = repository.resetAuthenticator(targetMemberId, now)
-                repository.revokeOpenEnrollmentAuthorizations(targetMemberId, now)
-                resetHooks.forEach { it.onFactorReset(targetMemberId, newEpoch) }
-                repository.insertEnrollmentAuthorization(
-                    id = UUID.randomUUID(),
-                    tokenDigest = digest,
-                    memberId = targetMemberId,
-                    issuedBy = actorUserId,
+                MfaFactorReset.executeInTransaction(
+                    repository = repository,
+                    auditLogger = auditLogger,
+                    resetHooks = resetHooks,
+                    targetMemberId = targetMemberId,
+                    actorUserId = actorUserId,
                     issuedVia = issuedVia,
-                    createdAt = now,
+                    tokenDigest = digest,
+                    now = now,
                     expiresAt = expiresAt,
                 )
-                auditLogger.log(
-                    event = MfaAuditEvents.FACTOR_RESET,
-                    userId = targetMemberId,
-                    details =
-                        mapOf(
-                            "actor" to (actorUserId?.toString() ?: issuedVia),
-                            "via" to issuedVia,
-                            "epoch" to newEpoch,
-                        ),
-                )
-                newEpoch
             } ?: return null
         authCache.invalidateUser(targetMemberId)
         return RecoveryIssued(
@@ -468,6 +502,29 @@ class MfaService(
         tx.execute {
             val existing = repository.findChallengeForUpdate(digest) ?: return@execute
             if (existing.consumedAt == null) {
+                repository.consumeChallenge(existing.id, now)
+            }
+        }
+    }
+
+    /**
+     * Consumes the session member's open `REPLACE` transaction (if present), wiping its pending
+     * seed while leaving the active authenticator, its epoch, and the session untouched (#1237 r9 D6b).
+     */
+    fun cancelReplacement(
+        memberId: UUID,
+        rawTxToken: String?,
+    ) {
+        if (rawTxToken.isNullOrBlank()) return
+        val digest = MfaTokens.sha256Hex(rawTxToken)
+        val now = clock()
+        tx.execute {
+            val existing = repository.findChallengeForUpdate(digest) ?: return@execute
+            val ownedOpenReplace =
+                existing.consumedAt == null &&
+                    existing.purpose == MfaChallengePurpose.REPLACE &&
+                    existing.memberId == memberId
+            if (ownedOpenReplace) {
                 repository.consumeChallenge(existing.id, now)
             }
         }
@@ -583,13 +640,7 @@ class MfaService(
         val hasActive = factor?.status == MfaFactorStatus.ACTIVE
         return when (expectedPurpose) {
             MfaChallengePurpose.LOGIN_ENROLL -> {
-                if (hasActive) {
-                    PreSessionState.AlreadyEnrolled
-                } else {
-                    // Reloading GET /auth/mfa/enroll never re-displays a pending seed; wipe any prior pending seed.
-                    if (challenge.pendingSecretSealed != null) repository.clearPendingSeed(challenge.id)
-                    PreSessionState.Active(challenge, user)
-                }
+                if (hasActive) PreSessionState.AlreadyEnrolled else PreSessionState.Active(challenge, user)
             }
 
             MfaChallengePurpose.LOGIN_CHALLENGE -> {
@@ -600,28 +651,6 @@ class MfaService(
                 PreSessionState.Active(challenge, user)
             }
         }
-    }
-
-    private fun rotateAfterPasswordChange(oldChallenge: MfaChallenge): PasswordStepResult {
-        val now = clock()
-        val next =
-            tx.execute {
-                val consumed = repository.consumeChallenge(oldChallenge.id, now)
-                if (!consumed) return@execute null
-                val freshUser = userRepository.findById(oldChallenge.memberId) ?: return@execute null
-                val nextPurpose = nextLoginPurpose(freshUser, oldChallenge.loginMethod)
-                createTransaction(
-                    memberId = freshUser.id,
-                    purpose = nextPurpose,
-                    loginMethod = oldChallenge.loginMethod,
-                    provider = oldChallenge.provider,
-                    primaryAuthenticatedAt = oldChallenge.primaryAuthenticatedAt,
-                    returnTo = oldChallenge.returnTo,
-                    handoffId = oldChallenge.handoffId,
-                    now = now,
-                )
-            } ?: return PasswordStepResult.MissingOrExpired
-        return PasswordStepResult.Rotated(next)
     }
 
     private fun startEnrollmentTx(
@@ -636,8 +665,12 @@ class MfaService(
         }
         val user = userRepository.findById(challenge.memberId) ?: return EnrollStartResult.MissingOrExpired
         if (!user.isHuman || !user.isActive) return EnrollStartResult.MissingOrExpired
-        if (requiresPasswordFirst(challenge, user)) return EnrollStartResult.PasswordChangeRequired
+        if (requiresPasswordFirst(challenge, user)) {
+            repository.consumeChallenge(challenge.id, now)
+            return EnrollStartResult.PasswordChangeRequired
+        }
         if (repository.findAuthenticatorForUpdate(user.id)?.status == MfaFactorStatus.ACTIVE) {
+            repository.consumeChallenge(challenge.id, now)
             return EnrollStartResult.AlreadyEnrolled
         }
         val consumedAuth = repository.consumeEnrollmentAuthorization(user.id, authDigest, now)
@@ -700,7 +733,10 @@ class MfaService(
         }
         val user = userRepository.findById(challenge.memberId) ?: return EnrollmentTxOutcome.MissingOrExpired
         if (!user.isHuman || !user.isActive) return EnrollmentTxOutcome.UserInactive
-        if (requiresPasswordFirst(challenge, user)) return EnrollmentTxOutcome.PasswordChangeRequired
+        if (requiresPasswordFirst(challenge, user)) {
+            repository.consumeChallenge(challenge.id, now)
+            return EnrollmentTxOutcome.PasswordChangeRequired
+        }
         val pendingSealed = challenge.pendingSecretSealed ?: return EnrollmentTxOutcome.MissingOrExpired
         val pendingVersion = challenge.pendingEncryptionKeyVersion ?: return EnrollmentTxOutcome.MissingOrExpired
         val seed = sealer.open(user.id, pendingSealed, pendingVersion)
@@ -781,7 +817,10 @@ class MfaService(
         }
         val user = userRepository.findById(challenge.memberId) ?: return ChallengeTxOutcome.MissingOrExpired
         if (!user.isHuman || !user.isActive) return ChallengeTxOutcome.UserInactive
-        if (requiresPasswordFirst(challenge, user)) return ChallengeTxOutcome.PasswordChangeRequired
+        if (requiresPasswordFirst(challenge, user)) {
+            repository.consumeChallenge(challenge.id, now)
+            return ChallengeTxOutcome.PasswordChangeRequired
+        }
         val factor = activeFactorOrNull(user.id) ?: return ChallengeTxOutcome.MissingOrExpired
         val seed = sealer.open(user.id, factor.secretSealed!!, factor.encryptionKeyVersion!!)
         val step = TotpEngine.verify(seed, submittedCode, now, lastAcceptedStep = factor.lastAcceptedStep)
@@ -852,23 +891,38 @@ class MfaService(
         user: User,
         currentPassword: String?,
         now: Instant,
+    ): ReplaceStartResult? =
+        when (principal.loginMethod) {
+            LoginMethod.PWD -> verifyLocalPasswordForReplace(user, currentPassword, now)
+            LoginMethod.OIDC -> verifyProviderFreshnessForReplace(principal, now)
+            null -> ReplaceStartResult.FreshPrimaryRequired
+        }
+
+    private fun verifyLocalPasswordForReplace(
+        user: User,
+        currentPassword: String?,
+        now: Instant,
     ): ReplaceStartResult? {
         val credential = if (user.hasLocalPassword) userRepository.findLocalCredential(user.email) else null
-        if (principal.loginMethod != LoginMethod.OIDC && credential != null) {
-            if (currentPassword.isNullOrEmpty()) return ReplaceStartResult.FreshPrimaryRequired
-            val lockedUntil = credential.lockedUntil
-            if (lockedUntil != null && lockedUntil.isAfter(now)) return ReplaceStartResult.AccountLocked
-            if (!secretHasher.verify(credential.passwordHash, currentPassword)) {
-                userRepository.recordLocalLoginFailure(
-                    user.id,
-                    authProperties.local.lockout.maxFailures,
-                    authProperties.local.lockout.durationMinutes,
-                )
-                authCache.invalidateUser(user.id)
-                return ReplaceStartResult.InvalidCredentials
-            }
-            return null
+        if (credential == null || currentPassword.isNullOrEmpty()) return ReplaceStartResult.FreshPrimaryRequired
+        val lockedUntil = credential.lockedUntil
+        if (lockedUntil != null && lockedUntil.isAfter(now)) return ReplaceStartResult.AccountLocked
+        if (!secretHasher.verify(credential.passwordHash, currentPassword)) {
+            userRepository.recordLocalLoginFailure(
+                user.id,
+                authProperties.local.lockout.maxFailures,
+                authProperties.local.lockout.durationMinutes,
+            )
+            authCache.invalidateUser(user.id)
+            return ReplaceStartResult.InvalidCredentials
         }
+        return null
+    }
+
+    private fun verifyProviderFreshnessForReplace(
+        principal: AuthenticatedPrincipal,
+        now: Instant,
+    ): ReplaceStartResult? {
         val primaryAt = principal.primaryAtEpochSeconds ?: return ReplaceStartResult.FreshPrimaryRequired
         val ageSeconds = now.epochSecond - primaryAt
         return if (ageSeconds in 0..MfaTokens.FRESH_PRIMARY_WINDOW_SECONDS) {

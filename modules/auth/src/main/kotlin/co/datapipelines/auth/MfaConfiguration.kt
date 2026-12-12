@@ -4,6 +4,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 
@@ -16,6 +17,7 @@ import org.springframework.transaction.PlatformTransactionManager
  * context can never store unencrypted seeds or skip rate limiting silently.
  */
 @Configuration
+@Import(MfaFactorResetHooksConfiguration::class)
 class MfaConfiguration {
     @Bean
     fun mfaRepository(jdbc: NamedParameterJdbcTemplate): MfaRepository = MfaRepository(jdbc)

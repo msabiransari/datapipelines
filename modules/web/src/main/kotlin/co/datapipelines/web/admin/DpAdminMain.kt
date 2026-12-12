@@ -1,7 +1,9 @@
 package co.datapipelines.web.admin
 
 import co.datapipelines.auth.AuditLogger
-import co.datapipelines.auth.MfaAuditEvents
+import co.datapipelines.auth.MfaFactorReset
+import co.datapipelines.auth.MfaFactorResetHook
+import co.datapipelines.auth.MfaFactorResetHooksConfiguration
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.MfaSealer
 import co.datapipelines.auth.MfaService
@@ -12,6 +14,7 @@ import co.datapipelines.auth.UserRepository
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.KeyProviderConfig
 import co.datapipelines.datasources.crypto.KeyProviders
+import co.datapipelines.persistence.FailureShape
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.boot.Banner
 import org.springframework.boot.WebApplicationType
@@ -27,10 +30,13 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
 import org.springframework.core.env.Environment
 import org.springframework.core.env.MapPropertySource
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
 import java.io.PrintStream
+import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
@@ -57,6 +63,7 @@ object DpAdminMain {
     private const val EXIT_OK = 0
     private const val EXIT_ERROR = 1
     private const val EXIT_USAGE = 2
+    private const val MAX_CAUSE_DEPTH = 16
     private const val BOOTSTRAP_ADMIN_EMAIL_PROPERTY = "datapipelines.auth.bootstrap-admin-email"
 
     @JvmStatic
@@ -80,6 +87,33 @@ object DpAdminMain {
         propertyOverrides: Map<String, Any> = emptyMap(),
         clock: () -> Instant = Instant::now,
         closeContext: (ConfigurableApplicationContext) -> Unit = { it.close() },
+    ): Int =
+        executeWithSeams(
+            args = args,
+            out = out,
+            err = err,
+            propertyOverrides = propertyOverrides,
+            clock = clock,
+            closeContext = closeContext,
+            extraInitializers = emptyList(),
+            beforeIssue = {},
+        )
+
+    /**
+     * Test seam exposing context initializers (to register a recording/throwing
+     * [MfaFactorResetHook] bean in [DpAdminContext]) and a [beforeIssue] hook invoked after target
+     * selection and before the issuing transaction (#1237 r9 C10).
+     */
+    @Suppress("LongParameterList")
+    fun executeWithSeams(
+        args: Array<String>,
+        out: PrintStream,
+        err: PrintStream,
+        propertyOverrides: Map<String, Any> = emptyMap(),
+        clock: () -> Instant = Instant::now,
+        closeContext: (ConfigurableApplicationContext) -> Unit = { it.close() },
+        extraInitializers: List<ApplicationContextInitializer<ConfigurableApplicationContext>> = emptyList(),
+        beforeIssue: () -> Unit = {},
     ): Int {
         val command =
             parseCommand(args) ?: run {
@@ -87,10 +121,10 @@ object DpAdminMain {
                 return EXIT_USAGE
             }
         val outcome =
-            runWithContext(propertyOverrides, err, closeContext) { ctx ->
+            runWithContext(propertyOverrides, err, closeContext, extraInitializers) { ctx ->
                 when (command) {
-                    is Command.BootstrapByMember -> runBootstrapByMember(ctx, command.memberId, err, clock)
-                    Command.BootstrapAdmin -> runBootstrapAdmin(ctx, err, clock)
+                    is Command.BootstrapByMember -> runBootstrapByMember(ctx, command.memberId, err, clock, beforeIssue)
+                    Command.BootstrapAdmin -> runBootstrapAdmin(ctx, err, clock, beforeIssue)
                     is Command.Rewrap -> runRewrap(ctx, command.batchSize, err, clock)
                 }
             }
@@ -176,11 +210,12 @@ object DpAdminMain {
         propertyOverrides: Map<String, Any>,
         err: PrintStream,
         closeContext: (ConfigurableApplicationContext) -> Unit,
+        extraInitializers: List<ApplicationContextInitializer<ConfigurableApplicationContext>>,
         block: (ConfigurableApplicationContext) -> Outcome,
     ): Outcome {
         val ctx =
             try {
-                buildContext(propertyOverrides).run()
+                buildContext(propertyOverrides, extraInitializers).run()
             } catch (e: Exception) {
                 reportFailure(err, e)
                 return FAILED
@@ -200,7 +235,10 @@ object DpAdminMain {
         return outcome
     }
 
-    private fun buildContext(propertyOverrides: Map<String, Any>): SpringApplicationBuilder {
+    private fun buildContext(
+        propertyOverrides: Map<String, Any>,
+        extraInitializers: List<ApplicationContextInitializer<ConfigurableApplicationContext>>,
+    ): SpringApplicationBuilder {
         val defaults =
             mapOf<String, Any>(
                 "spring.flyway.enabled" to "false",
@@ -219,14 +257,29 @@ object DpAdminMain {
                 },
             )
         }
+        extraInitializers.forEach { builder.initializers(it) }
         return builder
     }
 
-    private fun reportFailure(
+    /**
+     * Emits a safe outer diagnostic to [err] (#1237 r9 D12a): prints the exception's message ONLY
+     * when no exception in the cause chain is a [DataAccessException], [TransactionException], or
+     * [SQLException]; for storage failures prints only the bounded class and SQLState form of
+     * [FailureShape] so row values or digests can never leak to stderr.
+     */
+    internal fun reportFailure(
         err: PrintStream,
-        e: Exception,
+        e: Throwable,
     ) {
-        err.println("dp-admin: failed (${e.javaClass.simpleName}): ${e.message ?: "unexpected error"}")
+        val hasStorageCause =
+            generateSequence(e) { it.cause }
+                .take(MAX_CAUSE_DEPTH)
+                .any { it is DataAccessException || it is TransactionException || it is SQLException }
+        if (hasStorageCause) {
+            err.println("dp-admin: failed (${FailureShape.cause(e)}) sql_state=${FailureShape.sqlState(e)}")
+        } else {
+            err.println("dp-admin: failed (${FailureShape.cause(e)}): ${e.message ?: "unexpected error"}")
+        }
     }
 
     private fun runBootstrapByMember(
@@ -234,6 +287,7 @@ object DpAdminMain {
         memberId: UUID,
         err: PrintStream,
         clock: () -> Instant,
+        beforeIssue: () -> Unit,
     ): Outcome {
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val userRepo = UserRepository(jdbc)
@@ -243,7 +297,17 @@ object DpAdminMain {
             err.println("dp-admin: member '$memberId' is missing, inactive, non-human, or not eligible for MFA bootstrap.")
             return FAILED
         }
-        return issueHostBootstrapToken(ctx, user, mfaRepo, err, clock)
+        beforeIssue()
+        return issueHostBootstrapToken(
+            ctx = ctx,
+            memberId = user.id,
+            userRepo = userRepo,
+            mfaRepo = mfaRepo,
+            err = err,
+            clock = clock,
+            revalidateTarget = { fresh -> fresh != null && isEligibleBootstrapTarget(fresh, mfaRepo) },
+            refusalMessage = "dp-admin: member '$memberId' is no longer active or eligible for MFA bootstrap.",
+        )
     }
 
     private fun isEligibleBootstrapTarget(
@@ -256,6 +320,7 @@ object DpAdminMain {
         ctx: ConfigurableApplicationContext,
         err: PrintStream,
         clock: () -> Instant,
+        beforeIssue: () -> Unit,
     ): Outcome {
         val email =
             ctx.environment
@@ -278,20 +343,35 @@ object DpAdminMain {
             err.println("dp-admin: configured bootstrap admin '${admin.id}' must already be an active super admin.")
             return FAILED
         }
-        return issueHostBootstrapToken(ctx, admin, MfaRepository(jdbc), err, clock)
+        beforeIssue()
+        return issueHostBootstrapToken(
+            ctx = ctx,
+            memberId = admin.id,
+            userRepo = UserRepository(jdbc),
+            mfaRepo = MfaRepository(jdbc),
+            err = err,
+            clock = clock,
+            revalidateTarget = { fresh -> fresh != null && fresh.isHuman && fresh.isActive && fresh.isAdmin },
+            refusalMessage = "dp-admin: configured bootstrap admin '${admin.id}' is no longer an active super admin.",
+        )
     }
 
+    @Suppress("LongParameterList")
     private fun issueHostBootstrapToken(
         ctx: ConfigurableApplicationContext,
-        member: User,
+        memberId: UUID,
+        userRepo: UserRepository,
         mfaRepo: MfaRepository,
         err: PrintStream,
         clock: () -> Instant,
+        revalidateTarget: (User?) -> Boolean,
+        refusalMessage: String,
     ): Outcome {
         val dataSource = ctx.getBean(DataSource::class.java)
         val jdbc = ctx.getBean(NamedParameterJdbcTemplate::class.java)
         val objectMapper = ctx.getBean(ObjectMapper::class.java)
         val auditLogger = AuditLogger(jdbc, objectMapper)
+        val resetHooks = ctx.getBeanProvider(MfaFactorResetHook::class.java).orderedStream().toList()
         val tx = TransactionTemplate(DataSourceTransactionManager(dataSource))
         val now = clock()
         val rawToken = MfaTokens.generateOpaqueToken()
@@ -299,33 +379,25 @@ object DpAdminMain {
         val expiresAt = now.plusSeconds(MfaTokens.ENROLLMENT_AUTH_TTL_SECONDS)
         val newEpoch =
             tx.execute {
-                // Lock order (#1237 r2 C6, one order for every MFA transaction): challenge rows,
-                // then the authenticator row, then enrollment-authorization rows.
-                mfaRepo.invalidateOpenChallenges(member.id, now)
-                val epoch = mfaRepo.resetAuthenticator(member.id, now)
-                mfaRepo.revokeOpenEnrollmentAuthorizations(member.id, now)
-                mfaRepo.insertEnrollmentAuthorization(
-                    id = UUID.randomUUID(),
-                    tokenDigest = digest,
-                    memberId = member.id,
-                    issuedBy = null,
+                val freshTarget = userRepo.findById(memberId)
+                if (!revalidateTarget(freshTarget)) return@execute null
+                MfaFactorReset.executeInTransaction(
+                    repository = mfaRepo,
+                    auditLogger = auditLogger,
+                    resetHooks = resetHooks,
+                    targetMemberId = memberId,
+                    actorUserId = null,
                     issuedVia = MfaService.ISSUED_VIA_HOST_BOOTSTRAP,
-                    createdAt = now,
+                    tokenDigest = digest,
+                    now = now,
                     expiresAt = expiresAt,
                 )
-                auditLogger.log(
-                    event = MfaAuditEvents.FACTOR_RESET,
-                    userId = member.id,
-                    details =
-                        mapOf(
-                            "actor" to MfaService.ISSUED_VIA_HOST_BOOTSTRAP,
-                            "via" to MfaService.ISSUED_VIA_HOST_BOOTSTRAP,
-                            "epoch" to epoch,
-                        ),
-                )
-                epoch
-            } ?: error("Bootstrap transaction returned no epoch")
-        err.println("dp-admin: issued 15-minute enrollment token for member=${member.id} epoch=$newEpoch expires_at=$expiresAt")
+            }
+        if (newEpoch == null) {
+            err.println(refusalMessage)
+            return FAILED
+        }
+        err.println("dp-admin: issued 15-minute enrollment token for member=$memberId epoch=$newEpoch expires_at=$expiresAt")
         return Outcome(EXIT_OK, rawToken)
     }
 
@@ -415,6 +487,7 @@ object DpAdminMain {
         DataSourceAutoConfiguration::class,
         JdbcTemplateAutoConfiguration::class,
         JacksonAutoConfiguration::class,
+        MfaFactorResetHooksConfiguration::class,
     )
     class DpAdminContext
 }
