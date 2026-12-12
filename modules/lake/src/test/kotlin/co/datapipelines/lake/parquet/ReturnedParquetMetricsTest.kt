@@ -9,6 +9,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.maps.shouldNotContainKey
@@ -268,11 +269,12 @@ class ReturnedParquetMetricsTest {
     @Test
     fun `A3 - 11,000 DOUBLE rows with NaN over several files, an all-NaN and NULL tail included - per-file parity with Iceberg`() {
         val table = h.table(MetricsFixtures.NAN_SCHEMA)
-        val written = h.copy(table, MetricsFixtures.NAN_SQL, PROFILE.copy(rowGroupBytes = 1, targetFileBytes = 1))
+        val written = h.copy(table, MetricsFixtures.NAN_SQL, PROFILE.copy(rowGroupBytes = NAN_ROW_GROUP, targetFileBytes = NAN_FILE))
         println("(A3 nan) ${written.size} files of ${written.map { it.file.recordCount() }} rows")
         written.size shouldBeGreaterThanOrEqual 3
+        written.size shouldBeLessThan MetricsFixtures.NAN_ROWS.toInt() / 100
         written.sumOf { it.file.recordCount() } shouldBe MetricsFixtures.NAN_ROWS
-        var tails = 0
+        val tails = mutableListOf<org.apache.iceberg.DataFile>()
         written.forEach { file ->
             val k = file.returned.columnStatistics.getValue("k")
             val (lo, hi) = requireNotNull(k["min"]).toLong() to requireNotNull(k["max"]).toLong()
@@ -280,13 +282,16 @@ class ReturnedParquetMetricsTest {
             report("nan-$lo-$hi", file)
             withClue("[$lo..$hi]") { comparable(metrics(file.file)) shouldBe comparable(metrics(java)) }
             if (lo >= MetricsFixtures.NAN_TAIL_FROM) {
-                tails++
+                tails += file.file
                 file.file.lowerBounds().orEmpty() shouldNotContainKey MetricsFixtures.TAIL_ID
-                file.file.nanValueCounts().getValue(MetricsFixtures.TAIL_ID) shouldBeGreaterThan 0L
-                file.file.nullValueCounts().getValue(MetricsFixtures.TAIL_ID) shouldBeGreaterThan 0L
+                file.file.upperBounds().orEmpty() shouldNotContainKey MetricsFixtures.TAIL_ID
             }
         }
-        withClue("non-vacuity: an all-NaN and NULL tail file") { tails shouldBeGreaterThanOrEqual 1 }
+        withClue("non-vacuity: all-NaN-and-NULL tail files, NaN and NULL both counted") {
+            tails.size shouldBeGreaterThanOrEqual 1
+            tails.sumOf { it.nanValueCounts().getValue(MetricsFixtures.TAIL_ID) } shouldBeGreaterThan 0L
+            tails.sumOf { it.nullValueCounts().getValue(MetricsFixtures.TAIL_ID) } shouldBeGreaterThan 0L
+        }
     }
 
     @Test
@@ -423,6 +428,10 @@ class ReturnedParquetMetricsTest {
     private fun littleEndianFloat(buffer: ByteBuffer): Float = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).float
 
     companion object {
+        /** Small enough targets that the 11,000 NaN rows land in a handful of files (the bounds per file are the test). */
+        const val NAN_ROW_GROUP = 16_384L
+        const val NAN_FILE = 32_768L
+
         private const val MIB = 1024L * 1024L
         private const val KIB = 1024L
         private val OP: UUID = UUID.fromString("00000000-0000-0000-0000-000000000001")

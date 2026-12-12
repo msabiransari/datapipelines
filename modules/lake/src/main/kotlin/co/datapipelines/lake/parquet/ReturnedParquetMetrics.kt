@@ -64,6 +64,8 @@ object ReturnedParquetMetrics {
     private val FLOATING = Regex("^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
     private val HOUR_OFFSET = Regex("[+-][0-9]{2}$")
     private val OFFSET = Regex("[+-][0-9]{2}:[0-9]{2}$")
+    private val LOCAL_TIMESTAMP = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?$")
+    private val ZONED_TIMESTAMP = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?[+-][0-9]{2}(?::[0-9]{2})?$")
     private val POSITIVE_INFINITY = setOf("inf", "+inf", "infinity", "+infinity")
     private val NEGATIVE_INFINITY = setOf("-inf", "-infinity")
 
@@ -207,12 +209,14 @@ object ReturnedParquetMetrics {
 
     /**
      * DuckDB's `1969-12-31 23:59:59.999999` (local, read in UTC) or `… 23:59:59.999999+00` (with an offset): the date/time
-     * separator becomes `T`, an hour-only offset `+HH:00`; microseconds since the epoch, before it included.
+     * separator becomes `T`, an hour-only offset `+HH:00`; microseconds since the epoch, before it included. Any other
+     * shape (an ISO `T`, a `Z`, an offset on a local timestamp) is refused.
      */
     private fun timestamp(
         text: String,
         withZone: Boolean,
     ): Long {
+        require((if (withZone) ZONED_TIMESTAMP else LOCAL_TIMESTAMP).matches(text)) { "not DuckDB's timestamp text" }
         val iso = text.replaceFirst(' ', 'T').let { if (HOUR_OFFSET.containsMatchIn(it) && !OFFSET.containsMatchIn(it)) "$it:00" else it }
         val instant =
             if (withZone) OffsetDateTime.parse(iso).toInstant() else LocalDateTime.parse(iso).toInstant(ZoneOffset.UTC)

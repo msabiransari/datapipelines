@@ -130,8 +130,9 @@ class DuckDbParquetCopy private constructor(
             val stem = "$operationId-$taskId"
             val directory = "${tableLocation.trimEnd('/')}/data/$stem"
             val fieldIds = fields.joinToString(", ", prefix = "{", postfix = "}") { "'${it.name()}': ${it.fieldId()}" }
+            val quoted = directory.replace("'", "''")
             val sql =
-                "COPY ($querySql) TO '${directory.replace("'", "''")}' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 3, " +
+                "COPY ($querySql) TO '$quoted' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 3, " +
                     "ROW_GROUP_SIZE_BYTES '${rowGroup}B', FILE_SIZE_BYTES '${profile.targetFileBytes}B', " +
                     "FILENAME_PATTERN '$stem-{i}', FIELD_IDS $fieldIds, RETURN_STATS true)"
             return DuckDbParquetCopy(sql, directory, stem, names, rowGroup)
