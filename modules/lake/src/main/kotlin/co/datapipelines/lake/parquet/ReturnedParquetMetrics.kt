@@ -64,8 +64,9 @@ object ReturnedParquetMetrics {
     private val FLOATING = Regex("^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
     private val HOUR_OFFSET = Regex("[+-][0-9]{2}$")
     private val OFFSET = Regex("[+-][0-9]{2}:[0-9]{2}$")
-    private val LOCAL_TIMESTAMP = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?$")
-    private val ZONED_TIMESTAMP = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?[+-][0-9]{2}(?::[0-9]{2})?$")
+    private const val TIMESTAMP_TEXT = "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?"
+    private val LOCAL_TIMESTAMP = Regex("$TIMESTAMP_TEXT$")
+    private val ZONED_TIMESTAMP = Regex("$TIMESTAMP_TEXT[+-][0-9]{2}(?::[0-9]{2})?$")
     private val POSITIVE_INFINITY = setOf("inf", "+inf", "infinity", "+infinity")
     private val NEGATIVE_INFINITY = setOf("-inf", "-infinity")
 
