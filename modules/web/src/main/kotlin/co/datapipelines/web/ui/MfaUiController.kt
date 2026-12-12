@@ -307,8 +307,13 @@ class MfaUiController(
         response: HttpServletResponse,
     ): ModelAndView {
         val clientIp = clientAddressResolver.clientAddressOf(request)
-        return when (val result = mfaService.startEnrollment(txToken(request), enrollmentToken, clientIp)) {
+        val rawTxToken = txToken(request)
+        return when (val result = mfaService.startEnrollment(rawTxToken, enrollmentToken, clientIp)) {
             is MfaService.EnrollStartResult.DisplayOnce -> {
+                // The start just granted the setup CHALLENGE_TTL_SECONDS from now; the browser's
+                // cookie gets the same five minutes, with the same token through the same builder
+                // (#1237 r8 D12). Only a consumed authorization and a bound seed reach this branch.
+                rawTxToken?.let { response.addCookie(MfaTokens.transactionCookie(it, authProperties)) }
                 view("mfa/enroll-verify", request, displayModel(result.display))
             }
 

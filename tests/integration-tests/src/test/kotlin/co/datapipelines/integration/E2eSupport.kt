@@ -532,6 +532,24 @@ object E2eMfa {
         return (binary % TOTP_MODULO).toString().padStart(6, '0')
     }
 
+    /**
+     * A six-digit code that none of [secrets] accepts around [step] (#1237 r8 D13): outside the
+     * server's window of one step either side, widened by one more step each way because the
+     * test's clock and the application's are read at different moments. A negative case is
+     * derived, never a literal that a random seed could make valid by chance.
+     */
+    fun codeRejectedAt(
+        step: Long,
+        vararg secrets: String,
+    ): String {
+        require(secrets.isNotEmpty()) { "At least one secret is required" }
+        val accepted =
+            secrets.flatMap { secret -> (step - REJECT_RADIUS..step + REJECT_RADIUS).map { totpCode(secret, it) } }.toSet()
+        return (0 until TOTP_MODULO).asSequence().map { it.toString().padStart(6, '0') }.first { it !in accepted }
+    }
+
+    private const val REJECT_RADIUS = 2L
+
     /** Seals [base32Secret] using CredentialEncryptor's exact `version || nonce || ciphertext || tag` format with AAD = memberId. */
     fun sealSeed(
         encryptionKeyBase64: String,

@@ -978,6 +978,20 @@ abstract class BrowserSuite {
             return (binary % TOTP_MODULO).toString().padStart(6, '0')
         }
 
+        /**
+         * A six-digit code that none of [secrets] accepts around [step] (#1237 r8 D13): outside the
+         * server's one-step window, widened by one step each way for the gap between the test's
+         * clock and the application's. A negative case is derived, never a literal.
+         */
+        internal fun codeRejectedAt(
+            step: Long,
+            vararg secrets: String,
+        ): String {
+            require(secrets.isNotEmpty()) { "At least one secret is required" }
+            val accepted = secrets.flatMap { secret -> (step - 2L..step + 2L).map { totpCode(secret, it) } }.toSet()
+            return (0 until TOTP_MODULO).asSequence().map { it.toString().padStart(6, '0') }.first { it !in accepted }
+        }
+
         internal fun nextTotpStep(email: String): Long {
             val key = email.lowercase()
             val center = Instant.now().epochSecond / TOTP_PERIOD_SECONDS

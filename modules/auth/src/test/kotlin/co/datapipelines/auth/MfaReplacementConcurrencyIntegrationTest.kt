@@ -57,13 +57,15 @@ class MfaReplacementConcurrencyIntegrationTest {
                 .shouldBeInstanceOf<MfaService.VerifyResult.Verified>()
 
             // A wrong code on the stale transaction stays a rejected attempt; the right code closes it.
-            service.verifyReplacement(principal, txB.rawTxToken, "000000", clientIp = null) shouldBe
+            val wrongForB = TestMfaSupport.codeRejectedByAll(verifyStep, keyB)
+            service.verifyReplacement(principal, txB.rawTxToken, wrongForB, clientIp = null) shouldBe
                 MfaService.VerifyResult.Rejected(exhausted = false)
             service.verifyReplacement(principal, txB.rawTxToken, TotpEngine.codeAt(keyB, verifyStep), clientIp = null) shouldBe
                 MfaService.VerifyResult.MissingOrExpired
 
             assertWinnerPreservedAndLoserClosed(repository, sealer, audit, user.id, initialEpoch, keyA, keyB, txB.rawTxToken)
-            currentTime = currentTime.plusSeconds(TotpEngine.PERIOD_SECONDS)
+            // The loser's code must be outside the winner's window, or the refusal below could be luck (r8 D13).
+            currentTime = TestMfaSupport.firstInstantRejecting(currentTime.plusSeconds(TotpEngine.PERIOD_SECONDS), keyB, keyA)
             assertLaterSignInAcceptsWinnerOnly(service, user, keyA, keyB, currentTime)
         } finally {
             cleanupMember(jdbc, user.id)

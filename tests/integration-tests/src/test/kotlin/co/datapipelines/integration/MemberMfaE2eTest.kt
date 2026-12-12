@@ -78,7 +78,8 @@ class MemberMfaE2eTest {
         outcome.cookies["dp_session"].shouldNotBeNull()
         sqlNullable("SELECT last_login_at::text FROM public.users WHERE id = '$userId'").shouldNotBeNull()
         sqlInt("SELECT COUNT(*) FROM public.audit_log WHERE user_id = '$userId' AND event = 'auth.login.success'") shouldBe 1
-        sqlInt("SELECT COUNT(*) FROM public.audit_log WHERE user_id = '$userId' AND event = 'auth.factor.enrolled'") shouldBe 1
+        enrolledRows(userId, "start") shouldBe 1
+        enrolledRows(userId, "verified") shouldBe 1
         sqlInt("SELECT COUNT(*) FROM public.workspace_members WHERE user_id = '$userId' AND workspace_id = '$WORKSPACE_ID'") shouldBe 1
 
         // Activating TOTP step replay is rejected on immediate re-login.
@@ -86,6 +87,186 @@ class MemberMfaE2eTest {
         relogin.header("Location") shouldBe "/auth/mfa/challenge"
         postForm("/auth/mfa/challenge", relogin.cookies, mapOf("code" to outcome.activatingCode)).statusCode shouldBe 400
     }
+
+    /**
+     * #1237 r8 D10: a successful start writes `auth.factor.enrolled` with `stage=start` and the
+     * authorization's `via`, in the transaction that consumed it; a refused start writes nothing.
+     * Counted by `details_json->>'stage'`, never by the event name alone.
+     */
+    @Test
+    fun `enrollment start writes one start audit row with stage and via only, and a refused start writes none`() {
+        val abandonEmail = "mfa-abandon-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val abandonId = insertLocalUser(abandonEmail, CHOSEN_PASSWORD, mustChange = false)
+        val abandon = primaryLogin(abandonEmail, CHOSEN_PASSWORD)
+        abandon.header("Location") shouldBe "/auth/mfa/enroll"
+
+        postForm("/auth/mfa/enroll", abandon.cookies, mapOf("stage" to "start", "enrollmentToken" to "not-an-authorization"))
+            .statusCode shouldBe 400
+        enrolledRows(abandonId, "start") shouldBe 0
+
+        val token = E2eMfa.grantEnrollmentAuthorization(postgres.jdbcUrl, postgres.username, postgres.password, abandonEmail, 15L)
+        val started = postForm("/auth/mfa/enroll", abandon.cookies, mapOf("stage" to "start", "enrollmentToken" to token))
+        started.statusCode shouldBe 200
+        enrolledRows(abandonId, "start") shouldBe 1
+        enrolledRows(abandonId, "verified") shouldBe 0
+        val startDetails =
+            sqlNullable(
+                "SELECT details_json::text FROM public.audit_log " +
+                    "WHERE user_id = '$abandonId' AND event = 'auth.factor.enrolled' AND details_json->>'stage' = 'start'",
+            ).shouldNotBeNull()
+        mapper.readValue(startDetails, Map::class.java) shouldBe mapOf("stage" to "start", "via" to "host_bootstrap")
+
+        postForm("/auth/mfa/enroll", abandon.cookies, mapOf("stage" to "start", "enrollmentToken" to token)).statusCode shouldBe 400
+        enrolledRows(abandonId, "start") shouldBe 1
+
+        // Abandoned: the member never verifies. The start stays on record; no session was issued.
+        started.cookie("dp_session").shouldBeNull()
+        enrolledRows(abandonId, "start") shouldBe 1
+        enrolledRows(abandonId, "verified") shouldBe 0
+
+        val verifierEmail = "mfa-verifier-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val verifierId = insertLocalUser(verifierEmail, CHOSEN_PASSWORD, mustChange = false)
+        val verifier = primaryLogin(verifierEmail, CHOSEN_PASSWORD)
+        val outcome = completeAuthorizedEnrollmentWithRedactionCheck(verifierEmail, verifierId, verifier.cookies)
+        outcome.cookies["dp_session"].shouldNotBeNull()
+        enrolledRows(verifierId, "start") shouldBe 1
+        enrolledRows(verifierId, "verified") shouldBe 1
+        val verifiedDetails =
+            sqlNullable(
+                "SELECT details_json::text FROM public.audit_log " +
+                    "WHERE user_id = '$verifierId' AND event = 'auth.factor.enrolled' AND details_json->>'stage' = 'verified'",
+            ).shouldNotBeNull()
+        val verified = mapper.readTree(verifiedDetails)
+        verified.path("reason").asText() shouldBe "initial"
+        verified.path("epoch").isInt shouldBe true
+    }
+
+    /**
+     * #1237 r8 D12, over HTTP with a cookie jar that honours Max-Age. Time passes in the jar and on
+     * the server row together: the jar's clock moves forward and the row's `created_at` and
+     * `expires_at` move back by the same seconds.
+     */
+    @Test
+    fun `a successful enrollment start renews the setup cookie for the server's five minutes and a refused one does not`() {
+        // Member 1: starts 240 s after sign-in and verifies 360 s after it, past the first cookie's deadline.
+        val renewed = signInToEnrollment("mfa-cookie-renew")
+        val firstTx = renewed.jar.setCookie("dp_mfa_tx").shouldNotBeNull()
+        firstTx.attributes["max-age"] shouldBe "300"
+        renewed.advance(240)
+        val token = grantFor(renewed.email)
+        val start = postForm("/auth/mfa/enroll", renewed.jar.present(), mapOf("stage" to "start", "enrollmentToken" to token))
+        start.statusCode shouldBe 200
+        renewed.jar.absorb(start)
+        renewed.advance(120)
+        val presented = renewed.jar.present()
+        val secret = E2eMfa.extractManualSecret(start.asString())
+        val code = E2eMfa.totpCode(secret, E2eMfa.currentStep())
+        val verified = postForm("/auth/mfa/enroll", presented, mapOf("stage" to "verify", "code" to code))
+        // The behaviour first (360 s after sign-in the setup still completes), then the cookie that carries it.
+        verified.statusCode shouldBe 302
+        verified.header("Location") shouldBe "/dashboard"
+        presented.containsKey("dp_mfa_tx") shouldBe true
+        val renewedTx = SetCookie.find(start, "dp_mfa_tx").shouldNotBeNull()
+        (renewedTx.value == firstTx.value) shouldBe true
+        renewedTx.attributes.filterKeys { it != "expires" } shouldBe firstTx.attributes.filterKeys { it != "expires" }
+
+        // Member 2: the renewed cookie ends with the server's deadline, and the server refuses past it.
+        val lapsed = signInToEnrollment("mfa-cookie-lapse")
+        val lapsedToken =
+            lapsed.jar
+                .setCookie("dp_mfa_tx")
+                .shouldNotBeNull()
+                .value
+        lapsed.advance(240)
+        val lapsedStart =
+            postForm("/auth/mfa/enroll", lapsed.jar.present(), mapOf("stage" to "start", "enrollmentToken" to grantFor(lapsed.email)))
+        lapsedStart.statusCode shouldBe 200
+        lapsed.jar.absorb(lapsedStart)
+        lapsed.advance(301)
+        lapsed.jar.present().containsKey("dp_mfa_tx") shouldBe false
+        val lapsedCode = E2eMfa.totpCode(E2eMfa.extractManualSecret(lapsedStart.asString()), E2eMfa.currentStep())
+        val byHand =
+            postForm(
+                "/auth/mfa/enroll",
+                lapsed.jar.present() + ("dp_mfa_tx" to lapsedToken),
+                mapOf(
+                    "stage" to "verify",
+                    "code" to lapsedCode,
+                ),
+            )
+        byHand.statusCode shouldBe 302
+        byHand.header("Location").shouldNotBeNull() shouldContain "/login"
+
+        // Member 3: a refused start sends no cookie and leaves the server deadline where it was.
+        val refused = signInToEnrollment("mfa-cookie-refused")
+        refused.advance(240)
+        val deadlineBefore = challengeDeadline(refused.userId)
+        val refusedStart =
+            postForm("/auth/mfa/enroll", refused.jar.present(), mapOf("stage" to "start", "enrollmentToken" to "not-an-authorization"))
+        refusedStart.statusCode shouldBe 400
+        SetCookie.find(refusedStart, "dp_mfa_tx").shouldBeNull()
+        refused.jar.absorb(refusedStart)
+        challengeDeadline(refused.userId) shouldBe deadlineBefore
+        refused.advance(61)
+        refused.jar.present().containsKey("dp_mfa_tx") shouldBe false
+    }
+
+    private inner class EnrollingMember(
+        val email: String,
+        val userId: String,
+        val jar: CookieJar,
+    ) {
+        /** Moves the jar's clock forward and the member's open challenge back by [seconds]. */
+        fun advance(seconds: Long) {
+            jar.advance(seconds)
+            sqlExec(
+                "UPDATE public.member_mfa_challenges " +
+                    "SET created_at = created_at - INTERVAL '$seconds seconds', expires_at = expires_at - INTERVAL '$seconds seconds' " +
+                    "WHERE member_id = '$userId' AND consumed_at IS NULL",
+            )
+        }
+    }
+
+    private fun signInToEnrollment(prefix: String): EnrollingMember {
+        val email = "$prefix-${UUID.randomUUID().toString().take(8)}@e2e.test"
+        val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
+        val jar = CookieJar()
+        val page = given().port(port).get("/login")
+        page.statusCode shouldBe 200
+        jar.absorb(page)
+        val csrf = Regex("""name="_csrf" value="([^"]+)"""").find(page.asString()).shouldNotBeNull().groupValues[1]
+        val login =
+            given()
+                .port(port)
+                .cookies(jar.present())
+                .contentType(ContentType.URLENC)
+                .formParam("_csrf", csrf)
+                .formParam("email", email)
+                .formParam("password", CHOSEN_PASSWORD)
+                .redirects()
+                .follow(false)
+                .post("/login")
+        login.header("Location") shouldBe "/auth/mfa/enroll"
+        jar.absorb(login)
+        return EnrollingMember(email, userId, jar)
+    }
+
+    private fun grantFor(email: String): String =
+        E2eMfa.grantEnrollmentAuthorization(postgres.jdbcUrl, postgres.username, postgres.password, email, 15L)
+
+    private fun challengeDeadline(userId: String): String =
+        sqlNullable(
+            "SELECT expires_at::text FROM public.member_mfa_challenges WHERE member_id = '$userId' AND consumed_at IS NULL",
+        ).shouldNotBeNull()
+
+    private fun enrolledRows(
+        userId: String,
+        stage: String,
+    ): Int =
+        sqlInt(
+            "SELECT COUNT(*) FROM public.audit_log " +
+                "WHERE user_id = '$userId' AND event = 'auth.factor.enrolled' AND details_json->>'stage' = '$stage'",
+        )
 
     private fun assertDeferredSideEffectsUnwritten(userId: String) {
         sqlNullable("SELECT last_login_at::text FROM public.users WHERE id = '$userId'").shouldBeNull()
@@ -174,7 +355,8 @@ class MemberMfaE2eTest {
                 postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "start", "enrollmentToken" to rawAuthToken))
                     .statusCode shouldBe 400
 
-                val wrongVerify = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to "000000"))
+                val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), manualSecret)
+                val wrongVerify = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to wrongCode))
                 wrongVerify.statusCode shouldBe 400
                 wrongVerify.asString() shouldNotContain manualSecret
                 wrongVerify.asString() shouldNotContain "data:image/svg+xml"
@@ -241,7 +423,7 @@ class MemberMfaE2eTest {
     fun `challenge enforces expiry, five-failure exhaustion, cancellation, exact HTTP methods, and same-origin`() {
         val email = "mfa-chal-${UUID.randomUUID().toString().take(8)}@e2e.test"
         val userId = insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
-        E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
 
         assertExactMfaHttpMethods()
 
@@ -277,10 +459,11 @@ class MemberMfaE2eTest {
 
         // Five consecutive wrong codes exhaust the challenge.
         val exhaust = primaryLogin(email, CHOSEN_PASSWORD)
+        val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), secret)
         repeat(4) {
-            postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to "999999")).statusCode shouldBe 400
+            postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to wrongCode)).statusCode shouldBe 400
         }
-        val fifth = postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to "999999"))
+        val fifth = postForm("/auth/mfa/challenge", exhaust.cookies, mapOf("code" to wrongCode))
         fifth.statusCode shouldBe 302
         fifth.header("Location") shouldBe "/login?error=mfa_failed"
     }
@@ -311,7 +494,8 @@ class MemberMfaE2eTest {
         foreign.asString() shouldContain "auth.csrf.invalid"
 
         val edgeOrigin = "https://$EDGE_HOST"
-        val wrong = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to "000000"), origin = edgeOrigin, host = EDGE_HOST)
+        val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), secret)
+        val wrong = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to wrongCode), origin = edgeOrigin, host = EDGE_HOST)
         wrong.statusCode shouldBe 400
         wrong.asString() shouldNotContain "auth.csrf.invalid"
 
@@ -588,12 +772,13 @@ class MemberMfaE2eTest {
         // 1. Admission limiter (default 5 per 60s): 6th MFA POST for the same member gets 429 + Retry-After.
         val email = "mfa-rl-${UUID.randomUUID().toString().take(8)}@e2e.test"
         insertLocalUser(email, CHOSEN_PASSWORD, mustChange = false)
-        E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
+        val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, email, ENCRYPTION_KEY)
         val first = primaryLogin(email, CHOSEN_PASSWORD)
-        repeat(4) { postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "111111")).statusCode shouldBe 400 }
-        postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to "111111")).statusCode shouldBe 302
+        val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), secret)
+        repeat(4) { postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to wrongCode)).statusCode shouldBe 400 }
+        postForm("/auth/mfa/challenge", first.cookies, mapOf("code" to wrongCode)).statusCode shouldBe 302
         val second = primaryLogin(email, CHOSEN_PASSWORD)
-        val throttled = postForm("/auth/mfa/challenge", second.cookies, mapOf("code" to "111111"))
+        val throttled = postForm("/auth/mfa/challenge", second.cookies, mapOf("code" to wrongCode))
         throttled.statusCode shouldBe 429
         throttled.header("Retry-After").toInt() shouldBeGreaterThanOrEqual 1
 

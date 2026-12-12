@@ -99,14 +99,15 @@ class MemberMfaTwoReplicaE2eTest {
     fun `shared Redis MFA admission budget holds across both replicas`() {
         val email = "budget-${UUID.randomUUID().toString().take(8)}@replica.test"
         insertLocalUser(email, PASSWORD)
-        E2eMfa.seedActiveFactorForEmail(pg.jdbcUrl, pg.username, pg.password, email, ENCRYPTION_KEY)
+        val secret = E2eMfa.seedActiveFactorForEmail(pg.jdbcUrl, pg.username, pg.password, email, ENCRYPTION_KEY)
 
         val txA = primaryLogin(portA, email, PASSWORD)
         val txB = primaryLogin(portB, email, PASSWORD)
-        repeat(3) { postChallenge(portA, txA, "111111").statusCode shouldBe 400 }
-        repeat(2) { postChallenge(portB, txB, "111111").statusCode shouldBe 400 }
+        val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), secret)
+        repeat(3) { postChallenge(portA, txA, wrongCode).statusCode shouldBe 400 }
+        repeat(2) { postChallenge(portB, txB, wrongCode).statusCode shouldBe 400 }
 
-        val sixth = postChallenge(portB, txB, "111111")
+        val sixth = postChallenge(portB, txB, wrongCode)
         sixth.statusCode shouldBe 429
         sixth.header("Retry-After").toInt() shouldBeGreaterThanOrEqual 1
     }

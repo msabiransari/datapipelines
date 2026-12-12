@@ -5,6 +5,9 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import com.microsoft.playwright.options.Cookie
+import com.microsoft.playwright.options.SameSiteAttribute
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
@@ -65,14 +68,18 @@ class MemberMfaBrowserTest : BrowserSuite() {
         page.locator("#mfa-manual-secret").count() shouldBe 0
         page.locator(".app-mfa-qr").count() shouldBe 0
 
+        // #1237 r8 D12: what a browser holds four and a half minutes after sign-in — the same
+        // cookie with 30 s left. A successful start renews it for the server's five minutes.
+        val heldTx = ageTransactionCookie(secondsLeft = 30L)
         page.fill("input[name='enrollmentToken']", enrollToken)
         page.click("form[action='/auth/mfa/enroll'] button[type=submit]")
         page.locator("#mfa-manual-secret").waitFor()
+        assertTransactionCookieRenewed(heldTx)
         val secret = page.locator("#mfa-manual-secret").innerText().replace(Regex("\\s+"), "")
         assertDisplayedQr(email, secret)
 
         // Wrong code retry screen never re-displays the secret or QR.
-        page.fill("#mfa-enroll-code", "000000")
+        page.fill("#mfa-enroll-code", codeRejectedAt(Instant.now().epochSecond / 30L, secret))
         page.click("form[action='/auth/mfa/enroll'] button[type=submit]")
         page.locator("[role='alert']").waitFor()
         page.locator("#mfa-manual-secret").count() shouldBe 0
@@ -84,6 +91,39 @@ class MemberMfaBrowserTest : BrowserSuite() {
         landOnDashboard()
         return secret
     }
+
+    /** Rewrites the browser's `dp_mfa_tx` with the same value and attributes and [secondsLeft] to live; returns its value. */
+    private fun ageTransactionCookie(secondsLeft: Long): String {
+        val context = page.context()
+        val held = context.cookies(mfaEnrollUrl()).single { it.name == MFA_TX_COOKIE }
+        context.addCookies(
+            listOf(
+                Cookie(MFA_TX_COOKIE, held.value)
+                    .setDomain(held.domain)
+                    .setPath(held.path)
+                    .setHttpOnly(held.httpOnly)
+                    .setSecure(held.secure)
+                    .setSameSite(held.sameSite)
+                    .setExpires((Instant.now().epochSecond + secondsLeft).toDouble()),
+            ),
+        )
+        val aged = context.cookies(mfaEnrollUrl()).single { it.name == MFA_TX_COOKIE }
+        (aged.expires <= Instant.now().epochSecond + secondsLeft.toDouble()) shouldBe true
+        return held.value
+    }
+
+    private fun assertTransactionCookieRenewed(heldValue: String) {
+        val renewed = page.context().cookies(mfaEnrollUrl()).single { it.name == MFA_TX_COOKIE }
+        withClue("dp_mfa_tx after a successful start (value never printed)") {
+            (renewed.value == heldValue) shouldBe true
+            (renewed.expires >= Instant.now().epochSecond + RENEWED_AT_LEAST_SECONDS.toDouble()) shouldBe true
+            renewed.httpOnly shouldBe true
+            renewed.sameSite shouldBe SameSiteAttribute.LAX
+            renewed.path shouldBe "/auth/mfa"
+        }
+    }
+
+    private fun mfaEnrollUrl(): String = "$baseUrl/auth/mfa/enroll"
 
     private fun performVoluntaryReplacement(
         email: String,
@@ -212,6 +252,10 @@ class MemberMfaBrowserTest : BrowserSuite() {
 
     companion object {
         private const val DATA_PREFIX = "data:image/svg+xml;base64,"
+        private const val MFA_TX_COOKIE = "dp_mfa_tx"
+
+        /** Five minutes from the start, less a margin for the page round trip. */
+        private const val RENEWED_AT_LEAST_SECONDS = 240L
         private val VIEW_BOX = Regex("""viewBox="0 0 (\d+) \1"""")
     }
 }

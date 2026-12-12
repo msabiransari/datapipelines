@@ -656,6 +656,13 @@ class MfaService(
                 newExpiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
             )
         if (!bound) return EnrollStartResult.MissingOrExpired
+        // Audit the consume of the enrollment authorization in the same transaction as the consume
+        // and the bind (#1237 r8 D10): `stage` and `via` only — never a token, digest, seed or URI.
+        auditLogger.log(
+            event = MfaAuditEvents.FACTOR_ENROLLED,
+            userId = user.id,
+            details = mapOf("stage" to "start", "via" to consumedAuth.issuedVia),
+        )
         val uri = TotpEngine.otpauthUri(user.email, rawSeed)
         val label = BidiSanitizer.sanitize("${user.displayName} (${user.email})")
         return EnrollStartResult.DisplayOnce(
