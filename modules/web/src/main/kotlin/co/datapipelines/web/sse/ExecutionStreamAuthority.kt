@@ -1,6 +1,9 @@
 package co.datapipelines.web.sse
 
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveSessionAssurance
+import co.datapipelines.auth.LiveSessionAuthorityOutcome
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.UserService
@@ -49,15 +52,18 @@ import java.util.UUID
  *     policy cut like any other, close reason `expired` (observability §4.2). No second parse,
  *     no client-supplied value, no new store read.
  *
- * Every read goes through the existing caches; a tick costs no database read beyond the TTL's.
- * An answer that cannot be established (a store error behind an expired cache entry) is NO:
- * fail closed — an open stream never keeps serving on an unknown answer.
+ * Liveness, identity and memberships go through the existing caches; live MFA assurance
+ * ([LiveSessionAssurance]) performs one uncached primary-key read per judgement of a session stream
+ * so a factor reset cuts open streams at their next write or heartbeat (#1237 r9 D1).
+ * An answer that cannot be established (a store error behind an expired cache entry or the live
+ * factor read) is NO: fail closed — an open stream never keeps serving on an unknown answer.
  */
 class ExecutionStreamAuthority(
     private val executions: ExecutionRepository,
     private val liveness: PrincipalLiveness,
     private val workspaces: WorkspaceService,
     private val users: UserService,
+    private val mfaRepository: MfaRepository,
     /** Test seam: the instant "now" is judged at. House pattern — [ExecutionStream]'s own. */
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
@@ -115,6 +121,9 @@ class ExecutionStreamAuthority(
         // is, the same cut a fresh request would meet at the credential filter. What reaches
         // here is the standing itself.
         if (liveness.check(subscriber.userId, pin = null) != null) return false
+        if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
+            return false
+        }
         val user = users.snapshot(subscriber.userId) ?: return false
         // The identity refresh FIRST: `is_admin` is a per-request read on the request path
         // (D-R1), and the resolution below branches on it (D-R8), so a demoted super admin must

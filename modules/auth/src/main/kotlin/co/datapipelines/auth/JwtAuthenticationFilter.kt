@@ -113,29 +113,19 @@ class JwtAuthenticationFilter(
     ): LiveSessionAuthority {
         // A user the store no longer has is not live (PrincipalLiveness, auth.md §9): the same
         // `auth.principal_deactivated` a deactivated person's session answers, cookie cleared.
-        val authority =
-            mfaRepository.readLiveSessionAuthority(userId)
-                ?: throw PrincipalDeactivatedException(userId)
-        val problem: AuthException? =
-            when {
-                !authority.isHuman -> {
-                    SessionInvalidException("Session subject is not a person")
-                }
+        val outcome = LiveSessionAssurance.check(mfaRepository, userId, tokenEpoch)
+        if (outcome is LiveSessionAuthorityOutcome.Valid) return outcome.authority
+        val problem: AuthException =
+            when (outcome) {
+                LiveSessionAuthorityOutcome.UserMissing,
+                LiveSessionAuthorityOutcome.UserInactive,
+                -> PrincipalDeactivatedException(userId)
 
-                !authority.isActive -> {
-                    PrincipalDeactivatedException(userId)
-                }
+                LiveSessionAuthorityOutcome.NotHuman -> SessionInvalidException("Session subject is not a person")
 
-                !authority.hasActiveFactor || authority.factorEpoch != tokenEpoch -> {
-                    MfaRequiredException("Session MFA assurance is no longer valid")
-                }
-
-                else -> {
-                    null
-                }
+                LiveSessionAuthorityOutcome.MfaInvalid -> MfaRequiredException("Session MFA assurance is no longer valid")
             }
-        if (problem != null) throw problem
-        return authority
+        throw problem
     }
 
     private fun buildPrincipal(

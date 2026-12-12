@@ -1,5 +1,6 @@
 package co.datapipelines.web.parameters.stream
 
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceService
@@ -26,7 +27,8 @@ class ParameterEvaluationStreamConfiguration {
         liveness: PrincipalLiveness,
         workspaces: WorkspaceService,
         users: UserService,
-    ): ParameterEvaluationStreamAuthority = ParameterEvaluationStreamAuthority(liveness, workspaces, users)
+        mfaRepository: MfaRepository,
+    ): ParameterEvaluationStreamAuthority = ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository)
 
     @Bean
     fun parameterEvaluationStreamRegistry(

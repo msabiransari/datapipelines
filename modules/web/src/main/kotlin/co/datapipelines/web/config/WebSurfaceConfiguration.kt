@@ -170,9 +170,10 @@ class WebSurfaceConfiguration {
         principalLiveness: co.datapipelines.auth.PrincipalLiveness,
         workspaceService: co.datapipelines.auth.WorkspaceService,
         userService: co.datapipelines.auth.UserService,
+        mfaRepository: co.datapipelines.auth.MfaRepository,
     ): co.datapipelines.web.sse.ExecutionStreamAuthority =
         co.datapipelines.web.sse
-            .ExecutionStreamAuthority(executions, principalLiveness, workspaceService, userService)
+            .ExecutionStreamAuthority(executions, principalLiveness, workspaceService, userService, mfaRepository)
 
     /**
      * The execution registry plus the one per-user SSE cap's other two terms (#384). Both are read
