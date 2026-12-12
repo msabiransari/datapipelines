@@ -73,14 +73,14 @@ class SharedContextSchedulingTest {
                 PipelineCompositionE2eTest::class.java, // V30_TwoOidc singleton
                 FamilyRootsReleaseCascadeE2eTest::class.java, // G01_OneOidc dirty
                 ParameterCascadeE2eTest::class.java, // G02_TwoOidc clean
-                DependenciesGoldenE2eTest::class.java, // G01_OneOidc clean
+                LifecycleAuditE2eTest::class.java, // G01_OneOidc clean
                 OidcOnlyRegressionE2eTest::class.java, // G02_TwoOidc clean
                 TemplateImportClosureE2eTest::class.java, // G01_OneOidc clean
             )
         val ordered = applyOrderer(SharedContextClassOrderer(), classes)
         ordered shouldBe
             listOf(
-                DependenciesGoldenE2eTest::class.java,
+                LifecycleAuditE2eTest::class.java,
                 TemplateImportClosureE2eTest::class.java,
                 FamilyRootsReleaseCascadeE2eTest::class.java,
                 OidcOnlyRegressionE2eTest::class.java,
@@ -96,7 +96,7 @@ class SharedContextSchedulingTest {
             listOf(
                 FamilyRootsReleaseCascadeE2eTest::class.java, // G01_OneOidc dirty
                 OidcOnlyRegressionE2eTest::class.java, // G02_TwoOidc clean
-                DependenciesGoldenE2eTest::class.java, // G01_OneOidc clean
+                LifecycleAuditE2eTest::class.java, // G01_OneOidc clean
                 ParameterCascadeE2eTest::class.java, // G02_TwoOidc clean
                 TemplateImportClosureE2eTest::class.java, // G01_OneOidc clean
                 SharedContextSchedulingTest::class.java, // Module-local class with no Spring context
@@ -106,7 +106,7 @@ class SharedContextSchedulingTest {
         ordered shouldBe
             listOf(
                 TemplateImportClosureE2eTest::class.java,
-                DependenciesGoldenE2eTest::class.java,
+                LifecycleAuditE2eTest::class.java,
                 FamilyRootsReleaseCascadeE2eTest::class.java,
                 ParameterCascadeE2eTest::class.java,
                 OidcOnlyRegressionE2eTest::class.java,
