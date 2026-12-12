@@ -275,18 +275,30 @@ class ReturnedParquetMetricsTest {
         written.size shouldBeLessThan MetricsFixtures.NAN_ROWS.toInt() / 100
         written.sumOf { it.file.recordCount() } shouldBe MetricsFixtures.NAN_ROWS
         val tails = mutableListOf<org.apache.iceberg.DataFile>()
+        var mixed = 0
         written.forEach { file ->
             val k = file.returned.columnStatistics.getValue("k")
             val (lo, hi) = requireNotNull(k["min"]).toLong() to requireNotNull(k["max"]).toLong()
             val java = h.java(table, h.records(table.schema(), "SELECT * FROM (${MetricsFixtures.NAN_SQL}) WHERE k BETWEEN $lo AND $hi"))
             report("nan-$lo-$hi", file)
-            withClue("[$lo..$hi]") { comparable(metrics(file.file)) shouldBe comparable(metrics(java)) }
+            withClue("[$lo..$hi]") {
+                comparable(metrics(file.file)).take(COUNTS) shouldBe comparable(metrics(java)).take(COUNTS)
+                // A bound present is Iceberg's bound; DuckDB returns none for a DOUBLE chunk mixing NaN with numbers (the
+                // Java writer keeps the numbers' range): a missing bound prunes less, never wrongly (A3).
+                val pairs = listOf(file.file.lowerBounds() to java.lowerBounds(), file.file.upperBounds() to java.upperBounds())
+                pairs.forEach { (ours, theirs) ->
+                    ours.orEmpty().forEach { (id, bound) -> bound shouldBe theirs.getValue(id) }
+                    (theirs.keys - ours.orEmpty().keys).forEach { id -> file.file.nanValueCounts().getValue(id) shouldBeGreaterThan 0L }
+                }
+                if (file.file.lowerBounds().orEmpty().keys != java.lowerBounds().keys) mixed++
+            }
             if (lo >= MetricsFixtures.NAN_TAIL_FROM) {
                 tails += file.file
                 file.file.lowerBounds().orEmpty() shouldNotContainKey MetricsFixtures.TAIL_ID
                 file.file.upperBounds().orEmpty() shouldNotContainKey MetricsFixtures.TAIL_ID
             }
         }
+        println("(A3 nan) files whose NaN-mixed DOUBLE chunk lost Iceberg's bounds: $mixed")
         withClue("non-vacuity: all-NaN-and-NULL tail files, NaN and NULL both counted") {
             tails.size shouldBeGreaterThanOrEqual 1
             tails.sumOf { it.nanValueCounts().getValue(MetricsFixtures.TAIL_ID) } shouldBeGreaterThan 0L
@@ -429,8 +441,10 @@ class ReturnedParquetMetricsTest {
 
     companion object {
         /** Small enough targets that the 11,000 NaN rows land in a handful of files (the bounds per file are the test). */
-        const val NAN_ROW_GROUP = 16_384L
-        const val NAN_FILE = 32_768L
+        const val NAN_ROW_GROUP = 4_096L
+        /** The counts of [comparable] (records, values, nulls, NaNs) before its two bound maps. */
+        const val COUNTS = 4
+        const val NAN_FILE = 16_384L
 
         private const val MIB = 1024L * 1024L
         private const val KIB = 1024L

@@ -343,7 +343,7 @@ class CompactionRewriteIntegrationTest {
         val before = multiset(h.rows(table))
         h.measure()
 
-        h.run(table, listOf(h.part())).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+        runDone(table, DuckDbTestScratch(LakeDefinitionsHarness.BUCKET))
 
         val t = h.load(table)
         val outputs = h.files(table)
@@ -392,7 +392,7 @@ class CompactionRewriteIntegrationTest {
         h.measure()
         val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
 
-        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+        runDone(table, port)
 
         port.statements.single() shouldContain "ROW_GROUP_SIZE_BYTES '${64 * KIB}B', FILE_SIZE_BYTES '${16 * MIB}B'"
         val t = h.load(table)
@@ -410,7 +410,7 @@ class CompactionRewriteIntegrationTest {
     }
 
     /**
-     * §0.3 finding 1 and G1 (design record D3): a sort that spills (a 32 MB engine limit on about 60 MB of input) over
+     * §0.3 finding 1 and G1 (design record D3): a sort that spills (a 160 MB engine limit on about 245 MB of input) over
      * four threads with insertion order preserved writes several multi-row-group files, each in Iceberg's order and
      * disjoint from the next. The test scratch samples its spill directory to show the sort spilled.
      */
@@ -429,7 +429,7 @@ class CompactionRewriteIntegrationTest {
         h.measure()
         val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, memoryLimit = SPILL_MEMORY, sampleSpill = true)
 
-        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+        runDone(table, port)
 
         println("(D3) spill peaks ${port.spillPeaks}")
         withClue("the sort spilled") { port.spillPeaks.single() shouldBeGreaterThan 0L }
@@ -462,12 +462,21 @@ class CompactionRewriteIntegrationTest {
         h.measure()
         val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
 
-        h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText() shouldBe MaintenanceOutcome.DONE.wire
+        runDone(table, port)
 
         port.statements.single() shouldContain "ROW_GROUP_SIZE_BYTES '8388608B', FILE_SIZE_BYTES '${16 * MIB}B'"
         multiset(h.rows(table)) shouldBe before
         val t = h.load(table)
         h.files(table).forEach { footerFollowsA3(t, it) }
+    }
+
+    /** One run of [table]'s compaction through [port] that must end `done`; a failure shows the part's captured throw. */
+    private fun runDone(
+        table: co.datapipelines.lake.maintenance.MaintenanceTable,
+        port: DuckDbTestScratch,
+    ) {
+        val outcome = h.run(table, listOf(h.part(port))).getValue("compaction")["outcome"].asText()
+        withClue("the part's failures: ${h.failures.map { it.toString() }}") { outcome shouldBe MaintenanceOutcome.DONE.wire }
     }
 
     /** A.3 on a compacted file: the schema's field ids applied, zstd everywhere, filters by the encoding rule. */
@@ -514,11 +523,11 @@ class CompactionRewriteIntegrationTest {
         const val SORT_ROWS = 18_000
         const val SORT_INPUTS = 3
         const val SORT_SEED = 300
-        const val SPILL_ROWS = 240_000
-        const val SPILL_PAD = 256
-        const val SPILL_INPUTS = 6
+        const val SPILL_ROWS = 480_000
+        const val SPILL_PAD = 512
+        const val SPILL_INPUTS = 24
         const val SPILL_SEED = 31L
-        const val SPILL_MEMORY = "32MB"
+        const val SPILL_MEMORY = "160MB"
         const val KIB = 1024L
         const val FULL_FILE_ROWS = 13_000
         const val BIG_FILE_ROWS = 20_000
