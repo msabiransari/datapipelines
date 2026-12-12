@@ -260,8 +260,6 @@ class ParquetAppendWriterOrderedIntegrationTest {
                 val written = writer.write(table, input, UUID.randomUUID(), 1, small) {}
                 println("(F1) ${written.files.size} files; statements ${input.statements}")
                 input.orders.last() shouldBe listOf(LakeOrderKey(1, signedZeroTieBreak = true), LakeOrderKey(2))
-                input.statements.last() shouldBe
-                    "SELECT * FROM append_input799 ORDER BY #1 ASC NULLS FIRST, (#1 = 0.0 AND NOT signbit(#1)) ASC, 2 ASC NULLS FIRST"
                 written.rows shouldBe F1_ROW_COUNT.toLong()
                 written.files.size shouldBeGreaterThanOrEqual 3
                 assertInTableOrder(table, written.files)
@@ -282,6 +280,10 @@ class ParquetAppendWriterOrderedIntegrationTest {
                     val ordered = files.sortedWith { a, b -> compare(table, a.first(), b.first()) }.flatten()
                     val bits = ordered.map { (it.getField("approx") as Double?)?.let(java.lang.Double::doubleToRawLongBits) }
                     bits.lastIndexOf(NEGATIVE_ZERO_BITS) shouldBeLessThan bits.indexOf(0L)
+                }
+                withClue("the write scan's text, last: the order assertions above are the ones a missing tie-breaker trips") {
+                    input.statements.last() shouldBe
+                        "SELECT * FROM append_input799 ORDER BY #1 ASC NULLS FIRST, (#1 = 0.0 AND NOT signbit(#1)) ASC, 2 ASC NULLS FIRST"
                 }
             }
         }
