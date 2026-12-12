@@ -185,6 +185,7 @@ class SessionEndedBrowserTest : BrowserSuite() {
         val user = seedLocalUser(uniqueEmail("$slug-" + suffix()), generatedPassword("pw"), mustChange = false)
         login(user.email, user.oneTimePassword)
         landOnDashboard()
+        awaitDashboardPanels()
         val traffic = Traffic(user.email)
         val byRequest = java.util.IdentityHashMap<com.microsoft.playwright.Request, Seen>()
         page.onRequest { request ->
@@ -199,6 +200,19 @@ class SessionEndedBrowserTest : BrowserSuite() {
             }
         }
         return traffic
+    }
+
+    /**
+     * #1268: the dashboard loads its stats and recent-runs panels itself (`hx-trigger="load"`, each
+     * swapped out by its answer). A panel request still in flight when [endSession] runs races the
+     * case: one that leaves with the planted invalid `dp_session` is answered with that cookie
+     * cleared (`JwtAuthenticationFilter`), so the plant vanishes before it is read back, and any
+     * late `401` can send the page to `/login` before the action under test. Both panels answer first.
+     */
+    private fun awaitDashboardPanels() {
+        named(page, "the dashboard's self-loading panels") {
+            page.waitForFunction("() => document.querySelector('[hx-trigger=\"load\"]') === null")
+        }
     }
 
     /** Ends the session the way [ending] says, keeping `dp_csrf`. Cookie NAMES only are ever printed. */
