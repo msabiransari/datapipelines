@@ -108,40 +108,59 @@ internal class DuckDbSubScratchFiles(
     val tempDir: Path = dir.resolve("tmp")
 
     /**
-     * Creates the parent's spill directory and the child's directory owner-only (`rwx------`) when missing. An existing
-     * one must not be a symbolic link, must be a directory and must belong to the process user; it is then made
-     * owner-only (the parent engine creates its spill directory with the process umask when it spills first).
+     * Verifies the parent's spill directory and creates an exclusive owner-only child. A parent created by the
+     * engine before this open may still have permissions from the process umask.
      */
     fun prepare() {
-        ownerOnlyDirectory(parentDir)
-        ownerOnlyDirectory(dir)
+        require(!Files.isSymbolicLink(parentDir)) { "a sub-scratch parent is a symbolic link" }
+        try {
+            createDirectory(parentDir)
+        } catch (_: FileAlreadyExistsException) {
+            // The parent engine may have spilled already. Verify the existing directory before tightening it.
+        }
+        verifyDirectory(parentDir)
+        if (posix) permissions(parentDir).setPermissions(OWNER_ONLY)
+
+        require(!Files.isSymbolicLink(dir) && !Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+            "the sub-scratch child already exists"
+        }
+        createDirectory(dir)
+        verifyDirectory(dir)
+        if (posix && permissions(dir).readAttributes().permissions() != OWNER_ONLY) {
+            throw IOException("the sub-scratch child is not owner-only")
+        }
     }
 
     /** Removes the child's subtree only, never following a symbolic link; what could not be deleted is returned. */
     fun delete(): List<Pair<Path, IOException>> =
         try {
-            DuckDbStagingFiles.deleteTree(dir)
+            verifyDirectory(parentDir)
+            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                verifyDirectory(dir)
+                DuckDbStagingFiles.deleteTree(dir)
+            }
             emptyList()
         } catch (e: IOException) {
             listOf(dir to e)
         }
 
-    private fun ownerOnlyDirectory(path: Path) {
-        require(!Files.isSymbolicLink(path)) { "a sub-scratch directory is a symbolic link" }
-        val posix = "posix" in path.fileSystem.supportedFileAttributeViews()
-        try {
-            if (posix) Files.createDirectory(path, PosixFilePermissions.asFileAttribute(OWNER_ONLY)) else Files.createDirectory(path)
-        } catch (_: FileAlreadyExistsException) {
-            // Checked below like a new one: not a link, a directory, the process user's.
-        }
-        require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-            "a sub-scratch path is not a directory"
+    private val posix = "posix" in parentDir.fileSystem.supportedFileAttributeViews()
+
+    private fun createDirectory(path: Path) {
+        if (posix) Files.createDirectory(path, PosixFilePermissions.asFileAttribute(OWNER_ONLY)) else Files.createDirectory(path)
+    }
+
+    private fun permissions(path: Path): PosixFileAttributeView =
+        Files.getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+
+    private fun verifyDirectory(path: Path) {
+        if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("a sub-scratch path is not a directory")
         }
         if (posix) {
             val owner = Files.getOwner(path, LinkOption.NOFOLLOW_LINKS)
             val processUser = path.fileSystem.userPrincipalLookupService.lookupPrincipalByName(UnixSystem().uid.toString())
-            require(owner == processUser) { "a sub-scratch directory does not belong to the process user" }
-            Files.getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).setPermissions(OWNER_ONLY)
+            if (owner != processUser) throw IOException("a sub-scratch directory does not belong to the process user")
         }
     }
 
@@ -176,11 +195,13 @@ internal class DuckDbSubScratchDatabase(
     private var inFlight = 0
     private var finalized = false
 
+    @Suppress("TooGenericExceptionCaught", "ThrowingExceptionFromFinally") // Rethrow cleanup only when there is no primary failure.
     override fun <T> withRoot(body: (Connection) -> T): T {
         synchronized(state) {
             check(!closing && !parentClosing()) { "sub-scratch database of execution $executionId is closed" }
             inFlight++
         }
+        var primary: Throwable? = null
         try {
             return oneBody.withLock {
                 val result =
@@ -195,8 +216,16 @@ internal class DuckDbSubScratchDatabase(
                 }
                 result
             }
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
         } finally {
-            leave()
+            try {
+                leave()
+            } catch (cleanup: Throwable) {
+                val failure = primary ?: throw cleanup
+                if (failure !== cleanup) failure.addSuppressed(cleanup)
+            }
         }
     }
 

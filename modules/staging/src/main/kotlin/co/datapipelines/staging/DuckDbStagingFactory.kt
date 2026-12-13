@@ -194,7 +194,7 @@ class DuckDbStagingFactory internal constructor(
      * child slot and the parent's cleanup hold are taken first ([DuckDbStaging.holdChild]: refused before any file is
      * touched); then the directories, the root, the settings (the request's memory and threads, spill inside the child,
      * `max_temp_directory_size` = the parent's reservation), the trusted initializer, the lock, the read-back and the
-     * combined measurement. A failure closes what was opened, removes the child's subtree and returns the hold; a parent
+     * combined measurement. A failure closes what was opened, removes a verified new child and returns the hold; a parent
      * that started closing meanwhile gets no child ([IllegalStateException]).
      */
     @Suppress("TooGenericExceptionCaught", "ThrowsCount") // every failure discards the child; setup failures are sanitized
@@ -208,10 +208,12 @@ class DuckDbStagingFactory internal constructor(
         val files = DuckDbSubScratchFiles(parent.files.tempDir, request.name)
         var root: DuckDBConnection? = null
         var handedOut = false
+        var childCreated = false
         try {
             val failure: Exception =
                 try {
                     files.prepare()
+                    childCreated = true
                     val opened = connect("$URL_PREFIX${files.database}", openProperties()).unwrap(DuckDBConnection::class.java)
                     root = opened
                     applySubScratchConfiguration(opened, files, request, reservationBytes, executionId)
@@ -237,13 +239,26 @@ class DuckDbStagingFactory internal constructor(
                 }
             throw creationFailed(executionId, failure)
         } finally {
-            if (!handedOut) {
-                runCatching { root?.close() }
+            if (!handedOut) abandonSubScratch(root, files, executionId, childCreated, release)
+        }
+    }
+
+    private fun abandonSubScratch(
+        root: Connection?,
+        files: DuckDbSubScratchFiles,
+        executionId: UUID,
+        childCreated: Boolean,
+        release: () -> Unit,
+    ) {
+        runCatching { root?.close() }
+        try {
+            if (childCreated) {
                 files.delete().forEach { (path, e) ->
                     log.warn("DuckDB sub-scratch path {} of failed open {} not deleted: {}", path, executionId, e.message)
                 }
-                release()
             }
+        } finally {
+            release()
         }
     }
 
@@ -281,6 +296,7 @@ class DuckDbStagingFactory internal constructor(
     }
 
     /** The child's finalizer, once: root closed, its subtree removed, the parent's cleanup hold returned. Never throws. */
+    @Suppress("TooGenericExceptionCaught") // A driver close failure must leave file cleanup and release reachable.
     private fun finalizeSubScratch(
         executionId: UUID,
         root: Connection,
@@ -290,7 +306,7 @@ class DuckDbStagingFactory internal constructor(
         try {
             try {
                 root.close()
-            } catch (e: SQLException) {
+            } catch (e: Exception) {
                 log.warn(
                     "{}: DuckDB sub-scratch root close failed for execution {}: {}",
                     StagingErrorCodes.CLEANUP_FAILED,
@@ -416,6 +432,7 @@ class DuckDbStagingFactory internal constructor(
     }
 
     /** The finalizer the last lease out (or `close()`) runs exactly once; never throws an Exception. */
+    @Suppress("TooGenericExceptionCaught") // A driver close failure must leave file cleanup and release reachable.
     private fun finalize(
         executionId: UUID,
         root: Connection,
@@ -425,7 +442,7 @@ class DuckDbStagingFactory internal constructor(
         try {
             try {
                 root.close()
-            } catch (e: SQLException) {
+            } catch (e: Exception) {
                 log.warn(
                     "{}: DuckDB staging root close failed for execution {}: {}",
                     StagingErrorCodes.CLEANUP_FAILED,

@@ -9,9 +9,12 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -387,6 +390,136 @@ class TrustedScratchDatabaseTest {
         parent.close()
         factory.budget.reservedBytes shouldBe 0L
         released.get() shouldBe 1
+    }
+
+    enum class RejectedScratchPath {
+        SPILL_LINK,
+        CHILD_LINK,
+        DANGLING_CHILD_LINK,
+        SPILL_FILE,
+        CHILD_FILE,
+        EXISTING_CHILD,
+    }
+
+    @ParameterizedTest
+    @EnumSource(RejectedScratchPath::class)
+    fun `failed sub-scratch open preserves rejected paths and returns the hold`(kind: RejectedScratchPath) {
+        val factory = duckFactory(scratch)
+        val preparation = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val files = DuckDbSubScratchFiles(DuckDbStagingFiles(scratch, preparation.executionId).tempDir, WRITER)
+        val externalChild = Files.createDirectory(outside.resolve(WRITER))
+        val keep = Files.writeString(externalChild.resolve("keep.txt"), "keep")
+        val sibling = Files.writeString(outside.resolve("sibling.txt"), "sibling")
+        preparation.open().use {
+            val checkRejectedEntry = installRejectedPath(kind, files, externalChild)
+            shouldThrow<DatapipelinesException> {
+                preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+            }.code shouldBe StagingErrorCodes.CREATION_FAILED
+            checkRejectedEntry()
+            Files.readString(keep) shouldBe "keep"
+            Files.readString(sibling) shouldBe "sibling"
+            factory.budget.reservedBytes shouldBe RESERVATION
+            released.get() shouldBe 0
+        }
+        Files.readString(keep) shouldBe "keep"
+        Files.readString(sibling) shouldBe "sibling"
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    private fun installRejectedPath(
+        kind: RejectedScratchPath,
+        files: DuckDbSubScratchFiles,
+        externalChild: Path,
+    ): () -> Unit =
+        when (kind) {
+            RejectedScratchPath.SPILL_LINK -> {
+                putLink(files.parentDir, outside)
+            }
+
+            RejectedScratchPath.SPILL_FILE -> {
+                putFile(files.parentDir)
+            }
+
+            else -> {
+                Files.createDirectory(files.parentDir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+                when (kind) {
+                    RejectedScratchPath.CHILD_LINK -> putLink(files.dir, externalChild)
+                    RejectedScratchPath.DANGLING_CHILD_LINK -> putLink(files.dir, outside.resolve("missing"))
+                    RejectedScratchPath.CHILD_FILE -> putFile(files.dir)
+                    RejectedScratchPath.EXISTING_CHILD -> putFile(Files.createDirectory(files.dir).resolve("keep.txt"))
+                    else -> error("expected a rejected child path")
+                }
+            }
+        }
+
+    private fun putLink(
+        path: Path,
+        target: Path,
+    ): () -> Unit {
+        Files.createSymbolicLink(path, target)
+        return {
+            Files.isSymbolicLink(path) shouldBe true
+            Files.readSymbolicLink(path) shouldBe target
+        }
+    }
+
+    private fun putFile(path: Path): () -> Unit {
+        Files.writeString(path, "owned by the fixture")
+        return { Files.readString(path) shouldBe "owned by the fixture" }
+    }
+
+    @Test
+    fun `sub-scratch deletion refuses a replaced parent or child directory`() {
+        val parentDir = scratch.resolve("spill")
+        val files = DuckDbSubScratchFiles(parentDir, WRITER)
+        val externalChild = Files.createDirectory(outside.resolve(WRITER))
+        val keep = Files.writeString(externalChild.resolve("keep.txt"), "keep")
+        files.prepare()
+        Files.delete(files.dir)
+        val childLink = putLink(files.dir, externalChild)
+        files.delete().single().first shouldBe files.dir
+        childLink()
+        Files.delete(files.dir)
+        Files.delete(parentDir)
+        val parentLink = putLink(parentDir, outside)
+        files.delete().single().first shouldBe files.dir
+        parentLink()
+        Files.readString(keep) shouldBe "keep"
+    }
+
+    @Test
+    fun `withRoot preserves the body failure when deferred finalization throws`() {
+        val id = UUID.randomUUID()
+        val primary = IllegalStateException("body failure")
+        val teardown = IllegalStateException("teardown failure")
+        val finalized = AtomicInteger()
+        val child =
+            DuckDbSubScratchDatabase(
+                id,
+                mockk(),
+                RESERVATION,
+                DuckDbEngineFailures(id, CHILD_MEMORY, RESERVATION),
+                measureParent = { 0L },
+                parentClosing = { false },
+            ) {
+                finalized.incrementAndGet()
+                throw teardown
+            }
+        val caught =
+            shouldThrow<IllegalStateException> {
+                child.withRoot {
+                    child.close()
+                    finalized.get() shouldBe 0
+                    throw primary
+                }
+            }
+        caught shouldBeSameInstanceAs primary
+        caught.suppressed.toList() shouldBe listOf(teardown)
+        child.close()
+        finalized.get() shouldBe 1
     }
 
     @Test
