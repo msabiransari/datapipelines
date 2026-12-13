@@ -37,6 +37,8 @@ class MfaPurgeAndLockOrderIntegrationTest {
 
     @Test
     fun `purge skips a held renewing setup without waiting, deletes unheld expired rows, and purges once released`() {
+        // The purge counts rows across the whole table, which other suites also use on SharedPostgres.
+        jdbc.jdbcTemplate.update("DELETE FROM public.member_mfa_challenges")
         val member = insertMember("purge-skip")
         val pool = Executors.newSingleThreadExecutor()
         try {
