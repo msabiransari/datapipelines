@@ -12,6 +12,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
