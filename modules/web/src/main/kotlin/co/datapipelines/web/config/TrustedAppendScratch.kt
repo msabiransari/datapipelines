@@ -159,14 +159,20 @@ class TrustedAppendScratch(
         @Suppress("TooGenericExceptionCaught") // Preserve the drop failure if discarding also fails.
         override fun clear() {
             if (databaseToClear() == null) return
-            withOperationLock {
-                val db = databaseToClear() ?: return@withOperationLock
-                try {
-                    db.withRoot { connection -> connection.createStatement().use { it.execute("DROP TABLE IF EXISTS $STAGED_TABLE") } }
-                } catch (primary: Throwable) {
-                    discardAfter(primary)
-                    throw primary
-                }
+            try {
+                operationLock.lockInterruptibly()
+            } catch (interrupted: InterruptedException) {
+                discardAfter(interrupted)
+                throw interrupted
+            }
+            try {
+                val db = databaseToClear() ?: return
+                db.withRoot { connection -> connection.createStatement().use { it.execute("DROP TABLE IF EXISTS $STAGED_TABLE") } }
+            } catch (primary: Throwable) {
+                discardAfter(primary)
+                throw primary
+            } finally {
+                operationLock.unlock()
             }
         }
 

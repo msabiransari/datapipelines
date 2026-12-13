@@ -338,6 +338,24 @@ class TrustedAppendScratchTest {
 
     enum class FailedCall { STAGE, COPY, CLEAR, LATE_OPEN }
 
+    @Test
+    fun `an interrupted clear discards the staged database and refuses reuse`() {
+        val delivery = trackedDelivery()
+        val session = track(delivery.writer(HttpsLakeMinio.storage(delivery.bucket)))
+        session.stageRows(1)
+        Thread.currentThread().interrupt()
+        try {
+            shouldThrow<InterruptedException> { session.clear() }
+        } finally {
+            Thread.interrupted()
+        }
+        Files.exists(delivery.child) shouldBe false
+        assertWriterClosed(session)
+        delivery.factory.budget.reservedBytes shouldBe RESERVATION
+        delivery.parent.close()
+        delivery.assertReleased()
+    }
+
     @ParameterizedTest
     @EnumSource(FailedCall::class)
     fun `teardown failure is suppressed on the caller's failure`(call: FailedCall) {
