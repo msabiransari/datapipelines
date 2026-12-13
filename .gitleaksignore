@@ -9,3 +9,7 @@ daedc74826edd84e33862fca03c53acdcaddeee0:tests/integration-tests/src/test/kotlin
 # 2026-11-23 #1039: synthetic Idempotency-Key canary for a redaction regression test.
 # Exact historical introduction fingerprint.
 c39d7b7a2629d5603d621613b7d2392901be7e01:tests/integration-tests/src/test/kotlin/co/datapipelines/integration/PublishedMutationServeIntegrationTest.kt:generic-api-key:1295
+
+# 2026-12-13 #1237: synthetic JWT canary for a toString redaction test; never signed with a real key.
+# Exact historical introduction fingerprint.
+a5ad80bdb5bb366a4d681e5834b1dd5211c921ff:modules/auth/src/test/kotlin/co/datapipelines/auth/MfaSecretRedactionTest.kt:jwt:64

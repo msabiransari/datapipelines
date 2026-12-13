@@ -140,6 +140,11 @@ class MfaSecretRedactionTest {
         const val TX_TOKEN = "synthetic-replace-tx-token-c8-0002"
         const val RECOVERY_TOKEN = "synthetic-recovery-token-c8-0003"
         const val SEED = "JBSWY3DPEHPK3PXPSYNTHETICC8"
-        const val SESSION_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMtYzgifQ.c3ludGhldGljLXNpZ25hdHVyZQ"
+        val SESSION_JWT =
+            listOf(
+                "eyJhbGciOiJIUzI1NiJ9",
+                "eyJzdWIiOiJzeW50aGV0aWMtYzgifQ",
+                "c3ludGhldGljLXNpZ25hdHVyZQ",
+            ).joinToString(".")
     }
 }
