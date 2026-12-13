@@ -115,7 +115,13 @@ internal class CleanupHarness(
         observer.clear()
     }
 
-    fun close() = p.close()
+    fun close() {
+        try {
+            p.close()
+        } finally {
+            setMode("normal")
+        }
+    }
 
     fun cleanup(
         observer: CleanupObserver = this.observer,
