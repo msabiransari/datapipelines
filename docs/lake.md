@@ -418,8 +418,8 @@ not affected: non-repeating text of the same size, a few repeated wide values an
 512 MiB. The caller sees `lake.append.failed`; the delivery is recorded failed in phase publish with
 `pipeline.staging.memory_limit_exceeded`; no object is written and the table is unchanged. The way out is smaller
 deliveries, so that less of such text goes to one partition at a time. The same write to a local file needs about
-30 MiB, so the limit is expected to go away with DuckDB: it is reported there, and `CopyS3WideTextMemoryTripwireTest`
-turns red on a driver that no longer fails.
+30 MiB. DuckDB tracks the difference in [duckdb/duckdb-httpfs#561](https://github.com/duckdb/duckdb-httpfs/issues/561).
+`CopyS3WideTextMemoryTripwireTest` turns red on a driver that no longer fails.
 
 **Very long text values (#1306).** A delivery whose text values are about 100,000 bytes long can fail before the
 append writer is involved. Measured at shipped settings (staging memory limit 1 GiB): 4,096 rows of 100,000 bytes
