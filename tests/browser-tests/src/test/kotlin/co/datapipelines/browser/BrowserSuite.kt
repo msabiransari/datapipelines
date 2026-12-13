@@ -184,6 +184,15 @@ abstract class BrowserSuite {
         tracingThisTest = true
     }
 
+    /** Asserts a page contains a public marker without including page markup in the failure. */
+    protected fun assertRedactedPageContains(
+        content: String,
+        marker: String,
+        what: String,
+    ) {
+        if (!content.contains(marker)) throw AssertionError("Expected $what to contain its required marker (page redacted)")
+    }
+
     /**
      * Explicit, bounded readiness for public marketing and docs geometry/contrast checks:
      * waits for `load`, then uses Playwright's timeout-bounded `waitForFunction` (never an

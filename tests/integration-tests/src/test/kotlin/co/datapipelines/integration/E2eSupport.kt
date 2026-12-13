@@ -588,6 +588,49 @@ object E2eMfa {
         }
     }
 
+    /** Asserts a body contains a public marker without printing the body on failure. */
+    fun assertRedactedContains(
+        body: String,
+        marker: String,
+        what: String,
+    ) {
+        if (!body.contains(marker)) throw AssertionError("Expected $what to contain its required marker (value redacted)")
+    }
+
+    /** Compares guarded strings without printing either value on failure. */
+    fun assertRedactedEquals(
+        actual: String,
+        expected: String,
+        what: String,
+    ) {
+        if (actual != expected) throw AssertionError("Expected $what to equal its expected value (values redacted)")
+    }
+
+    /** Asserts output is empty without printing any unexpected output. */
+    fun assertRedactedEmpty(
+        output: String,
+        what: String,
+    ) {
+        if (output.isNotEmpty()) throw AssertionError("Expected $what to be empty (value redacted)")
+    }
+
+    /** Checks a guarded value against a pattern without printing either on failure. */
+    fun assertRedactedMatches(
+        value: String,
+        pattern: Regex,
+        what: String,
+    ) {
+        if (!pattern.matches(value)) throw AssertionError("Expected $what to match its pattern (value redacted)")
+    }
+
+    /** Checks a guarded value contains non-whitespace without printing it on failure. */
+    fun assertRedactedNotBlank(
+        value: String,
+        what: String,
+    ) {
+        if (value.isBlank()) throw AssertionError("Expected $what to be non-blank (value redacted)")
+    }
+
     private const val REJECT_RADIUS = 2L
 
     /** Seals [base32Secret] using CredentialEncryptor's exact `version || nonce || ciphertext || tag` format with AAD = memberId. */

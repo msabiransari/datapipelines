@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -313,16 +314,16 @@ class MemberMfaE2eTest {
                 .get("/auth/mfa/enroll")
         blankGet.statusCode shouldBe 200
         blankGet.header("Cache-Control") shouldContain "no-store"
-        blankGet.asString() shouldNotContain "mfa-manual-secret"
-        blankGet.asString() shouldNotContain "otpauth://"
-        blankGet.asString() shouldNotContain "data:image/svg+xml"
+        E2eMfa.assertRedactedDoesNotContain(blankGet.asString(), "mfa-manual-secret", "blank enrollment form (mfa-manual-secret)")
+        E2eMfa.assertRedactedDoesNotContain(blankGet.asString(), "otpauth://", "blank enrollment form (otpauth://)")
+        E2eMfa.assertRedactedDoesNotContain(blankGet.asString(), "data:image/svg+xml", "blank enrollment form (data:image/svg+xml)")
 
         val unauthEmail = "mfa-unauth-${UUID.randomUUID().toString().take(8)}@e2e.test"
         insertLocalUser(unauthEmail, CHOSEN_PASSWORD, mustChange = false)
         val unauthCookies = primaryLogin(unauthEmail, CHOSEN_PASSWORD).cookies
         val badStart = postForm("/auth/mfa/enroll", unauthCookies, mapOf("stage" to "start", "enrollmentToken" to "not-valid"))
         badStart.statusCode shouldBe 400
-        badStart.asString() shouldNotContain "mfa-manual-secret"
+        E2eMfa.assertRedactedDoesNotContain(badStart.asString(), "mfa-manual-secret", "refused enrollment form (mfa-manual-secret)")
 
         val expiredToken = E2eMfa.grantEnrollmentAuthorization(postgres.jdbcUrl, postgres.username, postgres.password, unauthEmail, -5L)
         postForm("/auth/mfa/enroll", unauthCookies, mapOf("stage" to "start", "enrollmentToken" to expiredToken)).statusCode shouldBe 400
@@ -348,8 +349,8 @@ class MemberMfaE2eTest {
                 val started = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "start", "enrollmentToken" to rawAuthToken))
                 started.statusCode shouldBe 200
                 started.header("Cache-Control") shouldContain "no-store"
-                started.asString() shouldContain "data:image/svg+xml;base64,"
-                started.asString() shouldContain "otpauth://totp/"
+                E2eMfa.assertRedactedContains(started.asString(), "data:image/svg+xml;base64,", "authorized enrollment form")
+                E2eMfa.assertRedactedContains(started.asString(), "otpauth://totp/", "authorized enrollment form")
                 manualSecret = E2eMfa.extractManualSecret(started.asString())
 
                 postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "start", "enrollmentToken" to rawAuthToken))
@@ -359,7 +360,7 @@ class MemberMfaE2eTest {
                 val wrongVerify = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to wrongCode))
                 wrongVerify.statusCode shouldBe 400
                 E2eMfa.assertRedactedDoesNotContain(wrongVerify.asString(), manualSecret, "enroll retry body")
-                wrongVerify.asString() shouldNotContain "data:image/svg+xml"
+                E2eMfa.assertRedactedDoesNotContain(wrongVerify.asString(), "data:image/svg+xml", "enrollment retry QR")
 
                 activatingCode = E2eMfa.totpCode(manualSecret, E2eMfa.currentStep())
                 val verified = postForm("/auth/mfa/enroll", enrollCookies, mapOf("stage" to "verify", "code" to activatingCode))
@@ -491,13 +492,13 @@ class MemberMfaE2eTest {
                 host = EDGE_HOST,
             )
         foreign.statusCode shouldBe 403
-        foreign.asString() shouldContain "auth.csrf.invalid"
+        E2eMfa.assertRedactedContains(foreign.asString(), "auth.csrf.invalid", "foreign-origin verification response")
 
         val edgeOrigin = "https://$EDGE_HOST"
         val wrongCode = E2eMfa.codeRejectedAt(E2eMfa.currentStep(), secret)
         val wrong = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to wrongCode), origin = edgeOrigin, host = EDGE_HOST)
         wrong.statusCode shouldBe 400
-        wrong.asString() shouldNotContain "auth.csrf.invalid"
+        E2eMfa.assertRedactedDoesNotContain(wrong.asString(), "auth.csrf.invalid", "same-origin code rejection (auth.csrf.invalid)")
 
         val code = E2eMfa.totpCode(secret, E2eMfa.currentStep())
         val admitted = postForm("/auth/mfa/challenge", primary.cookies, mapOf("code" to code), origin = edgeOrigin, host = EDGE_HOST)
@@ -680,7 +681,7 @@ class MemberMfaE2eTest {
                 mapOf("stage" to "start", "currentCode" to E2eMfa.totpCode(secret, step)),
             )
         freshStart.statusCode shouldBe 200
-        freshStart.asString() shouldContain "mfa-manual-secret"
+        E2eMfa.assertRedactedContains(freshStart.asString(), "mfa-manual-secret", "fresh enrollment form")
     }
 
     @Test
@@ -733,7 +734,7 @@ class MemberMfaE2eTest {
                 .header("Origin", "http://localhost:$port")
                 .post("/api/v1/auth/mfa/members/$targetId/recovery")
         refusedMember.statusCode shouldBe 403
-        refusedMember.asString() shouldContain "auth.role_required"
+        E2eMfa.assertRedactedContains(refusedMember.asString(), "auth.role_required", "member recovery refusal")
 
         val refusedKey =
             given()
@@ -741,7 +742,7 @@ class MemberMfaE2eTest {
                 .header("DP-API-Key", MCP_KEY.plaintext)
                 .post("/api/v1/auth/mfa/members/$targetId/recovery")
         refusedKey.statusCode shouldBe 403
-        refusedKey.asString() shouldContain "endpoint.key_kind_refused"
+        E2eMfa.assertRedactedContains(refusedKey.asString(), "endpoint.key_kind_refused", "key recovery refusal")
 
         // Super admin recovers target -> 200 no-store, increments epoch, invalidates target session immediately.
         val superSession = E2eSession.jwt(JWT_SECRET, SUPER_ADMIN_ID, "mfa-super@e2e.test", workspace = WORKSPACE_NAME)
@@ -854,13 +855,13 @@ class MemberMfaE2eTest {
                     val resp = postWithoutValidCsrf(c.path, c.cookies, c.params, csrfParam, keyHeader)
                     io.kotest.assertions.withClue("route=${c.name} carrier=$carrierName token=$tokenMode") {
                         resp.statusCode shouldBe 403
-                        resp.asString() shouldContain "auth.csrf.invalid"
+                        E2eMfa.assertRedactedContains(resp.asString(), "auth.csrf.invalid", "MFA CSRF refusal")
                         challengeSnapshot(c.userId) shouldBe snapshotBefore
                     }
                 }
             }
         }
-        sqlNullable("SELECT password_hash FROM public.users WHERE id = '$pwId'") shouldBe pwHashBefore
+        (sqlNullable("SELECT password_hash FROM public.users WHERE id = '$pwId'") == pwHashBefore) shouldBe true
         assertReplaceCsrfWithKeyHeaders(carriers)
     }
 
@@ -943,7 +944,7 @@ class MemberMfaE2eTest {
                 )
             io.kotest.assertions.withClue("replace carrier=$carrierName") {
                 resp.statusCode shouldBe 403
-                resp.asString() shouldContain "auth.csrf.invalid"
+                E2eMfa.assertRedactedContains(resp.asString(), "auth.csrf.invalid", "MFA CSRF refusal")
                 sqlInt("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = '$repId'") shouldBe 0
             }
         }
@@ -967,9 +968,9 @@ class MemberMfaE2eTest {
                 .follow(false)
                 .get("/auth/mfa/enroll")
         secondGet.statusCode shouldBe 200
-        secondGet.asString() shouldNotContain "mfa-manual-secret"
-        secondGet.asString() shouldNotContain "otpauth://"
-        secondGet.asString() shouldNotContain "data:image/svg+xml"
+        E2eMfa.assertRedactedDoesNotContain(secondGet.asString(), "mfa-manual-secret", "second enrollment GET (mfa-manual-secret)")
+        E2eMfa.assertRedactedDoesNotContain(secondGet.asString(), "otpauth://", "second enrollment GET (otpauth://)")
+        E2eMfa.assertRedactedDoesNotContain(secondGet.asString(), "data:image/svg+xml", "second enrollment GET (data:image/svg+xml)")
         E2eMfa.assertRedactedDoesNotContain(secondGet.asString(), firstSecret, "second GET enroll body")
         sqlBool(
             "SELECT pending_secret_sealed IS NOT NULL FROM public.member_mfa_challenges " +
@@ -1029,7 +1030,7 @@ class MemberMfaE2eTest {
         val wrongRetry =
             postForm("/auth/mfa/replace", txCookies, mapOf("stage" to "verify", "code" to E2eMfa.codeRejectedAt(step, newSecret)))
         wrongRetry.statusCode shouldBe 400
-        wrongRetry.asString() shouldContain """name="stage" value="cancel""""
+        E2eMfa.assertRedactedContains(wrongRetry.asString(), """name="stage" value="cancel"""", "replacement retry form")
 
         // stage=cancel without CSRF token -> 403, row untouched.
         val snapshotBefore = challengeSnapshot(userId)
@@ -1141,6 +1142,56 @@ class MemberMfaE2eTest {
         errContains.message.shouldNotBeNull() shouldNotContain sentinel
     }
 
+    @Test
+    fun `redacted contains failure omits the guarded body`() {
+        val sentinel = "SYNTHETIC-GUARDED-BODY"
+        val failure =
+            shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedContains(sentinel, "public marker", "synthetic body")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
+    }
+
+    @Test
+    fun `redacted equality failure omits both guarded values`() {
+        val sentinel = "SYNTHETIC-GUARDED-VALUE"
+        val failure =
+            shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedEquals("actual $sentinel", "expected $sentinel", "synthetic comparison")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
+    }
+
+    @Test
+    fun `redacted empty failure omits the guarded output`() {
+        val sentinel = "SYNTHETIC-GUARDED-OUTPUT"
+        val failure =
+            shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedEmpty(sentinel, "synthetic output")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
+    }
+
+    @Test
+    fun `redacted pattern failure omits the guarded output`() {
+        val sentinel = "SYNTHETIC-GUARDED-OUTPUT"
+        val failure =
+            shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedMatches(sentinel, Regex("[0-9]+"), "synthetic output")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
+    }
+
+    @Test
+    fun `redacted not-blank failure omits the guarded whitespace`() {
+        val sentinel = "\t \t"
+        val failure =
+            shouldThrow<AssertionError> {
+                E2eMfa.assertRedactedNotBlank(sentinel, "synthetic output")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
+    }
+
     @Suppress("LongParameterList")
     private fun assertSingleHopRestart(
         prefix: String,
@@ -1243,7 +1294,7 @@ class MemberMfaE2eTest {
                 .accept("application/json")
                 .get("/api/v1/auth/me")
         api.statusCode shouldBe 401
-        api.asString() shouldContain "auth.mfa_required"
+        E2eMfa.assertRedactedContains(api.asString(), "auth.mfa_required", "stale session API response")
         api.headers.getValues("Set-Cookie").any { it.startsWith("dp_session=;") || it.contains("Max-Age=0") } shouldBe true
 
         val html =

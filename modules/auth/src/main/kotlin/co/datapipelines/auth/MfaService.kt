@@ -210,6 +210,7 @@ class MfaService(
      * `LocalPasswordService.changeOwn`, consumes the challenge, and inserts the successor in ONE
      * PostgreSQL transaction (#1237 r9 D4). Never issues `dp_session`. Failure outcomes (wrong
      * current password, policy, locked) commit so the failure counter and audit row persist.
+     * Expiry is evaluated using the clock after acquiring the challenge row lock.
      */
     fun changePasswordPreSession(
         rawTxToken: String?,
@@ -219,11 +220,11 @@ class MfaService(
     ): PasswordStepResult {
         if (rawTxToken.isNullOrBlank()) return PasswordStepResult.MissingOrExpired
         val txDigest = MfaTokens.sha256Hex(rawTxToken)
-        val now = clock()
         var memberIdToInvalidate: UUID? = null
         val outcome =
             tx.execute { status ->
                 val challenge = repository.findChallengeForUpdate(txDigest) ?: return@execute PasswordStepResult.MissingOrExpired
+                val now = clock()
                 if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.LOGIN_PASSWORD) {
                     return@execute PasswordStepResult.MissingOrExpired
                 }

@@ -54,6 +54,7 @@ class MfaUiController(
     private val authProperties: AuthProperties,
     private val clientAddressResolver: ClientAddressResolver,
     private val themeResolver: ThemeResolver,
+    private val uiProperties: UiProperties,
     private val authErrorWriter: AuthErrorWriter,
 ) : ShellPage {
     @GetMapping("/auth/mfa/password")
@@ -597,7 +598,8 @@ class MfaUiController(
         ModelAndView(
             template,
             buildMap {
-                put("activeTheme", themeResolver.resolve(request))
+                // The error page must render even when the user store is unavailable.
+                put("activeTheme", if (template == "mfa/status-error") uiProperties.theme else themeResolver.resolve(request))
                 putAll(extra)
             },
             status,

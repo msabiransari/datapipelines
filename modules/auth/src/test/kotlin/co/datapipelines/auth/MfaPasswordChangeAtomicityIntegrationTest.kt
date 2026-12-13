@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -21,6 +22,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Proves that forced password change (`changePasswordPreSession`) commits the password update,
@@ -52,6 +54,57 @@ class MfaPasswordChangeAtomicityIntegrationTest {
             users.findById(user.id).shouldNotBeNull().mustChangePassword shouldBe true
             passwordChangedAuditCount(user.id) shouldBe 0
         } finally {
+            cleanupMember(user.id)
+        }
+    }
+
+    @Test
+    fun `password change is refused when the transaction expires while waiting for its lock`() {
+        val user = insertForcedUser("pw-expiry")
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val repo = MfaRepository(jdbc)
+            val now = AtomicReference(Instant.now())
+            val service = newService(repo, clock = now::get)
+            val started = service.beginPrimaryLogin(user, LoginMethod.PWD, "local")
+            val digest = MfaTokens.sha256Hex(started.rawToken)
+            jdbc.jdbcTemplate.update("UPDATE public.users SET failed_login_count = 1 WHERE id = ?", user.id)
+            val before = users.findLocalCredential(user.email).shouldNotBeNull()
+
+            val submission =
+                checkNotNull(
+                    TransactionTemplate(txManager).execute {
+                        val locked = repo.findChallengeForUpdate(digest).shouldNotBeNull()
+                        val holderPid = checkNotNull(jdbc.jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Int::class.javaObjectType))
+                        val pending =
+                            pool.submit(
+                                Callable {
+                                    service.changePasswordPreSession(started.rawToken, OLD_PASSWORD, NEW_PASSWORD_A, NEW_PASSWORD_A)
+                                },
+                            )
+                        awaitBlockedBy(holderPid, "%member_mfa_challenges%")
+                        now.set(locked.expiresAt.plusSeconds(1))
+                        pending
+                    },
+                )
+
+            val result = submission.get(15, TimeUnit.SECONDS)
+            withClue("Expected MissingOrExpired after the password transaction expired under the row lock") {
+                (result == MfaService.PasswordStepResult.MissingOrExpired) shouldBe true
+            }
+            val after = users.findLocalCredential(user.email).shouldNotBeNull()
+            (after.passwordHash == before.passwordHash) shouldBe true
+            after.failedLoginCount shouldBe before.failedLoginCount
+            users.findById(user.id).shouldNotBeNull().mustChangePassword shouldBe true
+            passwordChangedAuditCount(user.id) shouldBe 0
+            challengeCount(user.id) shouldBe 1
+            repo
+                .findChallengeByDigest(digest)
+                .shouldNotBeNull()
+                .consumedAt
+                .shouldBeNull()
+        } finally {
+            pool.shutdownNow()
             cleanupMember(user.id)
         }
     }
@@ -107,11 +160,11 @@ class MfaPasswordChangeAtomicityIntegrationTest {
     fun `two overlapping submissions on one transaction yield one winner, one successor, and one audit row`() {
         val user = insertForcedUser("pw-overlap")
         val pool = Executors.newFixedThreadPool(2)
+        val releaseFirst = CountDownLatch(1)
         try {
             val realRepo = MfaRepository(jdbc)
             val started = newService(realRepo).beginPrimaryLogin(user, LoginMethod.PWD, "local")
             val holdingStarted = CountDownLatch(1)
-            val releaseFirst = CountDownLatch(1)
             val holderPid = arrayOfNulls<Int>(1)
             val service = newService(latchingLockRepo(holdingStarted, releaseFirst, holderPid))
             val txDigest = MfaTokens.sha256Hex(started.rawToken)
@@ -120,12 +173,13 @@ class MfaPasswordChangeAtomicityIntegrationTest {
                 pool.submit(
                     Callable { service.changePasswordPreSession(started.rawToken, OLD_PASSWORD, NEW_PASSWORD_A, NEW_PASSWORD_A) },
                 )
-            val overlapped = holdingStarted.await(10, TimeUnit.SECONDS)
+            check(holdingStarted.await(10, TimeUnit.SECONDS)) { "The first submission never took the lock" }
+            val firstPid = checkNotNull(holderPid[0]) { "The first submission did not report its lock holder PID" }
             val futureB =
                 pool.submit(
                     Callable { service.changePasswordPreSession(started.rawToken, OLD_PASSWORD, NEW_PASSWORD_B, NEW_PASSWORD_B) },
                 )
-            if (overlapped && holderPid[0] != null) awaitBlockedBy(holderPid[0]!!, "%member_mfa_challenges%")
+            awaitBlockedBy(firstPid, "%member_mfa_challenges%")
             releaseFirst.countDown()
 
             val results = listOf(futureA.get(15, TimeUnit.SECONDS) to NEW_PASSWORD_A, futureB.get(15, TimeUnit.SECONDS) to NEW_PASSWORD_B)
@@ -146,6 +200,7 @@ class MfaPasswordChangeAtomicityIntegrationTest {
                 .consumedAt
                 .shouldNotBeNull()
         } finally {
+            releaseFirst.countDown()
             pool.shutdownNow()
             cleanupMember(user.id)
         }
@@ -212,6 +267,7 @@ class MfaPasswordChangeAtomicityIntegrationTest {
     private fun newService(
         repository: MfaRepository,
         maxFailures: Int = 5,
+        clock: () -> Instant = Instant::now,
     ): MfaService {
         val props =
             AuthProperties(local = AuthProperties.Local(enabled = true, lockout = AuthProperties.Lockout(maxFailures = maxFailures)))
@@ -241,6 +297,7 @@ class MfaPasswordChangeAtomicityIntegrationTest {
             auditLogger = audit,
             authProperties = props,
             transactionManager = txManager,
+            clock = clock,
         )
     }
 
@@ -262,6 +319,15 @@ class MfaPasswordChangeAtomicityIntegrationTest {
             ),
         )
 
+    private fun challengeCount(userId: UUID): Int =
+        checkNotNull(
+            jdbc.jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = ?",
+                Int::class.javaObjectType,
+                userId,
+            ),
+        )
+
     private fun awaitBlockedBy(
         holderPid: Int,
         queryPattern: String,
@@ -279,6 +345,7 @@ class MfaPasswordChangeAtomicityIntegrationTest {
             if (SharedPostgres.ownerJdbc.queryForObject(sql, Boolean::class.javaObjectType, holderPid, queryPattern) == true) return
             Thread.sleep(25)
         }
+        error("Waiting transaction never blocked on holder pid $holderPid")
     }
 
     private fun cleanupMember(memberId: UUID) {

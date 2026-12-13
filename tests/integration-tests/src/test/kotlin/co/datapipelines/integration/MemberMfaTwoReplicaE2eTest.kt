@@ -2,9 +2,10 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
@@ -17,11 +18,20 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.utility.DockerImageName
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Two-replica acceptance suite for management MFA (#1237, dp-auth-spec §§4, 6, 9):
@@ -92,7 +102,7 @@ class MemberMfaTwoReplicaE2eTest {
                 .accept("application/json")
                 .get("/api/v1/workspaces")
         after.statusCode shouldBe 401
-        after.asString() shouldContain "auth.mfa_required"
+        E2eMfa.assertRedactedContains(after.asString(), "auth.mfa_required", "post-recovery session response")
     }
 
     @Test
@@ -107,74 +117,106 @@ class MemberMfaTwoReplicaE2eTest {
         val memberSession = E2eSession.jwt(JWT_SECRET, memberId, email, workspace = wsName, seedAuthenticator = false)
         val pipelineId = createSlowPipeline(portB, adminSession, wsName)
 
-        val streamBody = arrayOfNulls<String>(1)
-        val streamError = arrayOfNulls<Throwable>(1)
-        val reader = Thread { collectExecutionStream(portB, pipelineId, memberSession, streamBody, streamError) }.apply { start() }
+        val lines = CopyOnWriteArrayList<String>()
+        val firstData = CountDownLatch(1)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val reader = pool.submit { collectExecutionStream(pipelineId, memberSession, lines, firstData) }
+            check(firstData.await(30, TimeUnit.SECONDS)) {
+                if (reader.isDone) reader.get()
+                "Member execution stream on replica B sent no data line"
+            }
+            val first = checkNotNull(lines.firstOrNull { it.startsWith("data:") }) { "Member stream ended before sending data" }
+            val executionId =
+                checkNotNull(ObjectMapper().readTree(first.removePrefix("data:")).get("execution_id")?.asText()) {
+                    "First stream data line carried no execution_id"
+                }
+            val stream = awaitExecutionStream(UUID.fromString(executionId))
+            withClue("Member stream must admit a heartbeat before recovery") { stream.heartbeat() shouldBe true }
 
-        // Reset member's factor on Replica A while the slow pipeline sits in pg_sleep(6) on Replica B.
-        Thread.sleep(1_500L)
-        given()
-            .port(portA)
-            .asSession(adminSession)
-            .header("Origin", "http://localhost:$portA")
-            .post("/api/v1/auth/mfa/members/$memberId/recovery")
-            .statusCode shouldBe 200
+            given()
+                .port(portA)
+                .asSession(adminSession)
+                .header("Origin", "http://localhost:$portA")
+                .post("/api/v1/auth/mfa/members/$memberId/recovery")
+                .statusCode shouldBe 200
+            val returnedAt = System.currentTimeMillis()
+            check(!stream.isTerminal) { "Pipeline finished before the recovery call returned" }
 
-        reader.join(60_000L)
-        if (reader.isAlive) throw AssertionError("member execution stream on replica B never ended")
-        streamError[0]?.let { throw it }
-        val body = checkNotNull(streamBody[0])
-
-        body shouldContain ":revoked"
-        body.contains("event:pipeline_completed") shouldBe false
-        body.contains("event:data_ready") shouldBe false
-
-        val executionId =
-            E2eSse
-                .parseEvents(
-                    body,
-                    com.fasterxml.jackson.databind
-                        .ObjectMapper(),
-                ).firstOrNull()
-                ?.second
-                ?.get("execution_id")
-                ?.asText()
-        check(executionId != null) { "stream carried no execution_id: ${body.take(400)}" }
-        awaitExecutionSuccess(portB, adminSession, executionId)
+            withClue("First controlled heartbeat after recovery must be refused") { stream.heartbeat() shouldBe false }
+            stream.isRevoked shouldBe true
+            try {
+                reader.get(30, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                throw AssertionError("Revoked member execution stream on replica B never ended", e)
+            }
+            withClue("Member stream must not write an event or heartbeat after recovery returns") {
+                (stream.lastActivityAtMillis <= returnedAt) shouldBe true
+            }
+            withClue("Last non-blank member stream line must be :revoked") {
+                (lines.lastOrNull { it.isNotBlank() } == ":revoked") shouldBe true
+            }
+            lines.any { it == "event:pipeline_completed" } shouldBe false
+            lines.any { it == "event:data_ready" } shouldBe false
+            awaitExecutionSuccess(portB, adminSession, executionId)
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private fun collectExecutionStream(
-        port: Int,
         pipelineId: String,
         memberSession: String,
-        streamBody: Array<String?>,
-        streamError: Array<Throwable?>,
+        lines: MutableList<String>,
+        firstData: CountDownLatch,
     ) {
-        try {
-            val req =
-                java.net.http.HttpRequest
-                    .newBuilder(java.net.URI.create("http://localhost:$port/api/v1/pipelines/$pipelineId/execute"))
-                    .header("Cookie", E2eSession.cookieHeader(memberSession))
-                    .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .POST(
-                        java.net.http.HttpRequest.BodyPublishers
-                            .ofString("""{"parameters": {}}"""),
-                    ).build()
-            val resp =
-                java.net.http.HttpClient
-                    .newHttpClient()
-                    .send(
-                        req,
-                        java.net.http.HttpResponse.BodyHandlers
-                            .ofString(),
-                    )
-            check(resp.statusCode() == 200) { "execute answered ${resp.statusCode()}: ${resp.body().take(300)}" }
-            streamBody[0] = resp.body()
-        } catch (e: Throwable) {
-            streamError[0] = e
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$portB/api/v1/pipelines/$pipelineId/execute"))
+                .timeout(Duration.ofSeconds(30))
+                .header("Cookie", E2eSession.cookieHeader(memberSession))
+                .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString("""{"parameters": {}}"""))
+                .build()
+        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofLines())
+        response.body().use { body ->
+            check(response.statusCode() == 200) { "Execute answered ${response.statusCode()}" }
+            body.forEach { line ->
+                lines.add(line)
+                if (line.startsWith("data:")) firstData.countDown()
+            }
         }
+    }
+
+    private fun awaitExecutionStream(executionId: UUID): ReplicaExecutionStream {
+        val registry = replicaB.getBean("executionStreamRegistry")
+        val find = registry.javaClass.getMethod("find", UUID::class.java)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            find.invoke(registry, executionId)?.let { return ReplicaExecutionStream(it) }
+            Thread.sleep(25)
+        }
+        error("Replica B never registered the member execution stream")
+    }
+
+    // The integration module boots web through app's runtime classpath.
+    private class ReplicaExecutionStream(
+        private val stream: Any,
+    ) {
+        private val type = stream.javaClass
+
+        fun heartbeat(): Boolean = type.getMethod("heartbeat").invoke(stream) as Boolean
+
+        val isTerminal: Boolean
+            get() = type.getMethod("isTerminal").invoke(stream) as Boolean
+
+        val isRevoked: Boolean
+            get() = type.getMethod("isRevoked").invoke(stream) as Boolean
+
+        val lastActivityAtMillis: Long
+            get() = (type.getMethod("getLastActivityAtMillis").invoke(stream) as AtomicLong).get()
     }
 
     @Test
@@ -217,6 +259,7 @@ class MemberMfaTwoReplicaE2eTest {
         val pwdSession = E2eSession.jwt(JWT_SECRET, memberId, email, workspace = null, seedAuthenticator = false, loginMethod = "pwd")
         val adminSession = E2eSession.jwt(JWT_SECRET, SUPER_ADMIN_ID, SUPER_ADMIN_EMAIL, workspace = null, seedAuthenticator = false)
         val repTargetId = insertLocalUser("outage-rec-${UUID.randomUUID().toString().take(8)}@replica.test", PASSWORD)
+        val epochBefore = factorEpoch(memberId)
         val (newRepSecret, repTxCookie) = startReplacementForOutage(pwdSession, secret)
 
         given()
@@ -238,8 +281,22 @@ class MemberMfaTwoReplicaE2eTest {
             .header("Origin", "http://localhost:$portA")
             .post("/api/v1/auth/mfa/members/$repTargetId/recovery")
             .statusCode shouldBe 200
-        postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep())).statusCode shouldBe 302
+        val replacement = postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep()))
+        replacement.statusCode shouldBe 302
+        replacement.header("Location") shouldBe "/workspaces?ok=mfa_replaced"
+        factorEpoch(memberId) shouldBe epochBefore + 1
     }
+
+    private fun factorEpoch(memberId: String): Int =
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
+            connection.prepareStatement("SELECT epoch FROM public.member_authenticators WHERE member_id = ?").use { query ->
+                query.setObject(1, UUID.fromString(memberId))
+                query.executeQuery().use { result ->
+                    check(result.next()) { "Member has no authenticator epoch" }
+                    result.getInt(1)
+                }
+            }
+        }
 
     private fun startReplacementForOutage(
         pwdSession: String,
@@ -277,7 +334,7 @@ class MemberMfaTwoReplicaE2eTest {
                 .accept("application/json")
                 .get("/api/v1/auth/me")
         down.statusCode shouldBe 503
-        down.asString() shouldContain "auth.authorization_unavailable"
+        E2eMfa.assertRedactedContains(down.asString(), "auth.authorization_unavailable", "session outage response")
         down.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
 
         val downRecovery =
@@ -288,12 +345,12 @@ class MemberMfaTwoReplicaE2eTest {
                 .accept("application/json")
                 .post("/api/v1/auth/mfa/members/$repTargetId/recovery")
         downRecovery.statusCode shouldBe 503
-        downRecovery.asString() shouldContain "auth.authorization_unavailable"
+        E2eMfa.assertRedactedContains(downRecovery.asString(), "auth.authorization_unavailable", "recovery outage response")
         downRecovery.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
 
         val downReplaceVerify = postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep()))
         downReplaceVerify.statusCode shouldBe 503
-        downReplaceVerify.asString() shouldContain "auth.authorization_unavailable"
+        E2eMfa.assertRedactedContains(downReplaceVerify.asString(), "auth.authorization_unavailable", "replacement outage response")
         downReplaceVerify.headers
             .getValues("Set-Cookie")
             .none { it.startsWith("dp_session=") || it.startsWith("dp_mfa_tx=") } shouldBe true

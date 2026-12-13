@@ -7,16 +7,14 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.microsoft.playwright.options.Cookie
 import com.microsoft.playwright.options.SameSiteAttribute
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
-import java.util.HexFormat
 import java.util.UUID
 import javax.imageio.ImageIO
 
@@ -42,6 +40,16 @@ class MemberMfaBrowserTest : BrowserSuite() {
                 "@" + "b".repeat(55) + "." + "c".repeat(55) + ".test"
         email.length shouldBe 177
         walkCeremony(email)
+    }
+
+    @Test
+    fun `redacted page assertion failure omits the guarded markup`() {
+        val sentinel = "SYNTHETIC-GUARDED-MARKUP"
+        val failure =
+            shouldThrow<AssertionError> {
+                assertRedactedPageContains("<p>$sentinel</p>", "public marker", "synthetic page")
+            }
+        failure.message.orEmpty().contains(sentinel) shouldBe false
     }
 
     private fun walkCeremony(email: String) {
@@ -203,15 +211,8 @@ class MemberMfaBrowserTest : BrowserSuite() {
         decoded: String?,
     ) {
         if (expected != decoded) {
-            throw AssertionError("QR payload mismatch: expected ${fingerprint(expected)}, decoded ${fingerprint(decoded)}")
+            throw AssertionError("QR payload does not match the displayed authenticator setup URI (values redacted)")
         }
-    }
-
-    private fun fingerprint(text: String?): String {
-        if (text == null) return "no symbol"
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        return "${bytes.size} bytes, SHA-256 $digest"
     }
 
     private fun verifyReplacedFactorOnFreshSignIn(
@@ -234,7 +235,7 @@ class MemberMfaBrowserTest : BrowserSuite() {
             fresh.page.fill("#mfa-challenge-code", oldCode)
             fresh.page.click("form[action='/auth/mfa/challenge'] button[type=submit]")
             fresh.page.locator("[role='alert']").waitFor()
-            fresh.page.content() shouldContain "Invalid verification code"
+            assertRedactedPageContains(fresh.page.content(), "Invalid verification code", "old-factor challenge response")
 
             fresh.page.fill("#mfa-challenge-code", totpCode(newSecret, step))
             fresh.page.click("form[action='/auth/mfa/challenge'] button[type=submit]")

@@ -53,4 +53,32 @@ class DpAdminMainTest {
         configLine shouldContain "IllegalStateException"
         configLine shouldContain "datapipelines.db.encryption-key must be configured"
     }
+
+    @Test
+    fun `reportFailure redacts a cause chain that exceeds the traversal limit`() {
+        val sentinel = "SYNTHETIC-LONG-CHAIN-MESSAGE"
+        var failure: Throwable = SQLException(sentinel, "23505")
+        repeat(17) { failure = IllegalStateException(sentinel, failure) }
+
+        assertBoundedDiagnostic(failure)
+    }
+
+    @Test
+    fun `reportFailure redacts a cyclic cause chain`() {
+        val sentinel = "SYNTHETIC-CYCLIC-CHAIN-MESSAGE"
+        val first = IllegalStateException(sentinel)
+        val second = IllegalArgumentException(sentinel, first)
+        first.initCause(second)
+
+        assertBoundedDiagnostic(first)
+    }
+
+    private fun assertBoundedDiagnostic(failure: Throwable) {
+        val buffer = ByteArrayOutputStream()
+        DpAdminMain.reportFailure(PrintStream(buffer, true, StandardCharsets.UTF_8), failure)
+        val diagnostic = buffer.toString(StandardCharsets.UTF_8)
+        diagnostic.contains("IllegalStateException") shouldBe true
+        diagnostic.contains(checkNotNull(failure.message)) shouldBe false
+        (diagnostic.trimEnd() == "dp-admin: failed (IllegalStateException) sql_state=none") shouldBe true
+    }
 }

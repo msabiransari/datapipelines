@@ -1,8 +1,6 @@
 package co.datapipelines.integration
 
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldBeEmpty
-import io.kotest.matchers.string.shouldNotBeBlank
 import org.junit.jupiter.api.Test
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
@@ -45,7 +43,7 @@ class DpAdminBootstrapHookE2eTest {
             )
 
         res.exitCode shouldBe 0
-        res.stdout.trim().shouldNotBeBlank()
+        E2eMfa.assertRedactedNotBlank(res.stdout.trim(), "bootstrap stdout")
         hookCalls shouldBe listOf(memberId to 1)
     }
 
@@ -76,7 +74,7 @@ class DpAdminBootstrapHookE2eTest {
                 beforeIssue = { sql(db, "UPDATE public.users SET is_admin = FALSE WHERE id = '$demotedAdminId'") },
             )
         resDemoted.exitCode shouldBe 1
-        resDemoted.stdout.shouldBeEmpty()
+        E2eMfa.assertRedactedEmpty(resDemoted.stdout, "demoted member bootstrap stdout")
         countOpenAuthorizations(db, demotedAdminId) shouldBe 0
         readEpoch(db, demotedAdminId) shouldBe 1
     }
@@ -98,7 +96,7 @@ class DpAdminBootstrapHookE2eTest {
                 beforeIssue = { mutateBeforeIssue(memberId) },
             )
         res.exitCode shouldBe 1
-        res.stdout.shouldBeEmpty()
+        E2eMfa.assertRedactedEmpty(res.stdout, "bootstrap stdout")
         countOpenAuthorizations(db, memberId) shouldBe 0
         readEpoch(db, memberId) shouldBe 1
     }

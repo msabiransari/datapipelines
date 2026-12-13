@@ -262,24 +262,30 @@ object DpAdminMain {
     }
 
     /**
-     * Emits a safe outer diagnostic to [err] (#1237 r9 D12a): prints the exception's message ONLY
-     * when no exception in the cause chain is a [DataAccessException], [TransactionException], or
-     * [SQLException]; for storage failures prints only the bounded class and SQLState form of
-     * [FailureShape] so row values or digests can never leak to stderr.
+     * Prints the exception message only after checking the entire cause chain for storage failures.
+     * For a storage failure or an incomplete chain, prints the bounded class and SQLState form of
+     * [FailureShape].
      */
     internal fun reportFailure(
         err: PrintStream,
         e: Throwable,
     ) {
-        val hasStorageCause =
-            generateSequence(e) { it.cause }
-                .take(MAX_CAUSE_DEPTH)
-                .any { it is DataAccessException || it is TransactionException || it is SQLException }
-        if (hasStorageCause) {
-            err.println("dp-admin: failed (${FailureShape.cause(e)}) sql_state=${FailureShape.sqlState(e)}")
-        } else {
+        if (hasCompleteNonStorageCauseChain(e)) {
             err.println("dp-admin: failed (${FailureShape.cause(e)}): ${e.message ?: "unexpected error"}")
+        } else {
+            err.println("dp-admin: failed (${FailureShape.cause(e)}) sql_state=${FailureShape.sqlState(e)}")
         }
+    }
+
+    private fun hasCompleteNonStorageCauseChain(failure: Throwable): Boolean {
+        var cause: Throwable? = failure
+        repeat(MAX_CAUSE_DEPTH) {
+            val current = cause ?: return true
+            if (current is DataAccessException || current is TransactionException || current is SQLException) return false
+            cause = current.cause
+        }
+        // A longer or cyclic chain cannot prove the message is safe to print.
+        return cause == null
     }
 
     private fun runBootstrapByMember(

@@ -9,13 +9,16 @@ import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.UserRepository
 import co.datapipelines.web.authapi.MfaRecoveryController
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.Called
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -40,6 +43,7 @@ class MfaControllerOutageTest {
     private val authProperties = AuthProperties()
     private val clientAddressResolver = ClientAddressResolver(emptyList())
     private val sameOriginGuard = SameOriginGuard(authProperties, clientAddressResolver)
+    private val uiProperties = UiProperties(theme = "light")
     private val themeResolver = mockk<ThemeResolver> { every { resolve(any()) } returns "light" }
     private val authErrorWriter = AuthErrorWriter(ObjectMapper())
     private val memberId = UUID.randomUUID()
@@ -57,7 +61,15 @@ class MfaControllerOutageTest {
         ).forEach { (label, failure) ->
             val mfaService = failingMfaService(failure)
             val uiController =
-                MfaUiController(mfaService, sameOriginGuard, authProperties, clientAddressResolver, themeResolver, authErrorWriter)
+                MfaUiController(
+                    mfaService,
+                    sameOriginGuard,
+                    authProperties,
+                    clientAddressResolver,
+                    themeResolver,
+                    uiProperties,
+                    authErrorWriter,
+                )
             val recoveryController = MfaRecoveryController(mfaService, sameOriginGuard, authErrorWriter)
             val mvc = MockMvcBuilders.standaloneSetup(uiController, recoveryController).build()
 
@@ -86,6 +98,44 @@ class MfaControllerOutageTest {
                 htmlResult.response.getHeaders(HttpHeaders.SET_COOKIE).isEmpty() shouldBe true
             }
         }
+    }
+
+    @Test
+    fun `signed-in replacement pages render storage failures without reading the users table`() {
+        val users =
+            mockk<UserRepository> {
+                every { findById(any()) } throws DataAccessResourceFailureException("theme lookup unavailable")
+            }
+        val resolver = ThemeResolver(users, uiProperties)
+        authenticateSession()
+        listOf(
+            CannotCreateTransactionException("pool exhausted"),
+            DataAccessResourceFailureException("primary unreachable"),
+        ).forEach { failure ->
+            val mfaService = failingMfaService(failure)
+            val controller =
+                MfaUiController(mfaService, sameOriginGuard, authProperties, clientAddressResolver, resolver, uiProperties, authErrorWriter)
+            val mvc = MockMvcBuilders.standaloneSetup(controller).build()
+            val requests = allMfaRequests().filter { (route, _) -> route.contains("/auth/mfa/replace") }
+            requests.size shouldBe 4
+            requests.forEach { (route, request) ->
+                val result =
+                    mvc
+                        .perform(
+                            request()
+                                .header(HttpHeaders.ACCEPT, "text/html")
+                                .cookie(Cookie("dp_mfa_tx", "tx-value"), Cookie("dp_session", "sess-value")),
+                        ).andReturn()
+                withClue("${failure.javaClass.simpleName} / $route") {
+                    result.response.status shouldBe 503
+                    result.modelAndView?.viewName shouldBe "mfa/status-error"
+                    result.modelAndView?.model?.get("activeTheme") shouldBe "light"
+                    result.response.getHeader(HttpHeaders.CACHE_CONTROL) shouldContain "no-store"
+                    result.response.getHeaders(HttpHeaders.SET_COOKIE).isEmpty() shouldBe true
+                }
+            }
+        }
+        verify { users wasNot Called }
     }
 
     private fun assertUnavailableJson(

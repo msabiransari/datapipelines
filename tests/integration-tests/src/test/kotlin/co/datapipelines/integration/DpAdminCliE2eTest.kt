@@ -4,11 +4,8 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldBeEmpty
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotBeBlank
-import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -64,7 +61,7 @@ class DpAdminCliE2eTest {
                     ),
             )
         localRes.exitCode shouldBe 0
-        localRes.stdout.trim().shouldNotBeBlank()
+        E2eMfa.assertRedactedNotBlank(localRes.stdout.trim(), "local bootstrap stdout")
         localRes.stdout
             .trim()
             .lines()
@@ -82,7 +79,7 @@ class DpAdminCliE2eTest {
                     ),
             )
         oidcRes.exitCode shouldBe 0
-        oidcRes.stdout.trim().shouldNotBeBlank()
+        E2eMfa.assertRedactedNotBlank(oidcRes.stdout.trim(), "OIDC bootstrap stdout")
         countOpenAuthorizations(db, oidcAdminId) shouldBe 1
 
         val memberRes =
@@ -92,7 +89,7 @@ class DpAdminCliE2eTest {
                 extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
             )
         memberRes.exitCode shouldBe 0
-        memberRes.stdout.trim().shouldNotBeBlank()
+        E2eMfa.assertRedactedNotBlank(memberRes.stdout.trim(), "member bootstrap stdout")
         countOpenAuthorizations(db, memberId) shouldBe 1
     }
 
@@ -149,7 +146,7 @@ class DpAdminCliE2eTest {
                         ),
                 )
             bad.exitCode shouldBe 1
-            bad.stdout.shouldBeEmpty()
+            E2eMfa.assertRedactedEmpty(bad.stdout, "refused bootstrap stdout")
             bad.stderr.shouldNotBeBlank()
         }
 
@@ -162,7 +159,7 @@ class DpAdminCliE2eTest {
                     extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
                 )
             bad.exitCode shouldBe 1
-            bad.stdout.shouldBeEmpty()
+            E2eMfa.assertRedactedEmpty(bad.stdout, "refused bootstrap stdout")
         }
 
         val usage =
@@ -172,7 +169,7 @@ class DpAdminCliE2eTest {
                 extraProps = mapOf("datapipelines.db.encryption-key" to encKey),
             )
         usage.exitCode shouldBe 2
-        usage.stdout.shouldBeEmpty()
+        E2eMfa.assertRedactedEmpty(usage.stdout, "invalid command stdout")
     }
 
     private fun addDefaultMembership(
@@ -202,9 +199,13 @@ class DpAdminCliE2eTest {
 
         val rewrapped = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         rewrapped.exitCode shouldBe 0
-        rewrapped.stdout shouldBe "rewrapped=1 remaining=0 pending=0 current_key_version=2\n"
+        E2eMfa.assertRedactedEquals(
+            rewrapped.stdout,
+            "rewrapped=1 remaining=0 pending=0 current_key_version=2\n",
+            "rewrap stdout",
+        )
         readKeyVersion(db, memberId) shouldBe 2
-        openSeed(keyV2, memberId, readSealed(db, memberId)) shouldBe secret
+        E2eMfa.assertRedactedEquals(openSeed(keyV2, memberId, readSealed(db, memberId)), secret, "rewrapped seed")
     }
 
     @Test
@@ -221,9 +222,13 @@ class DpAdminCliE2eTest {
 
         val firstRun = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         firstRun.exitCode shouldBe 0
-        firstRun.stdout shouldBe "rewrapped=1 remaining=0 pending=1 current_key_version=2\n"
+        E2eMfa.assertRedactedEquals(
+            firstRun.stdout,
+            "rewrapped=1 remaining=0 pending=1 current_key_version=2\n",
+            "rewrap stdout with pending setup",
+        )
         readKeyVersion(db, activeMemberId) shouldBe 2
-        openSeed(keyV2, activeMemberId, readSealed(db, activeMemberId)) shouldBe activeSecret
+        E2eMfa.assertRedactedEquals(openSeed(keyV2, activeMemberId, readSealed(db, activeMemberId)), activeSecret, "rewrapped seed")
 
         sql(
             db,
@@ -234,7 +239,11 @@ class DpAdminCliE2eTest {
 
         val secondRun = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
         secondRun.exitCode shouldBe 0
-        secondRun.stdout shouldBe "rewrapped=0 remaining=0 pending=0 current_key_version=2\n"
+        E2eMfa.assertRedactedEquals(
+            secondRun.stdout,
+            "rewrapped=0 remaining=0 pending=0 current_key_version=2\n",
+            "rewrap stdout after pending setup expiry",
+        )
         // #1237 r8 D2: the run closed the expired older-key setup under its row lock, as a consume does.
         val closed =
             DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { c ->
@@ -308,13 +317,13 @@ class DpAdminCliE2eTest {
         val run = DpAdminCli.run(args = arrayOf("mfa-rewrap", "--batch-size", "10"), db = db, extraProps = rewrapProps(keyV1, keyV2))
 
         run.exitCode shouldBe 1
-        run.stdout.shouldBeEmpty()
+        E2eMfa.assertRedactedEmpty(run.stdout, "incomplete rewrap stdout")
         run.stderr.lines().filter { it.startsWith("dp-admin: rewrap failed ") } shouldHaveSize 1
         run.stderr shouldContain "dp-admin: rewrap failed member=$corruptId failure=MfaSeedVersionMismatchException"
         run.stderr shouldContain "dp-admin: rewrap incomplete rewrapped=2 failed=1 remaining=1 pending=0 current_key_version=2"
         listOf(goodB, goodC).forEach { id ->
             readKeyVersion(db, id) shouldBe 2
-            openSeed(keyV2, id, readSealed(db, id)) shouldBe secrets.getValue(id)
+            E2eMfa.assertRedactedEquals(openSeed(keyV2, id, readSealed(db, id)), secrets.getValue(id), "rewrapped seed")
         }
         readKeyVersion(db, corruptId) shouldBe 1
         secrets.values.forEach { E2eMfa.assertRedactedDoesNotContain(run.stderr, it, "dp-admin rewrap stderr") }
@@ -341,7 +350,7 @@ class DpAdminCliE2eTest {
             )
 
         res.exitCode shouldBe 0
-        res.stdout shouldMatch Regex("[^\\s]+\n")
+        E2eMfa.assertRedactedMatches(res.stdout, Regex("[^\\s]+\n"), "bootstrap stdout")
         res.stderr shouldContain "dp-admin: closing the context failed (IllegalStateException)"
         E2eMfa.assertRedactedDoesNotContain(res.stderr, res.stdout.trim(), "dp-admin close-failure stderr")
         countOpenAuthorizations(db, memberId) shouldBe 1
@@ -386,15 +395,15 @@ class DpAdminCliE2eTest {
 
         val ok = runPackaged(db, "mfa-bootstrap", "--member", memberId.toString())
         ok.exitCode shouldBe 0
-        ok.stdout shouldMatch Regex("[^\\s]+\n")
+        E2eMfa.assertRedactedMatches(ok.stdout, Regex("[^\\s]+\n"), "packaged bootstrap stdout")
         val token = ok.stdout.trimEnd('\n')
-        sha256Hex(token) shouldBe newestAuthorizationDigest(db, memberId)
+        E2eMfa.assertRedactedEquals(sha256Hex(token), newestAuthorizationDigest(db, memberId), "issued authorization digest")
         ok.stderr shouldContain "dp-admin: issued"
         E2eMfa.assertRedactedDoesNotContain(ok.stderr, token, "packaged dp-admin stderr")
 
         val refused = runPackaged(db, "mfa-bootstrap", "--member", UUID.randomUUID().toString())
         refused.exitCode shouldBe 1
-        refused.stdout shouldBe ""
+        E2eMfa.assertRedactedEmpty(refused.stdout, "refused packaged bootstrap stdout")
         refused.stderr.shouldNotBeBlank()
     }
 
