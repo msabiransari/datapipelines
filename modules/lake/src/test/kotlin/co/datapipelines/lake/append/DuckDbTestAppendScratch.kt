@@ -23,12 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * adapter does; rows arrive through JDBC prepared inserts in feed order (the production appender is staging's
  * `TrustedScratchAppender`, proven in its own test and the ordered E2E).
  *
- * Seams for tests: [feedRow] may drop (`false`) a fed row after it was counted by the writer (G5 and the per-partition
- * negative case); [beforeCopy] runs before every `COPY` (a cancellation between partitions). Every call is recorded.
- * Named without the `Test` suffix so `verifyTestsExecuted` counts only real test classes.
+ * Seams for tests: [feedRow] returns the ordinal a fed row is stored under, after the writer counted it, or `null` to
+ * drop it (G5 and the per-partition negative cases); [beforeCopy] runs before every `COPY` (a cancellation between
+ * partitions). Every call is recorded. Named without the `Test` suffix so `verifyTestsExecuted` counts only real test
+ * classes.
  */
 internal class DuckDbTestAppendScratch(
-    private val feedRow: (ordinal: Int, values: List<Any?>) -> Boolean = { _, _ -> true },
+    private val feedRow: (ordinal: Int, values: List<Any?>) -> Int? = { ordinal, _ -> ordinal },
     private val beforeCopy: (sql: String) -> Unit = {},
 ) : AppendScratchPort {
     val opened = AtomicInteger()
@@ -91,8 +92,9 @@ internal class DuckDbTestAppendScratch(
             c.prepareStatement(insert).use { ps ->
                 var pending = 0
                 feed { ordinal, values ->
-                    if (feedRow(ordinal, values)) {
-                        ps.setInt(1, ordinal)
+                    val storedAs = feedRow(ordinal, values)
+                    if (storedAs != null) {
+                        ps.setInt(1, storedAs)
                         values.forEachIndexed { i, value -> bind(ps, i + 2, value) }
                         ps.addBatch()
                         if (++pending == BATCH) {

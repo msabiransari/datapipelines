@@ -191,7 +191,7 @@ class ParquetAppendWriterIntegrationTest {
     fun `G5 - a partition whose COPY returns fewer rows than were staged is refused by ordinal`() {
         val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
         // The stand-in drops ordinal 1's one row after the writer counted it: the permanent negative case of the check.
-        val port = DuckDbTestAppendScratch(feedRow = { ordinal, _ -> ordinal != 1 })
+        val port = DuckDbTestAppendScratch(feedRow = { ordinal, _ -> ordinal.takeIf { it != 1 } })
         h.withTable(PARTITION_SCHEMA, spec) { table ->
             h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
                 val failure =
@@ -200,6 +200,28 @@ class ParquetAppendWriterIntegrationTest {
                     }
                 failure.message shouldBe "partition ordinal 1 wrote 0 rows where 1 were staged"
                 port.copies.size shouldBe 2
+                port.clears.get() shouldBe 1
+                table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    /**
+     * G5's permanent negative case with the total unchanged: ordinal 1's row is stored under ordinal 2, so ordinal 1
+     * returns one row too few and ordinal 2 one too many while the append's total still matches. Only the per-partition
+     * check can refuse it; without it the row would be committed in the wrong partition's file.
+     */
+    @Test
+    fun `G5 - opposite count errors in two partitions with an unchanged total are refused at the first partition`() {
+        val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
+        val port = DuckDbTestAppendScratch(feedRow = { ordinal, _ -> if (ordinal == 1) 2 else ordinal })
+        h.withTable(PARTITION_SCHEMA, spec) { table ->
+            h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
+                val failure =
+                    shouldThrow<AppendRowCountMismatch> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 16, PROFILE, it) {} }
+                    }
+                failure.message shouldBe "partition ordinal 1 wrote 0 rows where 1 were staged"
                 port.clears.get() shouldBe 1
                 table.currentSnapshot() shouldBe null
             }
