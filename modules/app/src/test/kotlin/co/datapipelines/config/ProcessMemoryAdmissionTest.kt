@@ -2,12 +2,14 @@ package co.datapipelines.config
 
 import co.datapipelines.config.ProcessMemoryAdmission.Term
 import co.datapipelines.config.ProcessMemoryAdmission.Verdict
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Assumptions.assumeFalse
@@ -21,9 +23,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * §7 / §3.36 (#819) — the process memory admission: `staging + reader + heap + reserve < limit × (1 − headroom)`,
+ * §7 / §3.36 (#819) — the process memory admission: `staging + writer + reader + heap + reserve < limit × (1 − headroom)`,
  * strict, exact, with a breakdown line on every outcome; the two keys' domains at every boot; the exact staging
- * count (D10) against an exhaustive oracle; the container limit read from cgroup files only.
+ * count (D10) against an exhaustive oracle; the container limit read from cgroup files only. The `writer` term
+ * (#1265) is the append writer database each open delivery may hold, present only with the lake enabled.
  */
 class ProcessMemoryAdmissionTest {
     private val shipped: Map<String, String?> by lazy { ConfigSnapshots.lakeDefaults() }
@@ -45,8 +48,15 @@ class ProcessMemoryAdmissionTest {
         limit: Long,
         headroom: String,
     ) = ProcessMemoryAdmission
-        .evaluate(Term(1, 100), Term(2, 50), heapBytes = 300, reserveBytes = 100, headroom = BigDecimal(headroom), finite(limit))
-        .result
+        .evaluate(
+            Term(1, 100),
+            writer = null,
+            Term(2, 50),
+            heapBytes = 300,
+            reserveBytes = 100,
+            headroom = BigDecimal(headroom),
+            finite(limit),
+        ).result
 
     @Test
     fun `strict below the boundary - below admitted, equal refused, above refused`() {
@@ -64,11 +74,11 @@ class ProcessMemoryAdmissionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["staging", "reader", "heap", "reserve"])
+    @ValueSource(strings = ["staging", "writer", "reader", "heap", "reserve"])
     fun `each consumer term is in the sum - without it the case would be admitted`(term: String) {
         // Bytes a decade apart; the right side sits half of the named term below the total, so dropping the
         // named term (or a larger one) admits — this case is red for its own term's removal.
-        val bytes = mapOf("staging" to 8000L, "reader" to 800L, "heap" to 80L, "reserve" to 8L)
+        val bytes = mapOf("staging" to 80000L, "writer" to 8000L, "reader" to 800L, "heap" to 80L, "reserve" to 8L)
         val total = bytes.values.sum()
         val right = BigDecimal(total) - BigDecimal(bytes.getValue(term)) / BigDecimal(2)
         // limit × (1 − 0.5) = right ⇒ limit = 2 × right, a whole number here.
@@ -76,6 +86,7 @@ class ProcessMemoryAdmissionTest {
         val breakdown =
             ProcessMemoryAdmission.evaluate(
                 Term(1, bytes.getValue("staging")),
+                Term(2, bytes.getValue("writer") / 2),
                 Term(2, bytes.getValue("reader") / 2),
                 heapBytes = bytes.getValue("heap"),
                 reserveBytes = bytes.getValue("reserve"),
@@ -149,6 +160,7 @@ class ProcessMemoryAdmissionTest {
         val enabled = mapOf(LakeRules.ENABLED to "true")
         check(snapshot(enabled)).second.single() shouldContain
             "staging=2x1073741824B=2147483648B(datapipelines.lake.admission.staging-memory-limit) " +
+            "writer=2x536870912B=1073741824B(append_writer_cap) " +
             "reader=2x536870912B=1073741824B(1+datapipelines.lake.reads.max-retired-generations) " +
             "heap=2147483648B reserve=1073741824B"
         check(snapshot(enabled + (LakeRules.MAX_RETIRED_GENERATIONS to "2"))).second.single() shouldContain
@@ -156,6 +168,70 @@ class ProcessMemoryAdmissionTest {
         // The compaction is the seventh database: without a maintenance slot the same budget opens six.
         ProcessMemoryAdmission.stagingDatabases(20 * GIB, 3 * GIB, 6 * GIB, ingestions = 2, maintenance = 1) shouldBe 7
         ProcessMemoryAdmission.stagingDatabases(20 * GIB, 3 * GIB, 6 * GIB, ingestions = 2, maintenance = 0) shouldBe 6
+    }
+
+    @Test
+    fun `lake enabled - the writer term is the open deliveries times the append writer cap`() {
+        val enabled = mapOf(LakeRules.ENABLED to "true")
+        // Shipped: min(2 ingestions, 20 GiB / (1 GiB × 10)) = 2 deliveries × min(1 GiB, 512 MiB) = 1 GiB.
+        check(snapshot(enabled)).second.single() shouldContain "writer=2x536870912B=1073741824B(append_writer_cap) "
+        // A staging limit below the cap is the writer's limit too (the writer never exceeds its own staging database).
+        check(snapshot(enabled + (LakeRules.STAGING_MEMORY_LIMIT to "256MB"))).second.single() shouldContain
+            "writer=2x268435456B=536870912B(append_writer_cap) "
+        // The delivery count: one slot, then the scratch holding one delivery reservation (no slot at all is a key's own
+        // refusal; the count's zero is pinned on maxDeliveries below).
+        check(snapshot(enabled + (LakeRules.MAX_CONCURRENT_INGESTIONS to "1"))).second.single() shouldContain "writer=1x536870912B="
+        check(snapshot(enabled + (LakeRules.SCRATCH_BYTES to "19GB"))).second.single() shouldContain "writer=1x536870912B="
+        ProcessMemoryAdmission.maxDeliveries(20 * GIB, 10 * GIB, ingestions = 2) shouldBe 2
+        ProcessMemoryAdmission.maxDeliveries(20 * GIB, 10 * GIB, ingestions = 3) shouldBe 2
+        ProcessMemoryAdmission.maxDeliveries(20 * GIB, 0, ingestions = 0) shouldBe 0
+        // Lake disabled: no writer field at all, the line and the refusal keep their lake-disabled text.
+        check(snapshot()).second.single() shouldNotContain "writer"
+    }
+
+    @Test
+    fun `lake enabled - 2 GiB heap refused under a 7 GiB limit, fits under 8 GiB, refused with the writer named`() {
+        // staging 2 GiB + writer 1 GiB + reader 1 GiB + heap 2 GiB + reserve 1 GiB = 7 GiB; 7 GiB × 0.9 < 7 GiB < 8 GiB × 0.9.
+        val enabled = mapOf(LakeRules.ENABLED to "true")
+        val (refused, noNotice) = check(snapshot(enabled, limit = finite(7 * GIB)))
+        noNotice.shouldBeEmpty()
+        refused shouldContainExactly
+            listOf(
+                "process memory admission refused: staging + writer + reader + heap + reserve must be below the container limit × " +
+                    "(1 − datapipelines.lake.admission.memory-headroom) (configuration.md §7, §3.36). " +
+                    "process_memory_admission result=refused " +
+                    "staging=2x1073741824B=2147483648B(datapipelines.lake.admission.staging-memory-limit) " +
+                    "writer=2x536870912B=1073741824B(append_writer_cap) " +
+                    "reader=2x536870912B=1073741824B(1+datapipelines.lake.reads.max-retired-generations) " +
+                    "heap=2147483648B reserve=1073741824B(datapipelines.lake.admission.process-reserve) " +
+                    "headroom=0.10(datapipelines.lake.admission.memory-headroom) limit=7516192768B limit_source=test " +
+                    "total=7516192768B right_side=6764573491.20B",
+            )
+        val (violations, notices) = check(snapshot(enabled, limit = finite(8 * GIB)))
+        violations.shouldBeEmpty()
+        notices.single() shouldContain "result=admitted"
+        notices.single() shouldContain "total=7516192768B right_side=7730941132.80B"
+    }
+
+    @Test
+    fun `the writer term is exact at the threshold and checked for overflow`() {
+        // total = 100 + 2×50 + 2×25 + 300 + 100 = 650; limit 1000 × (1 − 0.35) = 650 exactly: refused; 1001 admits.
+        fun at(limit: Long) =
+            ProcessMemoryAdmission
+                .evaluate(Term(1, 100), Term(2, 50), Term(2, 25), 300, 100, BigDecimal("0.35"), finite(limit))
+                .result
+        at(1000) shouldBe Verdict.REFUSED
+        at(1001) shouldBe Verdict.ADMITTED
+        val overflow =
+            shouldThrow<ProcessMemoryAdmission.TermOverflow> {
+                ProcessMemoryAdmission.evaluate(Term(1, 1), Term(Long.MAX_VALUE / 2, 4), null, 1, 1, BigDecimal.ZERO, finite(GIB))
+            }
+        overflow.term shouldBe "writer"
+        val total =
+            shouldThrow<ProcessMemoryAdmission.TermOverflow> {
+                ProcessMemoryAdmission.evaluate(Term(1, 1), Term(1, Long.MAX_VALUE), null, 1, 1, BigDecimal.ZERO, finite(GIB))
+            }
+        total.term shouldBe "total"
     }
 
     @Test

@@ -24,7 +24,8 @@ import java.io.File
  *   `package.name`, an import, or a bare name in the declaring package: moving a constant to a helper does not pass.
  *   A constructor parameter, an instance property (every `LakeProfile` property) and a local value are not constants;
  * - (c) that code reads an Iceberg table property (`properties()`, `PropertyUtil`, a `TableProperties` name) or a
- *   LakeProperties group the allowlist does not name; the writer SETS its two write properties and reads none back;
+ *   LakeProperties group the allowlist does not name; the writer hands the profile whole to the shared COPY writer (#1265)
+ *   and reads none back;
  * - (d) anything in `modules/lake`, `modules/web` or `modules/app` main but the start-up seed, its wiring and the boot
  *   rule reads `LakeProperties.maintenance.window` or `.maxBytesRewrittenPerRun` (as a member or by its key);
  * - (e) code under `maintenance/` reads protection days or the orphan grace from anything but LakeProperties.
@@ -109,12 +110,20 @@ class LakeTuningSourceGuardTest {
         LakeTuningSourceGuard.missingAllowlistEntries(merged).map { it.token } shouldBe listOf(LakeTuningSourceGuard.ROW_GROUP_CEILING)
     }
 
+    /**
+     * The base writer's two size constants are red on rule (a). Since #1265 the writer sets no table property, so the
+     * allowlist no longer admits the base's two `TableProperties` writes either: rule (c) names exactly those.
+     */
     @Test
     fun `the base writer's two size constants are red on rule a`() {
         val base = resource("ParquetAppendWriter.base.txt")
-        val found = redOnly('a', mapOf(writerPath to base))
-        found.any { it.what.contains("ROW_GROUP_BYTES") } shouldBe true
-        found.any { it.what.contains("FILE_BYTES = 64L") } shouldBe true
+        val merged = real.filter { it.path != writerPath } + GuardSource(writerPath, base)
+        val found = LakeTuningSourceGuard.violations(merged) - realViolations.toSet()
+        val sizes = found.filter { it.rule == 'a' }
+        sizes.any { it.what.contains("ROW_GROUP_BYTES") } shouldBe true
+        sizes.any { it.what.contains("FILE_BYTES = 64L") } shouldBe true
+        found.filter { it.rule != 'a' }.map { it.rule to it.what } shouldBe
+            listOf('c' to "TableProperties.PARQUET_COMPRESSION", 'c' to "TableProperties.PARQUET_ROW_GROUP_SIZE_BYTES")
     }
 
     @Test
@@ -123,7 +132,7 @@ class LakeTuningSourceGuardTest {
         val edited =
             writer
                 .replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport co.datapipelines.lake.tuning.WriterSizes")
-                .replace("profile.targetFileBytes", "WriterSizes.FILE_BYTES")
+                .replaceOnce(PROFILE_READ, "WriterSizes.FILE_BYTES")
         val found = redOnly('b', mapOf(writerPath to edited, "${LAKE}tuning/WriterSizes.kt" to helper))
         found.map { it.what }.single() shouldContain "WriterSizes.FILE_BYTES"
     }
@@ -135,8 +144,8 @@ class LakeTuningSourceGuardTest {
         val edited =
             writer
                 .replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport co.datapipelines.lake.profiles.ProfileDefaults.TARGET_FILE_BYTES")
-                .replaceOnce("PlainWriter(table, factory, output, profile.targetFileBytes)", "PlainWriter(table, factory, output, $TARGET)")
-        withClue("the fixture still reads the LakeProfile property in the other writer") { edited shouldContain "profile.targetFileBytes" }
+                .replaceOnce(PROFILE_READ, TARGET)
+        withClue("the fixture still takes the LakeProfile it no longer reads") { edited shouldContain "profile: LakeProfile" }
         val found = redOnly('b', mapOf(writerPath to edited, "${LAKE}profiles/ProfileDefaults.kt" to helper))
         found.map { it.what }.single() shouldContain "ProfileDefaults.TARGET_FILE_BYTES"
     }
@@ -150,7 +159,7 @@ class LakeTuningSourceGuardTest {
         read: String,
         expected: String,
     ) {
-        val replaced = writer.replace("profile.targetFileBytes", read)
+        val replaced = writer.replaceOnce(PROFILE_READ, read)
         val edited = if (import.isEmpty()) replaced else replaced.replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport $import")
         val found = redOnly('b', mapOf(writerPath to edited, LAKE + helper.first to helper.second))
         withClue(shape) { found.map { it.what }.single() shouldContain "$expected (declared in" }
@@ -169,11 +178,10 @@ class LakeTuningSourceGuardTest {
                 "    fun rowGroup(): Long {\n        val rowGroupBytes = 1048576L\n        return rowGroupBytes\n    }\n}\n"
         val edited =
             writer
-                .replaceOnce(
-                    "PlainWriter(table, factory, output, profile.targetFileBytes)",
-                    "PlainWriter(table, factory, output, sizes.fileBytes)",
-                ).replace("profile.rowGroupBytes", "sizes.rowGroup()")
-        withClue("the fixture still reads the LakeProfile property in the other writer") { edited shouldContain "profile.targetFileBytes" }
+                .replaceOnce(PROFILE_READ, "sizes.fileBytes + sizes.rowGroup() + profile.targetFileBytes")
+        withClue("the fixture reads the LakeProfile property beside the instance and local values") {
+            edited shouldContain "profile.targetFileBytes"
+        }
         val merged =
             real.filter { it.path != profilePath && it.path != writerPath } +
                 listOf(
@@ -189,8 +197,8 @@ class LakeTuningSourceGuardTest {
         val edited =
             writer
                 .replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport org.apache.iceberg.util.PropertyUtil")
-                .replace(
-                    "profile.targetFileBytes",
+                .replaceOnce(
+                    PROFILE_READ,
                     "PropertyUtil.propertyAsLong(table.properties(), TableProperties.WRITE_TARGET_FILE_SIZE_BYTES, " +
                         "profile.targetFileBytes)",
                 )
@@ -272,6 +280,9 @@ class LakeTuningSourceGuardTest {
     private companion object {
         const val PROFILE_IMPORT = "import co.datapipelines.lake.profiles.LakeProfile"
         const val TARGET = "TARGET_FILE_BYTES"
+
+        /** The writer's one read of the profile (#1265): it hands the profile whole to the shared COPY writer. */
+        const val PROFILE_READ = "target.profile"
         const val MIN_APPEND_FILES = 10
 
         private const val TUNING = "co.datapipelines.lake.tuning"
@@ -280,7 +291,7 @@ class LakeTuningSourceGuardTest {
         /**
          * One helper outside `append/` per declaration shape rule (b) recognises (lane 956 r2 landing review, R1): shape,
          * the helper (path under the lake package, text), the import the writer adds (empty for none), the expression that
-         * replaces the writer's `profile.targetFileBytes`, and the constant the violation names.
+         * replaces the writer's one profile read ([PROFILE_READ]), and the constant the violation names.
          */
         @JvmStatic
         fun helperShapes(): List<Array<Any>> =

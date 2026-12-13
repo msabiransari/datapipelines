@@ -134,7 +134,9 @@ internal class DuckDbSubScratchFiles(
         } catch (_: FileAlreadyExistsException) {
             // Checked below like a new one: not a link, a directory, the process user's.
         }
-        require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "a sub-scratch path is not a directory" }
+        require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            "a sub-scratch path is not a directory"
+        }
         if (posix) {
             val owner = Files.getOwner(path, LinkOption.NOFOLLOW_LINKS)
             val processUser = path.fileSystem.userPrincipalLookupService.lookupPrincipalByName(UnixSystem().uid.toString())

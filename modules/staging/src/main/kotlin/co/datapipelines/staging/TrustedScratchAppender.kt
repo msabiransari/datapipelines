@@ -17,7 +17,9 @@ import java.time.OffsetDateTime
  *
  * The explicit flush is load-bearing for the same reason as [DuckDbStagingSql.appendBatch]: on the pinned driver the
  * appender's close flushes inside a catch that discards the failure, so an engine allocation failure at close would
- * lose rows silently. [append] flushes, checks the flushed count against the rows fed, and only then closes.
+ * lose rows silently. [append] flushes, checks the table's row count grew by exactly the rows fed, and only then
+ * closes. The count is read from the table because the driver's `flush()` returns only the rows of the last partial
+ * 2,048-row chunk: every full chunk is flushed at its `endRow` (measured on 2.0.1.0: 5,000 rows fed, `flush()` 904).
  *
  * Each value is bound by its Java type, exactly as the driver stores it: `Boolean`, `Int`, `Long`, `Float`, `Double`
  * (signed zeros, infinities and NaN kept bit for bit), `BigDecimal` (at the column's scale; the caller scales it),
@@ -26,11 +28,14 @@ import java.time.OffsetDateTime
  * caller defect ([IllegalArgumentException], naming the type, never the value).
  */
 object TrustedScratchAppender {
+    private val BARE_NAME = Regex("^[a-z_][a-z0-9_]*$")
+
     /**
      * Appends every row [feed] hands to its sink into [tableName] (a bare, caller-validated identifier in the default
      * schema), one row per call, values in the table's column order.
      *
-     * @return the rows flushed, equal to the rows fed (a short flush fails with [IllegalStateException]).
+     * @return the rows appended, equal to the rows fed (a table that grew by any other count fails with
+     *   [IllegalStateException]).
      * @throws java.sql.SQLException from the driver unchanged (an allocation failure included); the caller classifies it.
      */
     fun append(
@@ -38,7 +43,9 @@ object TrustedScratchAppender {
         tableName: String,
         feed: ((List<Any?>) -> Unit) -> Unit,
     ): Long {
+        require(BARE_NAME.matches(tableName)) { "the append writer's staged table name is not a bare identifier" }
         val duck = connection.unwrap(DuckDBConnection::class.java)
+        val before = rowCount(connection, tableName)
         var fed = 0L
         duck.createAppender(DuckDBConnection.DEFAULT_SCHEMA, tableName).use { appender ->
             feed { row ->
@@ -47,8 +54,9 @@ object TrustedScratchAppender {
                 appender.endRow()
                 fed++
             }
-            val flushed = appender.flush()
-            check(flushed == fed) { "the DuckDB appender flushed $flushed of $fed rows" }
+            appender.flush()
+            val appended = rowCount(connection, tableName) - before
+            check(appended == fed) { "the DuckDB appender stored $appended of $fed rows" }
         }
         return fed
     }
@@ -76,6 +84,17 @@ object TrustedScratchAppender {
             else -> throw IllegalArgumentException("the append writer cannot bind a value of type ${value.javaClass.name}")
         }
     }
+
+    private fun rowCount(
+        connection: Connection,
+        tableName: String,
+    ): Long =
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT count(*) FROM \"$tableName\"").use { rows ->
+                check(rows.next()) { "count(*) returned no row" }
+                rows.getLong(1)
+            }
+        }
 
     /** The buffer's remaining bytes (a slice of a larger array included), leaving its position unchanged. */
     private fun bytesOf(buffer: ByteBuffer): ByteArray = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }

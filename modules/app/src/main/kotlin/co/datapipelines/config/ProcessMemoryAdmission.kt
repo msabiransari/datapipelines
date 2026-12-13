@@ -1,5 +1,6 @@
 package co.datapipelines.config
 
+import co.datapipelines.web.config.appendWriterMemoryBytes
 import org.springframework.util.unit.DataSize
 import java.math.BigDecimal
 import java.nio.file.Files
@@ -11,11 +12,16 @@ import java.nio.file.Path
  * memory budget of the native engines the product owns, plus the JVM's maximum heap and a process reserve, must be
  * **strictly less** than the container's memory limit less a headroom share:
  *
- *     staging + reader + heap + reserve < limit × (1 − headroom)
+ *     staging + writer + reader + heap + reserve < limit × (1 − headroom)
  *
  * - **staging** = the most DuckDB staging databases the one scratch budget admits at once × `staging-memory-limit`
  *   ([stagingDatabases]; 2 at the shipped defaults). Counted with the lake disabled too: standalone staging runs
  *   on every deployment.
+ * - **writer** (#1265, design record 2026-12-11 R6) = the most deliveries open at once ([maxDeliveries]) × the
+ *   append writer's memory limit (`appendWriterMemoryBytes`: the lesser of `staging-memory-limit` and 512 MiB, the
+ *   same function the writer's opener sets it with): each delivery opens at most one append writer database beside its
+ *   staging database. `2 × 512 MiB = 1 GiB` at the shipped defaults. Absent with the lake disabled, and then the line
+ *   and the refusal keep their lake-disabled text byte for byte.
  * - **reader** = `(1 + reads.max-retired-generations) × reads.memory-limit`: the live or building managed reader
  *   generation plus at most K retired ones still holding an engine (the pool manager's cap, owner ruling
  *   2026-11-15). Absent with the lake disabled.
@@ -61,9 +67,10 @@ internal object ProcessMemoryAdmission {
         cause: ArithmeticException,
     ) : RuntimeException("the $term term does not fit a 64-bit byte count", cause)
 
-    /** The consumer terms; [reader] is null with the lake disabled. */
+    /** The consumer terms; [writer] and [reader] are null with the lake disabled. */
     data class Terms(
         val staging: Term,
+        val writer: Term?,
         val reader: Term?,
     )
 
@@ -85,24 +92,27 @@ internal object ProcessMemoryAdmission {
         val heap = snapshot.maxHeapBytes ?: return
         val breakdown =
             try {
-                terms(snapshot)?.let { evaluate(it.staging, it.reader, heap, reserve, headroom, limit) }
+                terms(snapshot)?.let { evaluate(it.staging, it.writer, it.reader, heap, reserve, headroom, limit) }
             } catch (overflow: TermOverflow) {
                 violations +=
-                    "process memory admission: ${overflow.message}; lower ${keysOf(overflow.term)} (configuration.md §7, §3.36)."
+                    "process memory admission: ${overflow.message}; lower ${keysOf(overflow.term, lakeEnabled(snapshot))} " +
+                    "(configuration.md §7, §3.36)."
                 null
             }
-        report(breakdown ?: return, violations, notices)
+        report(breakdown ?: return, lakeEnabled(snapshot), violations, notices)
     }
 
     private fun report(
         breakdown: Breakdown,
+        lakeEnabled: Boolean,
         violations: MutableList<String>,
         notices: MutableList<String>,
     ) {
         when (breakdown.result) {
             Verdict.REFUSED -> {
+                val terms = if (lakeEnabled) "staging + writer + reader + heap + reserve" else "staging + reader + heap + reserve"
                 violations +=
-                    "process memory admission refused: staging + reader + heap + reserve must be below the container limit × " +
+                    "process memory admission refused: $terms must be below the container limit × " +
                     "(1 − ${LakeRules.MEMORY_HEADROOM}) (configuration.md §7, §3.36). ${breakdown.line}"
             }
 
@@ -112,9 +122,11 @@ internal object ProcessMemoryAdmission {
         }
     }
 
-    /** The comparison and its line. Pure: every input is a parameter. */
+    /** The comparison and its line. Pure: every input is a parameter; [writer] and [reader] are null with the lake disabled. */
+    @Suppress("LongParameterList")
     fun evaluate(
         staging: Term,
+        writer: Term?,
         reader: Term?,
         heapBytes: Long,
         reserveBytes: Long,
@@ -122,8 +134,12 @@ internal object ProcessMemoryAdmission {
         limit: ContainerMemoryLimit,
     ): Breakdown {
         val stagingBytes = exact("staging") { staging.bytes }
+        val writerBytes = if (writer == null) 0L else exact("writer") { writer.bytes }
         val readerBytes = if (reader == null) 0L else exact("reader") { reader.bytes }
-        val total = exact("total") { Math.addExact(Math.addExact(Math.addExact(stagingBytes, readerBytes), heapBytes), reserveBytes) }
+        val total =
+            exact("total") {
+                listOf(writerBytes, readerBytes, heapBytes, reserveBytes).fold(stagingBytes) { sum, term -> Math.addExact(sum, term) }
+            }
         val rightSide = (limit as? ContainerMemoryLimit.Finite)?.let { BigDecimal.valueOf(it.bytes) * (BigDecimal.ONE - headroom) }
         val result =
             when {
@@ -131,6 +147,7 @@ internal object ProcessMemoryAdmission {
                 BigDecimal.valueOf(total) < rightSide -> Verdict.ADMITTED
                 else -> Verdict.REFUSED
             }
+        val writerField = writer?.let { "writer=${it.count}x${it.bytesEach}B=${writerBytes}B(append_writer_cap) " }.orEmpty()
         val readerField =
             if (reader == null) {
                 "reader=absent(lake_disabled)"
@@ -146,7 +163,7 @@ internal object ProcessMemoryAdmission {
         val line =
             "process_memory_admission result=${result.word} " +
                 "staging=${staging.count}x${staging.bytesEach}B=${stagingBytes}B(${LakeRules.STAGING_MEMORY_LIMIT}) " +
-                "$readerField heap=${heapBytes}B reserve=${reserveBytes}B(${LakeRules.PROCESS_RESERVE}) " +
+                "$writerField$readerField heap=${heapBytes}B reserve=${reserveBytes}B(${LakeRules.PROCESS_RESERVE}) " +
                 "headroom=${headroom.toPlainString()}(${LakeRules.MEMORY_HEADROOM}) $limitField limit_source=${limit.source} " +
                 "total=${total}B right_side=${rightSide?.let { "${it.toPlainString()}B" } ?: "none"}"
         return Breakdown(result, line)
@@ -178,8 +195,7 @@ internal object ProcessMemoryAdmission {
         maintenance: Long,
     ): Long {
         require(scratch > 0 && reservation > 0 && ingestions >= 0 && maintenance >= 0) { "staging inputs out of domain" }
-        require(ingestions == 0L || delivery > 0) { "a delivery reservation must be positive" }
-        val maxDeliveries = if (ingestions == 0L) 0L else minOf(ingestions, scratch / delivery)
+        val maxDeliveries = maxDeliveries(scratch, delivery, ingestions)
 
         fun count(deliveries: Long): Long {
             val left = scratch - deliveries * delivery // deliveries ≤ scratch / delivery: no overflow, left ≥ 0
@@ -190,25 +206,37 @@ internal object ProcessMemoryAdmission {
         return listOf(0L, edge, minOf(maxDeliveries, edge + 1), maxDeliveries).maxOf(::count)
     }
 
-    private fun terms(snapshot: ConfigSnapshot): Terms? {
-        val staging = stagingTerm(snapshot) ?: return null
-        if (!lakeEnabled(snapshot)) return Terms(staging, reader = null)
-        return readerTerm(snapshot)?.let { Terms(staging, it) }
+    /**
+     * The most deliveries open at once (R6): none without ingestion slots, else the lesser of the slots and how many
+     * delivery reservations ([delivery] = `max-delivery-bytes × staging-expansion-factor`) the scratch budget holds.
+     * [stagingDatabases] counts their staging databases from it; the `writer` term, their append writers.
+     */
+    fun maxDeliveries(
+        scratch: Long,
+        delivery: Long,
+        ingestions: Long,
+    ): Long {
+        require(ingestions == 0L || delivery > 0) { "a delivery reservation must be positive" }
+        return if (ingestions == 0L) 0L else minOf(ingestions, scratch / delivery)
     }
 
-    private fun stagingTerm(snapshot: ConfigSnapshot): Term? {
+    private fun terms(snapshot: ConfigSnapshot): Terms? {
         val memory = size(snapshot, LakeRules.STAGING_MEMORY_LIMIT)
         val factor = whole(snapshot, LakeRules.STAGING_EXPANSION_FACTOR)?.takeIf { it <= Int.MAX_VALUE }
         val scratch = size(snapshot, LakeRules.SCRATCH_BYTES)
         if (memory == null || factor == null || scratch == null) return null
         val reservation = exact("staging") { Math.multiplyExact(memory, factor) }
-        if (!lakeEnabled(snapshot)) return Term(stagingDatabases(scratch, reservation, 0L, 0L, 0L), memory)
+        if (!lakeEnabled(snapshot)) {
+            return Terms(Term(stagingDatabases(scratch, reservation, 0L, 0L, 0L), memory), writer = null, reader = null)
+        }
         val ingestions = whole(snapshot, LakeRules.MAX_CONCURRENT_INGESTIONS)
         val maintenance = whole(snapshot, LakeRules.MAX_CONCURRENT_MAINTENANCE)
         val deliveryBytes = size(snapshot, LakeRules.MAX_DELIVERY_BYTES)
         if (ingestions == null || maintenance == null || deliveryBytes == null) return null
         val delivery = exact("staging") { Math.multiplyExact(deliveryBytes, factor) }
-        return Term(stagingDatabases(scratch, reservation, delivery, ingestions, maintenance), memory)
+        val staging = Term(stagingDatabases(scratch, reservation, delivery, ingestions, maintenance), memory)
+        val writer = Term(maxDeliveries(scratch, delivery, ingestions), appendWriterMemoryBytes(memory))
+        return readerTerm(snapshot)?.let { Terms(staging, writer, it) }
     }
 
     private fun readerTerm(snapshot: ConfigSnapshot): Term? {
@@ -238,11 +266,31 @@ internal object ProcessMemoryAdmission {
         return parsed
     }
 
-    private fun keysOf(term: String): String =
+    private fun keysOf(
+        term: String,
+        lakeEnabled: Boolean,
+    ): String =
         when (term) {
-            "staging" -> "${LakeRules.STAGING_MEMORY_LIMIT} or ${LakeRules.SCRATCH_BYTES}"
-            "reader" -> "${LakeRules.READS_MEMORY_LIMIT} or ${LakeRules.MAX_RETIRED_GENERATIONS}"
-            else -> "the largest term (staging, reader, the heap or ${LakeRules.PROCESS_RESERVE})"
+            "staging" -> {
+                "${LakeRules.STAGING_MEMORY_LIMIT} or ${LakeRules.SCRATCH_BYTES}"
+            }
+
+            "writer" -> {
+                "${LakeRules.STAGING_MEMORY_LIMIT}, ${LakeRules.MAX_CONCURRENT_INGESTIONS}, ${LakeRules.SCRATCH_BYTES}, " +
+                    "${LakeRules.MAX_DELIVERY_BYTES} or ${LakeRules.STAGING_EXPANSION_FACTOR}"
+            }
+
+            "reader" -> {
+                "${LakeRules.READS_MEMORY_LIMIT} or ${LakeRules.MAX_RETIRED_GENERATIONS}"
+            }
+
+            else -> {
+                if (lakeEnabled) {
+                    "the largest term (staging, writer, reader, the heap or ${LakeRules.PROCESS_RESERVE})"
+                } else {
+                    "the largest term (staging, reader, the heap or ${LakeRules.PROCESS_RESERVE})"
+                }
+            }
         }
 
     private inline fun <T> exact(

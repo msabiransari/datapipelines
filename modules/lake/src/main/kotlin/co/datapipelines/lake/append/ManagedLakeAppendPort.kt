@@ -35,6 +35,7 @@ class ManagedLakeAppendPort(
     private val storage: LakeStagingStorage,
     private val publisher: LakeWritebackRunner,
     private val registry: DatasourceRegistry,
+    private val scratchPort: AppendScratchPort,
 ) : LakeAppendPort {
     override val datasourceName: String get() = properties.name
     private val materializer = DeliveryMaterializer(properties.storage.bucket)
@@ -104,6 +105,21 @@ class ManagedLakeAppendPort(
         override val datasourceName: String get() = properties.name
         override val deadline: Instant get() = landed.deadline
 
+        /**
+         * #1265 R6: at most ONE writer session per delivery, opened lazily on the first accepted target from the
+         * delivery's reservation and deadline (the adapter creates its database only at the first stage, after Scan 1)
+         * and reused, one target at a time, by every append node of the execution.
+         */
+        private val scratchLock = Any()
+        private var scratch: AppendScratchSession? = null
+        private var scratchClosed = false
+
+        private fun scratch(): AppendScratchSession =
+            synchronized(scratchLock) {
+                check(!scratchClosed) { "The delivery's append writer is closed." }
+                scratch ?: scratchPort.open(landed.reservation, landed.deadline).also { scratch = it }
+            }
+
         override fun initialize(
             connection: Connection,
             statements: LakeStatementExecution,
@@ -133,7 +149,7 @@ class ManagedLakeAppendPort(
 
                 is DeliveryReceipt.Accepted -> {
                     publisher.publish(
-                        AppendPublicationInput(execution, receipt.delivery, landed.manifest, qualified, input, deadline),
+                        AppendPublicationInput(execution, receipt.delivery, landed.manifest, qualified, input, deadline, scratch()),
                         checkActive,
                     )
                 }
@@ -147,8 +163,37 @@ class ManagedLakeAppendPort(
         override fun failed(code: String?) = landed.failed(code)
 
         // Bounded cleanup failure is recoverable by the sweep; retain the primary outcome.
-        @Suppress("TooGenericExceptionCaught")
         override fun close() {
+            try {
+                // R6: the writer's shutdown is requested first; the staging finalizer waits for it, then the landing.
+                closeScratch()
+            } finally {
+                closeLanded()
+            }
+        }
+
+        // A writer that fails to close leaves its files to the parent's finalizer and the sweep; the landing still closes.
+        @Suppress("TooGenericExceptionCaught")
+        private fun closeScratch() {
+            val open =
+                synchronized(scratchLock) {
+                    scratchClosed = true
+                    scratch
+                } ?: return
+            try {
+                open.close()
+            } catch (failure: Exception) {
+                log.warn(
+                    "event=lake.delivery.writer_cleanup_deferred execution_id={} cause={} sql_state={}",
+                    execution.executionId,
+                    FailureShape.cause(failure),
+                    FailureShape.sqlState(failure),
+                )
+            }
+        }
+
+        @Suppress("TooGenericExceptionCaught")
+        private fun closeLanded() {
             try {
                 landed.close()
             } catch (failure: Exception) {

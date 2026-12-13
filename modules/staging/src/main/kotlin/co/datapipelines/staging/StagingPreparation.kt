@@ -56,7 +56,7 @@ interface StagingPreparation :
         memoryLimitBytes: Long,
         threads: Int,
         initializer: TrustedStagingInitializer,
-    ): TrustedScratchDatabase = throw IllegalStateException("This staging preparation cannot open a sub-scratch database.")
+    ): TrustedScratchDatabase = error("This staging preparation cannot open a sub-scratch database.")
 
     /** Releases unopened admission. An opened database retains its reservation until its own close. */
     override fun close()
@@ -71,7 +71,9 @@ internal data class SubScratchRequest(
 ) {
     init {
         require(NAME.matches(name)) { "a sub-scratch name is not a valid identifier" }
-        require(memoryLimitBytes >= DuckDbStagingProperties.MIN_MEMORY_LIMIT_BYTES) { "a sub-scratch memory limit is below the engine's floor" }
+        require(memoryLimitBytes >= DuckDbStagingProperties.MIN_MEMORY_LIMIT_BYTES) {
+            "a sub-scratch memory limit is below the engine's floor"
+        }
         require(threads > 0) { "a sub-scratch database runs at least one thread" }
     }
 
@@ -108,7 +110,10 @@ internal class ReservedStagingPreparation(
         initializer: TrustedStagingInitializer,
     ): TrustedScratchDatabase {
         val request = SubScratchRequest(name, memoryLimitBytes, threads, initializer)
-        val parent = checkNotNull(author.get()) { "Only a live author staging database opened from this preparation admits a sub-scratch database." }
+        val parent =
+            checkNotNull(author.get()) {
+                "Only a live author staging database opened from this preparation admits a sub-scratch database."
+            }
         return subOpener(parent, request)
     }
 

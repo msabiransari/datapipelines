@@ -36,17 +36,7 @@ class TrustedScratchAppenderTest {
             )
             val backing = byteArrayOf(9, 0, -2, 127, 9)
             val slice = ByteBuffer.wrap(backing, 1, 3).slice()
-            val rows =
-                listOf(
-                    listOf(
-                        0, true, Int.MIN_VALUE, Long.MAX_VALUE, -0.0f, -0.0, BigDecimal("-123456.789"), "é𝄞x", slice,
-                        LocalDate.of(1969, 12, 31), LocalTime.of(23, 59, 59, 999_999_000), LocalDateTime.of(1969, 12, 31, 23, 59, 59, 999_999_000),
-                        OffsetDateTime.of(2026, 12, 13, 1, 2, 3, 456_789_000, ZoneOffset.UTC),
-                    ),
-                    listOf(1, false, 0, 0L, Float.NaN, Double.POSITIVE_INFINITY, BigDecimal("0.000"), "", ByteArray(0), null, null, null, null),
-                    listOf(2, null, null, null, 0.0f, Double.NaN, null, null, null, LocalDate.of(9999, 12, 31), null, null, null),
-                    listOf(3, null, null, null, Float.NEGATIVE_INFINITY, 0.0, null, null, null, null, null, null, null),
-                )
+            val rows = roundTripRows(slice)
             TrustedScratchAppender.append(c, "staged_append") { sink -> rows.forEach(sink) } shouldBe 4L
             slice.position() shouldBe 0 // the caller's buffer is not consumed
             c.createStatement().use { st ->
@@ -83,6 +73,30 @@ class TrustedScratchAppenderTest {
                     rs.next() shouldBe false
                 }
             }
+        }
+    }
+
+    /**
+     * The driver flushes each full 2,048-row chunk at its `endRow`, so `flush()` returns only the last partial chunk
+     * (measured on 2.0.1.0: 5,000 fed, 904 returned); the count is the table's growth, never the flush's return.
+     */
+    @Test
+    fun `B1 a feed of several driver chunks returns every row fed and stores every row`() {
+        connect().use { c ->
+            c.exec("CREATE TABLE staged_append (p INTEGER, v BIGINT)")
+            c.exec("INSERT INTO staged_append VALUES (9, -1)")
+            val appended =
+                TrustedScratchAppender.append(c, "staged_append") { sink -> repeat(CHUNKED_ROWS) { sink(listOf<Any?>(0, it.toLong())) } }
+            appended shouldBe CHUNKED_ROWS.toLong()
+            c.count("staged_append") shouldBe CHUNKED_ROWS + 1L
+        }
+    }
+
+    @Test
+    fun `B1 a table name that is not a bare identifier is refused before the appender opens`() {
+        connect().use { c ->
+            shouldThrow<IllegalArgumentException> { TrustedScratchAppender.append(c, "Staged Append") { } }
+                .message shouldBe "the append writer's staged table name is not a bare identifier"
         }
     }
 
@@ -146,6 +160,43 @@ class TrustedScratchAppenderTest {
         }
     }
 
+    /** One row of every managed type with signed zeros and extremes, then NULLs, NaN and infinities. */
+    private fun roundTripRows(slice: ByteBuffer): List<List<Any?>> =
+        listOf(
+            listOf(
+                0,
+                true,
+                Int.MIN_VALUE,
+                Long.MAX_VALUE,
+                -0.0f,
+                -0.0,
+                BigDecimal("-123456.789"),
+                "é𝄞x",
+                slice,
+                LocalDate.of(1969, 12, 31),
+                LocalTime.of(23, 59, 59, 999_999_000),
+                LocalDateTime.of(1969, 12, 31, 23, 59, 59, 999_999_000),
+                OffsetDateTime.of(2026, 12, 13, 1, 2, 3, 456_789_000, ZoneOffset.UTC),
+            ),
+            listOf(
+                1,
+                false,
+                0,
+                0L,
+                Float.NaN,
+                Double.POSITIVE_INFINITY,
+                BigDecimal("0.000"),
+                "",
+                ByteArray(0),
+                null,
+                null,
+                null,
+                null,
+            ),
+            listOf(2, null, null, null, 0.0f, Double.NaN, null, null, null, LocalDate.of(9999, 12, 31), null, null, null),
+            listOf(3, null, null, null, Float.NEGATIVE_INFINITY, 0.0, null, null, null, null, null, null, null),
+        )
+
     private fun connect(memoryLimit: String = "256MiB"): Connection =
         DriverManager.getConnection("jdbc:duckdb:${dir.resolve("appender.duckdb")}").also { c ->
             c.exec("SET memory_limit = '$memoryLimit'")
@@ -164,5 +215,6 @@ class TrustedScratchAppenderTest {
     private companion object {
         const val WIDE_BYTES = 100_000
         const val WIDE_ROWS = 200
+        const val CHUNKED_ROWS = 5_000 // three driver chunks of 2,048 rows and a partial one of 904
     }
 }

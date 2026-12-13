@@ -239,7 +239,9 @@ class DuckDbStagingFactory internal constructor(
         } finally {
             if (!handedOut) {
                 runCatching { root?.close() }
-                files.delete().forEach { (path, e) -> log.warn("DuckDB sub-scratch path {} of failed open {} not deleted: {}", path, executionId, e.message) }
+                files.delete().forEach { (path, e) ->
+                    log.warn("DuckDB sub-scratch path {} of failed open {} not deleted: {}", path, executionId, e.message)
+                }
                 release()
             }
         }
@@ -268,11 +270,14 @@ class DuckDbStagingFactory internal constructor(
         root.createStatement().use { st -> st.execute("SET lock_configuration = true") }
         val failed =
             root.createStatement().use { st ->
-                st.executeQuery(DuckDbConfigurationReadBack.subScratchSql(request.memoryLimitBytes, reservationBytes, request.threads)).use {
+                val readBack = DuckDbConfigurationReadBack.subScratchSql(request.memoryLimitBytes, reservationBytes, request.threads)
+                st.executeQuery(readBack).use {
                     DuckDbConfigurationReadBack.failuresOf(it, DuckDbConfigurationReadBack.SUB_SCRATCH_CHECKS)
                 }
             }
-        if (failed.isNotEmpty()) throw SQLException("the sub-scratch database's locked configuration did not take: ${failed.joinToString()}")
+        if (failed.isNotEmpty()) {
+            throw SQLException("the sub-scratch database's locked configuration did not take: ${failed.joinToString()}")
+        }
     }
 
     /** The child's finalizer, once: root closed, its subtree removed, the parent's cleanup hold returned. Never throws. */
@@ -286,11 +291,22 @@ class DuckDbStagingFactory internal constructor(
             try {
                 root.close()
             } catch (e: SQLException) {
-                log.warn("{}: DuckDB sub-scratch root close failed for execution {}: {}", StagingErrorCodes.CLEANUP_FAILED, executionId, e.message)
+                log.warn(
+                    "{}: DuckDB sub-scratch root close failed for execution {}: {}",
+                    StagingErrorCodes.CLEANUP_FAILED,
+                    executionId,
+                    e.message,
+                )
             }
             // What is left is inside the parent's spill directory: the parent's finalizer deletes that tree.
             files.delete().forEach { (path, e) ->
-                log.warn("{}: DuckDB sub-scratch path {} of execution {} not deleted: {}", StagingErrorCodes.CLEANUP_FAILED, path, executionId, e.message)
+                log.warn(
+                    "{}: DuckDB sub-scratch path {} of execution {} not deleted: {}",
+                    StagingErrorCodes.CLEANUP_FAILED,
+                    path,
+                    executionId,
+                    e.message,
+                )
             }
         } finally {
             release()

@@ -2,6 +2,7 @@ package co.datapipelines.lake.delivery
 
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.append.AppendPublicationHarness
+import co.datapipelines.lake.append.DuckDbTestAppendScratch
 import co.datapipelines.lake.append.LakeAppendHeartbeat
 import co.datapipelines.lake.append.LakeAppendRuntime
 import co.datapipelines.pipeline.DatasourceRegistry
@@ -176,5 +177,6 @@ class LakeSettlementSweepIntegrationTest {
             LakeProjectionInvalidation { },
             mockk<DatasourceRegistry>(),
             h.h.audit,
+            DuckDbTestAppendScratch(),
         )
 }

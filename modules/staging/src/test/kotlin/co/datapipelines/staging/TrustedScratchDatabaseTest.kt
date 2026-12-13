@@ -249,7 +249,9 @@ class TrustedScratchDatabaseTest {
         unopened.close()
         shouldThrow<IllegalStateException> { unopened.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
         val trusted = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
-        trusted.openTrusted(none).use { shouldThrow<IllegalStateException> { trusted.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) } }
+        trusted.openTrusted(none).use {
+            shouldThrow<IllegalStateException> { trusted.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        }
         val failed = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
         shouldThrow<DatapipelinesException> { failed.open { throw SQLException("open fails") } }
         shouldThrow<IllegalStateException> { failed.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
@@ -258,8 +260,9 @@ class TrustedScratchDatabaseTest {
         var refusedWhileOpening = false
         opening
             .open {
-                refusedWhileOpening = runCatching { opening.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
-                    .exceptionOrNull() is IllegalStateException
+                refusedWhileOpening =
+                    runCatching { opening.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+                        .exceptionOrNull() is IllegalStateException
             }.close()
         refusedWhileOpening shouldBe true
         val id = UUID.randomUUID()
@@ -282,10 +285,14 @@ class TrustedScratchDatabaseTest {
         val preparation = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
         preparation.open().use {
             listOf("", "../up", "Upper", "a/b", "x".repeat(64), ".").forEach { bad ->
-                shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(bad, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE) }
+                shouldThrow<IllegalArgumentException> {
+                    preparation.openTrustedSubScratch(bad, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+                }
             }
             shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(WRITER, MIB - 1, 1, TrustedStagingInitializer.NONE) }
-            shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 0, TrustedStagingInitializer.NONE) }
+            shouldThrow<IllegalArgumentException> {
+                preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 0, TrustedStagingInitializer.NONE)
+            }
             // The slot was never taken: a valid open still succeeds.
             preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE).close()
         }

@@ -1,6 +1,6 @@
 # Staging (H2) Specification
 
-**Status:** v1.36 (frozen contract — additive-only changes after this point)
+**Status:** v1.37 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Configuration spec](configuration.md)
 **Last updated:** 2026-12-12
@@ -649,6 +649,35 @@ The sweep runs once per factory; files that appear later are not re-read until t
 - **The same bounds.** `memory_limit`, the spill bounded by the reservation, and the file, WAL and spill directory measured after each body: a failure leaving a body is classified as an author database's is (`StagingScratchLimitException` for a spill or a measurement past the reservation, `StagingEngineMemoryLimitException` for another engine out-of-memory, anything else unchanged).
 - **The author database is unchanged:** external access off, configuration locked, both read back; a test opens one beside a trusted one and asserts it.
 
+**The append writer's sub-scratch database (#1265).** A managed-lake delivery writes its Parquet files from a second
+database inside its own staging reservation: `StagingPreparation.openTrustedSubScratch(name, memoryLimitBytes, threads,
+initializer)` opens a trusted database (the same open sequence as `openTrusted`, external access on) as a **child** of
+the delivery's open author database. Its rules:
+
+- **Inside the parent.** Its directory is `<name>/` (owner-only, never a link, owned by the process) inside the
+  parent's spill directory, holding `writer.duckdb` and its own `tmp/` spill; the name is `^[a-z0-9_-]{1,63}$`. Its
+  `memory_limit` and thread count are the caller's; its spill is bounded by the parent's reservation; the
+  configuration is locked and read back (memory, spill bound, threads, external access on, `UTC`, autoinstall,
+  autoload and community extensions off, persistent secrets off) before it is handed out.
+- **One reservation.** It takes no reservation of its own. After each body the parent's whole tree — the author
+  database, its WAL, its spill and the child's files — is measured against the delivery's reservation, and a body that
+  takes it past is `pipeline.staging.scratch_limit_exceeded`. A failure is classified as on the trusted database.
+- **When it may open.** Only on an open author database, once per delivery: before the parent opened, after it closed
+  or began closing, from inside the parent's own opening, a second child, or a parent whose open failed is refused. A
+  child that finishes opening after its parent began closing is discarded.
+- **Lifetime.** The child holds the parent's lease pool open: the parent's files stay until the child is closed, and
+  the reservation is released once, when the last of them goes. Closing the parent first refuses the child's next body;
+  closing the child first leaves the parent as it was. Closing removes the child's subtree.
+- **Rows go in through one appender.** `TrustedScratchAppender` feeds rows of JDK values into one table through
+  DuckDB's appender, flushes it explicitly and checks that the table gained exactly the rows fed (the driver's own
+  flush count covers only the last partial 2,048-row chunk); an allocation failure there is
+  `pipeline.staging.memory_limit_exceeded`.
+
+**TEMPORARY (duckdb/duckdb-httpfs#560, #1271).** The append writer's initializer configures the lake's one secret
+only and never sets `s3_url_compatibility_mode`; it reads the mode back as `false` (and the created secrets as exactly
+the lake's) before the database is locked, and refuses the open otherwise. The pinned DuckDB rejects a fresh S3
+output folder as nonempty when that mode is on.
+
 **Streamed reads.** A database is opened with streamed results: `executeQuery` returns before the engine has finished, and rows arrive as the reader asks for them. Two rules follow on the pinned driver (2.0.1.0):
 
 - **An engine error after the first rows throws from `next()`.** A read that returns `false` read every row. The rule is the driver's, not staging's: the 1.5 drivers ended the cursor instead, and `StreamedResultTripwireTest` fails on a driver that does so again.
@@ -874,6 +903,7 @@ Out of scope for v1:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-13 | v1.37 | 1265 (#1265) | §8.5: **The append writer's sub-scratch database** — `openTrustedSubScratch` opens a trusted child database inside a delivery's open author database and reservation (combined disk measured after each body, one child per delivery, the parent's files held until the child closes), and `TrustedScratchAppender` feeds it through one explicitly flushed appender. A temporary rule: the writer never sets literal-name mode and reads it back as `false` (#1271). |
 | 2026-12-12 | v1.36 | 1264 (#1264) | §8.5: trusted compaction scratch gains a temporary run-scoped output secret and a secret-selection read-back. |
 | 2026-12-11 | v1.35 | 1229 (#1229) | §8.5: author SQL on DuckDB staging can no longer run `ATTACH` (an in-memory one was allowed) or `IMPORT DATABASE`. |
 | 2026-12-11 | v1.34 | 1229 (#1229) | **§8.5:** distinguish the author-SQL guard's temporary and standing refusals and document the table-function review required on upgrades. |

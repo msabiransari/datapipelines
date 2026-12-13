@@ -49,6 +49,7 @@ class LakeAppendRuntime(
     invalidation: LakeProjectionInvalidation,
     registry: DatasourceRegistry,
     audit: AuditEventSink,
+    scratchPort: AppendScratchPort,
 ) : AutoCloseable {
     private val jdbc = statements(dataSource)
     private val named = NamedParameterJdbcTemplate(jdbc)
@@ -112,6 +113,7 @@ class LakeAppendRuntime(
             storage,
             publisher,
             registry,
+            scratchPort,
         )
 
     /**
@@ -149,6 +151,7 @@ class LakeAppendAutoConfiguration {
         invalidation: LakeProjectionInvalidation,
         registry: DatasourceRegistry,
         audit: AuditEventSink,
+        scratchPort: AppendScratchPort,
     ): LakeAppendRuntime =
         LakeAppendRuntime(
             dataSource,
@@ -161,6 +164,7 @@ class LakeAppendAutoConfiguration {
             invalidation,
             registry,
             audit,
+            scratchPort,
         )
 
     @Bean
