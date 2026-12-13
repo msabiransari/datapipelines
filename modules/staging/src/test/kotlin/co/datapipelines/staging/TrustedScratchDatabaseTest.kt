@@ -433,27 +433,19 @@ class TrustedScratchDatabaseTest {
         kind: RejectedScratchPath,
         files: DuckDbSubScratchFiles,
         externalChild: Path,
-    ): () -> Unit =
-        when (kind) {
-            RejectedScratchPath.SPILL_LINK -> {
-                putLink(files.parentDir, outside)
-            }
-
-            RejectedScratchPath.SPILL_FILE -> {
-                putFile(files.parentDir)
-            }
-
-            else -> {
-                Files.createDirectory(files.parentDir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-                when (kind) {
-                    RejectedScratchPath.CHILD_LINK -> putLink(files.dir, externalChild)
-                    RejectedScratchPath.DANGLING_CHILD_LINK -> putLink(files.dir, outside.resolve("missing"))
-                    RejectedScratchPath.CHILD_FILE -> putFile(files.dir)
-                    RejectedScratchPath.EXISTING_CHILD -> putFile(Files.createDirectory(files.dir).resolve("keep.txt"))
-                    else -> error("expected a rejected child path")
-                }
-            }
+    ): () -> Unit {
+        if (kind != RejectedScratchPath.SPILL_LINK && kind != RejectedScratchPath.SPILL_FILE) {
+            Files.createDirectory(files.parentDir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
         }
+        return when (kind) {
+            RejectedScratchPath.SPILL_LINK -> putLink(files.parentDir, outside)
+            RejectedScratchPath.SPILL_FILE -> putFile(files.parentDir)
+            RejectedScratchPath.CHILD_LINK -> putLink(files.dir, externalChild)
+            RejectedScratchPath.DANGLING_CHILD_LINK -> putLink(files.dir, outside.resolve("missing"))
+            RejectedScratchPath.CHILD_FILE -> putFile(files.dir)
+            RejectedScratchPath.EXISTING_CHILD -> putFile(Files.createDirectory(files.dir).resolve("keep.txt"))
+        }
+    }
 
     private fun putLink(
         path: Path,

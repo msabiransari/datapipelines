@@ -303,29 +303,31 @@ class TrustedAppendScratchTest {
         val delivery = trackedDelivery()
         val fed = AtomicInteger()
         lateinit var session: AppendScratchSession
-        withBlockedWriter(
-            work = { pause ->
-                val storage = HttpsLakeMinio.storage(delivery.bucket)
-                val blockedStorage =
-                    LakeStagingStorage { connection, deadline, statements ->
-                        pause()
-                        storage.configure(connection, deadline, statements)
+        val failure =
+            withBlockedWriter(
+                work = { pause ->
+                    val storage = HttpsLakeMinio.storage(delivery.bucket)
+                    val blockedStorage =
+                        LakeStagingStorage { connection, deadline, statements ->
+                            pause()
+                            storage.configure(connection, deadline, statements)
+                        }
+                    session = track(delivery.writer(blockedStorage))
+                    session.stage(TWO_COLUMNS) { fed.incrementAndGet() }
+                },
+                whileBlocked = {
+                    assertTimeoutPreemptively(CLOSE_TIMEOUT) {
+                        if (closeParent) delivery.parent.close()
+                        session.close()
+                        assertWriterClosed(session)
                     }
-                session = track(delivery.writer(blockedStorage))
-                session.stage(TWO_COLUMNS) { fed.incrementAndGet() }
-            },
-            whileBlocked = {
-                assertTimeoutPreemptively(CLOSE_TIMEOUT) {
-                    if (closeParent) delivery.parent.close()
-                    session.close()
-                    assertWriterClosed(session)
-                }
-                delivery.assertRetained()
-            },
-        )
+                    delivery.assertRetained()
+                },
+            )
         fed.get() shouldBe 0
         Files.exists(delivery.child) shouldBe false
         if (!closeParent) {
+            failure.message shouldBe WRITER_UNAVAILABLE
             authorAnswers() shouldBe 1L
             delivery.factory.budget.reservedBytes shouldBe RESERVATION
             delivery.released.get() shouldBe 0

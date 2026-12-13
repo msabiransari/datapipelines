@@ -280,8 +280,10 @@ class LakeWritebackRunnerIntegrationTest {
 
     @Test
     fun `writer close failure logs deferred cleanup and still closes the landing`() {
+        val untouched = "untouched_orders"
+        h.addTable(untouched)
         val scratch = DuckDbTestAppendScratch()
-        withPrepared(scratch, failClose = true) { delivery ->
+        withPrepared(scratch, tables = listOf(AppendPublicationHarness.TABLE, untouched), failClose = true) { delivery ->
             h.native.withInput("SELECT NULL::BIGINT AS id") { input ->
                 shouldThrow<DatapipelinesException> {
                     delivery.session.append(
@@ -293,6 +295,11 @@ class LakeWritebackRunnerIntegrationTest {
             }
             capturingLogs { delivery.session.close() }
                 .count { it.contains("event=lake.delivery.writer_cleanup_deferred") } shouldBe 1
+            h.jdbc.queryForObject(
+                "SELECT state FROM lake_deliveries WHERE table_id = ?",
+                String::class.java,
+                h.managedId(untouched),
+            ) shouldBe LakeDeliveryState.FAILED.name
             delivery.assertReleased()
             scratch.closed.get() shouldBe 1
         }
@@ -555,9 +562,12 @@ class LakeWritebackRunnerIntegrationTest {
             }
         }
 
-        private fun waitingAtTargetLock(): Boolean =
-            worker.state == Thread.State.WAITING &&
-                worker.stackTrace.any { it.className == ReentrantLock::class.java.name && it.methodName == "lockInterruptibly" }
+        private fun waitingAtTargetLock(): Boolean {
+            if (worker.state != Thread.State.WAITING) return false
+            val stack = worker.stackTrace
+            return stack.any { it.className == ReentrantLock::class.java.name && it.methodName == "lockInterruptibly" } &&
+                stack.any { it.className == ParquetAppendWriter::class.java.name && it.methodName == "write" }
+        }
     }
 
     private fun leaseCount(request: AppendPublicationInput): Int? =
