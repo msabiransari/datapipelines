@@ -55,7 +55,8 @@ import kotlin.text.RegexOption.IGNORE_CASE
  *     definitions package, `docs/lake.md`, and the append's `Truncate*` classes that apply Iceberg's own
  *     `truncate` to refuse a value its partition cannot hold (#967), and the append's sort-order check,
  *     which refuses a sort field whose Iceberg transform is not identity (#968 D6), and compaction's
- *     fixtures, which declare an identity-partitioned table through that body key (#969).
+ *     fixtures, which declare an identity-partitioned table through that body key (#969), and the
+ *     compaction type fixtures, which list every partition transform Iceberg admits per type (#1264).
  *   - **XSLT XML element** — the #461 source guard recognizes `xsl:transform`; only its
  *     exact regex declaration is admitted, never the script-node noun beside it.
  */
@@ -317,6 +318,11 @@ class ScriptVocabularyGuardTest {
                     ),
                     Regex("\"transform\"\\s*(?:to|:)\\s*\"identity\""),
                     "Iceberg partition transforms: compaction's fixtures declare an identity partition in the definition body (#969)",
+                ),
+                Triple(
+                    Regex("^modules/lake/src/test/kotlin/co/datapipelines/lake/maintenance/compaction/CompactionTypeFixtures\\.kt$"),
+                    Regex("transform", setOf(IGNORE_CASE)),
+                    "Iceberg partition transforms: compaction's type fixtures pair each type with every transform Iceberg admits (#1264)",
                 ),
                 Triple(
                     Regex("^docs/lake\\.md$"),

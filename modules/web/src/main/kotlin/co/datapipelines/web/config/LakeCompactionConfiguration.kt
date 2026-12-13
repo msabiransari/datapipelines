@@ -37,5 +37,8 @@ class LakeCompactionConfiguration {
 
     /** D5 step 5: the part's port, a trusted scratch database per run, configured through the lake's storage setup. */
     @Bean
-    fun lakeCompactionScratchPort(storage: LakeStagingStorage): CompactionScratchPort = TrustedCompactionScratch(storage, Clock.systemUTC())
+    fun lakeCompactionScratchPort(
+        storage: LakeStagingStorage,
+        outputs: CompactionOutputsSecret,
+    ): CompactionScratchPort = TrustedCompactionScratch(storage, outputs, Clock.systemUTC())
 }

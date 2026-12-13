@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.92 (frozen contract — additive-only changes after this point)
+**Status:** v2.93 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -339,6 +339,8 @@ Reference uses, none of them implemented: Snowflake `dialect.warehouse` / `diale
 | Set the extension repository policy | Every lake engine, after the adapter's extension statements | Forbid custom repositories. The view prelude can still load bundled or default-repository extensions. |
 | `CREATE OR REPLACE SECRET dp_lake` | `dialect.catalog.kind` is declared | `TYPE s3` with `PROVIDER credential_chain` for `credential.kind: none` (the IAM chain), or `KEY_ID`/`SECRET` from the stored credential for `kind: password`. Plus `REGION` / `ENDPOINT` / `URL_STYLE` when declared. |
 | `ATTACH … (READ_ONLY)` | `dialect.attach` names `alias=location` pairs | Read-only is not configurable: a lake datasource is a READ connector. A location is a file path or an `s3://`, `https://` or `file://` URL (below). |
+
+The adapter also renders the temporary `dp_lake_outputs` secret exclusively for the compaction scratch database initializer.
 
 **What an `attach` location may be (#1229).** The engine reads a location that starts with two or more letters, digits or underscores and a colon (`word:rest`, not `word://rest`) as the name of a storage type rather than a path, and would load an add-on for it. DP refuses such a location at save with `datasource.validation.properties_invalid` on `properties.dialect.attach`; the only words accepted are `duckdb:` and `iceberg:`. A row stored before the rule is refused with the same code when its pool is built, so it does not open. A path whose name holds a colon is written with a directory in front of it (`./a:b.db`).
 
@@ -1940,6 +1942,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v2.93 | #1264 | §4.2A: the LAKE adapter renders a temporary S3 output secret for the trusted compaction scratch initializer. |
 | 2026-12-11 | v2.92 | #1255 | §8C.9: scanner version 3. A site renders over the deployment's org and platform values (#1245) and a key another node writes takes its sample (#1256), so the boot backfill re-scans what is indexed. No wire change. |
 | 2026-12-11 | v2.91 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |
 | 2026-12-11 | v2.90 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |

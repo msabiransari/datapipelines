@@ -10,6 +10,7 @@ import co.datapipelines.lake.maintenance.PartResult
 import co.datapipelines.lake.maintenance.plan.MaintenancePartNames
 import co.datapipelines.lake.maintenance.plan.PlanStatus
 import co.datapipelines.lake.maintenance.plan.StoredMeasurement
+import co.datapipelines.lake.parquet.DuckDbParquetCopy
 import co.datapipelines.lake.profiles.LakeProfile
 import org.apache.iceberg.DataFile
 import org.apache.iceberg.RewriteFiles
@@ -24,7 +25,7 @@ import java.util.UUID
  * `compaction` (brief 969; record §11a call 34, call 36 items 4 and 5, call 41): the third part of a maintenance run.
  * It rewrites the table's candidate files ([CompactionCandidateRule], the same rule 959's measurement counts with) in
  * rewrite groups ([CompactionGroupPlanner]): each group is one partition of one spec, read by field id and ordered by
- * the table's sort order in the run's scratch database ([CompactionScratchPort]), written by the Java writer before any
+ * the table's sort order in the run's scratch database ([CompactionScratchPort]), written by DuckDB `COPY` before any
  * lease ([CompactionRewriter]), and committed ONCE through the run's lease, fence and revision trigger
  * ([MaintenanceRun.commit]): `newRewrite().validateFromSnapshot(<planned>)` replacing the inputs by the outputs. It deletes
  * nothing: the inputs stay for the remover.
@@ -180,7 +181,12 @@ class CompactionPart(
             val inputs = group.map { byKey.getValue(it.key) }
             val inputBytes = group.sumOf { it.sizeBytes }
             return try {
-                val db = session ?: scratch.open(requireNotNull(run.scratchReservation) { "a granted run holds its reservation" }, deadline)
+                val db =
+                    session ?: scratch.open(
+                        requireNotNull(run.scratchReservation) { "a granted run holds its reservation" },
+                        deadline,
+                        DuckDbParquetCopy.outputScope(pinned.table.location(), run.runId),
+                    )
                 session = db
                 val statement = CompactionStatement.of(pinned.table.schema(), pinned.table.sortOrder())
                 val started = System.nanoTime()

@@ -1,9 +1,9 @@
 # Staging (H2) Specification
 
-**Status:** v1.35 (frozen contract — additive-only changes after this point)
+**Status:** v1.36 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Configuration spec](configuration.md)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -643,6 +643,9 @@ The sweep runs once per factory; files that appear later are not re-read until t
 
 - **It is not a `Staging`.** No lease pool, no author connection, no staged table, no raw-text gate: nothing can lease it and no author SQL can reach it. It hands DP's root connection to one body at a time (`withRoot`) and is closed by the factory's own finalizer, so its files, marker and reservation go exactly as an author database's (**Destruction**, **Leftovers**).
 - **Only DP's own statement runs on it.** The lock still refuses `SET`/`RESET`, but measured on the pinned driver (2026-11-14) a locked database with external access on still accepts `CREATE SECRET`, `LOAD` and a local file read — which is why it must never see author text. Its initializer configures the object store through the lake's own storage setup (the credential reaches it only there, as a temporary `CREATE OR REPLACE SECRET`; persistent secrets stay off) and sets `s3_url_compatibility_mode` so each bound file location is read literally; the compaction statement is built from field ids, a closed type vocabulary and the bound locations, never from a request.
+  **TEMPORARY (duckdb/duckdb-httpfs#560, #1271).** The initializer also creates a second temporary secret with the same
+  credential for the run's own output prefix. It reads back DuckDB's choice of secret for a path inside and a path
+  outside the prefix before locking the database.
 - **The same bounds.** `memory_limit`, the spill bounded by the reservation, and the file, WAL and spill directory measured after each body: a failure leaving a body is classified as an author database's is (`StagingScratchLimitException` for a spill or a measurement past the reservation, `StagingEngineMemoryLimitException` for another engine out-of-memory, anything else unchanged).
 - **The author database is unchanged:** external access off, configuration locked, both read back; a test opens one beside a trusted one and asserts it.
 
@@ -871,6 +874,7 @@ Out of scope for v1:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.36 | 1264 (#1264) | §8.5: trusted compaction scratch gains a temporary run-scoped output secret and a secret-selection read-back. |
 | 2026-12-11 | v1.35 | 1229 (#1229) | §8.5: author SQL on DuckDB staging can no longer run `ATTACH` (an in-memory one was allowed) or `IMPORT DATABASE`. |
 | 2026-12-11 | v1.34 | 1229 (#1229) | **§8.5:** distinguish the author-SQL guard's temporary and standing refusals and document the table-function review required on upgrades. |
 | 2026-12-10 | v1.33 | 1229 (#1229) | #994's temporary guard is removed with the driver that needed it: §7.2 loses `pipeline.staging.result_incomplete`, §8.3 its paragraph, and §8.5 **Streamed reads** now states the pinned driver's own two rules (an engine error throws from `next()`; one open result per connection). Reads run once, as written: no count, no written form, no `dp_guard_` relation. |

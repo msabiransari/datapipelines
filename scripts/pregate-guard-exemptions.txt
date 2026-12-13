@@ -250,6 +250,7 @@ waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverMarkerIntegratio
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverOrphanIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverPurgeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverResultIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.lake.parquet.ReturnedParquetMetricsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.profiles.LakeProfileProtectionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.profiles.LakeProfileSeedIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.profiles.LakeProfilesIntegrationTest  starts a container or context: PostgreSQLContainer

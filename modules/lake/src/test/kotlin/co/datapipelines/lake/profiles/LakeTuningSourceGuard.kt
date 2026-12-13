@@ -23,7 +23,8 @@ internal data class Admitted(
 /**
  * The five rules of `LakeTuningSourceGuardTest` (record M8, brief 956 C.2) over a set of sources. A source scan, not a
  * data-flow analysis: what it cannot see is listed in the test's KDoc and in lake.md "Profiles". Scoped code is every
- * file under `modules/lake/src/main/kotlin/co/datapipelines/lake/append/` or `.../maintenance/`, sub-packages included.
+ * file under `modules/lake/src/main/kotlin/co/datapipelines/lake/append/`, `.../maintenance/` or `.../parquet/` (the
+ * shared DuckDB Parquet writer, design record 2026-12-11 §5), sub-packages included.
  */
 internal object LakeTuningSourceGuard {
     const val LAKE = "modules/lake/src/main/kotlin/co/datapipelines/lake/"
@@ -72,11 +73,6 @@ internal object LakeTuningSourceGuard {
             Admitted("maintenance/compaction/CompactionPart.kt", "NANOS_PER_SECOND = 1e9", "a unit conversion"),
             Admitted("maintenance/compaction/CompactionSettings.kt", "MILLIS_PER_SECOND = 1_000L", "a unit conversion"),
             Admitted(
-                "maintenance/compaction/CompactionRewriter.kt",
-                "CHECK_EVERY_ROWS = 1_000L",
-                "rows between the stream's deadline checks (D8): a check cadence, no table's tuning",
-            ),
-            Admitted(
                 "maintenance/compaction/CompactionTables.kt",
                 ".properties()",
                 "the pinned handle's location provider, built as Iceberg builds a table's own: where files go, not tuning",
@@ -88,7 +84,16 @@ internal object LakeTuningSourceGuard {
             Admitted("maintenance/manifests/ManifestFold.kt", ".properties()", "the table's manifest target, never a profile value"),
             Admitted("maintenance/manifests/ManifestFold.kt", "TableProperties.MANIFEST_TARGET_SIZE_BYTES", "core's own target key"),
             Admitted("maintenance/manifests/ManifestFold.kt", "TableProperties.MANIFEST_TARGET_SIZE_BYTES_DEFAULT", "core's default"),
+            Admitted(
+                "parquet/DuckDbParquetCopy.kt",
+                ROW_GROUP_CEILING,
+                "D7 (owner 2026-12-12): one 8 MiB safety ceiling on the effective row-group target of every COPY; " +
+                    "the profile's two byte targets stay mandatory inputs",
+            ),
         )
+
+    /** D7's one admitted size declaration, exactly as written: a changed ceiling is no longer admitted. */
+    const val ROW_GROUP_CEILING = "ROW_GROUP_CAP_BYTES = 8_388_608L"
 
     /** The LakeProperties groups scoped code may read (rule c), each with why it is not a profile value. */
     val ADMITTED_GROUPS: List<Admitted> =
@@ -128,7 +133,7 @@ internal object LakeTuningSourceGuard {
     /** The roots rule (d) scans. */
     val SEED_ROOTS: List<String> = listOf("modules/lake/src/main/", "modules/web/src/main/", "modules/app/src/main/")
 
-    private val SCOPED = Regex("""^${Regex.escape(LAKE)}(append|maintenance)/""")
+    private val SCOPED = Regex("""^${Regex.escape(LAKE)}(append|maintenance|parquet)/""")
     private val MAINTENANCE = Regex("""^${Regex.escape(LAKE)}maintenance/""")
     private val NUMBER = Regex("""(?<![\w.])(0[xX][0-9a-fA-F_]+[uUlL]*|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[uUlLfF]*)(?![\w.])""")
     private val TRIVIAL = setOf("0", "1", "0L", "1L", "0.0", "1.0")
@@ -155,6 +160,16 @@ internal object LakeTuningSourceGuard {
     private val RETENTION_KEY = Regex("""protection_days|orphan_grace_hours""")
     private val FROM_PROPERTIES = Regex("""(?:^|\.)\w*[pP]roperties\.retention$""")
 
+    /**
+     * The allowlist entries [sources] no longer hold (by file and token, comments ignored): a stale entry would admit a
+     * later constant, and a changed admitted declaration (D7's ceiling edited alone) is no longer admitted.
+     */
+    fun missingAllowlistEntries(sources: List<GuardSource>): List<Admitted> =
+        ALLOWLIST.filter { entry ->
+            val source = sources.singleOrNull { it.path == LAKE + entry.file }
+            source == null || !KotlinText.withoutComments(source.text).contains(entry.token) || entry.reason.isBlank()
+        }
+
     fun violations(sources: List<GuardSource>): List<GuardViolation> {
         val scoped = sources.filter { SCOPED.containsMatchIn(it.path) }
         return scoped.flatMap { literals(it) } +
@@ -176,7 +191,7 @@ internal object LakeTuningSourceGuard {
         }
 
     /**
-     * (b) Scoped code referring to a numeric constant declared outside `append/` and `maintenance/`, anywhere in the
+     * (b) Scoped code referring to a numeric constant declared outside `append/`, `maintenance/` and `parquet/`, anywhere in the
      * given sources (`profiles/` included), whatever the case of its name: a `const val`, or a `val` set from a number,
      * a `Duration` or a `DataSize`, declared at top level, in an `object` or in a companion object. A reference is
      * `Owner.name` (`Class.name` or `Class.Companion.name` for a companion), `package.name` for a top-level one, an

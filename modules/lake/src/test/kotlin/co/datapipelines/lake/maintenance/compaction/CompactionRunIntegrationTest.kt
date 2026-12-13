@@ -36,7 +36,7 @@ import java.util.Random
 
 /**
  * #969 C, the part in a run over Postgres and MinIO: C11 (order and holds), C12 (capacity by the cap, real), C14a (left
- * for a fresh run, the mixed run, G5's smallest-merge cases stored), C14 (busy, a deadline while rows stream) and C15
+ * for a fresh run, the mixed run, G5's smallest-merge cases stored), C14 (busy, a deadline while the file statistics stream) and C15
  * (registered means due). Through 957's worker with 959's measurement before every run; the scratch port is the lake
  * tests' DuckDB ([DuckDbTestScratch]). Sizes in the time cases are the brief's ÷ [SCALE] (the profile minimum is a
  * 16 MiB target), with the rate and the job timeout set so a whole run and the time left are the brief's ÷ [SCALE] too.
@@ -283,7 +283,7 @@ class CompactionRunIntegrationTest {
     }
 
     @Test
-    fun `C14 - a deadline passing while rows stream abandons the group, and no group starts after it`() {
+    fun `C14 - a deadline passing at the first file-statistics row abandons the group, and no group starts after it`() {
         val table = h.table("stream", TWO_REGIONS)
         val schema = h.load(table).schema()
         val random = Random(14)
@@ -294,7 +294,7 @@ class CompactionRunIntegrationTest {
         )
         val snapshot = h.load(table).currentSnapshot().snapshotId()
         h.measure()
-        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, rows = { rows -> passDeadlineOnFirstRow(rows) })
+        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET, rows = { rows -> passDeadlineOnFirstStatisticsRow(rows) })
 
         val stored = h.run(table, listOf(h.part(port))).getValue("compaction")
 
@@ -365,8 +365,8 @@ class CompactionRunIntegrationTest {
             override fun beforeWrite(run: MaintenanceRun) = h.clock.set(at)
         }
 
-    /** A cursor that moves the part's clock two hours on before handing over its first row. */
-    private fun passDeadlineOnFirstRow(rows: java.sql.ResultSet): java.sql.ResultSet =
+    /** A `RETURN_STATS` cursor that moves the part's clock two hours on before handing over its first file's statistics. */
+    private fun passDeadlineOnFirstStatisticsRow(rows: java.sql.ResultSet): java.sql.ResultSet =
         java.lang.reflect.Proxy.newProxyInstance(
             java.sql.ResultSet::class.java.classLoader,
             arrayOf(java.sql.ResultSet::class.java),

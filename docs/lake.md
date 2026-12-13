@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.41 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns)
+**Status:** v1.42 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -893,7 +893,7 @@ keys afterwards ([Configuration §3.36](configuration.md#336-managed-lake-dp-lak
 | `maintenance.compact_small_file_ratio` | 0.75 | above 0, below 1 |
 | `maintenance.rewrite_manifests_min_count` | 100 | at least 2 |
 | `maintenance.cleanup_interval_hours` | 24 | at least 1 |
-| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size |
+| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size (compaction writes at most 8 MiB, below) |
 | `retention.keep` | `[]` | a list of `{period, keep_for: {n, unit}}`, below |
 | `retention.keep_time_zone` | `UTC` | an IANA zone the JVM resolves |
 | `reporting.lateness_sample` | 20 | 2 – 200 |
@@ -933,6 +933,13 @@ path, and a `purged` table takes no pause (clearing is always allowed).
 **The append writer** reads the table's profile at the start of each append (`LakeProfiles.forTable`): it rolls a data
 file at `maintenance.target_file_bytes` and sets `write.parquet.row-group-size-bytes` from `write.row_group_bytes`. An
 edit or a reassignment applies at the next append, with no restart.
+
+**Compaction's writer** (#1264) reads the same two values at each group: it rolls an output at
+`maintenance.target_file_bytes` and ends a row group at the smallest of `write.row_group_bytes`, the target file size
+and 8 MiB. The 8 MiB ceiling is one fixed safety bound of the writer, not a profile value: a stored row-group size above
+it (the save rule admits up to the target) is kept and still governs the append writer, but compaction writes 8 MiB row
+groups. DuckDB also ends a row group at 122,880 rows whatever its bytes, so a narrow table's row groups can be smaller
+than the byte target.
 
 **Lateness** (record §11b call 46; `co.datapipelines.lake.reporting`, #961) is judged per feed from the delivery
 ledger ([§6](#6-deliveries)) with the table's three `reporting.*` values, when asked; nothing is stored and nothing is
@@ -1202,11 +1209,36 @@ aggregate deliveries reserve from) and the part's scratch database.
   would cross what is left of the run's cap is not started and not shrunk.
 - **The rewrite.** The group's rows are read by field id and ordered by the table's sort order (ascending, nulls
   first) in the run's scratch database ([Staging §8.5](staging.md#85-the-duckdb-engine), *The trusted scratch
-  database*), the file locations bound as one array, never spliced into the statement; the Java writer writes the
-  outputs, stamped with the table's sort order, before any lease. The commit is ONE `RewriteFiles` through the run's
+  database*), the file locations bound as one array, never spliced into the statement. One DuckDB `COPY … TO` (#1264)
+  writes the outputs straight to the object store, before any lease: zstd level 3, the table's current field ids
+  applied to every column, row groups and files at the profile's targets (*Compaction's writer* in
+  [§11 Profiles](#11-profiles)), into a new directory of the table's `data/` named for the run and the group (never
+  overwriting: a directory that already holds files fails the statement). The scratch database runs it with insertion order preserved, so
+  several threads keep the sort across row groups and files. The same statement returns each output's file statistics
+  (`RETURN_STATS`): its path, row count, size and per-column sizes, value and null counts, `NaN` counts and bounds. The
+  part turns them into the Iceberg data files under the table's metrics configuration (no bounds, counts only, a
+  truncated bound or the full bound, per column; a bound DuckDB marks inexact, or truncates past the limit, is left
+  out rather than guessed; `-0.0`/`+0.0` bounds are written as Iceberg writes them), stamped with the table's sort
+  order and the group's partition, and refuses the group when the returned rows do not add up to its inputs' rows.
+  Every eligible column chunk the writer dictionary-encodes gets DuckDB's default Parquet bloom filter; a chunk that
+  falls back to plain encoding (high cardinality) has none, and `BOOLEAN` and fixed-length (`DECIMAL` above 18 digits)
+  chunks never have one. The commit is ONE `RewriteFiles` through the run's
   lease, the catalog fence and the revision trigger (`validateFromSnapshot` the planned snapshot): the inputs are
   replaced by the outputs and **nothing is deleted** — the old files stay for the remover. One scratch database per run,
   opened when the first group starts, closed (files deleted, reservation released) in a `finally`.
+
+  **TEMPORARY (duckdb/duckdb-httpfs#560, #1271).** The pinned DuckDB rejects a fresh S3 output directory as nonempty when
+  literal-name mode is on. The run's scratch database holds a second secret that applies only under its own
+  `<table>/data/<run id>-` output prefix, where DuckDB interprets names as patterns. Every input is outside that prefix and
+  is read literally. A lake whose bucket prefix contains a character outside letters, digits, `.`, `_`, `-`, `=` and `/`
+  fails compaction before the scratch database opens, leaving the table as it was. The second secret goes away once the
+  pinned DuckDB carries the fix.
+
+  **Very wide rows (#1272).** With a 512 MiB file and row-group profile (8 MiB effective row groups), a sorted rewrite
+  of 600,000 rows with about 1,950 characters of text each completed within the 1 GiB DuckDB limit. At 900,000 rows of the
+  same data, DuckDB ran out of memory. When this happens the run fails, the failed group commits nothing, and its input
+  files stay in the table. Appends and reads continue as before.
+
 - **The limits, and what `capacity` means.** The *whole-run limit* is the smallest of the profile's cap (source `cap`),
   the most scratch any run can be granted ÷ the factor (`scratch`) and a whole `job-timeout` at
   `compaction-bytes-per-second` (`time`); the *limit now* is the smallest of that, this run's grant ÷ the factor and the
@@ -1221,9 +1253,9 @@ aggregate deliveries reserve from) and the part's scratch database.
   limit, raise the server's `admission.scratch-bytes` (or `compaction-scratch-factor`, when the blocked event shows the
   sort needed more than the factor allowed). A file blocked by `time` needs a longer `admission.job-timeout` or a higher
   measured `compaction-bytes-per-second` ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)).
-- **The deadline.** A deadline that passes while rows stream (the stream checks between batches; the scratch database's
-  statement carries the time left as its timeout, decided by the clock, never by the driver's message) abandons the
-  group: nothing written is committed, and the unstarted groups are left for a fresh run. A lease another operation
+- **The deadline.** A deadline that passes during a group's `COPY` (the statement carries the time left as its timeout,
+  decided by the clock, never by the driver's message) or while its file statistics are read abandons the group: what
+  it wrote is not committed (the remover deletes it as an orphan), and the unstarted groups are left for a fresh run. A lease another operation
   holds ends the part `busy`. Precedence of the outcome: `busy`, `capacity`, `deadline`, `done`, else `nothing_to_do`.
 - **What the run row keeps.** The part's `parts_json` entry ([Metadata DB §4.55](metadata-db.md#455-lake_maintenance_runs))
   carries, besides the common keys, `committed` (whether any group committed), `left_for_fresh_run` (files), `blocked`
@@ -1249,6 +1281,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
 | 2026-12-10 | v1.40 | 1229 (#1229) | §7, *Files are written in the table's order*: the sentence about a scan that ended short is removed with #994's guard. On the pinned driver (2.0.1.0) an engine error during a scan throws and fails the append. §9: the egress end-by bound states what DuckDB 2.0's retries of a throttled request do to it. |
 | 2026-11-16 | v1.39 | 997 (#997, dp-lake P6 evidence, round 4) | **§6 Deliveries** gains *The shipped largest delivery and its scratch*: `max-delivery-bytes` 2GB → 1GB (owner ruling 2026-11-16), what a delivery reserves whatever its size, the compaction ceiling at the shipped values (10 GiB, 0 before) and what #997's control observed beside two deliveries, the refusal of a delivery above the limit (code, stage, timing), raising `max-delivery-bytes` with `scratch-bytes` (the measured 2 GiB example, #1013, #1021), and #1024. |

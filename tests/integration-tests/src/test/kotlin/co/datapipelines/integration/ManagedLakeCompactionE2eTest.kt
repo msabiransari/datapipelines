@@ -13,12 +13,14 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -28,12 +30,16 @@ import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import software.amazon.awssdk.core.sync.RequestBody
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -66,12 +72,15 @@ import kotlin.concurrent.thread
  * C14 stored (round 2, the lander's R2): (a) and (b) run through the worker and the compaction part, reading the stored
  * `parts_json` entry. The worker is copied with its job timeout, and the compaction part with its port behind an
  * observer that delegates to the production adapter and with a larger factor (so only the deadline, never the scratch,
- * can stop its sort); its table uses the `development` profile with 64 KiB row groups, so 64,000,000 one-column rows
- * reach the sort's first row only after the statement timeout's one-second grain (measured about 3 s).
+ * can stop its COPY); its table uses the `development` profile with 64 KiB row groups. #1264: every rewrite is DuckDB's
+ * `COPY … RETURN_STATS`, so the timing runs time a whole COPY (the stored one aborts after it, before publication) and the
+ * deadline runs prove the COPY started before the deadline and was stopped inside the statement; the direct adapter
+ * cases write to a fresh test-owned destination under the table's `data/`, left uncommitted for the remover.
  */
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@Suppress("LargeClass") // One booted application, catalog and store serve the production compaction cases.
 class ManagedLakeCompactionE2eTest {
     @LocalServerPort private var port = 0
 
@@ -165,12 +174,31 @@ class ManagedLakeCompactionE2eTest {
         rowCount(TWO_GROUPS) shouldBe rows
         run.reservations shouldBe 1
         run.releases shouldBe 1
+        run.databasesSeen shouldHaveSize 1
         withClue("the budget held the declaration while the part ran, and its start after") {
             run.declared shouldBeGreaterThan 0L
             run.peakReserved shouldBe run.startReserved + run.declared
             run.endReserved shouldBe run.startReserved
         }
         run.leftInScratch.shouldBeEmpty()
+        // A.3 on the compacted objects in S3: `region` (an identity partition, one value per file) is a dictionary chunk
+        // with a bloom filter and field id 2; no chunk breaks the footer rule; at least one eligible dictionary chunk.
+        val compacted = compactedKeys(TWO_GROUPS)
+        withClue("the compacted objects: $compacted") { compacted.size shouldBeGreaterThan 1 }
+        val chunks = compacted.flatMap(::footerChunks)
+        println("case=c13a_footers ${chunks.joinToString(" ")}")
+        val region = chunks.filter { it.column == "region" }
+        region.size shouldBeGreaterThan 0
+        region.forEach { chunk ->
+            withClue("$chunk") {
+                chunk.dictionary shouldBe true
+                chunk.bloom shouldBe true
+                chunk.fieldId shouldBe 2
+            }
+        }
+        chunks.mapNotNull(FooterChunk::violation).shouldBeEmpty()
+        chunks.count { it.eligible && it.dictionary } shouldBeGreaterThan 0
+        chunks.map { it.codec }.toSet() shouldBe setOf("ZSTD")
         groups.forEach { group ->
             println(
                 "case=d9 table=$TWO_GROUPS input_files=${group["input_files"]} input_bytes=${group["input_bytes"]} " +
@@ -188,6 +216,65 @@ class ManagedLakeCompactionE2eTest {
         again.endReserved shouldBe again.startReserved
         revisions(TWO_GROUPS) shouldBe before + 2
         withClue("the part: ${again.part}") { again.part.path("outcome").asText() shouldNotBe "done" }
+    }
+
+    @Test
+    fun `C13e - a literal star in a committed input key leaves the neighboring object out of compaction`(
+        @TempDir scratch: Path,
+    ) {
+        val pipeline = createPipeline(LITERAL_KEY)
+        repeat(2) { batch ->
+            val first = batch * 2
+            deliver(
+                pipeline,
+                "SELECT i::BIGINT AS id, 'a*' AS region, (3-i)::INTEGER AS k, 'payload' AS payload FROM range($first, ${first + 2}) t(i)",
+            )
+        }
+        val source = dataKeys(LITERAL_KEY).first()
+        source shouldContain "/region=a*/"
+        val decoy = source.replace("*", "b")
+        val original =
+            SharedE2e.s3Client().use { client ->
+                client.copyObject {
+                    it
+                        .sourceBucket(BUCKET)
+                        .sourceKey(source)
+                        .destinationBucket(BUCKET)
+                        .destinationKey(decoy)
+                }
+                client.getObjectAsBytes { it.bucket(BUCKET).key(decoy) }.asByteArray().toList()
+            }
+        val before = snapshot(LITERAL_KEY)
+        measure() shouldContain tableId(LITERAL_KEY).toString()
+
+        // Four rows need more than one input-sized grant just to open DuckDB's scratch file.
+        val worker = deadlineWorker(PortObserver(PortMode.PASS), factor = LITERAL_SCRATCH_FACTOR, timeout = AMPLE)
+        val run = compact(LITERAL_KEY, worker)
+
+        withClue("the part: ${run.part}") { run.part.path("outcome").asText() shouldBe "done" }
+        run.state shouldBe "finished"
+        snapshot(LITERAL_KEY) shouldNotBe before
+        rowCount(LITERAL_KEY) shouldBe 4L
+        val rows = compactedKeys(LITERAL_KEY).flatMapIndexed { index, key -> readLiteralRows(key, scratch.resolve("$index.parquet")) }
+        rows.groupingBy { it }.eachCount() shouldBe (0..3).associate { listOf(it.toLong(), "a*", 3 - it, "payload") to 1 }
+        SharedE2e.s3Client().use { client ->
+            client.getObjectAsBytes { it.bucket(BUCKET).key(decoy) }.asByteArray().toList() shouldBe original
+        }
+    }
+
+    private fun readLiteralRows(
+        key: String,
+        file: Path,
+    ): List<List<Any>> {
+        SharedE2e.s3Client().use { client -> client.getObject({ it.bucket(BUCKET).key(key) }, file) }
+        return DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.prepareStatement("SELECT id, region, k, payload FROM read_parquet(?)").use { statement ->
+                statement.setString(1, file.toString())
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(listOf(rows.getLong(1), rows.getString(2), rows.getInt(3), rows.getString(4))) }
+                }
+            }
+        }
     }
 
     @Test
@@ -232,46 +319,59 @@ class ManagedLakeCompactionE2eTest {
     }
 
     @Test
-    fun `C14 a and b through the adapter - a deadline inside the sort, before its first row, and one passed at the open`() {
+    fun `C14 a and b and C16 a through the adapter - a COPY timed whole, a deadline inside it, and one passed at the open`() {
         val pipeline = createPipeline(TIMING)
         repeat(2) { n -> deliver(pipeline, narrowRows(start = n * TIMING_ROWS, rows = TIMING_ROWS)) }
         val statement = statementOf(TIMING)
         val files = dataKeys(TIMING).map { "s3://$BUCKET/$it" }
         files shouldHaveSize 2
+        val revisions = revisions(TIMING)
         // The same two small, narrow files listed thousands of times: the statement reads every entry from the object
-        // store before its sort hands over a row, long enough to place a deadline inside it at the timeout's one-second
-        // grain, while the sorted rows stay small. (Measured: 30,000,000 narrow rows from 5,000 entries handed over the
-        // first row after 2.7 s and spilled past 600 MiB, hence the grant; 4,000,000 wide rows from 40 entries after
-        // 0.9 s; wide row groups read whole meet the engine's 128 MB memory limit before the sort spills.)
+        // store, sorts and writes them, long enough to place a deadline inside it at the timeout's one-second grain.
         val inputs = List(TIMING_REPEATS) { files }.flatten()
 
-        // Timed with ample time first, to the first row only (C16 (a): the trusted database reads s3:// through the
-        // configured secret). Draining 30,000,000 rows at the 128 MB limit once ended in the driver's "Invalid result set"
-        // part-way through the stream, a failure this case does not measure.
-        val timed = adapterRead(statement, inputs, Instant.now().plus(Duration.ofMinutes(2)), untilFirstRow = true)
-        withClue("the timing read: ${timed.failure}") { timed.failure shouldBe null }
-        timed.rows shouldBe 1L
-        println("case=c14_timing rows=${timed.rows} millis=${timed.millis} first_row_millis=${timed.firstRowMillis} files=${inputs.size}")
-        withClue("the sort before the first row must outlast the statement timeout's one-second grain") {
-            timed.firstRowMillis shouldBeGreaterThan MIN_FIRST_ROW_MILLIS
+        // Timed with ample time first: one whole COPY into a fresh test-owned destination under the table's data/ (left
+        // uncommitted for the remover). C16 (a): the trusted database read every listed s3:// key through the configured
+        // secret, and the returned file statistics count every row of every listed entry.
+        val timed = adapterCopy(TIMING, statement, inputs, Instant.now().plus(AMPLE))
+        withClue("the timing COPY: ${timed.failure}") { timed.failure shouldBe null }
+        timed.records shouldBe TIMING_ROWS * 2 * TIMING_REPEATS
+        timed.outputs shouldBeGreaterThan 0
+        println(
+            "case=c14_timing records=${timed.records} outputs=${timed.outputs} entry_millis=${timed.entryMillis} " +
+                "copy_millis=${timed.copyMillis} files=${inputs.size}",
+        )
+        withClue("the whole COPY must outlast twice the statement timeout's one-second grain") {
+            timed.copyMillis shouldBeGreaterThan MIN_COPY_MILLIS
         }
 
-        // (a) a quarter of the time to the first row left: the driver stops the sort; the clock, not the message, says
-        // deadline.
-        val stopped = adapterRead(statement, inputs, Instant.now().plusMillis(timed.firstRowMillis / 4))
-        withClue("(a): ${stopped.failure}") { stopped.failure shouldBe DEADLINE_PASSED }
-        stopped.rows shouldBe 0
-        stopped.releases shouldBe 1
-        stopped.leftInScratch.shouldBeEmpty()
-        stopped.endReserved shouldBe stopped.startReserved
+        // (a) the time to the COPY and a quarter of the COPY left: the statement starts before the deadline and the driver
+        // stops it inside the statement; the adapter's clock, not the message, says deadline.
+        val stopped = adapterCopy(TIMING, statement, inputs, Instant.now().plusMillis(timed.entryMillis + timed.copyMillis / 4))
+        withClue("(a): ${stopped.failure}") {
+            stopped.failure shouldBe DEADLINE_PASSED
+            stopped.failedInCopy shouldBe true
+            seen(stopped.copyAt).isBefore(stopped.deadline) shouldBe true
+            seen(stopped.failedAt).isBefore(stopped.deadline) shouldBe false
+            stopped.records shouldBe 0L
+        }
+        adapterCleanedUp(stopped)
 
-        // (b) already passed at the open.
-        val late = adapterRead(statement, inputs, Instant.now().minusSeconds(1))
-        withClue("(b): ${late.failure}") { late.failure shouldBe DEADLINE_PASSED }
-        late.rows shouldBe 0
-        late.releases shouldBe 1
-        late.leftInScratch.shouldBeEmpty()
-        late.endReserved shouldBe late.startReserved
+        // (b) already passed at the open: no COPY starts.
+        val late = adapterCopy(TIMING, statement, inputs, Instant.now().minusSeconds(1))
+        withClue("(b): ${late.failure}") {
+            late.failure shouldBe DEADLINE_PASSED
+            late.copyAt shouldBe null
+            late.records shouldBe 0L
+        }
+        adapterCleanedUp(late)
+        revisions(TIMING) shouldBe revisions
+    }
+
+    private fun adapterCleanedUp(copy: AdapterCopy) {
+        copy.releases shouldBe 1
+        copy.leftInScratch.shouldBeEmpty()
+        copy.endReserved shouldBe copy.startReserved
     }
 
     @Test
@@ -315,34 +415,38 @@ class ManagedLakeCompactionE2eTest {
         val factor = (ceilingBytes() / inputBytes).toInt()
         withClue("the ceiling ${ceilingBytes()} must cover the input $inputBytes at least twice") { factor shouldBeGreaterThan 1 }
 
-        val (toRead, toFirstRow) = timedSort(factor, inputBytes)
+        val committed = Committed(snapshot(DEADLINE), rowCount(DEADLINE), liveFiles(DEADLINE))
+        val (toCopy, inCopy) = timedCopy(factor, inputBytes)
         revisions(DEADLINE) shouldBe before
 
-        // (a) a run whose deadline falls a quarter of the timed sort after the statement starts: the driver stops the sort
-        // before its first row, and the adapter's clock (not the message) makes it the part's deadline.
-        val quarter = toFirstRow.dividedBy(4)
-        val sorting = PortObserver(PortMode.PASS)
-        val stopped = compact(DEADLINE, deadlineWorker(sorting, factor, toRead.plus(quarter)))
-        withClue("(a): ${stopped.part} ${sorting.failure}") {
-            storedDeadline(stopped)
-            seen(sorting.readAt).isBefore(sorting.deadline) shouldBe true
-            sorting.rows.get() shouldBe 0L
-            Duration.between(seen(sorting.readAt), seen(sorting.deadline)) shouldBeLessThan toFirstRow
-            sorting.failure shouldBe DEADLINE_PASSED
+        // (a) a run whose deadline falls a quarter of the timed COPY after the statement starts: the COPY starts before the
+        // deadline, the driver stops it inside the statement, and the adapter's clock (not the message) makes it the
+        // part's deadline.
+        val quarter = inCopy.dividedBy(4)
+        val copying = PortObserver(PortMode.PASS)
+        val stopped = compact(DEADLINE, deadlineWorker(copying, factor, toCopy.plus(quarter)))
+        withClue("(a): ${stopped.part} ${copying.failure}") {
+            storedDeadline(stopped, committed)
+            seen(copying.copyAt).isBefore(copying.deadline) shouldBe true
+            copying.copyEndAt shouldBe null
+            seen(copying.failedAt).isBefore(copying.deadline) shouldBe false
+            copying.statistics.get() shouldBe 0L
+            Duration.between(seen(copying.copyAt), seen(copying.deadline)) shouldBeLessThan inCopy
+            copying.failure shouldBe DEADLINE_PASSED
         }
         println(
-            "case=c14_stored_a left_at_read_ms=${Duration.between(seen(sorting.readAt), seen(sorting.deadline)).toMillis()} " +
-                "failure_after_read_ms=${Duration.between(seen(sorting.readAt), seen(sorting.failedAt)).toMillis()} part=${stopped.part}",
+            "case=c14_stored_a left_at_copy_ms=${Duration.between(seen(copying.copyAt), seen(copying.deadline)).toMillis()} " +
+                "failure_after_copy_ms=${Duration.between(seen(copying.copyAt), seen(copying.failedAt)).toMillis()} part=${stopped.part}",
         )
         revisions(DEADLINE) shouldBe before
 
         // (b) the deadline has passed when the part opens its database: the open waits past it, then goes to the adapter.
         val late = PortObserver(PortMode.OPEN_AFTER_DEADLINE)
-        val refused = compact(DEADLINE, deadlineWorker(late, factor, toRead.plus(quarter)))
+        val refused = compact(DEADLINE, deadlineWorker(late, factor, toCopy.plus(quarter)))
         withClue("(b): ${refused.part} ${late.failure}") {
-            storedDeadline(refused)
+            storedDeadline(refused, committed)
             seen(late.openAt).isBefore(late.deadline) shouldBe true
-            late.readAt shouldBe null
+            late.copyAt shouldBe null
             late.failure shouldBe DEADLINE_PASSED
         }
         println("case=c14_stored_b part=${refused.part}")
@@ -350,45 +454,60 @@ class ManagedLakeCompactionE2eTest {
     }
 
     /**
-     * The deadline table's sort timed with ample time, through the same worker, part and adapter: stopped at its first
-     * row by the consumer (the run fails, nothing commits), so the table stays due and nothing is drained (#994). Answers
-     * the time from admission to the statement's read and from the read to the first sorted row.
+     * The deadline table's COPY timed with ample time, through the same worker, part and adapter: the COPY runs to its end
+     * and the port then aborts before publication (the run fails, nothing commits, its outputs stay uncommitted for the
+     * remover), so the table stays due (#994). Answers the time from admission to the COPY's entry and inside it.
      */
-    private fun timedSort(
+    private fun timedCopy(
         factor: Int,
         inputBytes: Long,
     ): Pair<Duration, Duration> {
-        val timing = PortObserver(PortMode.STOP_AT_FIRST_ROW)
+        val timing = PortObserver(PortMode.CALIBRATE)
         val timed = compact(DEADLINE, deadlineWorker(timing, factor, AMPLE))
         withClue("the timing run: ${timed.part} ${timing.failure}") {
             timed.state shouldBe "failed"
-            timing.rows.get() shouldBe 1L
+            timing.failure shouldBe StoppedBeforePublication::class.java.name
+            timing.statistics.get() shouldBeGreaterThan 0L
         }
         val admittedAt = seen(timing.deadline).minus(AMPLE)
-        val toRead = Duration.between(admittedAt, seen(timing.readAt))
-        val toFirstRow = Duration.between(seen(timing.readAt), seen(timing.firstRowAt))
+        val toCopy = Duration.between(admittedAt, seen(timing.copyAt))
+        val inCopy = Duration.between(seen(timing.copyAt), seen(timing.copyEndAt))
         val toOpen = Duration.between(admittedAt, seen(timing.openAt))
         println(
             "case=c14_stored_timing input_bytes=$inputBytes factor=$factor to_open_ms=${toOpen.toMillis()} " +
-                "to_read_ms=${toRead.toMillis()} first_row_ms=${toFirstRow.toMillis()}",
+                "to_copy_ms=${toCopy.toMillis()} copy_ms=${inCopy.toMillis()} statistics_rows=${timing.statistics.get()}",
         )
-        withClue("the sort before its first row must outlast the statement timeout's one-second grain") {
-            toFirstRow.toMillis() shouldBeGreaterThan MIN_FIRST_ROW_MILLIS
+        withClue("the whole COPY must outlast twice the statement timeout's one-second grain") {
+            inCopy.toMillis() shouldBeGreaterThan MIN_COPY_MILLIS
         }
-        return toRead to toFirstRow
+        return toCopy to inCopy
     }
 
     private fun seen(at: Instant?): Instant = requireNotNull(at) { "the port observer did not see this step" }
 
-    /** C14's stored assertions: `deadline`, `committed` false and an integer `left_for_fresh_run` at the entry's top level. */
-    private fun storedDeadline(run: ObservedRun) {
+    /** What the deadline table had committed before the timed runs: its snapshot, rows and live data files. */
+    private data class Committed(
+        val snapshot: Long,
+        val rows: Long,
+        val liveFiles: Long,
+    )
+
+    /**
+     * C14's stored assertions: `deadline`, `committed` false and an integer `left_for_fresh_run` (the table's live inputs)
+     * at the entry's top level; the snapshot and rows unchanged; one reservation released, no scratch left.
+     */
+    private fun storedDeadline(
+        run: ObservedRun,
+        committed: Committed,
+    ) {
         run.state shouldBe "finished"
         run.part.path("outcome").asText() shouldBe "deadline"
         run.part.path("attempted").asBoolean() shouldBe true
         run.part.has("committed") shouldBe true
         run.part.path("committed").asBoolean() shouldBe false
         run.part.path("left_for_fresh_run").isIntegralNumber shouldBe true
-        run.part.path("left_for_fresh_run").asLong() shouldBe dataKeys(DEADLINE).size.toLong()
+        run.part.path("left_for_fresh_run").asLong() shouldBe committed.liveFiles
+        Committed(snapshot(DEADLINE), rowCount(DEADLINE), liveFiles(DEADLINE)) shouldBe committed
         run.reservations shouldBe 1
         run.releases shouldBe 1
         run.endReserved shouldBe run.startReserved
@@ -461,47 +580,111 @@ class ManagedLakeCompactionE2eTest {
         )
     }
 
-    /** The adapter alone: one reservation from the production bean, the port bean's session, one read of [files]. */
-    private fun adapterRead(
+    /**
+     * The adapter alone: one reservation from the production bean, the port bean's session, one `COPY` of [files] built by
+     * the lake's own functions into a fresh test-owned destination under [table]'s `data/` (never committed; the remover
+     * deletes it). Records when the COPY was entered and how long it ran, apart from the time to reach it.
+     */
+    private fun adapterCopy(
+        table: String,
         statement: Any,
         files: List<String>,
         deadline: Instant,
-        untilFirstRow: Boolean = false,
-    ): AdapterRead {
+    ): AdapterCopy {
+        val operationId = UUID.randomUUID()
+        val location = metadata(table)["location"].asText()
+        val copy = parquetCopy(table, statement, location, operationId)
+        val scope = invoke(type(PARQUET_COPY).getField("Companion").get(null), "outputScope", location, operationId)
         val observer = ScratchObserver()
         val start = budgetReserved()
-        val reservation = invoke(observer.proxy(), "reserve", ADAPTER_GRANT) as? AutoCloseable ?: error("the budget refused $ADAPTER_GRANT")
-        val rows = AtomicLong()
-        val firstRow = AtomicLong(-1)
         val began = System.nanoTime()
+        val reservation = invoke(observer.proxy(), "reserve", ADAPTER_GRANT) as? AutoCloseable ?: error("the budget refused $ADAPTER_GRANT")
+        val records = AtomicLong()
+        val outputs = AtomicInteger()
         val consume: (ResultSet) -> Unit = { cursor ->
-            while ((!untilFirstRow || rows.get() == 0L) && cursor.next()) {
-                if (rows.incrementAndGet() == 1L) firstRow.set((System.nanoTime() - began) / NANOS_PER_MILLI)
+            (invoke(copy, "returnedFiles", cursor) as List<*>).forEach { file ->
+                outputs.incrementAndGet()
+                records.addAndGet(invoke(requireNotNull(file), "getRecordCount") as Long)
             }
         }
+        val timing = CopyTiming()
         val failure =
             try {
-                val session = invoke(bean(PORT), "open", reservation, deadline)
+                val session = invoke(bean(PORT), "open", reservation, deadline, scope)
                 try {
-                    invoke(session, "read", statement, files, consume)
+                    timing.enter(began)
+                    invoke(session, "copy", invoke(copy, "getSql"), files, consume)
+                    timing.leave()
                 } finally {
                     invoke(session, "close")
                 }
                 null
             } catch (thrown: Exception) {
-                thrown.javaClass.name.also { println("case=adapter_read failure=$it rows=${rows.get()} message=${thrown.message}") }
+                timing.failedAt = Instant.now()
+                thrown.javaClass.name.also { println("case=adapter_copy failure=$it records=${records.get()} message=${thrown.message}") }
             } finally {
                 reservation.close()
             }
-        return AdapterRead(
-            rows = rows.get(),
-            millis = (System.nanoTime() - began) / NANOS_PER_MILLI,
-            firstRowMillis = firstRow.get(),
+        return AdapterCopy(
+            records = records.get(),
+            outputs = outputs.get(),
+            entryMillis = timing.entryMillis,
+            copyMillis = timing.copyMillis,
+            deadline = deadline,
+            copyAt = timing.copyAt,
+            failedAt = timing.failedAt,
+            failedInCopy = timing.copyAt != null && timing.copyMillis < 0,
             failure = failure,
             releases = observer.releases.get(),
             startReserved = start,
             endReserved = budgetReserved(),
             leftInScratch = observer.ids.flatMap(::scratchFiles),
+        )
+    }
+
+    /** When an adapter COPY was entered, how long reaching it and running it took (milliseconds; -1 when not seen). */
+    private class CopyTiming {
+        var copyAt: Instant? = null
+        var failedAt: Instant? = null
+        var entryMillis = -1L
+        var copyMillis = -1L
+        private var entered = 0L
+
+        fun enter(began: Long) {
+            entered = System.nanoTime()
+            entryMillis = (entered - began) / NANOS_PER_MILLI
+            copyAt = Instant.now()
+        }
+
+        fun leave() {
+            copyMillis = (System.nanoTime() - entered) / NANOS_PER_MILLI
+        }
+    }
+
+    /** [table]'s `COPY` for [statement], built by the lake's own function at the table's profile and [operationId]. */
+    private fun parquetCopy(
+        table: String,
+        statement: Any,
+        location: String,
+        operationId: UUID,
+    ): Any {
+        val values =
+            jdbc.queryForObject(
+                "SELECT p.values_json::text FROM lake_profiles p JOIN lake_tables_managed t ON t.profile_id = p.id WHERE t.id = ?",
+                String::class.java,
+                tableId(table),
+            )
+        val profile = invoke(type(PROFILE_DOCUMENT).getField("INSTANCE").get(null), "parse", values)
+        val companion = type(PARQUET_COPY).getField("Companion").get(null)
+        return invoke(
+            companion,
+            "of",
+            invoke(statement, "getSql"),
+            invoke(statement, "getSchema"),
+            location,
+            profile,
+            operationId,
+            0L,
         )
     }
 
@@ -528,19 +711,19 @@ class ManagedLakeCompactionE2eTest {
         /** Passes everything through and records it. */
         PASS,
 
-        /** Stops the statement at its first row (the timing run): the consumer throws [StoppedAtFirstRow]. */
-        STOP_AT_FIRST_ROW,
+        /** The timing run: the COPY runs to its end, then the port throws [StoppedBeforePublication] before any commit. */
+        CALIBRATE,
 
         /** Holds the open until the run's deadline has passed on the system clock, then hands it to the adapter. */
         OPEN_AFTER_DEADLINE,
     }
 
-    private class StoppedAtFirstRow : RuntimeException("the timing run stops at the first row")
+    private class StoppedBeforePublication : RuntimeException("the timing run stops after its COPY, before publication")
 
     /**
      * The compaction part's port: the production adapter bean behind a proxy that records, on the system clock the
-     * adapter decides with, when the part opened and read, the deadline it handed over, the rows the sort handed over,
-     * and the class of the failure that left the open or the read.
+     * adapter decides with, when the part opened, entered the COPY and left it, the deadline it handed over, the file
+     * statistics rows the COPY returned, and the class of the failure that left the open or the COPY.
      */
     private inner class PortObserver(
         private val mode: PortMode,
@@ -549,19 +732,20 @@ class ManagedLakeCompactionE2eTest {
 
         @Volatile var openAt: Instant? = null
 
-        @Volatile var readAt: Instant? = null
+        @Volatile var copyAt: Instant? = null
 
-        @Volatile var firstRowAt: Instant? = null
+        @Volatile var copyEndAt: Instant? = null
 
         @Volatile var failedAt: Instant? = null
 
         @Volatile var failure: String? = null
-        val rows = AtomicLong()
+        val statistics = AtomicLong()
         private val adapter = bean(PORT)
 
         fun proxy(): Any =
             Proxy.newProxyInstance(type(PORT).classLoader, arrayOf(type(PORT))) { _, method, args ->
                 if (method.name != "open") return@newProxyInstance unwrapped { method.invoke(adapter, *(args ?: emptyArray())) }
+                check(args.size == 3) { "the compaction port requires a reservation, deadline and output scope" }
                 val until = args[1] as Instant
                 deadline = until
                 openAt = Instant.now()
@@ -573,12 +757,17 @@ class ManagedLakeCompactionE2eTest {
 
         private fun session(real: Any): Any =
             Proxy.newProxyInstance(type(SESSION).classLoader, arrayOf(type(SESSION))) { _, method, args ->
-                if (method.name == "read") {
-                    readAt = Instant.now()
+                if (method.name == "copy") {
+                    copyAt = Instant.now()
                     @Suppress("UNCHECKED_CAST")
                     val consume = args[2] as (ResultSet) -> Unit
                     val counted: (ResultSet) -> Unit = { cursor -> consume(counting(cursor)) }
-                    observed { method.invoke(real, args[0], args[1], counted) }
+                    observed {
+                        val peak = method.invoke(real, args[0], args[1], counted)
+                        copyEndAt = Instant.now()
+                        if (mode == PortMode.CALIBRATE) throw StoppedBeforePublication()
+                        peak
+                    }
                 } else {
                     unwrapped { method.invoke(real, *(args ?: emptyArray())) }
                 }
@@ -587,10 +776,7 @@ class ManagedLakeCompactionE2eTest {
         private fun counting(cursor: ResultSet): ResultSet =
             Proxy.newProxyInstance(ResultSet::class.java.classLoader, arrayOf(ResultSet::class.java)) { _, method, args ->
                 val answer = unwrapped { method.invoke(cursor, *(args ?: emptyArray())) }
-                if (method.name == "next" && answer == true && rows.incrementAndGet() == 1L) {
-                    firstRowAt = Instant.now()
-                    if (mode == PortMode.STOP_AT_FIRST_ROW) throw StoppedAtFirstRow()
-                }
+                if (method.name == "next" && answer == true) statistics.incrementAndGet()
                 answer
             } as ResultSet
 
@@ -659,6 +845,57 @@ class ManagedLakeCompactionE2eTest {
                 .filter { it.key().endsWith(".parquet") }
                 .sumOf { it.size() }
         }
+    }
+
+    /** The compaction outputs under the table's `data/`: the objects `COPY` wrote as `<operation>-<task>/<operation>-<task>-<i>`. */
+    private fun compactedKeys(table: String): List<String> {
+        val location = keyOf(metadata(table)["location"].asText()).trimEnd('/')
+        return dataKeys(table).filter { COMPACTED.matches(it.removePrefix("$location/data/")) }
+    }
+
+    /** One Parquet object's column chunks, read from the footer bytes with parquet-format's own reader (by reflection). */
+    private fun footerChunks(key: String): List<FooterChunk> {
+        val bytes = SharedE2e.s3Client().use { client -> client.getObjectAsBytes { it.bucket(BUCKET).key(key) }.asByteArray() }
+        val length = ByteBuffer.wrap(bytes, bytes.size - FOOTER_TRAILER, Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN).int
+        val footer =
+            type("org.apache.parquet.format.Util")
+                .getMethod("readFileMetaData", InputStream::class.java)
+                .invoke(null, ByteArrayInputStream(bytes, bytes.size - FOOTER_TRAILER - length, length))
+        val ids =
+            (public(footer, "schema") as List<*>)
+                .map(::requireNotNull)
+                .filter { invoke(it, "isSetField_id") == true }
+                .associate { public(it, "name") as String to public(it, "field_id") as Int }
+        return (public(footer, "row_groups") as List<*>).flatMap { group ->
+            (public(requireNotNull(group), "columns") as List<*>).map { column ->
+                val meta = public(requireNotNull(column), "meta_data")
+                val name = (public(meta, "path_in_schema") as List<*>).joinToString(".")
+                val encodings = (public(meta, "encodings") as List<*>).map(Any?::toString)
+                FooterChunk(
+                    column = name,
+                    physical = public(meta, "type").toString(),
+                    dictionary = encodings.any { it == "RLE_DICTIONARY" || it == "PLAIN_DICTIONARY" },
+                    bloom = invoke(meta, "isSetBloom_filter_offset") == true,
+                    fieldId = ids[name],
+                    codec = public(meta, "codec").toString(),
+                )
+            }
+        }
+    }
+
+    private fun public(
+        receiver: Any,
+        name: String,
+    ): Any = requireNotNull(receiver.javaClass.getField(name).get(receiver)) { "footer field $name is unset" }
+
+    /** The table's current snapshot id. */
+    private fun snapshot(table: String): Long = metadata(table)["current-snapshot-id"].asLong()
+
+    /** The live data files the table's current snapshot counts (never the uncommitted objects a timing run left). */
+    private fun liveFiles(table: String): Long {
+        val metadata = metadata(table)
+        val current = metadata["current-snapshot-id"].asLong()
+        return metadata["snapshots"].single { it["snapshot-id"].asLong() == current }["summary"]["total-data-files"].asLong()
     }
 
     /** The most one run may declare (the production part's settings: `scratch-bytes` minus one delivery's reservation). */
@@ -887,6 +1124,25 @@ class ManagedLakeCompactionE2eTest {
         return constructor.newInstance(*arguments.toTypedArray())
     }
 
+    /** One column chunk of a compacted object's footer, and design record A.3's rule for it. */
+    private data class FooterChunk(
+        val column: String,
+        val physical: String,
+        val dictionary: Boolean,
+        val bloom: Boolean,
+        val fieldId: Int?,
+        val codec: String,
+    ) {
+        val eligible: Boolean get() = physical != "BOOLEAN" && physical != "FIXED_LEN_BYTE_ARRAY"
+
+        fun violation(): String? =
+            when {
+                !eligible && bloom -> "filter on an ineligible chunk: $this"
+                eligible && dictionary && !bloom -> "no filter on an eligible dictionary chunk: $this"
+                else -> null
+            }
+    }
+
     private data class ObservedRun(
         val state: String,
         val part: JsonNode,
@@ -900,10 +1156,15 @@ class ManagedLakeCompactionE2eTest {
         val leftInScratch: List<String>,
     )
 
-    private data class AdapterRead(
-        val rows: Long,
-        val millis: Long,
-        val firstRowMillis: Long,
+    private data class AdapterCopy(
+        val records: Long,
+        val outputs: Int,
+        val entryMillis: Long,
+        val copyMillis: Long,
+        val deadline: Instant,
+        val copyAt: Instant?,
+        val failedAt: Instant?,
+        val failedInCopy: Boolean,
         val failure: String?,
         val releases: Int,
         val startReserved: Long,
@@ -926,6 +1187,8 @@ class ManagedLakeCompactionE2eTest {
         private const val MISSING = "missing"
         private const val TIMING = "timing"
         private const val DEADLINE = "deadline_sort"
+        private const val LITERAL_KEY = "literal_key"
+        private const val LITERAL_SCRATCH_FACTOR = 512
         private const val DEADLINE_DELIVERIES = 8
         private const val DEADLINE_ROWS = 8_000_000L
         private const val MIN_ROW_GROUP_BYTES = 64 * 1024L
@@ -936,7 +1199,9 @@ class ManagedLakeCompactionE2eTest {
         private const val SPILLS_ROWS = 400_000L
         private const val MISSING_ROWS = 1_000L
         private const val ADAPTER_GRANT = 950L shl 20
-        private const val MIN_FIRST_ROW_MILLIS = 2_000L
+        private const val MIN_COPY_MILLIS = 2_000L
+        private const val FOOTER_TRAILER = 8
+        private val COMPACTED = Regex("([0-9a-f-]{36}-[0-9]+)/\\1-[0-9]+\\.parquet")
         private const val SAMPLE_MILLIS = 5L
         private const val NANOS_PER_MILLI = 1_000_000L
         private const val EXECUTE_TIMEOUT_SECONDS = 180L
@@ -947,6 +1212,8 @@ class ManagedLakeCompactionE2eTest {
         private const val SESSION = "co.datapipelines.lake.maintenance.compaction.CompactionScratchSession"
         private const val PART = "co.datapipelines.lake.maintenance.compaction.CompactionPart"
         private const val STATEMENT = "co.datapipelines.lake.maintenance.compaction.CompactionStatement"
+        private const val PARQUET_COPY = "co.datapipelines.lake.parquet.DuckDbParquetCopy"
+        private const val PROFILE_DOCUMENT = "co.datapipelines.lake.profiles.LakeProfileDocument"
         private const val DEADLINE_PASSED = "co.datapipelines.lake.maintenance.compaction.CompactionDeadlinePassed"
 
         /** Two regions (an identity partition), keys in scrambled order, 64-character hexadecimal payloads. */
@@ -967,8 +1234,9 @@ class ManagedLakeCompactionE2eTest {
                     TWO_GROUPS to TWO_GROUPS_FIELDS,
                     SPILLS to SPILLS_FIELDS,
                     MISSING to MISSING_FIELDS,
-                    TIMING to MISSING_FIELDS,
+                    TIMING to DEADLINE_FIELDS,
                     DEADLINE to DEADLINE_FIELDS,
+                    LITERAL_KEY to TWO_GROUPS_FIELDS,
                 )
 
         private const val MISSING_FIELDS =
@@ -982,13 +1250,11 @@ class ManagedLakeCompactionE2eTest {
             "SELECT i::BIGINT AS id, CASE WHEN i % 2 = 0 THEN 'eu' ELSE 'us' END AS region, ((i * 7919) % 1009)::INTEGER AS k, " +
                 "md5(i::VARCHAR) || md5((i * 31)::VARCHAR) AS payload FROM range($start, ${start + rows}) t(i)"
 
-        /** The timing table's rows: a one-letter payload, so thousands of listed entries sort within the memory limit. */
+        /** A single BIGINT lets the repeated TIMING inputs spill and write within this suite's 128 MiB scratch engine. */
         private fun narrowRows(
             start: Long,
             rows: Long,
-        ): String =
-            "SELECT i::BIGINT AS id, CASE WHEN i % 2 = 0 THEN 'eu' ELSE 'us' END AS region, ((i * 7919) % 1009)::INTEGER AS k, " +
-                "'p' AS payload FROM range($start, ${start + rows}) t(i)"
+        ): String = "SELECT i::BIGINT AS k FROM range($start, ${start + rows}) t(i)"
 
         /**
          * The stored deadline case's table: one integer column, its sort key. The engine's sort costs about the same per
