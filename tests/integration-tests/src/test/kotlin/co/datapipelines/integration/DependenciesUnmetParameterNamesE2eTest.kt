@@ -157,12 +157,16 @@ class DependenciesUnmetParameterNamesE2eTest {
     private class World(
         private val port: Int,
     ) {
+        // The users first: E2eSession.jwt seeds the member's MFA factor only for a row that exists (#1237).
+        init {
+            seedRows()
+        }
+
         private val admin = session(WORKSPACE)
         private val fx = FamilyRootsFixture(port, admin, WORKSPACE_ID, DATASOURCE)
         private val foreign = FamilyRootsFixture(port, session(FOREIGN), FOREIGN_ID, DATASOURCE)
 
         fun collect(): Map<String, Case> {
-            seedRows()
             FamilyRootsFixture(port, superAdmin(), WORKSPACE_ID, DATASOURCE)
                 .send("POST", "/api/v1/datasources", DATASOURCE_BODY)
                 .expect("datasource", HTTP_CREATED)

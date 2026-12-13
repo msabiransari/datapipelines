@@ -503,8 +503,11 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 554 → 555 with #1236: §13.8 gains `datasource.validation.metadata_target_forbidden` (400), landed with its
          * constants.
+         *
+         * 555 → 558 with #1237: §13.7 gains `auth.mfa_required` (401),
+         * `auth.authorization_unavailable` (503), and `auth.rate_limited` (429).
          */
-        const val SECTION_13_ROW_COUNT = 555
+        const val SECTION_13_ROW_COUNT = 558
 
         /**
          * §12's distinct validation codes.

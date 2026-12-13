@@ -279,7 +279,10 @@ class ScopeInterceptor(
      */
     private fun isScopeGoverned(request: HttpServletRequest): Boolean {
         val path = request.appPath()
-        return PUBLIC_PATTERNS.none { it.matches(PathContainer.parsePath(path)) }
+        val parsed = PathContainer.parsePath(path)
+        return PUBLIC_ENTRIES.none { (pattern, allowedMethods) ->
+            pattern.matches(parsed) && (allowedMethods == null || request.method in allowedMethods)
+        }
     }
 
     private fun denyUnannotated(
@@ -327,8 +330,12 @@ class ScopeInterceptor(
          * matches those patterns with — so "is this handler public?" gets the same answer
          * here as it got two filters earlier, rather than a second, drifting spelling of it.
          */
-        private val PUBLIC_PATTERNS: List<PathPattern> =
-            PathPatternParser.defaultInstance.let { parser -> PublicPaths.PATTERNS.map(parser::parse) }
+        private val PUBLIC_ENTRIES: List<Pair<PathPattern, Set<String>?>> =
+            PathPatternParser.defaultInstance.let { parser ->
+                PublicPaths.PATTERNS.map { pattern ->
+                    parser.parse(pattern) to PublicPaths.PROTOCOL_PATH_METHODS[pattern]
+                }
+            }
 
         /**
          * The published-endpoint rule (ruling R-EP5): a request is on the published surface when

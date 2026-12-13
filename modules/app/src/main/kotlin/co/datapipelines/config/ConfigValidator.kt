@@ -47,6 +47,7 @@ class ConfigValidator(
         log.info("Configuration validated ({} checks, configuration.md §7).", CHECK_COUNT)
     }
 
+    @Suppress("LargeClass")
     companion object {
         /**
          * The number the startup line quotes. Hand-maintained — and therefore pinned by
@@ -88,8 +89,9 @@ class ConfigValidator(
          * detail retention are positive integers whose deadlines are representable).
          * 55 since #1236 added `MetadataDatabaseRules.checkMigrationLogin`, `checkRuntimeLogin` and
          * `checkMetadataHostAliases` (§2 / §7 / §3.26 — the metadata database's two logins and its other host names).
+         * 57 since #1237 added `AuthOAuthRules.checkOAuthMfaLimit` and `checkOAuthOrigin` (§3.4 / §7).
          */
-        internal const val CHECK_COUNT = 55
+        internal const val CHECK_COUNT = 57
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -157,6 +159,8 @@ class ConfigValidator(
             PromotionPlanRules.checkPromotionPlanBounds(snapshot, violations)
             checkPromotionServerKeyDeprecated(snapshot, warnings)
             checkLocalAuth(snapshot, violations)
+            AuthOAuthRules.checkOAuthMfaLimit(snapshot, violations)
+            AuthOAuthRules.checkOAuthOrigin(snapshot, violations)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
             checkStagingBudgetPressure(snapshot, warnings)
             ExecutorRules.checkExecutorQueryTimeoutByDialect(snapshot, violations)
@@ -831,6 +835,9 @@ class ConfigValidator(
                     !environment.getProperty("datapipelines.auth.local.bootstrap-password-hash").isNullOrBlank(),
                 localLockoutMaxFailures = environment.getProperty("datapipelines.auth.local.lockout.max-failures"),
                 localLockoutDurationMinutes = environment.getProperty("datapipelines.auth.local.lockout.duration-minutes"),
+                authBaseUrl = environment.getProperty("datapipelines.auth.base-url"),
+                oauthEnabled = environment.getProperty("datapipelines.auth.oauth.enabled", Boolean::class.java) ?: false,
+                oauthMfaPerAccount = environment.getProperty("datapipelines.auth.oauth.mfa-per-account"),
                 providerReadTimeoutSeconds = environment.getProperty("datapipelines.auth.oidc.provider-read-timeout-seconds"),
                 // 050/R2 §7 — the executor concurrency alias pair (raw values; presence is the signal).
                 executorMaxConcurrentGlobal = environment.getProperty("datapipelines.executor.max-concurrent-executions-global"),
@@ -1105,6 +1112,12 @@ internal data class ConfigSnapshot(
     /** Raw strings so a non-numeric value becomes a NAMED violation instead of a binder crash. */
     val localLockoutMaxFailures: String? = null,
     val localLockoutDurationMinutes: String? = null,
+    /** §3.4 (#1237) — deployment origin for OAuth enabled HTTPS validation. */
+    val authBaseUrl: String? = null,
+    /** §3.4 (#1237) — OAuth toggle (management MFA enforces independently). */
+    val oauthEnabled: Boolean = false,
+    /** §3.4 (#1237) — raw so malformed MFA per-account budgets produce a named startup violation. */
+    val oauthMfaPerAccount: String? = null,
     /** §3.4 — raw so malformed provider timeouts produce a named startup violation. */
     val providerReadTimeoutSeconds: String? = null,
     /** §3.2/§7 — raw values; ALIAS presence is the deprecation signal (050/R2). */
@@ -1240,6 +1253,9 @@ internal data class ConfigSnapshot(
             "localBootstrapPasswordHashSet=$localBootstrapPasswordHashSet, " +
             "localLockoutMaxFailures=$localLockoutMaxFailures, " +
             "localLockoutDurationMinutes=$localLockoutDurationMinutes, " +
+            "authBaseUrl=$authBaseUrl, " +
+            "oauthEnabled=$oauthEnabled, " +
+            "oauthMfaPerAccount=$oauthMfaPerAccount, " +
             "executorMaxConcurrentGlobal=$executorMaxConcurrentGlobal, " +
             "executorMaxConcurrentPerInstance=$executorMaxConcurrentPerInstance, " +
             "executorNodeQueryTimeoutMaxSeconds=$executorNodeQueryTimeoutMaxSeconds, " +

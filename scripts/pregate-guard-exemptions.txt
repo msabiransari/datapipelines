@@ -22,6 +22,7 @@ own-module      co.datapipelines.application.dependencies.ReleaseGoldenParityTes
 own-module      co.datapipelines.auth.AuthBoundaryTest  reaches the root (marker,user.dir) to read only its own module: modules/auth/src/main/kotlin
 own-module      co.datapipelines.auth.PromotionServerKeysTest  reaches the root (marker,user.dir) to read only its own module: modules/auth/src/main/kotlin/co/datapipelines/auth/PromotionProperties.kt
 own-module      co.datapipelines.calculators.CalculatorPurityTest  reaches the root (marker) to read only its own module: modules/calculators/build.gradle.kts modules/calculators/src/main/kotlin
+own-module      co.datapipelines.config.AuthOAuthRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.AuthProviderRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorDemoApiTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorEndpointsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
@@ -140,6 +141,13 @@ waived-for-cost co.datapipelines.auth.LocalAuthServiceTest  starts a container o
 waived-for-cost co.datapipelines.auth.LocalPasswordServiceTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailNotifierIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaCloseExpiredSetupsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaFactorResetIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaKeyRetirementIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaPasswordChangeAtomicityIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaPurgeAndLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaReplacementConcurrencyIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.MfaSetupFallbackIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.NonHumanRowRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.OAuth2LoginIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.OidcLoginIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -163,6 +171,8 @@ waived-for-cost co.datapipelines.integration.CommitInstanceLossIntegrationTest  
 waived-for-cost co.datapipelines.integration.DatasourceIncarnationE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DependenciesGoldenE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DependenciesUnmetParameterNamesE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.DpAdminBootstrapHookE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.DpAdminCliE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.JarSmokeE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeDeliveryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.TaxiVsRideshareFourEngineE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer

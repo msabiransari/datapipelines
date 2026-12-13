@@ -747,6 +747,38 @@ class DashboardErrorReferenceCoverageTest {
         withClue("the 500 row's sentences differ from what the handler sends:\n${drift.joinToString("\n")}") { drift shouldBe emptyList() }
     }
 
+    /**
+     * #1237 — the 503 `auth.authorization_unavailable` row is declared not provoked (the walk shares one database with
+     * every other suite, and the answer needs that database unreachable), so the walk never compares its two sentences.
+     * They are held here against the one class that carries them, `AuthorizationUnavailableException`, read from its
+     * `class` keyword to the end of its super-constructor call: the row's `message` and `user_message` quotations must
+     * each equal one whole string literal of that span. The class passes both positionally, so the named-argument
+     * reader of the 500 row does not fit.
+     */
+    @Test
+    fun `the 503 authorization_unavailable row's two sentences are the ones its exception carries`() {
+        val rows = tableRows(USER_MESSAGE_COLUMN).filter { UNAVAILABLE_CODE in wholeCodes(it.cells["code"].orEmpty()) }
+        withClue("rows with code $UNAVAILABLE_CODE in a table with a '$USER_MESSAGE_COLUMN' column: ${rows.map { it.line }}, want one") {
+            rows.size shouldBe 1
+        }
+        val row = rows.single()
+        val span =
+            superCallSpan(File(root, AUTH_ERRORS).readText(), UNAVAILABLE_CLASS)
+                ?: fail("$AUTH_ERRORS: no single class '$UNAVAILABLE_CLASS' found — nothing to hold the 503 row against")
+        val literals = STRING_LITERAL.findAll(span).map { it.groupValues[1] }.toList()
+        withClue("$UNAVAILABLE_CLASS's declaration holds no string literal: ${span.take(EXCERPT)}") { literals shouldHaveAtLeastSize 1 }
+        val drift =
+            listOf(MESSAGE_COLUMN, USER_MESSAGE_COLUMN).mapNotNull { column ->
+                val quoted = quotation(row, column)
+                "line ${row.line} (the 503 row), '$column' \"$quoted\" is no whole literal of $UNAVAILABLE_CLASS: $literals"
+                    .takeIf { quoted !in literals }
+            }
+        println("[dashboards-errors 503 row] message and user_message held against $UNAVAILABLE_CLASS")
+        withClue("the 503 row's sentences differ from what the exception carries:\n${drift.joinToString("\n")}") {
+            drift shouldBe emptyList()
+        }
+    }
+
     /** One data row of a table: its line in the reference and its cells by header. */
     private data class TableRow(
         val line: Int,
@@ -806,6 +838,27 @@ class DashboardErrorReferenceCoverageTest {
                 ?.first ?: return null
         val open = source.indexOf('{', closingOf(source, source.indexOf('(', start), '(', ')'))
         return if (open < 0) null else source.substring(start, closingOf(source, open, '{', '}') + 1)
+    }
+
+    /**
+     * The declaration of the one class [name] in [source], from `class name(` through the closing parenthesis of the
+     * super-constructor call after its primary constructor; null when the class is absent, declared more than once, or
+     * calls no super constructor.
+     */
+    private fun superCallSpan(
+        source: String,
+        name: String,
+    ): String? {
+        val start =
+            Regex("\\bclass\\s+$name\\(")
+                .findAll(source)
+                .singleOrNull()
+                ?.range
+                ?.first ?: return null
+        val afterConstructor = closingOf(source, source.indexOf('(', start), '(', ')') + 1
+        val superCall = Regex("^\\s*:\\s*[\\w.]+\\(").find(source.substring(afterConstructor)) ?: return null
+        val open = afterConstructor + superCall.range.last
+        return source.substring(start, closingOf(source, open, '(', ')') + 1)
     }
 
     /** The index of the character that closes the [open] character at [at], skipping string literals. */
@@ -972,6 +1025,10 @@ class DashboardErrorReferenceCoverageTest {
         const val USER_MESSAGE_COLUMN = "user_message (as sent)"
         const val API_EXCEPTION_HANDLER = "modules/web/src/main/kotlin/co/datapipelines/web/api/ApiExceptionHandler.kt"
         const val UNEXPECTED_HANDLER = "onUnexpected"
+        const val AUTH_ERRORS = "modules/auth/src/main/kotlin/co/datapipelines/auth/AuthErrors.kt"
+        const val UNAVAILABLE_CLASS = "AuthorizationUnavailableException"
+        const val UNAVAILABLE_CODE = "auth.authorization_unavailable"
+        val STRING_LITERAL = Regex("\"((?:\\\\.|[^\"\\\\])*)\"")
         const val EXCERPT = 160
         const val REFRESH_ENGINE = "modules/application/src/main/kotlin/co/datapipelines/application/dashboards/RefreshEngine.kt"
         val DECLARED_QUOTE = Regex("\"([^\"]+)\"\\s*\\(not provoked:")

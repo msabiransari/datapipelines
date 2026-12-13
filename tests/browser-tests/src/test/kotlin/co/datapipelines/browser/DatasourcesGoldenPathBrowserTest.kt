@@ -392,10 +392,7 @@ class DatasourcesGoldenPathBrowserTest : BrowserSuite() {
             )
         val session = newSession()
         try {
-            session.page.navigate("$baseUrl/login")
-            session.page.fill("#login-email", member.email)
-            session.page.fill("#login-password", member.oneTimePassword)
-            session.page.click("form button[type=submit]")
+            login(session.page, member.email, member.oneTimePassword)
             session.page.waitForURL("**/dashboard")
             // The member works in `default` (the fixture's membership) and cannot create a
             // workspace at all since D-R11 — creating is the super admin's act. So the grant

@@ -1,6 +1,7 @@
 package co.datapipelines.web.api
 
 import co.datapipelines.auth.AuthException
+import co.datapipelines.auth.AuthRateLimitedException
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.templates.BindFailure
 import co.datapipelines.typesystem.CauseChain
@@ -76,7 +77,11 @@ class ApiExceptionHandler {
     ): ResponseEntity<ApiErrorResponse> {
         val status = HttpStatus.resolve(error.status) ?: HttpStatus.INTERNAL_SERVER_ERROR
         logAt(status, error.code, request, error)
-        return ResponseEntity.status(status).contentType(JSON).body(
+        val builder = ResponseEntity.status(status).contentType(JSON)
+        if (error is AuthRateLimitedException) {
+            builder.header(HttpHeaders.RETRY_AFTER, error.retryAfterSeconds.toString())
+        }
+        return builder.body(
             ApiErrorResponse.of(
                 code = error.code,
                 message = error.message ?: error.code,

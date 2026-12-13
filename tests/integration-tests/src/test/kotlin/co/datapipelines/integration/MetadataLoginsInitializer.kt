@@ -32,6 +32,7 @@ internal class MetadataLoginsInitializer :
         val password = setting("spring.datasource.password") ?: return
         // Two contexts of one suite may start at once, and two provisioning runs would race on one catalog row.
         synchronized(MetadataLogins) { MetadataLogins.provision(url, administrator, password) }
+        E2eSession.registerMetadataDb(url, administrator, password)
         environment.propertySources.addFirst(
             MapPropertySource(
                 "metadata-logins",

@@ -1,10 +1,17 @@
 package co.datapipelines.web.dashboards.runtime
 
+import co.datapipelines.auth.ApiKey
+import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.ApiKeyRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.KeyRole
+import co.datapipelines.auth.LiveSessionAuthority
+import co.datapipelines.auth.MfaFactorStatus
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.User
+import co.datapipelines.auth.UserKind
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
@@ -15,6 +22,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DataAccessResourceFailureException
 import java.time.Instant
 import java.util.UUID
 
@@ -25,7 +33,8 @@ class RefreshStreamAuthorityTest {
     private val workspaces = mockk<WorkspaceService>()
     private val users = mockk<UserService>()
     private val apiKeys = mockk<ApiKeyRepository>()
-    private val authority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys)
+    private val mfaRepository = mockk<MfaRepository>()
+    private val authority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository)
     private val subscriber =
         AuthenticatedPrincipal(
             userId = userId,
@@ -33,10 +42,23 @@ class RefreshStreamAuthorityTest {
             displayName = "Viewer",
             authMethod = AuthMethod.OIDC,
             workspace = opening,
+            mfaEpoch = 1,
         )
 
-    private fun establishLiveSubscriber() {
+    private fun establishLiveSubscriber(
+        factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
+        factorEpoch: Int? = 1,
+    ) {
         every { liveness.check(userId, null) } returns null
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+            LiveSessionAuthority(
+                userId = userId,
+                isActive = true,
+                isAdmin = false,
+                kind = UserKind.HUMAN,
+                factorStatus = factorStatus,
+                factorEpoch = factorEpoch,
+            )
         every { users.snapshot(userId) } returns
             User(
                 id = userId,
@@ -108,5 +130,60 @@ class RefreshStreamAuthorityTest {
         every { workspaces.contextFor(any(), opening.name) } throws IllegalStateException("store unavailable")
 
         authority.access(subscriber) shouldBe RefreshStreamAccess(StreamVerdict.REVOKED, executionRead = false)
+    }
+
+    @Test
+    fun `live MFA assurance allows matching epoch and revokes reset epoch, inactive factor, missing epoch, or DB failure (#1237 r9 C1)`() {
+        every { workspaces.contextFor(any(), opening.name) } returns opening.copy(role = WorkspaceRole.AUTHOR)
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority.access(subscriber) shouldBe RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = true)
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 2)
+        authority.access(subscriber).verdict shouldBe StreamVerdict.REVOKED
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.INACTIVE, factorEpoch = 1)
+        authority.access(subscriber).verdict shouldBe StreamVerdict.REVOKED
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority.access(subscriber.copy(mfaEpoch = null)).verdict shouldBe StreamVerdict.REVOKED
+
+        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
+        authority.access(subscriber).verdict shouldBe StreamVerdict.REVOKED
+    }
+
+    @Test
+    fun `a transport-key subscriber stays allowed and never calls readLiveSessionAuthority (#1237 r9 C1)`() {
+        val keyId = "dpk_DASHBOARDKEY"
+        val keySubscriber =
+            AuthenticatedPrincipal(
+                userId = userId,
+                email = "key@keys.invalid",
+                displayName = "Dash Key",
+                authMethod = AuthMethod.API_KEY,
+                keyId = keyId,
+                workspace = opening,
+                keyRole = KeyRole.DASHBOARD_VIEWER,
+            )
+        every { apiKeys.findById(keyId) } returns
+            ApiKey(
+                id = keyId,
+                userId = userId,
+                name = "dash",
+                keyHash = "hash",
+                isRevoked = false,
+                createdAt = Instant.EPOCH,
+                lastUsedAt = null,
+                expiresAt = null,
+                workspaceId = opening.id,
+                workspaceName = opening.name,
+                kind = ApiKeyKind.DASHBOARD,
+                role = KeyRole.DASHBOARD_VIEWER,
+                createdBy = userId,
+            )
+        every { liveness.check(userId, PrincipalLiveness.Pin(opening.id, opening.name)) } returns null
+
+        authority.access(keySubscriber) shouldBe RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = false)
+        verify(exactly = 0) { mfaRepository.readLiveSessionAuthority(any()) }
     }
 }

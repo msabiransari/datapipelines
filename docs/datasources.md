@@ -1,6 +1,6 @@
 # Datasources Specification
 
-**Status:** v2.93 (frozen contract — additive-only changes after this point)
+**Status:** v2.95 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
 **Last updated:** 2026-12-12
@@ -930,7 +930,7 @@ The version byte (§7.1) makes rotation **lazy-safe**: there is no big-bang re-e
 **The flow an operator runs:**
 
 1. Generate a key: `openssl rand -base64 32`.
-2. Add it as the next version and make it current ([Configuration §3.20](configuration.md#320-credential-key-provider)):
+2. Add it as the next version ([Configuration §3.20](configuration.md#320-credential-key-provider)):
 
    ```yaml
    datapipelines:
@@ -941,18 +941,44 @@ The version byte (§7.1) makes rotation **lazy-safe**: there is no big-bang re-e
        encryption-key-current: 2
    ```
 
-3. Restart. Every NEW encryption carries version 2. Every existing row keeps decrypting under the version it carries, because version 1 is still configured.
-4. Rows migrate to the current key **as their passwords are next saved** — no pass over the table, no downtime.
-5. Retire version 1 only when no row still carries it. That is one query, and it is the only thing that answers the question:
+   - **Single replica:** add version 2, set `encryption-key-current: 2`, and restart.
+   - **Multiple replicas (rolling restart):** first add version 2 to every replica while keeping `encryption-key-current: 1` explicitly pinned (omitting `encryption-key-current` defaults to the highest configured version), and finish rolling every replica so every replica can open version 2 before any replica seals with it — an un-restarted replica rejects a version-2 row with `CredentialDecryptionException`. Only after every replica holds version 2, change `encryption-key-current` to `2` and roll every replica again so every replica seals new writes with version 2.
+3. Once every replica runs with version 2 as its current key, every new encryption carries version 2 while existing rows keep decrypting under the version they carry, because version 1 is still configured.
+4. Datasource rows migrate to the current key **as their passwords are next saved** — no pass over the table, no downtime.
+5. **Removing a key.** Under the `env` provider — the one this build ships — **version 1 is never removed**: `datapipelines.db.encryption-key` is version 1, it is read at every start, and the application refuses to start without it ([Configuration §3.20](configuration.md#320-credential-key-provider)). After a rotation away from version 1 the setting stays configured; once the checklist below is clear for version 1, nothing is sealed under it any more. What an operator can remove is an **additional** version (2 to 255), by deleting its entry from `encryption-keys`. **Retirement checklist — remove an additional version only after EVERY replica runs with a newer version as its current key AND every store on the shared key is clear of the version being removed:**
 
-   ```sql
-   SELECT get_byte(credential_encrypted, 0) AS key_version, count(*)
-   FROM datasources
-   WHERE credential_encrypted IS NOT NULL
-   GROUP BY 1 ORDER BY 1;
+   - **Datasource credentials (`public.datasources.credential_encrypted`):**
+
+     ```sql
+     SELECT get_byte(credential_encrypted, 0) AS key_version, count(*)
+     FROM public.datasources
+     WHERE credential_encrypted IS NOT NULL
+     GROUP BY 1 ORDER BY 1;
+     ```
+
+   - **Legacy unread sealed API-key copies (`public.api_keys.secret_sealed`)** — one-time copies left from migrated login-minted keys (newly minted keys never store one):
+
+     ```sql
+     SELECT get_byte(secret_sealed, 0) AS key_version, count(*)
+     FROM public.api_keys
+     WHERE secret_sealed IS NOT NULL
+     GROUP BY 1 ORDER BY 1;
+     ```
+
+   - **Management MFA active seeds (`public.member_authenticators.secret_sealed`) and setups in progress (`public.member_mfa_challenges.pending_secret_sealed`):** run `dp-admin mfa-rewrap --batch-size 100` on any replica, repeating until one run exits `0` with `remaining=0 pending=0` ([Deployment §5.1](deployment.md#51-what-the-app-requires-to-start)). Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment; then it rewraps active seeds; then it counts, in one snapshot, every active seed and every setup still open on an older key. A setup still open stays in `pending` until it completes (the next run rewraps its seed) or expires and is closed by a later run; never edit rows by hand to clear a count.
+
+   While either SQL query reports any row on the version being removed, or `dp-admin mfa-rewrap` reports `remaining` or `pending` above `0`, removing that version's key makes those rows undecryptable (and can lock out a member whose setup finishes on the old key). Only when both SQL queries report no row on that version AND a `dp-admin mfa-rewrap` run taken after every replica uses the newer version as current prints `remaining=0 pending=0` may that version's entry be deleted from `encryption-keys` and the deployment restarted.
+
+   **Worked removal — version 2 retired in favour of version 3.** Add version 3 as step 2 adds version 2 (on multiple replicas, pinned to `encryption-key-current: 2` until every replica holds version 3), set `encryption-key-current: 3` and roll every replica, then run the checklist above for version 2 until it is clear. The final configuration keeps version 1 and drops only version 2:
+
+   ```yaml
+   datapipelines:
+     db:
+       encryption-key: ${DATAPIPELINES_DB_ENCRYPTION_KEY}          # version 1: required at every start, never removed
+       encryption-keys:
+         3: ${DATAPIPELINES_DB_ENCRYPTION_KEY_V3}                  # version 2's entry deleted
+       encryption-key-current: 3
    ```
-
-   While that reports any `key_version = 1`, removing the version-1 key makes those rows undecryptable. When it reports only `2`, `datapipelines.db.encryption-key` may be replaced with the version-2 material (and `encryption-keys` emptied) at the next restart.
 
 **Deliberately NOT shipped:** a rotation *endpoint* or CLI that decrypts and re-encrypts every row. It is not needed for correctness under versioned blobs, and it is a bulk-decrypt surface — every stored password in memory in one pass, behind a trigger an operator can be talked into pulling. The audit event `datasource.key_rotation` ([Enums §15](enums.md#15-authauditevent--auth-audit-log-events)) stays registered and is emitted by nothing. An operator who needs every row moved NOW — a suspected key compromise — re-enters the affected credentials, which also rotates the *database* passwords, which is what a key compromise actually calls for.
 
@@ -1967,6 +1993,8 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v2.95 | 1237 (#1237, management member MFA, round 8) | **§7.3, step 5:** under the shipped `env` provider version 1 (`datapipelines.db.encryption-key`) is required at every start and is never removed; only an additional version (2 to 255) is retired, by deleting its `encryption-keys` entry. The retirement checklist names the version being removed, not version 1; the sentence allowing version 1 to be removed goes; a worked removal (version 2 retired in favour of version 3) shows the final configuration. The MFA bullet describes `dp-admin mfa-rewrap` as built: it first closes older-key setups expired more than a minute, waiting for one completing at that moment, then counts every setup still open on an older key. |
+| 2026-12-12 | v2.94 | 1237 (#1237, management member MFA, round 7) | **§7.3:** replace the single datasource query with the shared-key retirement checklist across all four stores (`datasources.credential_encrypted`, `api_keys.secret_sealed`, `member_authenticators.secret_sealed`, and `member_mfa_challenges.pending_secret_sealed`) and state the single-replica and multi-replica rolling-restart key-rollout order before retiring an old key. |
 | 2026-12-11 | v2.93 | 1236 (#1236) — renumbered at sync after #1255's v2.92 | New **§5.10** (renumbered from §5.9 at sync after #1229's §5.9): a datasource never reaches the metadata database or signs in as one of its logins; `datasource.validation.metadata_target_forbidden` at save (§9) and before every connection. **§8.1:** that refusal is a 400, not a failed `TestResult`. **§6.1:** `metadataTargetConflicts`. **§8A.3 rule 3:** a refused row is never reconciled. |
 | 2026-12-11 | v2.92 | #1255 | §8C.9: scanner version 3. A site renders over the deployment's org and platform values (#1245) and a key another node writes takes its sample (#1256), so the boot backfill re-scans what is indexed. No wire change. |
 | 2026-12-11 | v2.91 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |

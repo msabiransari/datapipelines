@@ -98,6 +98,8 @@ class ConfigValidatorCheckCountTest {
                 "modules/app/src/main/kotlin/co/datapipelines/config/PromotionPlanRules.kt",
                 // #1236 — the metadata database's two logins, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/MetadataDatabaseRules.kt",
+                // #1237 — OAuth toggle origin and shared MFA rate-limit bounds, split out for the same size reason.
+                "modules/app/src/main/kotlin/co/datapipelines/config/AuthOAuthRules.kt",
             )
     }
 }

@@ -60,14 +60,11 @@ class ApiKeyMintingTest {
     @Order(1)
     fun `a first login mints nothing - and neither does a login that owes a password change`() {
         ensureCleanSlate()
-        val first = postLogin(ADMIN_EMAIL, SEED_PASSWORD)
+        val first = postLogin(ADMIN_EMAIL, SEED_PASSWORD, forcedNewPassword = ADMIN_PASSWORD)
         first.statusCode shouldBe 302
 
-        // The bootstrap admin owes the forced change (§5A.4): no key.
+        // Even after completing the forced password change + MFA ceremony, no key is minted.
         keyRows(ADMIN_EMAIL) shouldHaveSize 0
-
-        postPasswordChange(first.sessionCookie(), first.csrfToken, SEED_PASSWORD, ADMIN_PASSWORD, ADMIN_PASSWORD)
-            .statusCode shouldBe 200
 
         // The first CLEAN login — and still no key anywhere: the login mint is retired
         // (keys v2 A15). The falsification: restoring `McpKeyMint` in AuthConfiguration and
@@ -401,6 +398,16 @@ class ApiKeyMintingTest {
                         "OR user_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
                 )
                 statement.execute("DELETE FROM workspaces WHERE name LIKE 'mint-%'")
+                statement.execute(
+                    "DELETE FROM member_mfa_challenges WHERE member_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
+                )
+                statement.execute(
+                    "DELETE FROM member_mfa_enrollment_authorizations " +
+                        "WHERE member_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
+                )
+                statement.execute(
+                    "DELETE FROM member_authenticators WHERE member_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
+                )
                 statement.execute("DELETE FROM users WHERE email IN ($mintUsers) AND email <> '$ADMIN_EMAIL'")
                 // The bootstrap admin is the LocalAdminSeeder's row: keep the row, but a
                 // re-run needs the seed credential BACK and the forced change owed again.
@@ -531,10 +538,11 @@ class ApiKeyMintingTest {
         val csrfToken: String get() = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie in $cookies" }
     }
 
-    /** The real browser flow: GET /login for the cookies + hidden token, then POST. */
+    /** The real browser flow: GET /login -> POST /login -> complete pre-session MFA ceremony (#1237). */
     private fun postLogin(
         email: String,
         password: String,
+        forcedNewPassword: String? = null,
     ): LoginResponse {
         val page =
             given()
@@ -559,35 +567,27 @@ class ApiKeyMintingTest {
                 .follow(false)
                 .`when`()
                 .post("/login")
-        // dp_csrf rides the PAGE response (the POST does not re-issue it); dp_session
-        // rides the POST. Merge, POST winning.
         val cookies =
             page.detailedCookies().asList().associate { it.name to it.value } +
                 response.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = response.statusCode,
+                location = response.header("Location"),
+                cookies = cookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+                forcedCurrentPassword = if (forcedNewPassword != null) password else null,
+                forcedNewPassword = forcedNewPassword,
+            )
         return LoginResponse(
-            statusCode = response.statusCode,
-            cookies = cookies,
+            statusCode = completed.statusCode,
+            cookies = completed.cookies,
         )
     }
-
-    private fun postPasswordChange(
-        session: String,
-        csrf: String,
-        current: String,
-        new: String,
-        confirm: String,
-    ): Response =
-        given()
-            .port(port)
-            .cookie("dp_session", session)
-            .cookie("dp_csrf", csrf)
-            .header("DP-CSRF-Token", csrf)
-            .contentType(ContentType.URLENC)
-            .formParam("currentPassword", current)
-            .formParam("newPassword", new)
-            .formParam("confirmPassword", confirm)
-            .`when`()
-            .post("/partials/account/password")
 
     private fun <T> query(
         sql: String,
@@ -650,6 +650,7 @@ class ApiKeyMintingTest {
             // This suite logs in CONSTANTLY (that is its subject); the per-IP login limit
             // would 429 the later tests for the earlier ones' traffic.
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100000 }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
         }
     }
 }

@@ -63,6 +63,9 @@ class CredentialEncryptor(
      */
     private val currentKey: DataKey = keys.current()
 
+    /** The unsigned leading version byte (1..255) stamped on every new ciphertext. */
+    val currentKeyVersion: Int get() = currentKey.version
+
     /**
      * Encrypts [plaintext], returning `version ‖ nonce ‖ ciphertext ‖ tag` for storage as `BYTEA`.
      *

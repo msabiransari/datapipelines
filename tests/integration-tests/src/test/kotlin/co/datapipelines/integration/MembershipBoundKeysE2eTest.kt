@@ -408,20 +408,9 @@ class MembershipBoundKeysE2eTest {
             session = login.sessionCookie("settled re-entry", userRow(email))
             csrf = login.csrfToken
         } else {
-            val first = postLogin(email, oneTime)
+            val first = postLogin(email, oneTime, forcedNewPassword = MEMBER_PASSWORD)
             first.statusCode shouldBe 302
-            // #389 A.2: on a red, NAME what the fixture parsed and the notice it came from.
-            // `parsed` holding a UUID fragment (e.g. 4827-4936-8492) reads as the old
-            // whole-body misparse; `parsed` equal to the notice's password with the login
-            // still refused reads as a PRODUCT defect — stop and report (A.4). The parsed
-            // value is a throwaway test credential for a fixture account on the local stack.
-            postPasswordChange(
-                first.sessionCookie("first", userRow(email), misparse = "parsed=$oneTime notice=[$notice]"),
-                first.csrfToken,
-                oneTime,
-                MEMBER_PASSWORD,
-                MEMBER_PASSWORD,
-            ).statusCode shouldBe 200
+            first.sessionCookie("first", userRow(email), misparse = "parsed=$oneTime notice=[$notice]")
             val clean = postLogin(email, MEMBER_PASSWORD)
             clean.statusCode shouldBe 302
             session = clean.sessionCookie("clean", userRow(email))
@@ -673,6 +662,7 @@ class MembershipBoundKeysE2eTest {
     private fun postLogin(
         email: String,
         password: String,
+        forcedNewPassword: String? = null,
     ): LoginResponse {
         val page =
             given()
@@ -697,36 +687,28 @@ class MembershipBoundKeysE2eTest {
                 .follow(false)
                 .`when`()
                 .post("/login")
-        // dp_csrf rides the PAGE response (the POST does not re-issue it); dp_session
-        // rides the POST. Merge, POST winning.
         val cookies =
             page.detailedCookies().asList().associate { it.name to it.value } +
                 response.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = response.statusCode,
+                location = response.header("Location"),
+                cookies = cookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+                forcedCurrentPassword = if (forcedNewPassword != null) password else null,
+                forcedNewPassword = forcedNewPassword,
+            )
         return LoginResponse(
-            statusCode = response.statusCode,
-            location = response.header("Location"),
-            cookies = cookies,
+            statusCode = completed.statusCode,
+            location = completed.location,
+            cookies = completed.cookies,
         )
     }
-
-    private fun postPasswordChange(
-        session: String,
-        csrf: String,
-        current: String,
-        new: String,
-        confirm: String,
-    ): Response =
-        given()
-            .port(port)
-            .cookie("dp_session", session)
-            .cookie("dp_csrf", csrf)
-            .header("DP-CSRF-Token", csrf)
-            .contentType(ContentType.URLENC)
-            .formParam("currentPassword", current)
-            .formParam("newPassword", new)
-            .formParam("confirmPassword", confirm)
-            .`when`()
-            .post("/partials/account/password")
 
     private data class LoginResponse(
         val statusCode: Int,
@@ -868,10 +850,18 @@ class MembershipBoundKeysE2eTest {
                             "OR user_id IN (SELECT id FROM users WHERE email LIKE 'kbound-%@datapipelines.test')",
                     )
                     statement.execute("DELETE FROM workspaces WHERE name LIKE 'kbound%'")
+                    deleteKboundMfaRows(statement)
                     statement.execute("DELETE FROM users WHERE email LIKE 'kbound-%@datapipelines.test'")
                     seedAdmin(statement)
                 }
             }
+        }
+
+        private fun deleteKboundMfaRows(statement: java.sql.Statement) {
+            val kboundUsers = "(SELECT id FROM users WHERE email LIKE 'kbound-%@datapipelines.test')"
+            statement.execute("DELETE FROM member_mfa_challenges WHERE member_id IN $kboundUsers")
+            statement.execute("DELETE FROM member_mfa_enrollment_authorizations WHERE member_id IN $kboundUsers")
+            statement.execute("DELETE FROM member_authenticators WHERE member_id IN $kboundUsers")
         }
 
         private const val API_KEY_HEADER = "DP-API-Key"
@@ -962,6 +952,7 @@ class MembershipBoundKeysE2eTest {
             // This suite logs in CONSTANTLY; the per-IP login limit would 429 the later
             // tests for the earlier ones' traffic.
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100000 }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
         }
     }
 }

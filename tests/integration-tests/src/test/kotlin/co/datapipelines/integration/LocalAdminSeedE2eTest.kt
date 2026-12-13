@@ -49,9 +49,9 @@ class LocalAdminSeedE2eTest {
     @Test
     fun `the zero-setup deployment end to end - seed, forced change, admin-created user`() {
         assertLoginPageIsLocalOnly()
-        val adminLogin = postLogin(ADMIN_EMAIL, SEED_PASSWORD)
-        assertGateEngaged(adminLogin)
-        assertChangeReleasesGate(adminLogin)
+        val adminPending = postPrimaryLogin(ADMIN_EMAIL, SEED_PASSWORD)
+        assertGateEngaged(adminPending)
+        val adminLogin = assertChangeReleasesGate(adminPending)
         adminCreatesUserWhoWalksTheSamePath(adminLogin)
         assertRowStates()
     }
@@ -72,48 +72,71 @@ class LocalAdminSeedE2eTest {
         html shouldNotContain "/oauth2/authorization/"
     }
 
-    /** (3) — the seeded credential logs in, and the §5A.4 gate engages immediately. */
-    private fun assertGateEngaged(adminLogin: LoginResponse) {
-        adminLogin.statusCode shouldBe 302
-        adminLogin.location shouldBe "/dashboard"
-        val adminSession = adminLogin.sessionCookie()
-
-        val gated = getNoFollow("/", adminSession)
-        gated.statusCode shouldBe 302
-        gated.headers.getValue("Location") shouldBe "/settings/password"
-        // The allowlisted screen itself answers.
+    /** (3) — the seeded credential lands on the pre-session forced-password gate before MFA (#1237). */
+    private fun assertGateEngaged(adminPending: LoginResponse) {
+        adminPending.statusCode shouldBe 302
+        adminPending.location shouldBe "/auth/mfa/password"
+        adminPending.sessionCookieOrNull() shouldBe null
+        // The pre-session password screen itself answers 200 with dp_mfa_tx.
         given()
             .port(port)
-            .cookie("dp_session", adminSession)
+            .cookies(adminPending.allCookies)
             .`when`()
-            .get("/settings/password")
+            .get("/auth/mfa/password")
             .then()
             .statusCode(200)
-        // A JSON client gets the envelope, not a redirect.
+        // Without MFA completion, protected API routes refuse 401 (no session minted yet).
         val apiResponse =
             given()
                 .port(port)
-                .cookie("dp_session", adminSession)
+                .cookies(adminPending.allCookies)
                 .`when`()
                 .get("/api/v1/auth/me")
-        apiResponse.statusCode shouldBe 403
-        apiResponse.body().asString() shouldContain "auth.password.change_required"
+        apiResponse.statusCode shouldBe 401
     }
 
-    /** (4) — wrong current password: refused, still gated. Right one: the gate releases. */
-    private fun assertChangeReleasesGate(adminLogin: LoginResponse) {
-        val adminSession = adminLogin.sessionCookie()
-        postPasswordChange(adminSession, adminLogin.csrfToken, "not-the-seed", NEW_ADMIN_PASSWORD, NEW_ADMIN_PASSWORD)
-            .statusCode shouldBe 400
-        postPasswordChange(adminSession, adminLogin.csrfToken, SEED_PASSWORD, NEW_ADMIN_PASSWORD, NEW_ADMIN_PASSWORD)
-            .statusCode shouldBe 200
+    /** (4) — wrong current password: refused, still gated. Right one: advances to MFA and unlocks /dashboard. */
+    private fun assertChangeReleasesGate(adminPending: LoginResponse): LoginResponse {
+        postPreSessionPasswordChange(
+            adminPending.allCookies,
+            adminPending.csrfToken,
+            "not-the-seed",
+            NEW_ADMIN_PASSWORD,
+            NEW_ADMIN_PASSWORD,
+        ).statusCode shouldBe 400
+        val changed =
+            postPreSessionPasswordChange(
+                adminPending.allCookies,
+                adminPending.csrfToken,
+                SEED_PASSWORD,
+                NEW_ADMIN_PASSWORD,
+                NEW_ADMIN_PASSWORD,
+            )
+        changed.statusCode shouldBe 302
+        changed.header("Location") shouldBe "/auth/mfa/enroll"
+        val merged = adminPending.allCookies + changed.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = ADMIN_EMAIL,
+                statusCode = changed.statusCode,
+                location = changed.header("Location"),
+                cookies = merged,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+            )
+        completed.statusCode shouldBe 302
+        completed.location shouldBe "/dashboard"
+        val adminLogin = LoginResponse(completed.statusCode, completed.location, completed.cookies)
         given()
             .port(port)
-            .cookie("dp_session", adminSession)
+            .cookie("dp_session", adminLogin.sessionCookie())
             .`when`()
             .get("/dashboard")
             .then()
             .statusCode(200)
+        return adminLogin
     }
 
     /** (5) — the admin creates a local user, whose one-time password walks the same forced-change path. */
@@ -154,12 +177,24 @@ class LocalAdminSeedE2eTest {
             }.groupValues[1]
         appender.events().forEach { it.formattedMessage shouldNotContain oneTime }
 
-        val userLogin = postLogin(CREATED_EMAIL, oneTime)
-        userLogin.statusCode shouldBe 302
-        val userSession = userLogin.sessionCookie()
-        getNoFollow("/", userSession).statusCode shouldBe 302
-        postPasswordChange(userSession, userLogin.csrfToken, oneTime, NEW_USER_PASSWORD, NEW_USER_PASSWORD)
-            .statusCode shouldBe 200
+        val userPending = postPrimaryLogin(CREATED_EMAIL, oneTime)
+        userPending.statusCode shouldBe 302
+        userPending.location shouldBe "/auth/mfa/password"
+        userPending.sessionCookieOrNull() shouldBe null
+        val userCompleted =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = CREATED_EMAIL,
+                statusCode = userPending.statusCode,
+                location = userPending.location,
+                cookies = userPending.allCookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+                forcedCurrentPassword = oneTime,
+                forcedNewPassword = NEW_USER_PASSWORD,
+            )
+        val userSession = checkNotNull(userCompleted.cookies["dp_session"]) { "no dp_session for created user" }
         given()
             .port(port)
             .cookie("dp_session", userSession)
@@ -214,14 +249,18 @@ class LocalAdminSeedE2eTest {
         val location: String?,
         private val cookies: Map<String, String>,
     ) {
+        val allCookies: Map<String, String> get() = cookies
+
         fun sessionCookie(): String = checkNotNull(cookies["dp_session"]) { "no dp_session cookie in $cookies" }
+
+        fun sessionCookieOrNull(): String? = cookies["dp_session"]?.takeIf { it.isNotBlank() }
 
         /** The `dp_csrf` cookie IS the token (plain double-submit, auth.md §8.4). */
         val csrfToken: String get() = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie in $cookies" }
     }
 
     /** The real browser flow: GET /login for the cookies + hidden token, then POST. */
-    private fun postLogin(
+    private fun postPrimaryLogin(
         email: String,
         password: String,
     ): LoginResponse {
@@ -248,8 +287,6 @@ class LocalAdminSeedE2eTest {
                 .follow(false)
                 .`when`()
                 .post("/login")
-        // dp_csrf rides the PAGE response (the POST does not re-issue it); dp_session
-        // rides the POST. Merge, POST winning.
         val cookies =
             page.detailedCookies().asList().associate { it.name to it.value } +
                 response.detailedCookies().asList().associate { it.name to it.value }
@@ -260,8 +297,8 @@ class LocalAdminSeedE2eTest {
         )
     }
 
-    private fun postPasswordChange(
-        session: String,
+    private fun postPreSessionPasswordChange(
+        cookies: Map<String, String>,
         csrf: String,
         current: String,
         new: String,
@@ -269,27 +306,17 @@ class LocalAdminSeedE2eTest {
     ): Response =
         given()
             .port(port)
-            .cookie("dp_session", session)
-            .cookie("dp_csrf", csrf)
-            .header("DP-CSRF-Token", csrf)
+            .cookies(cookies)
+            .header("Origin", "http://localhost:$port")
             .contentType(ContentType.URLENC)
+            .formParam("_csrf", csrf)
             .formParam("currentPassword", current)
             .formParam("newPassword", new)
             .formParam("confirmPassword", confirm)
-            .`when`()
-            .post("/partials/account/password")
-
-    private fun getNoFollow(
-        path: String,
-        session: String,
-    ): Response =
-        given()
-            .port(port)
-            .cookie("dp_session", session)
             .redirects()
             .follow(false)
             .`when`()
-            .get(path)
+            .post("/auth/mfa/password")
 
     companion object {
         /**

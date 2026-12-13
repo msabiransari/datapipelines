@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.KeyRetentionPurge
+import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.ExecutionEventRetention
 import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.web.dashboards.runtime.DashboardRefreshRetention
@@ -45,8 +46,18 @@ class ExecutionEventRetentionSchedulerTest {
     private val evaluationSweeper = mockk<ParameterEvaluationSweeper>(relaxed = true)
     private val evaluations = mockk<ParameterEvaluationRetention>(relaxed = true)
     private val capture = mockk<ExecutionCaptureRetention>(relaxed = true)
+    private val mfa = mockk<MfaRetentionPurge>(relaxed = true)
     private val scheduler =
-        ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, captureRetention = capture)
+        ExecutionEventRetentionScheduler(
+            events,
+            keys,
+            audit,
+            dashboards,
+            evaluationSweeper,
+            evaluations,
+            captureRetention = capture,
+            mfaRetention = mfa,
+        )
 
     @Test
     fun `a tick runs the seven steps in order - events, dashboard refreshes, the evaluation sweep and retention, capture, keys, audit`() {
@@ -58,6 +69,7 @@ class ExecutionEventRetentionSchedulerTest {
             evaluationSweeper.sweepOnce()
             evaluations.retainOnce()
             capture.retainOnce()
+            mfa.purgeOnce()
             keys.purgeOnce()
             audit.purgeOnce()
         }
@@ -162,6 +174,7 @@ class ExecutionEventRetentionSchedulerTest {
         every { evaluationSweeper.sweepOnce() } throws IllegalStateException("c")
         every { evaluations.retainOnce() } throws IllegalStateException("d")
         every { capture.retainOnce() } throws IllegalStateException("g")
+        every { mfa.purgeOnce() } throws IllegalStateException("h")
         every { keys.purgeOnce() } throws IllegalStateException("e")
         every { audit.purgeOnce() } throws IllegalStateException("f")
 
@@ -174,6 +187,7 @@ class ExecutionEventRetentionSchedulerTest {
                 "parameter_evaluation_sweep",
                 "parameter_evaluations",
                 "capture_detail",
+                "mfa",
                 "keys",
                 "audit_log",
             )
@@ -186,7 +200,8 @@ class ExecutionEventRetentionSchedulerTest {
     @Test
     fun `a failing keys purge is counted once under job=keys_purge`() {
         val registry = SimpleMeterRegistry()
-        val counted = ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, registry, capture)
+        val counted =
+            ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, registry, capture, mfa)
         every { keys.purgeOnce() } throws DataAccessResourceFailureException("canceling statement due to statement timeout")
 
         counted.retain()
@@ -202,7 +217,8 @@ class ExecutionEventRetentionSchedulerTest {
     @Test
     fun `every step's escaped failure is counted once under its own job - never a quiet tick`() {
         val registry = SimpleMeterRegistry()
-        val counted = ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, registry, capture)
+        val counted =
+            ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, registry, capture, mfa)
         // Read before anything below registers a counter by reading it: the closed tag set, as built.
         registry
             .find(ScheduledJob.FAILED_TICK_METER)
@@ -219,6 +235,7 @@ class ExecutionEventRetentionSchedulerTest {
         every { evaluationSweeper.sweepOnce() } throws IllegalStateException("c")
         every { evaluations.retainOnce() } throws IllegalStateException("d")
         every { capture.retainOnce() } throws IllegalStateException("g")
+        every { mfa.purgeOnce() } throws IllegalStateException("h")
         every { audit.purgeOnce() } throws IllegalStateException("f")
         counted.retain()
 
@@ -252,6 +269,7 @@ class ExecutionEventRetentionSchedulerTest {
                 "parameter_evaluation_sweep",
                 "parameter_evaluation_retention",
                 "capture_retention",
+                "mfa_retention",
                 "keys_purge",
                 "audit_retention",
             )

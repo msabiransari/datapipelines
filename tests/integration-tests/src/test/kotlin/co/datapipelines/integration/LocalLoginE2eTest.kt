@@ -480,10 +480,24 @@ class LocalLoginE2eTest {
                 .follow(false)
                 .`when`()
                 .post("/login")
+        val mergedCookies =
+            page.detailedCookies().asList().associate { it.name to it.value } +
+                response.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = response.statusCode,
+                location = response.headers.getValue("Location"),
+                cookies = mergedCookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+            )
         return LoginResponse(
-            statusCode = response.statusCode,
-            location = response.headers.getValue("Location"),
-            cookies = response.detailedCookies().asList().associate { it.name to it.value },
+            statusCode = completed.statusCode,
+            location = completed.location,
+            cookies = completed.cookies,
         )
     }
 
@@ -634,6 +648,7 @@ class LocalLoginE2eTest {
             registry.add("datapipelines.auth.local.enabled") { true }
             registry.add("datapipelines.auth.local.lockout.max-failures") { LOCKOUT_MAX_FAILURES }
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
         }
 
         @JvmStatic

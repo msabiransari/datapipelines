@@ -34,6 +34,8 @@ class AuthPropertiesSpecDriftTest {
         documented.getValue("datapipelines.auth.rate-limit.login-per-minute") shouldBe props.rateLimit.loginPerMinute.toString()
         documented.getValue("datapipelines.auth.oidc.provider-read-timeout-seconds") shouldBe
             props.oidc.providerReadTimeoutSeconds.toString()
+        documented.getValue("datapipelines.auth.oauth.enabled") shouldBe props.oauth.enabled.toString()
+        documented.getValue("datapipelines.auth.oauth.mfa-per-account") shouldBe props.oauth.mfaPerAccount.toString()
     }
 
     @Test

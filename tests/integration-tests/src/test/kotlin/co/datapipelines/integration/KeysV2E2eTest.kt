@@ -254,21 +254,7 @@ class KeysV2E2eTest {
         }
 
     /** A signed session for the bootstrap admin — the principal shape the refusal is ABOUT. */
-    private fun sessionJwt(userId: String): String {
-        val now = System.currentTimeMillis() / 1000
-
-        fun b64(value: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray())
-        val header = b64("""{"alg":"HS256","typ":"JWT"}""")
-        val payload =
-            b64(
-                """{"sub":"$userId","email":"$ADMIN_EMAIL","name":"E2E","iss":"datapipelines",""" +
-                    """"iat":$now,"exp":${now + 3600},"active_workspace":"demo"}""",
-            )
-        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
-        mac.init(javax.crypto.spec.SecretKeySpec(Base64.getDecoder().decode(jwtSecret), "HmacSHA256"))
-        val signature = Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal("$header.$payload".toByteArray()))
-        return "$header.$payload.$signature"
-    }
+    private fun sessionJwt(userId: String): String = E2eSession.jwt(jwtSecret, userId, ADMIN_EMAIL, workspace = "demo")
 
     companion object {
         private const val API_KEY_HEADER = "DP-API-Key"

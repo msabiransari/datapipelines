@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.82 (living document — updated as enums evolve)
+**Status:** v1.83 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -436,6 +436,9 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `execution.capture.started` | (#1043) A workspace administrator or super admin opened a runtime capture window on a published mutation route ([Auth §10.1](auth.md#101-events)); `details` carry identities and times, never the correlation filter, a request or a captured output |
 | `execution.capture.stopped` | (#1043) The window was stopped (`details.end_reason`: `STOPPED` / `EXPIRED`); a repeated stop of an ended window writes no row |
 | `execution.capture.inspected` | (#1043) An administrator read a captured execution's private details; a refused read (absent, expired) writes no row, and `details` never carry a value |
+| `auth.factor.enrolled` | (#1237) A member started MFA enrollment (`stage=start`, `via`: the enrollment authorization's `admin_recovery` or `host_bootstrap`) or activated an initial/replacement TOTP authenticator (`stage=verified`, `reason`, `epoch`); never carries secrets, codes, URIs, or tokens ([Auth §10.1](auth.md#101-events)) |
+| `auth.factor.verified` | (#1237) A member verified a TOTP code for login, step-up, or replacement (`purpose`); never carries codes or secrets ([Auth §10.1](auth.md#101-events)) |
+| `auth.factor.reset` | (#1237) A super admin (`admin_recovery`) or host operator (`host_bootstrap`) reset a member's authenticator, incremented `epoch`, and issued a single-use 15-minute enrollment authorization; never carries the token ([Auth §10.1](auth.md#101-events)) |
 
 > Password and lockout events exist only for the optional local accounts ([Auth §5A](auth.md#5a-local-password-accounts-optional)); an OIDC-only deployment never writes them. No event in this table ever carries credential material.
 
@@ -1444,6 +1447,7 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 8) | **§15:** `auth.factor.enrolled` with `stage=start` carries `via` (the enrollment authorization's `admin_recovery` or `host_bootstrap`), as [Auth §10.1](auth.md#101-events) has it. |
 | 2026-12-09 | v1.82 | 1079 (#1079, conformance and docs) | **§31:** the `chart` row says the product's own chart engine draws it and names the fifteen types of §63 (it still said one family and a converter). **§32:** `mark_count` is counted by the chart's type; the bar's cells are the example of one of fifteen, the visualization tools' `tests` description the count of every type; the 640 × 400 rule unchanged. |
 | 2026-12-04 | v1.81 | promotion-tree-walk, APIs as rows | `auth.promotion.accepted`: an `objects` row's `family` may be `api_endpoint` (level 2; `id` the route key). `pipeline.promotion.step_malformed`'s reasons gain `entry_invalid` ([REST §18.2](rest-api.md#182-promotion-push) row 10a). |
 | 2026-12-02 | v1.80 | #523 promotion walks the tree | `auth.promotion.accepted`: one row per saved STEP, inside the step's transaction; `details` gains `run_id` and `objects` (the answer's rows, in its order and keys); the per-arm counts named. |

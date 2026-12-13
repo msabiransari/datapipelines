@@ -317,10 +317,7 @@ class DashboardWorkspaceBrowserTest : DashboardBrowserSuite() {
         seedMemberWorkspace(rootWorkspaceName(), promoterEmail, "promoter")
         val session = newSession()
         val ppage = session.page
-        ppage.navigate("$baseUrl/login")
-        ppage.fill("#login-email", promoter.email)
-        ppage.fill("#login-password", promoter.oneTimePassword)
-        ppage.click("form button[type=submit]")
+        login(ppage, promoter.email, promoter.oneTimePassword)
         ppage.waitForURL("**/dashboard")
         switchTo(ppage, rootWorkspaceName())
 

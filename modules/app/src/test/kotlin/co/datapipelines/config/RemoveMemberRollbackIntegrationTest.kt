@@ -236,6 +236,7 @@ class RemoveMemberRollbackIntegrationTest {
             providerSubject,
             isAdmin,
             enumConstant(USER_KIND_CLASS, "HUMAN"),
+            false, // newUserNoticePending
         )
     }
 

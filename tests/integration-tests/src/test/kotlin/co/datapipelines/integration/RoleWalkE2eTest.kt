@@ -804,26 +804,7 @@ class RoleWalkE2eTest {
         private fun sessionJwt(
             userId: String,
             email: String,
-        ): String {
-            val now = Instant.now()
-            val header = b64("""{"alg":"HS256","typ":"JWT"}""")
-            val payload =
-                b64(
-                    """{"sub":"$userId","email":"$email","name":"Role Walk",""" +
-                        """"iss":"datapipelines","iat":${now.epochSecond},"exp":${now.plusSeconds(3600).epochSecond},""" +
-                        """"active_workspace":"$WS_NAME"}""",
-                )
-            val signature =
-                Mac.getInstance("HmacSHA256").run {
-                    init(SecretKeySpec(Base64.getDecoder().decode(jwtSecret), "HmacSHA256"))
-                    b64(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
-                }
-            return "$header.$payload.$signature"
-        }
-
-        private fun b64(value: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(Charsets.UTF_8))
-
-        private fun b64(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+        ): String = E2eSession.jwt(jwtSecret, userId, email, workspace = WS_NAME)
 
         private var seeded = false
         private var seededTreeRoots: DependencyTreeQueries.Roots? = null

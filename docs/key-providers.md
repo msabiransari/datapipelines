@@ -1,9 +1,9 @@
 # Key Providers — implementing a KMS-backed credential key source
 
-**Status:** v1.0 (normative)
+**Status:** v1.3 (normative)
 **Owner:** datapipelines.co core
 **Depends on:** [Datasources](datasources.md) · [Configuration](configuration.md) · [Deployment](deployment.md) · [Module Structure](module-structure.md)
-**Last updated:** 2026-09-04
+**Last updated:** 2026-12-12
 
 ---
 
@@ -11,7 +11,7 @@ This document is written for someone — a person or an agent — who has this r
 
 Datasource passwords are encrypted at rest with AES-256-GCM ([Datasources §7.1](datasources.md#71-encryption-at-rest)). *Where the AES keys come from* is the only part a customer's environment changes, and it is behind one interface. Implementing AWS KMS, GCP KMS, Azure Key Vault or Vault transit means writing that interface — not touching the crypto.
 
-Since 179 (roles design D16) the same `CredentialEncryptor` — and therefore the same provider — also seals the login-minted MCP keys' plaintext (`api_keys.secret_sealed`, AAD = the key id), through the `SecretSealer` port in `auth`; a KMS-backed provider covers those rows with no extra work.
+Since 179 (roles design D16) and #1237, the same `CredentialEncryptor` — and therefore the same provider — also serves `auth`'s `SecretSealer` port for legacy unread login-minted MCP key copies (`api_keys.secret_sealed`, AAD = the key id) and management MFA active and pending authenticator seeds (`member_authenticators.secret_sealed` and `member_mfa_challenges.pending_secret_sealed`, AAD = `member_id`); a KMS-backed provider covers every store in the [Datasources §7.3](datasources.md#73-key-rotation) checklist with no extra work.
 
 ---
 
@@ -56,7 +56,7 @@ interface KeyProvider {
 Three invariants. `KeyProviderContractTest` pins the first two mechanically; the third is yours to honour in the constructor.
 
 1. **`current()` is stable for the life of the process.** The encryptor reads it ONCE, in its constructor, and caches it. A provider that returns a different key on the second call has already produced rows nobody can decrypt.
-2. **`byVersion(v)` must keep working for every `v` that `current()` ever returned on this deployment**, for as long as any stored row carries that version byte. [Datasources §7.3](datasources.md#73-key-rotation) has the one SQL query that tells an operator when a version is finally unused.
+2. **`byVersion(v)` must keep working for every `v` that `current()` ever returned on this deployment**, for as long as any store in the [Datasources §7.3](datasources.md#73-key-rotation) retirement checklist still carries that version (datasource credentials, legacy unread sealed API-key copies, and management MFA active and pending seeds). [Datasources §7.3](datasources.md#73-key-rotation) defines the replica rollout order and the checklist an operator completes before retiring an old version. That version 1 can never be retired is a rule of the shipped `env` provider (it always loads version 1 from `datapipelines.db.encryption-key`), not of this contract.
 3. **Both must fail at BOOT, not at first decrypt.** Do the unwrap calls in the constructor or a `@PostConstruct`, and let the exception propagate: the provider is built at startup wiring, so a throw stops the context and a misconfigured pod never serves traffic. A provider that lazily contacts KMS on the first password write turns a configuration error into a production incident hours later.
 
 Version `0` is reserved as "not a version" — an all-zero or truncated page must not be able to forge one. Never return it, and never answer `byVersion(0)` with a key.
@@ -88,7 +88,7 @@ Lifecycle:
   - Azure: generate 32 bytes locally, then `WrapKey` with the Key Vault key; store the wrapped result.
   - Vault: `transit/datakey/plaintext/<key>`, which returns plaintext plus ciphertext; store the ciphertext.
 - **Every boot** — read every row and unwrap each once (`Decrypt` / `UnwrapKey` / `transit/decrypt`). Keep the plaintext keys **in memory only**. This is the call that must fail loudly at boot (invariant 3).
-- **Rotation** — insert version N+1 the same way as first boot and make it current. Everything else is [Datasources §7.3](datasources.md#73-key-rotation)'s lazy flow: old rows keep decrypting under the versions still present in the table.
+- **Rotation** — insert version N+1 the same way as first boot and make it current once every replica can unwrap it. Everything else follows [Datasources §7.3](datasources.md#73-key-rotation): old rows across every store in the retirement checklist keep decrypting under the versions still present in the table until every replica runs with N+1 as current and the checklist is clear. The `env` provider's rule that version 1 stays configured does not bind a table-backed provider; what it may retire is the provider's own decision under invariant 2.
 
 The plaintext data key never goes back to the database, never goes to a log, and never leaves the process.
 
@@ -219,5 +219,7 @@ The honest summary for a customer: **`env` protects a stolen database backup; a 
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.3 | 1237 (#1237, management member MFA, round 8) | **§2 item 2, §3 "Rotation":** that version 1 can never be retired is a rule of the shipped `env` provider, not of the provider contract. |
+| 2026-12-12 | v1.2 | 1237 (#1237, management member MFA, round 7) | **Intro, §2, §3:** include management MFA active and pending seeds beside datasource credentials and legacy sealed API-key copies, and point key retirement to the [Datasources §7.3](datasources.md#73-key-rotation) checklist and replica rollout order. Status line synced to the changelog. |
 | 2026-09-21 | v1.1 | 179 (#179) keys | The same encryptor — and therefore every provider this guide covers — also seals the login-minted MCP keys' plaintext (`api_keys.secret_sealed`, AAD = the key id), bound through `auth`'s `SecretSealer` port. No provider change |
 | 2026-09-04 | v1.0 | 068 key-provider seam | Born. The `KeyProvider` contract, the `env` provider, the envelope design for KMS-backed providers, the step list and the AWS worked recipe, and the threat model |

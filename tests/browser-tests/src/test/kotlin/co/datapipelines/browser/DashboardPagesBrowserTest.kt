@@ -192,10 +192,7 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
         seedMember(rootWorkspaceName(), viewerEmail, "viewer")
         val viewerSession = newSession()
         val vpage = viewerSession.page
-        vpage.navigate("$baseUrl/login")
-        vpage.fill("#login-email", viewer.email)
-        vpage.fill("#login-password", viewer.oneTimePassword)
-        vpage.click("form button[type=submit]")
+        login(vpage, viewer.email, viewer.oneTimePassword)
         vpage.waitForURL("**/dashboard")
         switchWorkspace(vpage, rootWorkspaceName())
         vpage.navigate("$baseUrl/dashboards/$board")
@@ -209,10 +206,7 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
         seedMember(rootWorkspaceName(), promoterEmail, "promoter")
         val promoterSession = newSession()
         val ppage = promoterSession.page
-        ppage.navigate("$baseUrl/login")
-        ppage.fill("#login-email", promoter.email)
-        ppage.fill("#login-password", promoter.oneTimePassword)
-        ppage.click("form button[type=submit]")
+        login(ppage, promoter.email, promoter.oneTimePassword)
         ppage.waitForURL("**/dashboard")
         switchWorkspace(ppage, rootWorkspaceName())
         ppage.navigate("$baseUrl/dashboards")

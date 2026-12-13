@@ -360,11 +360,27 @@ class WorkspacesUiController(
             val principal = requireSessionPrincipal()
             val target = workspaceService.resolveSwitch(principal, name.trim())
             val user = userService.snapshot(principal.userId) ?: return "redirect:/workspaces?error=unknown_user"
-            // Keys v2 (A15): a switch mints no key — the Keys page is the one creation path.
-            // Re-minting keeps the session's login method: a switch must not turn a Google
-            // session into a password one (and back into the §5A.4 gate).
-            val jwt = jwtService.issue(user, target.name, principal.loginMethod ?: LoginMethod.PWD)
-            response.addCookie(sessionCookie(jwt, authProperties))
+            // #1237: preserve `mfa_at`, `mfa_epoch`, `primary_at`, and exact expiry (`exp`) on
+            // workspace switch so switching workspaces never refreshes assurance or extends TTL.
+            val expMillis = principal.sessionExpiresAtMillis
+            val jwt =
+                jwtService.issue(
+                    user = user,
+                    activeWorkspace = target.name,
+                    loginMethod = principal.loginMethod ?: LoginMethod.PWD,
+                    mfaAtEpochSeconds = principal.mfaAtEpochSeconds,
+                    mfaEpoch = principal.mfaEpoch,
+                    primaryAtEpochSeconds = principal.primaryAtEpochSeconds,
+                    expiresAtMillis = expMillis,
+                )
+            val cookie =
+                if (expMillis != null) {
+                    val remaining = ((expMillis - System.currentTimeMillis()) / MILLIS_PER_SECOND).toInt().coerceAtLeast(1)
+                    sessionCookie(jwt, authProperties, remaining)
+                } else {
+                    sessionCookie(jwt, authProperties)
+                }
+            response.addCookie(cookie)
             // 033: the signed-in landing page moved to /dashboard (`/` is the public site).
             "redirect:/dashboard"
         } catch (_: AuthException) {
@@ -493,6 +509,7 @@ class WorkspacesUiController(
         }
 
     private companion object {
+        private const val MILLIS_PER_SECOND = 1000L
         private val log = LoggerFactory.getLogger(WorkspacesUiController::class.java)
     }
 }

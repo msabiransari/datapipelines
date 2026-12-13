@@ -4,38 +4,25 @@ import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
+import org.springframework.dao.DataAccessException
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.filter.OncePerRequestFilter
+import java.time.Instant
+import java.util.UUID
 
 /**
  * 090 §C — a signed-in visitor never starts a NEW authorization ceremony.
  *
- * `UiController` bounces `GET /login` for a live session, and this filter closes the other
- * door into the same dead end: `/oauth2/authorization/{provider}`, which a bookmark, a stale
- * tab or a typed URL reaches directly. Left alone it sends a live session out to the identity
- * provider and back through the success handler, which re-mints a session on top of the one
- * already in the cookie — a login the visitor did not ask for, and, if the IdP prompts, a
- * screen that cannot explain why it is asking.
- *
- * ## Why it validates the cookie itself
- *
- * [JwtAuthenticationFilter] runs before `LogoutFilter` and the OAuth2 authorization redirect.
- * The context is consulted first, using the principal established by the credential filters.
- * The cookie check remains a fallback when no principal is present. Both questions are answered
- * with the SAME two collaborator calls the JWT filter makes — `validate` then `isActive` — so
- * there is no second copy of the session policy here, only a second caller of it.
- *
- * ## What does NOT bounce
- *
- * An expired, tampered or unparseable cookie, and a cookie whose user has been deactivated:
- * every one of those is a visitor who genuinely needs to sign in, and every one of them lands
- * on the provider exactly as before. The failure is swallowed to `false` rather than logged as
- * an error (rules/02: this is an expected input, not a fault) — the upstream JWT filter owns
- * reporting and clearing a bad cookie.
+ * #1237: an unassured, reset-epoch, expired, tampered, or unavailable `dp_session` cookie must
+ * NEVER bounce back to `/dashboard` (which would trap the visitor in a loop between `/dashboard`
+ * and `/oauth2/authorization/{provider}`). Both the SecurityContext path and the cookie fallback
+ * require full live MFA assurance.
  */
 class OidcSignedInBounceFilter(
     private val jwtService: JwtService,
-    private val userService: UserService,
+    private val mfaRepository: MfaRepository,
+    private val authProperties: AuthProperties,
+    private val clock: () -> Instant = Instant::now,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(OidcSignedInBounceFilter::class.java)
 
@@ -58,26 +45,43 @@ class OidcSignedInBounceFilter(
         filterChain.doFilter(request, response)
     }
 
+    @Suppress("ReturnCount")
     private fun signedIn(request: HttpServletRequest): Boolean {
+        if (request.getAttribute(AuthAttributes.AUTH_ERROR) != null) return false
         if (SecurityContextHolder.getContext().authentication?.principal is AuthenticatedPrincipal) return true
         val jwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
         if (jwt.isNullOrBlank()) return false
-        return try {
-            userService.isActive(java.util.UUID.fromString(jwtService.validate(jwt).subject))
+        return isAssuredCookie(jwt)
+    }
+
+    @Suppress("ReturnCount")
+    private fun isAssuredCookie(jwt: String): Boolean =
+        try {
+            val claims = jwtService.validate(jwt)
+            val mfaAt = (claims[JwtService.MFA_AT_CLAIM] as? Number)?.toLong() ?: return false
+            val mfaEpoch = (claims[JwtService.MFA_EPOCH_CLAIM] as? Number)?.toInt() ?: return false
+            val nowEpoch = clock().epochSecond
+            val maxAge = authProperties.jwt.ttlHours * SECONDS_PER_HOUR
+            if (mfaEpoch < 1 || mfaAt > nowEpoch || (nowEpoch - mfaAt) > maxAge) return false
+            val authority = mfaRepository.readLiveSessionAuthority(UUID.fromString(claims.subject)) ?: return false
+            authority.isHuman && authority.isActive && authority.hasActiveFactor && authority.factorEpoch == mfaEpoch
         } catch (e: SessionExpiredException) {
             log.debug("Authorization request carries an expired session cookie; letting the login proceed", e)
             false
         } catch (e: SessionInvalidException) {
             log.debug("Authorization request carries an invalid session cookie; letting the login proceed", e)
             false
+        } catch (e: DataAccessException) {
+            log.debug("Authorization request could not verify session authority; letting the login proceed", e)
+            false
         } catch (e: IllegalArgumentException) {
             log.debug("Authorization request carries a session cookie with a non-UUID subject", e)
             false
         }
-    }
 
     companion object {
         const val AUTHORIZATION_PREFIX = "/oauth2/authorization/"
         const val DASHBOARD_PATH = "/dashboard"
+        private const val SECONDS_PER_HOUR = 3600L
     }
 }

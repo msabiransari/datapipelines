@@ -41,6 +41,36 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "username": "robin",
+      "email": "robin@datapipelines.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Robin",
+      "lastName": "Newcomer",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "robin-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "dana",
+      "email": "dana@datapipelines.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Dana",
+      "lastName": "Newcomer",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "dana-password",
+          "temporary": false
+        }
+      ]
     }
   ]
 }

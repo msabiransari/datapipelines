@@ -257,6 +257,11 @@ datapipelines:
     # inert; under `hardened` the §7 rule requires either a configured OIDC provider or
     # this flag, and logs the acknowledgement so it is visible in the deployment's logs.
     allow-local-only: ${DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY:false}
+    # §3.4 (#1237, dp-auth-spec §4) — OAuth toggle (management MFA enforces independently)
+    # and the shared per-account MFA admission budget (1..10000/min, default 5).
+    oauth:
+      enabled: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:false}
+      mfa-per-account: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:5}
 
   executor:
     max-parallel-nodes: ${DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES:4}

@@ -145,6 +145,16 @@ class ScheduledJobsStatementBoundsTest {
     }
 
     @Test
+    fun `every statement of the mfa retention purge carries the retention bound (#1237)`() {
+        RetentionSchedulingConfiguration().mfaRetentionPurge(jdbc, SimpleMeterRegistry()).purgeOnce()
+
+        recording.timeoutOf("DELETE FROM public.member_mfa_challenges") shouldBe RETENTION_BOUND
+        recording.timeoutOf("DELETE FROM public.member_mfa_enrollment_authorizations") shouldBe RETENTION_BOUND
+        recording.everyTimeout() shouldBe setOf(RETENTION_BOUND)
+        recording.everySocketTimeout() shouldBe setOf(RETENTION_SOCKET)
+    }
+
+    @Test
     fun `the dashboard refresh sweep's UPDATE carries the sweep bound - on the sweeper's own template`() {
         DashboardRuntimeConfiguration()
             .dashboardRefreshSweeper(jdbc, DashboardRuntimeConfig(), ExecutorConfig(), SimpleMeterRegistry())

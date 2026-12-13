@@ -463,6 +463,8 @@ services:
       DATAPIPELINES_AUTH_COOKIE_SECURE:
       DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED:
       DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY: ${DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY:-false}
+      DATAPIPELINES_AUTH_OAUTH_ENABLED: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:-false}
+      DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:-5}
       # versioning §10.6 — the promotion peer credential. Both are BEARER SECRETS: keep
       # them in deploy/secrets.env like every other secret, never inline here. Empty server-key
       # means this deployment refuses promotion (fail closed).

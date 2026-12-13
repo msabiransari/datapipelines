@@ -48,7 +48,7 @@ class UserServiceKeyIdentityTest {
     fun `provisionIdentity inserts a service row under the reserved key provider, never an admin`() {
         val created = row(UUID.randomUUID(), UserKind.SERVICE)
         every { userRepository.findByEmail(identityEmail) } returns null
-        every { userRepository.insert(any(), any(), any(), any(), any(), any(), any()) } returns created
+        every { userRepository.insert(any(), any(), any(), any(), any(), any(), any(), any()) } returns created
 
         // The bootstrap email is set to the identity's own address: the kind still decides.
         service(bootstrapEmail = identityEmail).provisionIdentity(keyId, "ci") shouldBe created
@@ -75,7 +75,7 @@ class UserServiceKeyIdentityTest {
 
         service().provisionIdentity(keyId, "ci") shouldBe existing
 
-        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any(), any()) }
         verify(exactly = 0) { userRepository.setActive(any(), any()) }
         verify { authCache wasNot Called }
     }
@@ -90,7 +90,7 @@ class UserServiceKeyIdentityTest {
 
         verify(exactly = 1) { userRepository.setActive(dormant.id, active = true) }
         verify(exactly = 1) { authCache.invalidateUser(dormant.id) }
-        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -98,7 +98,7 @@ class UserServiceKeyIdentityTest {
         every { userRepository.findByEmail(identityEmail) } returns row(UUID.randomUUID(), UserKind.HUMAN)
 
         shouldThrow<IllegalStateException> { service().provisionIdentity(keyId, "ci") }
-        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { userRepository.insert(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test

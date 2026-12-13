@@ -183,6 +183,11 @@ enum class Permission(
     PROFILE_READ("profile.read"),
     PROFILE_PREFERENCE("profile.preference"),
     PROFILE_PASSWORD("profile.password"),
+
+    // #1237 (dp-auth §8) — management member authenticator self-replacement and super-admin assisted recovery.
+    // Both are interactive session-only (`RolePermissions.SESSION_ONLY`); recovery is also an INSTANCE permission.
+    AUTH_FACTOR_OWN("auth.factor.own"),
+    AUTH_FACTOR_RECOVER("auth.factor.recover"),
     ;
 
     /** The workspace roles holding this permission — [RolePermissions]' column read as a row. A super admin is not a role (D7). */

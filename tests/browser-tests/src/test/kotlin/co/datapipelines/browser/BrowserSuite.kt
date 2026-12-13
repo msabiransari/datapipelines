@@ -24,18 +24,27 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
+import java.net.URI
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.security.SecureRandom
 import java.sql.DriverManager
+import java.time.Instant
 import java.util.Base64
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * The browser suite's boot harness (module-structure §5.12, TEST-GAP-2026-09.md).
@@ -175,6 +184,15 @@ abstract class BrowserSuite {
         tracingThisTest = true
     }
 
+    /** Asserts a page contains a public marker without including page markup in the failure. */
+    protected fun assertRedactedPageContains(
+        content: String,
+        marker: String,
+        what: String,
+    ) {
+        if (!content.contains(marker)) throw AssertionError("Expected $what to contain its required marker (page redacted)")
+    }
+
     /**
      * Explicit, bounded readiness for public marketing and docs geometry/contrast checks:
      * waits for `load`, then uses Playwright's timeout-bounded `waitForFunction` (never an
@@ -240,6 +258,31 @@ abstract class BrowserSuite {
         }
         named(on, "the login form's submit button ('form button[type=submit]' on $baseUrl/login)") {
             on.click("form button[type=submit]")
+        }
+        if (mfaSecretsByEmail.containsKey(email.lowercase())) {
+            // The first wait after the submit is where a sign-in that never lands stops, so it carries
+            // the landing step's name (#831), not a bare Playwright timeout (#1237).
+            named(on, "the post-login landing (**/dashboard)") {
+                on.waitForURL { url -> URI(url).path != "/login" || !URI(url).query.isNullOrBlank() }
+            }
+            if (URI(on.url()).path == "/auth/mfa/challenge") {
+                completeMfaChallenge(on, email)
+            }
+        }
+    }
+
+    /** Completes the `/auth/mfa/challenge` form on [on] for a seeded [email] using its TOTP seed (#1237). */
+    protected fun completeMfaChallenge(
+        on: Page,
+        email: String,
+    ) {
+        val secret = checkNotNull(mfaSecretsByEmail[email.lowercase()]) { "no seeded MFA secret for $email" }
+        val code = totpCode(secret, nextTotpStep(email))
+        named(on, "the MFA challenge input (#mfa-challenge-code on $baseUrl/auth/mfa/challenge)") {
+            on.fill("#mfa-challenge-code", code)
+        }
+        named(on, "the MFA challenge submit ('form[action=\"/auth/mfa/challenge\"] button[type=submit]')") {
+            on.click("form[action='/auth/mfa/challenge'] button[type=submit]")
         }
     }
 
@@ -711,20 +754,20 @@ abstract class BrowserSuite {
                 ?.let { setDefaultTimeout(it) }
         }
 
-    /** A per-test local user: its one-time password, its chosen password, its unique email. */
+    /** A per-test local user: its one-time password, its chosen password, its unique email, and optional TOTP seed. */
     protected class LocalUser(
         val email: String,
         val oneTimePassword: String,
         val chosenPassword: String,
+        val totpSecret: String? = null,
     )
 
     /**
      * Seeds ONE local user with a unique email — the suite's isolation unit. No two tests
      * share a user, so execution order cannot matter. [isAdmin] defaults TRUE because almost
      * every golden path needs an admin; a suite asserting a D8 refusal passes `false` and gets
-     * a plain workspace MEMBER. Called from inside a test (Flyway
-     * has migrated by then — the TracerBullet lesson; a static @BeforeAll races the
-     * context boot).
+     * a plain workspace MEMBER. [seedAuthenticator] defaults TRUE so ordinary browser suites
+     * authenticate through the real `/auth/mfa/challenge` step; MFA enrollment tests pass FALSE.
      */
     protected fun seedLocalUser(
         email: String,
@@ -736,9 +779,12 @@ abstract class BrowserSuite {
         // an AUTHOR or a PROMOTER can see passes its own. The value set is the database's
         // (`chk_workspace_member_role`), so a typo here is a refused insert, not a fixture.
         role: String = "workspace_admin",
+        seedAuthenticator: Boolean = true,
     ): LocalUser {
         val argon2 = Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)
         val hash = argon2.hash(2, 19_456, 1, password.toCharArray())
+        val normalizedEmail = email.lowercase()
+        var seededSecret: String? = null
         DriverManager
             .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
             .use { connection ->
@@ -747,7 +793,7 @@ abstract class BrowserSuite {
                         """
                         INSERT INTO users (email, display_name, provider, provider_subject,
                                            is_active, is_admin, password_hash, must_change_password)
-                        VALUES ('$email', 'Browser User', 'local', '$email',
+                        VALUES ('$normalizedEmail', 'Browser User', 'local', '$normalizedEmail',
                                 TRUE, $isAdmin, '$hash', $mustChange)
                         ON CONFLICT (email) DO NOTHING
                         """.trimIndent(),
@@ -763,13 +809,46 @@ abstract class BrowserSuite {
                         """
                         INSERT INTO workspace_members (workspace_id, user_id, role)
                         SELECT 'defa0000-0000-0000-0000-000000000001', id, '$role'
-                          FROM users WHERE email = '$email'
+                          FROM users WHERE email = '$normalizedEmail'
                         ON CONFLICT (workspace_id, user_id) DO NOTHING
                         """.trimIndent(),
                     )
                 }
+                if (seedAuthenticator) {
+                    seededSecret = seedBrowserAuthenticator(connection, normalizedEmail)
+                }
             }
-        return LocalUser(email, password, generatedPassword("chosen"))
+        return LocalUser(normalizedEmail, password, generatedPassword("chosen"), seededSecret)
+    }
+
+    private fun seedBrowserAuthenticator(
+        connection: java.sql.Connection,
+        normalizedEmail: String,
+    ): String {
+        val memberId =
+            connection.prepareStatement("SELECT id FROM public.users WHERE email = ?").use { ps ->
+                ps.setString(1, normalizedEmail)
+                ps.executeQuery().use { rs ->
+                    check(rs.next()) { "Seeded user missing for $normalizedEmail" }
+                    rs.getObject(1, UUID::class.java)
+                }
+            }
+        val secret = mfaSecretsByEmail.computeIfAbsent(normalizedEmail) { generateBase32Secret() }
+        val sealed = sealBrowserMfaSeed(memberId, secret)
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.member_authenticators (
+                    member_id, status, secret_sealed, encryption_key_version, epoch, last_accepted_step, enrolled_at
+                ) VALUES (?, 'ACTIVE', ?, 1, 1, 0, NOW())
+                ON CONFLICT (member_id) DO NOTHING
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setObject(1, memberId)
+                ps.setBytes(2, sealed)
+                ps.executeUpdate()
+            }
+        return secret
     }
 
     /**
@@ -853,7 +932,134 @@ abstract class BrowserSuite {
 
         private const val SECRET_BYTES = 32
         private const val BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        private const val TOTP_PERIOD_SECONDS = 30L
+        private const val TOTP_MODULO = 1_000_000
+        private const val GCM_NONCE_BYTES = 12
+        private const val GCM_TAG_BITS = 128
         private val SECURE_RANDOM = SecureRandom()
+        private val ENCRYPTION_KEY: String = randomSecret()
+        private val mfaSecretsByEmail = ConcurrentHashMap<String, String>()
+        private val mfaLastStepByEmail = ConcurrentHashMap<String, Long>()
+
+        internal fun generateBase32Secret(): String {
+            val raw = ByteArray(20).also { SECURE_RANDOM.nextBytes(it) }
+            val out = StringBuilder()
+            var buffer = 0
+            var bits = 0
+            for (b in raw) {
+                buffer = (buffer shl 8) or (b.toInt() and 0xFF)
+                bits += 8
+                while (bits >= 5) {
+                    bits -= 5
+                    out.append(BASE32[(buffer ushr bits) and 0x1F])
+                }
+            }
+            if (bits > 0) out.append(BASE32[(buffer shl (5 - bits)) and 0x1F])
+            return out.toString()
+        }
+
+        internal fun totpCode(
+            base32Secret: String,
+            step: Long,
+        ): String {
+            val cleaned = base32Secret.uppercase().replace(Regex("[\\s=-]"), "")
+            val key = ByteArray((cleaned.length * 5) / 8)
+            var buffer = 0
+            var bits = 0
+            var index = 0
+            for (ch in cleaned) {
+                buffer = (buffer shl 5) or BASE32.indexOf(ch)
+                bits += 5
+                if (bits >= 8) {
+                    bits -= 8
+                    key[index++] = ((buffer ushr bits) and 0xFF).toByte()
+                }
+            }
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(key.copyOf(index), "HmacSHA1"))
+            val digest = mac.doFinal(ByteBuffer.allocate(8).putLong(step).array())
+            val offset = digest[digest.lastIndex].toInt() and 0x0F
+            val binary =
+                ((digest[offset].toInt() and 0x7F) shl 24) or
+                    ((digest[offset + 1].toInt() and 0xFF) shl 16) or
+                    ((digest[offset + 2].toInt() and 0xFF) shl 8) or
+                    (digest[offset + 3].toInt() and 0xFF)
+            return (binary % TOTP_MODULO).toString().padStart(6, '0')
+        }
+
+        /**
+         * A six-digit code that none of [secrets] accepts around [step] (#1237 r8 D13): outside the
+         * server's one-step window, widened by one step each way for the gap between the test's
+         * clock and the application's. A negative case is derived, never a literal.
+         */
+        internal fun codeRejectedAt(
+            step: Long,
+            vararg secrets: String,
+        ): String {
+            require(secrets.isNotEmpty()) { "At least one secret is required" }
+            val accepted = secrets.flatMap { secret -> (step - 2L..step + 2L).map { totpCode(secret, it) } }.toSet()
+            return (0 until TOTP_MODULO).asSequence().map { it.toString().padStart(6, '0') }.first { it !in accepted }
+        }
+
+        /**
+         * Picks a valid code of [oldSecret] from `{step, step - 1, step + 1}` that [newSecret] does
+         * not accept in its verification window around [step] (#1237 r9 C14). Fails loudly if all
+         * three steps collide.
+         */
+        internal fun oldFactorCodeRejectedByNew(
+            step: Long,
+            oldSecret: String,
+            newSecret: String,
+        ): String {
+            val newAccepted = (step - 2L..step + 2L).map { totpCode(newSecret, it) }.toSet()
+            return listOf(step, step - 1L, step + 1L)
+                .map { totpCode(oldSecret, it) }
+                .firstOrNull { it !in newAccepted }
+                ?: error("All three old-factor TOTP steps collided with the new factor's window")
+        }
+
+        internal fun nextTotpStep(email: String): Long {
+            val key = email.lowercase()
+            val center = Instant.now().epochSecond / TOTP_PERIOD_SECONDS
+            val prev = mfaLastStepByEmail[key]
+            if (prev != null && prev >= center + 1) {
+                DriverManager
+                    .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
+                    .use { connection ->
+                        connection
+                            .prepareStatement(
+                                "UPDATE public.member_authenticators SET last_accepted_step = 0 " +
+                                    "WHERE member_id = (SELECT id FROM public.users WHERE email = ?)",
+                            ).use { ps ->
+                                ps.setString(1, key)
+                                ps.executeUpdate()
+                            }
+                    }
+                mfaLastStepByEmail[key] = center
+                return center
+            }
+            return mfaLastStepByEmail.compute(key) { _, previous ->
+                val candidate = if (previous == null) center else maxOf(center, previous + 1)
+                minOf(candidate, center + 1)
+            }!!
+        }
+
+        private fun sealBrowserMfaSeed(
+            memberId: UUID,
+            base32Secret: String,
+        ): ByteArray {
+            val keyBytes = Base64.getDecoder().decode(ENCRYPTION_KEY)
+            val nonce = ByteArray(GCM_NONCE_BYTES).also { SECURE_RANDOM.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
+            cipher.updateAAD(memberId.toString().toByteArray(Charsets.UTF_8))
+            val encrypted = cipher.doFinal(base32Secret.toByteArray(Charsets.UTF_8))
+            return ByteArray(1 + nonce.size + encrypted.size).apply {
+                this[0] = 1.toByte()
+                System.arraycopy(nonce, 0, this, 1, nonce.size)
+                System.arraycopy(encrypted, 0, this, 1 + nonce.size, encrypted.size)
+            }
+        }
 
         /** #761: how many failed loads since the reload a render/init red prints (all are counted). */
         private const val FAILED_LOADS_KEPT = 10
@@ -1227,11 +1433,12 @@ abstract class BrowserSuite {
             registry.add("datapipelines.redis.host") { SharedBrowserE2e.redisHost }
             registry.add("datapipelines.redis.port") { SharedBrowserE2e.redisPort }
             registry.add("datapipelines.jwt.secret") { randomSecret() }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
+            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
             // LOCAL accounts only — no OIDC providers registered, so the login page is
             // exactly the local form and the suite never touches an identity provider.
             registry.add("datapipelines.auth.local.enabled") { true }
             registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
             // The suites were written against the member gate ON (the pre-186 default, now
             // false): the ws_admin surfaces they assert — the Register verb among them — are
             // gated by it.

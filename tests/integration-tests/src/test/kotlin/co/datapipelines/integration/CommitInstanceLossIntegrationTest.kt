@@ -620,8 +620,9 @@ class CommitInstanceLossIntegrationTest {
     // ------------------------------------------------------------------ fixtures
 
     private fun prepare(): Fixture {
-        val api = CommitScenarioApi(port, ADMIN_SESSION, DATASOURCE)
+        // The user first: E2eSession.jwt seeds the member's MFA factor only for a row that exists (#1237).
         seedAuth()
+        val api = CommitScenarioApi(port, ADMIN_SESSION, DATASOURCE)
         seedCustomer()
         api.registerDatasource(withApplicationName(db.jdbcUrl), db.username, db.password)
         api.template("test/cl_read.sql", "SELECT id FROM co_src ORDER BY id")

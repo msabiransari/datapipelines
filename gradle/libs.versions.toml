@@ -223,6 +223,8 @@ playwright = "1.62.0"
 # and suggested 1.21.1, which the gate's vuln scan then refused: GHSA-pmhh-3w7g-xqp8,
 # fixed 1.23.1). Single jar, no transitive dependencies, TEST scope only.
 jsoup = "1.23.2"
+# Independent decoder for MFA QR unit and browser tests only (#1237).
+zxing = "3.5.4"
 # jsonata — the round-one script engine (transform-nodes design §4.2, #7 lane 7a).
 # Maven Central <release>0.9.10</release>, verified against repo1.maven.org
 # maven-metadata.xml on 2026-09-23 (matches the design record's floor). Apache-2.0.
@@ -411,6 +413,7 @@ kotest-assertions-core = { module = "io.kotest:kotest-assertions-core", version.
 # modules/web (web rules) and tests/integration-tests (cross-module rules).
 konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 # --- dp-lake (#785): modules/lake ONLY — see the iceberg/hadoop/parquet version notes ---------
 iceberg-api = { module = "org.apache.iceberg:iceberg-api", version.ref = "iceberg" }
 iceberg-core = { module = "org.apache.iceberg:iceberg-core", version.ref = "iceberg" }

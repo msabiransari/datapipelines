@@ -65,6 +65,12 @@ class WorkspaceInvitationOidcE2eTest {
 
     @Autowired private lateinit var jdbc: NamedParameterJdbcTemplate
 
+    @Autowired private lateinit var mfaService: MfaService
+
+    @Autowired private lateinit var mfaRepository: MfaRepository
+
+    @Autowired private lateinit var mfaSealer: MfaSealer
+
     private val aliceJar = mutableMapOf<String, String>()
     private val bobJar = mutableMapOf<String, String>()
     private val http: HttpClient =
@@ -195,6 +201,12 @@ class WorkspaceInvitationOidcE2eTest {
         while (next != null && hops < MAX_HOPS) {
             val resp = send("GET", next, jar)
             if (jar.containsKey("dp_session")) return
+            val mfaTx = jar[MfaTokens.TRANSACTION_COOKIE]
+            if (mfaTx != null) {
+                jar["dp_session"] = TestMfaSupport.completePreSessionMfa(mfaService, mfaRepository, mfaSealer, mfaTx)
+                jar.remove(MfaTokens.TRANSACTION_COOKIE)
+                return
+            }
             next = if (resp.statusCode() in 300..399) location(resp) else null
             hops++
         }

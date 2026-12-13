@@ -13,26 +13,18 @@ import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
+import java.time.Instant
 import java.util.UUID
 
 /**
- * 090 §C — [OidcSignedInBounceFilter]: a live session cannot start a new OIDC ceremony.
- *
- * The four cases below are the whole contract, and three of them are the ones that must NOT
- * bounce: an expired cookie, an invalid cookie and a deactivated owner are all visitors who
- * genuinely need to sign in, and a filter that turned any of them into a redirect would lock
- * them out of the only route back in. So the test spends most of its length proving the
- * filter is inert, which is the property a security filter is most often wrong about.
- *
- * [JwtService] and [UserService] are mocked because the question here is the DECISION, not
- * the crypto — `JwtServiceTest` owns validation. What is real is the servlet contract: the
- * status, the `Location` header, and whether the chain was called, all read off Spring's
- * mock request/response rather than asserted through the filter's own return value.
+ * 090 §C & #1237 — [OidcSignedInBounceFilter]: an MFA-assured live session bounces to `/dashboard`,
+ * while expired, invalid, deactivated, unassured, reset-epoch, or upstream-rejected sessions let
+ * OIDC sign-in proceed without trapping the user in a redirect loop.
  */
 class OidcSignedInBounceFilterTest {
     private val jwtService = mockk<JwtService>()
-    private val userService = mockk<UserService>()
-    private val filter = OidcSignedInBounceFilter(jwtService, userService)
+    private val mfaRepository = mockk<MfaRepository>()
+    private val filter = OidcSignedInBounceFilter(jwtService, mfaRepository, AuthProperties())
     private val chain = mockk<FilterChain>(relaxed = true)
 
     private val userId = UUID.randomUUID()
@@ -48,12 +40,27 @@ class OidcSignedInBounceFilterTest {
         if (cookie != null) setCookies(Cookie(OidcSuccessHandler.SESSION_COOKIE, cookie))
     }
 
-    private fun claimsFor(subject: String): Claims = mockk<Claims>().also { every { it.subject } returns subject }
+    private fun claimsFor(
+        subject: String,
+        mfaAt: Long? = Instant.now().epochSecond,
+        mfaEpoch: Int? = 1,
+    ): Claims =
+        mockk<Claims>().also {
+            every { it.subject } returns subject
+            every { it[JwtService.MFA_AT_CLAIM] } returns mfaAt
+            every { it[JwtService.MFA_EPOCH_CLAIM] } returns mfaEpoch
+        }
+
+    private fun authority(
+        active: Boolean = true,
+        factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
+        epoch: Int? = 1,
+    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch)
 
     @Test
-    fun `a valid session on the authorization endpoint is bounced to the dashboard`() {
+    fun `a valid MFA-assured session on the authorization endpoint is bounced to the dashboard`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { userService.isActive(userId) } returns true
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -82,6 +89,27 @@ class OidcSignedInBounceFilterTest {
 
         response.status shouldBe 302
         verify(exactly = 0) { jwtService.validate(any()) }
+    }
+
+    @Test
+    fun `an unassured or reset-epoch session proceeds to the provider rather than bouncing`() {
+        every { jwtService.validate("legacy") } returns claimsFor(userId.toString(), mfaAt = null, mfaEpoch = null)
+        val legacyResp = MockHttpServletResponse()
+        filter.doFilter(request(cookie = "legacy"), legacyResp, chain)
+        legacyResp.status shouldBe 200
+
+        every { jwtService.validate("stale-epoch") } returns claimsFor(userId.toString(), mfaEpoch = 1)
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(epoch = 2)
+        val staleResp = MockHttpServletResponse()
+        filter.doFilter(request(cookie = "stale-epoch"), staleResp, chain)
+        staleResp.status shouldBe 200
+
+        val rejectedReq = request(cookie = "live").apply { setAttribute(AuthAttributes.AUTH_ERROR, MfaRequiredException()) }
+        val rejectedResp = MockHttpServletResponse()
+        filter.doFilter(rejectedReq, rejectedResp, chain)
+        rejectedResp.status shouldBe 200
+
+        verify(exactly = 3) { chain.doFilter(any(), any()) }
     }
 
     @Test
@@ -120,7 +148,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `a deactivated owner proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { userService.isActive(userId) } returns false
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(active = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -129,15 +157,10 @@ class OidcSignedInBounceFilterTest {
         verify(exactly = 1) { chain.doFilter(any(), any()) }
     }
 
-    /**
-     * The filter is INERT off its one route. Asserted with a live session present, because
-     * the failure this rules out — a signed-in user redirected to /dashboard from every
-     * page they open — would be indistinguishable from "the app works" on /dashboard itself.
-     */
     @Test
     fun `every route but the authorization endpoint passes straight through`() {
         every { jwtService.validate(any()) } returns claimsFor(userId.toString())
-        every { userService.isActive(userId) } returns true
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
 
         for (uri in listOf("/login", "/dashboard", "/oauth2/authorization", "/login/oauth2/code/google", "/templates")) {
             val response = MockHttpServletResponse()

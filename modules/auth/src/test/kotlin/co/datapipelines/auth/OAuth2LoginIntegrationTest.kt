@@ -57,6 +57,12 @@ class OAuth2LoginIntegrationTest {
 
     @Autowired private lateinit var authFilters: AuthFilters
 
+    @Autowired private lateinit var mfaService: MfaService
+
+    @Autowired private lateinit var mfaRepository: MfaRepository
+
+    @Autowired private lateinit var mfaSealer: MfaSealer
+
     private val base: String get() = "http://localhost:${origin.originPort}"
 
     private val jar = mutableMapOf<String, String>()
@@ -174,8 +180,9 @@ class OAuth2LoginIntegrationTest {
         stub.wellKnownHits shouldBe 0
 
         // STATELESS holds over the whole flow: no servlet session, and the only cookies are the
-        // signed authorization-request carrier and the session itself.
-        setCookieNames.toSet() shouldBe setOf(AUTHORIZATION_REQUEST_COOKIE, "dp_session")
+        // signed authorization-request carrier, the pre-session MFA carrier (cleared on completion),
+        // and the session itself.
+        setCookieNames.toSet() shouldBe setOf(AUTHORIZATION_REQUEST_COOKIE, MfaTokens.TRANSACTION_COOKIE, "dp_session")
         jar.keys shouldBe setOf("dp_session")
 
         // The provider's access token is not retained anywhere: Boot's in-memory client service
@@ -289,6 +296,12 @@ class OAuth2LoginIntegrationTest {
             val resp = send("GET", next)
             trail += "${resp.statusCode()} $next -> ${resp.headers().firstValue("Location").orElse("(no Location)")}"
             if (jar.containsKey("dp_session")) return
+            val mfaTx = jar[MfaTokens.TRANSACTION_COOKIE]
+            if (mfaTx != null) {
+                jar["dp_session"] = TestMfaSupport.completePreSessionMfa(mfaService, mfaRepository, mfaSealer, mfaTx)
+                jar.remove(MfaTokens.TRANSACTION_COOKIE)
+                return
+            }
             next = if (resp.statusCode() in HTTP_REDIRECTS) location(resp) else null
             hops++
         }

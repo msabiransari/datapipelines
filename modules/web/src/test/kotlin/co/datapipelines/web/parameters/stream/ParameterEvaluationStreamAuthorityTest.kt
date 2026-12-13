@@ -2,8 +2,12 @@ package co.datapipelines.web.parameters.stream
 
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveSessionAuthority
+import co.datapipelines.auth.MfaFactorStatus
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.User
+import co.datapipelines.auth.UserKind
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
@@ -14,6 +18,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DataAccessResourceFailureException
 import java.time.Instant
 import java.util.UUID
 
@@ -28,8 +33,9 @@ class ParameterEvaluationStreamAuthorityTest {
     private val liveness = mockk<PrincipalLiveness>()
     private val workspaces = mockk<WorkspaceService>()
     private val users = mockk<UserService>()
+    private val mfaRepository = mockk<MfaRepository>()
     private val now = 1_000_000L
-    private val authority = ParameterEvaluationStreamAuthority(liveness, workspaces, users) { now }
+    private val authority = ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository) { now }
     private val subscriber =
         AuthenticatedPrincipal(
             userId = userId,
@@ -37,10 +43,23 @@ class ParameterEvaluationStreamAuthorityTest {
             displayName = "Viewer",
             authMethod = AuthMethod.OIDC,
             workspace = opening,
+            mfaEpoch = 1,
         )
 
-    private fun establishLiveSubscriber() {
+    private fun establishLiveSubscriber(
+        factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
+        factorEpoch: Int? = 1,
+    ) {
         every { liveness.check(userId, null) } returns null
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+            LiveSessionAuthority(
+                userId = userId,
+                isActive = true,
+                isAdmin = false,
+                kind = UserKind.HUMAN,
+                factorStatus = factorStatus,
+                factorEpoch = factorEpoch,
+            )
         every { users.snapshot(userId) } returns
             User(
                 id = userId,
@@ -137,5 +156,25 @@ class ParameterEvaluationStreamAuthorityTest {
         authority.verdict(subscriber.copy(keyId = "dpk_test")) shouldBe StreamVerdict.REVOKED
 
         verify(exactly = 0) { workspaces.contextFor(any(), any()) }
+    }
+
+    @Test
+    fun `live MFA assurance allows matching epoch and revokes reset epoch, inactive factor, missing epoch, or DB failure (#1237 r9 C1)`() {
+        every { workspaces.contextFor(any(), opening.name) } returns opening.copy(role = WorkspaceRole.AUTHOR)
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority.verdict(subscriber) shouldBe StreamVerdict.ALLOWED
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 2)
+        authority.verdict(subscriber) shouldBe StreamVerdict.REVOKED
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.INACTIVE, factorEpoch = 1)
+        authority.verdict(subscriber) shouldBe StreamVerdict.REVOKED
+
+        establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority.verdict(subscriber.copy(mfaEpoch = null)) shouldBe StreamVerdict.REVOKED
+
+        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
+        authority.verdict(subscriber) shouldBe StreamVerdict.REVOKED
     }
 }

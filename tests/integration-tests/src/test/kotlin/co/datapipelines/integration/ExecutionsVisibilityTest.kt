@@ -239,7 +239,6 @@ class ExecutionsVisibilityTest {
         private const val CSRF = "executions-visibility-csrf"
         private const val API_KEY_HEADER = "DP-API-Key"
         private const val SECRET_BYTES = 32
-        private const val TOKEN_TTL_SECONDS = 3600L
 
         private const val WS_ACME = "aca00000-0000-0000-0000-000000000006"
         private const val ALICE = "aaa00000-0000-0000-0000-000000000006"
@@ -275,26 +274,7 @@ class ExecutionsVisibilityTest {
         private fun sessionJwt(
             userId: String,
             email: String,
-        ): String {
-            val now = Instant.now()
-            val header = b64("""{"alg":"HS256","typ":"JWT"}""")
-            val exp = now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond
-            val payload =
-                b64(
-                    """{"sub":"$userId","email":"$email","name":"Test User",""" +
-                        """"iss":"datapipelines","iat":${now.epochSecond},"exp":$exp,"active_workspace":"acme"}""",
-                )
-            val signature =
-                Mac.getInstance("HmacSHA256").run {
-                    init(SecretKeySpec(Base64.getDecoder().decode(jwtSecret), "HmacSHA256"))
-                    b64(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
-                }
-            return "$header.$payload.$signature"
-        }
-
-        private fun b64(value: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(Charsets.UTF_8))
-
-        private fun b64(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+        ): String = E2eSession.jwt(jwtSecret, userId, email, workspace = "acme")
 
         private var seeded = false
 

@@ -82,6 +82,11 @@ class PublicPathsTest {
                 // 353: the two capability-authenticated routes (the preview page, the screenshot upload).
                 "/visualizations/*/preview",
                 "/api/v1/visualizations/*/tests/sessions/*/screenshot",
+                // 1237: exact pre-session MFA protocol routes (method-restricted by PROTOCOL_PATH_METHODS).
+                "/auth/mfa/password",
+                "/auth/mfa/challenge",
+                "/auth/mfa/enroll",
+                "/auth/mfa/cancel",
             )
     }
 
@@ -163,6 +168,6 @@ class PublicPathsTest {
          * (48 -> 49); 855 the services page (49 -> 50).
          * (Kotlin block comments nest, so the glob's spelling is written without its star.)
          */
-        const val DOCUMENTED_ROWS = 50
+        const val DOCUMENTED_ROWS = 54
     }
 }

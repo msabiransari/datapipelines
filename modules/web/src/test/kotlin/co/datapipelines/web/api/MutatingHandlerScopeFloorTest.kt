@@ -205,6 +205,22 @@ class MutatingHandlerScopeFloorTest {
                     "key, so its ONE credential is the single-use DP-Upload-Token, verified against the run it names and the " +
                     "starter's current authority by VisualizationTestCapabilities; its PublicPaths entry permits it, " +
                     "UploadCapabilityRouteMatcher exempts it from CSRF (no cookie is read), and the request filter caps it at 4 MiB",
+                "MfaUiController#submitPasswordChange" to
+                    "the pre-session forced password change POST (#1237) — runs before dp_session exists, bound to a " +
+                    "LOGIN_PASSWORD dp_mfa_tx challenge row; permitted in PublicPaths (/auth/mfa/password), guarded by " +
+                    "CSRF double-submit and SameOriginGuard",
+                "MfaUiController#submitEnroll" to
+                    "the pre-session TOTP enrollment POST (#1237) — runs before dp_session exists, bound to a " +
+                    "LOGIN_ENROLL dp_mfa_tx challenge row and a single-use enrollment authorization; permitted in " +
+                    "PublicPaths (/auth/mfa/enroll), guarded by CSRF double-submit, SameOriginGuard, and Redis MFA budget",
+                "MfaUiController#submitChallenge" to
+                    "the pre-session TOTP verification POST (#1237) — mints dp_session only after verified TOTP on an " +
+                    "active dp_mfa_tx challenge row; permitted in PublicPaths (/auth/mfa/challenge), guarded by CSRF " +
+                    "double-submit, SameOriginGuard, five-failure exhaustion, and Redis MFA budget",
+                "MfaUiController#cancel" to
+                    "the pre-session MFA cancellation POST (#1237) — consumes the bound dp_mfa_tx row, clears its cookie " +
+                    "and returns to /login; permitted in PublicPaths (/auth/mfa/cancel), guarded by CSRF double-submit " +
+                    "and SameOriginGuard",
             )
 
         /** What a key-surface entry asserts: whether the kind's key role HOLDS the handler's permission, and why the pair exists. */
@@ -358,6 +374,20 @@ class MutatingHandlerScopeFloorTest {
                 "LocalLoginController#login" to
                     "NO-JS, and pre-credential: the sign-in POST mints the session it is authenticated by. " +
                     "It is also on UNAUTHENTICATED_BY_DESIGN above, which is where its permitAll is justified",
+                "MfaUiController#submitPasswordChange" to
+                    "NO-JS, pre-session ceremony (#1237): updates the password before MFA, rotates dp_mfa_tx, and redirects " +
+                    "to enrollment or challenge",
+                "MfaUiController#submitEnroll" to
+                    "NO-JS, pre-session ceremony (#1237): stages display-once enrollment secret or verifies the first TOTP " +
+                    "code and mints dp_session",
+                "MfaUiController#submitChallenge" to
+                    "NO-JS, pre-session ceremony (#1237): verifies the TOTP code, consumes dp_mfa_tx, mints dp_session, " +
+                    "and redirects to the application shell",
+                "MfaUiController#cancel" to
+                    "NO-JS, pre-session ceremony (#1237): cancels the pending MFA transaction, clears dp_mfa_tx, and returns to /login",
+                "MfaUiController#submitReplace" to
+                    "NO-JS, SHELL (#1237): voluntary authenticator replacement increments mfa_epoch, invalidates older " +
+                    "sessions, and re-mints dp_session in one full-page POST",
             )
     }
 

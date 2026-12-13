@@ -106,6 +106,7 @@ internal class ApiKeyAuditFixture(
             providerSubject,
             isAdmin,
             enumConstant(USER_KIND_CLASS, "HUMAN"),
+            false, // newUserNoticePending
         )
     }
 

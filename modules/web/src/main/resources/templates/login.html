@@ -57,6 +57,12 @@
         <div th:if="${#strings.equals(error, 'identity_mismatch')}" class="app-alert app-alert-danger u-mb-md">
           This email is already linked to a different sign-in identity. Ask an administrator to reset it.
         </div>
+        <div th:if="${#strings.equals(error, 'mfa_required')}" class="app-alert app-alert-warning u-mb-md">
+          Authenticator verification is required to continue. Please sign in again.
+        </div>
+        <div th:if="${#strings.equals(error, 'mfa_failed')}" class="app-alert app-alert-danger u-mb-md">
+          Authenticator verification failed. Please sign in and try again.
+        </div>
       </th:block>
 
 

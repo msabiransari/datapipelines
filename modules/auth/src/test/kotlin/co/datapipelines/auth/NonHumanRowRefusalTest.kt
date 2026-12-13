@@ -65,11 +65,24 @@ class NonHumanRowRefusalTest {
     fun `a valid session token naming a non-human row authenticates nobody and clears the cookie`() {
         val secret = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES) { (it + 3).toByte() })
         val jwtService = JwtService(JwtProperties(secret), properties)
-        val filter =
-            JwtAuthenticationFilter(jwtService, userService, ClientAddressResolver(emptyList()), PrincipalLiveness(userService) { true })
+        val mfaRepository =
+            mockk<MfaRepository> {
+                every { readLiveSessionAuthority(identityId) } returns
+                    LiveSessionAuthority(identityId, true, false, UserKind.SERVICE, MfaFactorStatus.ACTIVE, 1)
+                every { readLiveSessionAuthority(systemId) } returns
+                    LiveSessionAuthority(systemId, true, false, UserKind.SYSTEM, MfaFactorStatus.ACTIVE, 1)
+            }
+        val filter = JwtAuthenticationFilter(jwtService, mfaRepository, properties, ClientAddressResolver(emptyList()))
+        val now = Instant.now().epochSecond
 
         listOf(identityId, systemId).forEach { id ->
-            val token = jwtService.issue(checkNotNull(userRepository.findById(id)))
+            val token =
+                jwtService.issue(
+                    checkNotNull(userRepository.findById(id)),
+                    mfaAtEpochSeconds = now,
+                    mfaEpoch = 1,
+                    primaryAtEpochSeconds = now,
+                )
             val request = MockHttpServletRequest("GET", "/api/v1/pipelines")
             request.setCookies(Cookie(OidcSuccessHandler.SESSION_COOKIE, token))
             val response = MockHttpServletResponse()

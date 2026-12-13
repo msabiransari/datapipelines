@@ -1,6 +1,6 @@
 # Module Structure Specification
 
-**Status:** v1.36 (frozen contract — additive-only changes after this point)
+**Status:** v1.37 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** (all other specs — this spec operationalizes them into code structure)
 **Last updated:** 2026-12-12
@@ -1147,6 +1147,8 @@ Konsist tests (pinned in the catalog, TEST dependency only):
 
 Konsist lives in existing test source sets only — no dedicated Gradle module.
 
+ZXing Core is an independent QR decoder used by `modules/auth` unit tests and `tests/browser-tests` browser tests (`testImplementation` in both). The product encodes its own setup image and carries no ZXing dependency.
+
 ---
 
 ## 8. Spring Boot Conventions
@@ -1424,6 +1426,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |
 | 2026-12-11 | v1.36 | 1236 (#1236) — renumbered at sync after #1248's v1.35 | **§3.1 rule 2, §5.10:** the application's database login cannot alter the schema; `app` compiles against `flyway-core`. |
 | 2026-12-11 | v1.35 | 1248 (#1248, DP Locale typed presentation) | **§5.25:** `locale` gains the typed display — `SitePresentations`, its field descriptors, values and errors. `typesystem` becomes an `api` dependency, because a descriptor names a `LogicalType`. No new module or edge. |
 | 2026-12-11 | v1.34 | 1247 (#1247, DP Locale message packs) | New layer-1 module `locale`, the shipped message packs of the presentation locale (§3 list and matrix row, §4.1 box, §4.2 row `typesystem` and note, new §5.25). No consumer declares it yet. |
