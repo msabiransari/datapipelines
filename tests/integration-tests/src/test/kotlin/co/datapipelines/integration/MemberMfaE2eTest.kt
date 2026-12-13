@@ -1,7 +1,6 @@
 package co.datapipelines.integration
 
 import ch.qos.logback.classic.Logger
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.logcapture.capturingLogEvents
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -19,11 +18,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
@@ -38,12 +35,17 @@ import java.util.UUID
  * - Super-admin assisted recovery RBAC + live session assurance enforcement (REST/HTML/htmx) + machine-key control
  * - Shared Redis admission limit (429 + `Retry-After`), bounded retention purge, and zero secret leakage in logs/audit
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.oauth.enabled=false",
+        "datapipelines.auth.oauth.mfa-per-account=5",
+        "datapipelines.auth.rate-limit.login-per-minute=100",
+        // C1: the test client is the "edge"; it may connect over either loopback family.
+        "datapipelines.auth.trusted-proxies=127.0.0.1/32,::1/128",
+    ],
 )
 @Suppress("LargeClass") // one MFA acceptance suite over one booted context; a split would boot the app again per piece
-class MemberMfaE2eTest {
+class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1462,13 +1464,12 @@ class MemberMfaE2eTest {
         private const val EDGE_HOST = "dp.example.test"
         private const val SECONDS_PER_HOUR = 3600L
 
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET: String get() = SharedApp.jwtSecret
+        private val ENCRYPTION_KEY: String get() = SharedApp.encryptionKey
         private val MCP_KEY = E2eAuth.generateKey("mfa-e2e-mcp", ownerId = MCP_KEY_IDENTITY)
         private var seeded = false
 
         private val postgres get() = SharedE2e.postgres
-        private val redis get() = SharedE2e.redis
 
         private fun ensureSeeded() {
             if (seeded) return
@@ -1503,26 +1504,6 @@ class MemberMfaE2eTest {
                     )
                 }
             }
-        }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.local.enabled") { true }
-            registry.add("datapipelines.auth.oauth.enabled") { false }
-            registry.add("datapipelines.auth.oauth.mfa-per-account") { 5 }
-            registry.add("datapipelines.auth.rate-limit.login-per-minute") { 100 }
-            // C1: the test client is the "edge"; it may connect over either loopback family.
-            registry.add("datapipelines.auth.trusted-proxies") { "127.0.0.1/32,::1/128" }
         }
     }
 }

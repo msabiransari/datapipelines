@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -17,12 +16,8 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
@@ -56,17 +51,10 @@ import java.util.concurrent.TimeUnit
  * - **the pin 503 for a fresh keyed call** — a route with nothing servable pinned answers
  *   `pipeline_not_released` and reserves nothing; after restore the pin's own body rule answers.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    // On: a fresh keyed mutation reaches the pin (#1039). The 405s and the keyless 400s do not
-    // depend on it; the pin's 503 must not be the "operator withheld" one.
-    properties = ["datapipelines.endpoints.mutations-enabled=true"],
-)
 @Suppress("LargeClass") // one route family, one seed; the cases share it rather than re-seeding
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(OrderAnnotation::class)
-class PublishedMethodIdentityIntegrationTest {
+class PublishedMethodIdentityIntegrationTest : SharedLocalAuthMutationsE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1858,7 +1846,7 @@ class PublishedMethodIdentityIntegrationTest {
         private val FOREIGN_KEY = E2eAuth.generateKey("mi-foreign-key")
 
         /** The per-run JWT secret — the admin's REST work is a session's (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, "mi-admin@datapipelines.test")
         private val VIEWER_USER: String = UUID.randomUUID().toString()
         private val AUTHOR_USER: String = UUID.randomUUID().toString()
@@ -1873,23 +1861,5 @@ class PublishedMethodIdentityIntegrationTest {
 
         /** The first /mix/v1/scratch entity's id — the recreated route must get a NEW one. */
         private lateinit var scratchEntityId: String
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
-
-        private fun randomSecret(): String =
-            Base64.getEncoder().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
     }
 }

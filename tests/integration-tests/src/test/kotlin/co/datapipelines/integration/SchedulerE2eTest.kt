@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -15,18 +14,15 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -68,15 +64,21 @@ import java.util.UUID
  * The context is closed after the class (`@DirtiesContext`): a DISPATCHING context left in the
  * cache would keep polling the shared `scheduled_tasks` for the rest of the JVM and take other
  * suites' runs — `SchedulerShutdownOrderE2eTest`'s among them, whose subject is which instance runs.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: runs the live dispatching scheduler
+ * (`datapipelines.scheduler.enabled=true`) with 1 s tick/poll intervals.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class SchedulerE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.scheduler.enabled=true",
+        "datapipelines.scheduler.polling-interval-seconds=1",
+        "datapipelines.scheduler.tick-interval-seconds=1",
+    ],
+)
+class SchedulerE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -721,8 +723,7 @@ class SchedulerE2eTest {
         private const val TEMPLATE_BODY = "SELECT id, label FROM sched_rows WHERE id >= :min_id ORDER BY id"
 
         /** Per-run secrets — registered below and used to sign every session (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "sched-admin@e2e.test", WORKSPACE)
         private val AUTHOR_SESSION get() = E2eSession.jwt(JWT_SECRET, AUTHOR_ID, "sched-author@e2e.test", WORKSPACE)
         private val VIEWER_SESSION get() = E2eSession.jwt(JWT_SECRET, VIEWER_ID, "sched-viewer@e2e.test", WORKSPACE)
@@ -735,37 +736,5 @@ class SchedulerE2eTest {
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-
-            // This context DISPATCHES (the module default is API mode), on a one-second clock.
-            registry.add("datapipelines.scheduler.enabled") { "true" }
-            registry.add("datapipelines.scheduler.tick-interval-seconds") { "1" }
-            registry.add("datapipelines.scheduler.polling-interval-seconds") { "1" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

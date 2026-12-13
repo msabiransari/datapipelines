@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
@@ -10,13 +9,8 @@ import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.path.json.JsonPath
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -40,12 +34,7 @@ import java.util.UUID
  *
  * No refusal body echoes the cursor it refused.
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class NavigationTreeContinuationE2eTest {
+class NavigationTreeContinuationE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -172,14 +161,12 @@ class NavigationTreeContinuationE2eTest {
         private val VIEWER_ID = UUID.randomUUID().toString()
 
         /** Per-run secrets — registered below and used to sign every session (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val AUTHOR_SESSION get() = E2eSession.jwt(JWT_SECRET, AUTHOR_ID, "navcont-author@e2e.test", WORKSPACE)
         private val VIEWER_SESSION get() = E2eSession.jwt(JWT_SECRET, VIEWER_ID, "navcont-viewer@e2e.test", WORKSPACE)
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
 
         private var seeded = false
 
@@ -217,32 +204,5 @@ class NavigationTreeContinuationE2eTest {
                 }
             }
         }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-
-            // API mode: this suite only reads trees — no dispatching context may take other suites' runs.
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() = oidc.close()
     }
 }

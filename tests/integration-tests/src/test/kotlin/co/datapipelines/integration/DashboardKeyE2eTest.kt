@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
@@ -17,11 +16,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -44,20 +39,10 @@ import java.util.concurrent.TimeUnit
  * Every case carries its own non-vacuity: streams are counted frame by frame, refusals are
  * named, and the DATABASE row is read back rather than inferred from a 200.
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = [
-        // The walk sends more requests than the §12 per-user limiter would answer; none of these refusals is a 429.
-        "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=1000000",
-    ],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // one walk over one fixture, as the sibling E2Es are
-class DashboardKeyE2eTest {
+class DashboardKeyE2eTest : SharedLocalAuthHighRateLimitE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -931,25 +916,7 @@ class DashboardKeyE2eTest {
         private val FOREIGN_KEY = E2eAuth.generateKey("dbkey-foreign", ownerId = "db300000-0000-0000-0000-000000000006")
         private val NAMED_KEY = E2eAuth.generateKey("dbkey-by-name", ownerId = ADMIN_ID)
 
-        private val E2E_SECRET = E2eSession.newSecret()
+        private val E2E_SECRET get() = SharedApp.jwtSecret
         private val ADMIN get() = E2eSession.jwt(E2E_SECRET, ADMIN_ID, "dbkey-admin@e2e.test", WORKSPACE)
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { E2E_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // Local accounts: the OIDC-less deployment's credential (auth.md §5A.2) — the session
-            // JWTs here are minted directly, but the context refuses to start with no provider at all.
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
     }
 }

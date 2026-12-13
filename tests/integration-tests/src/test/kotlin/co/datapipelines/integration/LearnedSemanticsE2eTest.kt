@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -11,20 +10,14 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -46,11 +39,7 @@ import java.util.UUID
  *     ride the listing's `definitions` block (and `datasources_get`'s) for acme, newest last;
  *     the DATASOURCE `unit` is not there; globex, on the same datasource, sees neither rule.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class LearnedSemanticsE2eTest {
+class LearnedSemanticsE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -517,7 +506,6 @@ class LearnedSemanticsE2eTest {
         private const val API_KEY_HEADER = "DP-API-Key"
         private const val DATASOURCE = "sensor-warehouse"
         private const val EVIDENCE_SQL = "SELECT value_c, unit FROM readings ORDER BY id"
-        private const val SECRET_BYTES = 32
 
         private const val WS_ACME = "acbe0000-0000-0000-0000-0000000000a1"
         private const val WS_GLOBEX = "acbe0000-0000-0000-0000-0000000000b2"
@@ -538,42 +526,9 @@ class LearnedSemanticsE2eTest {
         private const val BOB_KEY_IDENTITY = "5e5a0000-0000-0000-0000-0000000000f6"
         private const val VERA_KEY_IDENTITY = "5e5a0000-0000-0000-0000-000000000100"
 
-        private val random = SecureRandom()
-        private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
+        private val jwtSecret: String get() = SharedApp.jwtSecret
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
         private val source = SharedE2e.scratchDatabase("semantics_source")
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { jwtSecret }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-            }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

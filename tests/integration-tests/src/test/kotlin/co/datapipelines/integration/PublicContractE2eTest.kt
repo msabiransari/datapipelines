@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
@@ -9,7 +8,6 @@ import io.restassured.response.ExtractableResponse
 import io.restassured.response.Response
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.util.AntPathMatcher
@@ -42,11 +40,7 @@ import java.io.File
  * The "principal · write · content" cell is the reviewed claim; this suite does not measure datastore
  * writes (the record's slice B effect witnesses do). Said here so the cell is not read as tested.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class PublicContractE2eTest : EntryAssuranceE2eBase() {
+class PublicContractE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 

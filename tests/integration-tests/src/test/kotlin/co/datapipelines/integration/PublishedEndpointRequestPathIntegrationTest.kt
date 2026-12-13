@@ -16,15 +16,11 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.boot.builder.SpringApplicationBuilder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.io.ByteArrayOutputStream
 import java.net.Socket
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -47,13 +43,8 @@ import java.util.UUID
  * `/rp/v1/plain`, `K_up2` at `/rq`, `K_near2` at `/rq/v1`, `K_var` at `/rq/v1/{region}`, `K_ns` at `/rm` with
  * namespace writes allowed, `K_plain` at `/rm/v1/thing`, `K_x` with an exact POST grant at `/rx/v1/thing`.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["datapipelines.endpoints.mutations-enabled=true"],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class PublishedEndpointRequestPathIntegrationTest {
+class PublishedEndpointRequestPathIntegrationTest : SharedLocalAuthMutationsKeyBudgetE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -698,7 +689,7 @@ class PublishedEndpointRequestPathIntegrationTest {
 
         private val ADMIN_USER: String = UUID.randomUUID().toString()
         private const val ADMIN_EMAIL = "request-path-admin@datapipelines.test"
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, ADMIN_EMAIL)
         private val LIMITED_USER: String = UUID.randomUUID().toString()
         private const val LIMITED_EMAIL = "request-path-limited@datapipelines.test"
@@ -708,24 +699,6 @@ class PublishedEndpointRequestPathIntegrationTest {
         private val target = SharedE2e.scratchDatabase("request_path_target")
 
         /** One key for every context: a datasource password one context encrypted must decrypt on the others. */
-        private val ENCRYPTION_KEY: String =
-            Base64.getEncoder().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            // The cases send many requests per key; the serve path's per-key budget would refuse them mid-class.
-            registry.add("datapipelines.endpoints.key-request-budget.max-requests") { "100000" }
-        }
+        private val ENCRYPTION_KEY: String get() = SharedApp.encryptionKey
     }
 }

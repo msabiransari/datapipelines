@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -19,11 +18,9 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
@@ -57,21 +54,22 @@ import java.util.concurrent.TimeUnit
  * statement is H2's own `INFORMATION_SCHEMA.QUERY_STATISTICS` (`SET QUERY_STATISTICS TRUE` on the database), compared
  * before and after each refusal over the statements that name the fixture table. Its positive control is the runtime
  * case: the sibling's statement does appear there.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: exercises the live per-user SSE stream cap (`max-streams-per-user=1`) and H2 refresh admission.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = [
-        "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=1000000",
-        "datapipelines.sse.max-streams-per-user=1",
-    ],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions") // one walk over one fixture, as the sibling E2Es are
-class PickerEndUserH2E2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.base-url=http://localhost:8080",
+        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+        "datapipelines.sse.max-streams-per-user=1",
+    ],
+)
+class PickerEndUserH2E2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -860,22 +858,6 @@ class PickerEndUserH2E2eTest {
                 Triple(MCP_AUTHOR, "mcp", "author"),
             )
 
-        private val E2E_SECRET = E2eSession.newSecret()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { E2E_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
+        private val E2E_SECRET get() = SharedApp.jwtSecret
     }
 }

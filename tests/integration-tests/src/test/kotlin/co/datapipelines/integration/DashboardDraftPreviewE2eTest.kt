@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -18,11 +17,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -59,19 +55,18 @@ import java.util.concurrent.TimeUnit
  * Non-vacuity: the golden's two responses are compared field-stable (`correlation_id` dropped — it is per-request),
  * the stream is counted frame by frame, and the refresh row is read back from the DATABASE.
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = [
-        "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=1000000",
-    ],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass", "TooManyFunctions") // one walk over one fixture, as the sibling E2Es are
-class DashboardDraftPreviewE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.base-url=http://localhost:8080",
+        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+        "datapipelines.scheduler.enabled=false",
+    ],
+)
+class DashboardDraftPreviewE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -751,8 +746,7 @@ class DashboardDraftPreviewE2eTest {
 
         private val KEY = E2eAuth.generateKey("dpprev-key", ownerId = "d9000000-0000-0000-0000-000000000009")
 
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "admin@dpprev.test", WORKSPACE)
         private val VIEWER get() = E2eSession.jwt(JWT_SECRET, VIEWER_ID, "viewer@dpprev.test", WORKSPACE)
         private val PROMOTER get() = E2eSession.jwt(JWT_SECRET, PROMOTER_ID, "promoter@dpprev.test", WORKSPACE)
@@ -761,22 +755,5 @@ class DashboardDraftPreviewE2eTest {
 
         /** The preview E2E's SOURCE database: created ONCE, when the companion initialises. */
         private val source = SharedE2e.scratchDatabase("dpprev_source")
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
     }
 }

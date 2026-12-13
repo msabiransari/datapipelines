@@ -1,25 +1,19 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
-import java.util.Base64
 
 /**
  * #230 — an open SSE execution stream is cut at its next write after the subscriber's authority
@@ -40,11 +34,13 @@ import java.util.Base64
  * reading the workspace it OPENED in — the pre-#263 re-judgement mirrored the claim and cut
  * such a stream at its first write.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.sse.disconnect-grace-seconds=2",
+        "datapipelines.sse.heartbeat-interval-seconds=1",
+    ],
 )
-class ExecutionStreamRevocationE2eTest {
+class ExecutionStreamRevocationE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -386,43 +382,6 @@ class ExecutionStreamRevocationE2eTest {
         /** The reader hands its body to the asserting thread. */
         private val streamBodies = java.util.concurrent.ConcurrentLinkedDeque<String>()
 
-        private val random = SecureRandom()
-        private val SECRET: String = Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { SECRET }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(32).also { random.nextBytes(it) })
-            }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { OIDC.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // The cut must be observable at the next write, not a minute later: a 1 s heartbeat
-            // bounds the revocation-to-cut latency; the 2 s grace makes any "closed stream read
-            // as a disconnect" regression abort the run fast enough for the COMPLETED poll to
-            // catch it deterministically.
-            registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
-            registry.add("datapipelines.sse.disconnect-grace-seconds") { "2" }
-        }
-
-        private val OIDC = OidcDiscoveryStub()
-
-        @AfterAll
-        @JvmStatic
-        fun closeOidc() {
-            OIDC.close()
-        }
+        private val SECRET: String get() = SharedApp.jwtSecret
     }
 }

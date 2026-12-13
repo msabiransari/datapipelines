@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -18,12 +17,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.Socket
 import java.sql.DriverManager
 import java.util.UUID
@@ -40,11 +37,11 @@ import java.util.concurrent.TimeUnit
  *
  * After every test the sockets close and the instance must return to baseline: no open stream, no pending
  * reservation, no start marker.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: holds raw SSE sockets, stream admission state and disconnect-grace timers.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
     properties = [
         // The walk sends many requests; none of its refusals is the request limiter's.
         "datapipelines.rate-limit.requests-per-second=100000",
@@ -55,6 +52,7 @@ import java.util.concurrent.TimeUnit
         // A 1 s grace noticed by a 1 s tick, so a closed hold is dropped promptly.
         "datapipelines.sse.disconnect-grace-seconds=1",
         "datapipelines.sse.heartbeat-interval-seconds=1",
+        "datapipelines.scheduler.enabled=false",
     ],
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -63,7 +61,7 @@ import java.util.concurrent.TimeUnit
 abstract class EndUserStreamCapE2eBase(
     /** Names this class's workspace, people, keys and artifacts apart from its siblings': one database serves them all. */
     private val tag: String,
-) {
+) : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -512,22 +510,6 @@ abstract class EndUserStreamCapE2eBase(
                     ),
             )
 
-        private val JWT_SECRET = E2eSession.newSecret()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
+        private val JWT_SECRET get() = SharedApp.jwtSecret
     }
 }

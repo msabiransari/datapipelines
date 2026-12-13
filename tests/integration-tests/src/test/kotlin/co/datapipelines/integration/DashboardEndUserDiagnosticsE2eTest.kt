@@ -2,7 +2,6 @@ package co.datapipelines.integration
 
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -32,13 +31,10 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
 import org.slf4j.LoggerFactory
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.DriverManager
 import java.util.UUID
 import java.util.logging.Level as JulLevel
@@ -73,16 +69,17 @@ import java.util.logging.Logger as JulLogger
  * "Notification" on this path: the platform's only notifications are a schedule's outbox (`ScheduleNotifier`, fed by
  * scheduled runs); a dashboard refresh enqueues none. Its tables are inside the whole-database search.
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @ExtendWith(OutputCaptureExtension::class)
 @Suppress("LargeClass") // one walk over one fixture, as the sibling E2Es are
-class DashboardEndUserDiagnosticsE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.base-url=http://localhost:8080",
+        "logging.threshold.console=TRACE",
+    ],
+)
+class DashboardEndUserDiagnosticsE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -2259,25 +2256,7 @@ class DashboardEndUserDiagnosticsE2eTest {
 
         private val DASHBOARD_KEY = E2eAuth.generateKey("dpdiag-dashboard", ownerId = "e0e30000-0000-0000-0000-000000000001")
 
-        private val E2E_SECRET = E2eSession.newSecret()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("logging.threshold.console") { "TRACE" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { E2E_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // Local accounts: the context refuses to start with no provider at all (auth.md §5A.2).
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
+        private val E2E_SECRET get() = SharedApp.jwtSecret
     }
 }
 

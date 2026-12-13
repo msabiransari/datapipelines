@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -13,24 +12,19 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -43,15 +37,21 @@ import java.util.concurrent.TimeUnit
  * Every hold is the database's own: a deferred foreign key whose parent row this test has locked makes the customer COMMIT
  * wait (the window); an advisory-lock trigger on the metadata terminal write holds the instant after the confirmation. The
  * record, the customer rows, the live stream and every history surface are then read independently.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: installs a DB advisory-lock trigger on metadata terminal writes and ticks the live background scheduler.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Suppress("LargeClass") // one production-seam contract over one fixture family; a split would boot the application per piece
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@TestPropertySource(
+    properties = [
+        "datapipelines.executor.execution-timeout-seconds=12",
+        "datapipelines.scheduler.enabled=true",
+        "datapipelines.scheduler.polling-interval-seconds=1",
+        "datapipelines.scheduler.tick-interval-seconds=1",
+    ],
 )
-class CommitBoundaryControlsIntegrationTest {
+class CommitBoundaryControlsIntegrationTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -651,48 +651,11 @@ class CommitBoundaryControlsIntegrationTest {
         private val ADMIN_USER_ID: String = UUID.randomUUID().toString()
         private val MCP_KEY = E2eAuth.generateKey("cc1035-mcp-reader")
         private val MCP_IDENTITY_ID: String = UUID.randomUUID().toString()
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, ADMIN_EMAIL)
         private val postgres get() = SharedE2e.postgres
 
         /** Read and write in ONE customer database — what makes these families local-write families. */
         private val db = SharedE2e.scratchDatabase("commitcontrols1035")
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") {
-                Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
-            }
-            // The deadline is the family's budget: short enough to test, long enough for an ordinary family to commit.
-            registry.add("datapipelines.executor.execution-timeout-seconds") { FAMILY_BUDGET_SECONDS.toString() }
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // The scheduled cases need a DISPATCHING context (the module default is API mode), on a one-second clock.
-            registry.add("datapipelines.scheduler.enabled") { "true" }
-            registry.add("datapipelines.scheduler.tick-interval-seconds") { "1" }
-            registry.add("datapipelines.scheduler.polling-interval-seconds") { "1" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }

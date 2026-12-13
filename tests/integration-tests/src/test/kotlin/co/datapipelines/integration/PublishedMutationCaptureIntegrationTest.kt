@@ -21,17 +21,14 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.builder.SpringApplicationBuilder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.sql.Connection
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -55,18 +52,18 @@ import java.util.concurrent.TimeUnit
  * connection, queues the two statements in a chosen order (each observed waiting in `pg_stat_activity` on a third
  * connection), then releases it.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+@Suppress("LargeClass") // one route family over one seed; the cases share it rather than re-seeding
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ExtendWith(OutputCaptureExtension::class)
+@TestPropertySource(
     properties = [
+        "datapipelines.auth.api-keys.cache-ttl-seconds=1",
+        "datapipelines.endpoints.key-request-budget.max-requests=100000",
         "datapipelines.endpoints.mutations-enabled=true",
         "datapipelines.script.max-value-bytes=256",
     ],
 )
-@Suppress("LargeClass") // one route family over one seed; the cases share it rather than re-seeding
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@ExtendWith(OutputCaptureExtension::class)
-class PublishedMutationCaptureIntegrationTest {
+class PublishedMutationCaptureIntegrationTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1742,30 +1739,12 @@ class PublishedMutationCaptureIntegrationTest {
 
         private val ADMIN_USER: String = UUID.randomUUID().toString()
         private const val ADMIN_EMAIL = "cap1043-admin@datapipelines.test"
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, ADMIN_EMAIL)
 
         private val target = SharedE2e.scratchDatabase("capture1043_target")
 
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-            registry.add("datapipelines.endpoints.key-request-budget.max-requests") { KEY_BUDGET }
-            registry.add("datapipelines.auth.api-keys.cache-ttl-seconds") { AUTH_CACHE_TTL_S }
-        }
-
         /** One key for both replicas: a datasource password replica A encrypted must decrypt on replica B. */
-        private val ENCRYPTION_KEY: String =
-            Base64.getEncoder().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
+        private val ENCRYPTION_KEY: String get() = SharedApp.encryptionKey
     }
 }

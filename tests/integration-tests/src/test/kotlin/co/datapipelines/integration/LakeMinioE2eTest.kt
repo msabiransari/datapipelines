@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -16,10 +15,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
 import java.net.URI
@@ -30,7 +26,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.time.Duration
-import java.util.Base64
 import java.util.UUID
 import kotlin.io.path.absolutePathString
 import kotlin.io.path.isRegularFile
@@ -79,12 +74,8 @@ import kotlin.io.path.relativeTo
  * pipeline surface, and the suite asserts those exact counts from the returned plan text —
  * files, not a proxy.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class LakeMinioE2eTest {
+class LakeMinioE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -366,9 +357,7 @@ class LakeMinioE2eTest {
 
         private const val ADMIN_USER_ID = "a11e0000-0000-0000-0000-000000000089"
         private val ADMIN_SESSION get() = E2eSession.jwt(SECRET, ADMIN_USER_ID, "e2e-lake-it@datapipelines.test")
-        private val SECRET = Base64.getEncoder().encodeToString(ByteArray(32))
-
-        private val oidc = OidcDiscoveryStub()
+        private val SECRET get() = SharedApp.jwtSecret
 
         private var staging: Path? = null
         private var s3: S3Client? = null
@@ -419,7 +408,6 @@ class LakeMinioE2eTest {
         fun tearDown() {
             s3?.close()
             staging?.toFile()?.deleteRecursively()
-            oidc.close()
         }
 
         /** Three day partitions x 1 500 rows through the app's own pinned DuckDB JDBC. */
@@ -478,30 +466,6 @@ class LakeMinioE2eTest {
                     )
                 }
             }
-        }
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { SECRET }
-            registry.add("datapipelines.db.encryption-key") { SECRET }
-
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
         }
     }
 }
