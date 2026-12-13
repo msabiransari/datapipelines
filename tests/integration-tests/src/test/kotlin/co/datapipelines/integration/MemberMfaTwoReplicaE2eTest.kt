@@ -283,7 +283,8 @@ class MemberMfaTwoReplicaE2eTest {
             .statusCode shouldBe 200
         val replacement = postReplaceVerify(pwdSession, repTxCookie, E2eMfa.totpCode(newRepSecret, E2eMfa.currentStep()))
         replacement.statusCode shouldBe 302
-        replacement.header("Location") shouldBe "/workspaces?ok=mfa_replaced"
+        // The verified sign-in joined the member to the demo workspace.
+        replacement.header("Location") shouldBe "/settings?ok=mfa_replaced"
         factorEpoch(memberId) shouldBe epochBefore + 1
     }
 
