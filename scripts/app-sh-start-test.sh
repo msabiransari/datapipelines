@@ -46,6 +46,8 @@ cp deploy/env/defaults.env "$tmp/deploy/env/defaults.env"
 cp deploy/secrets.env.example "$tmp/deploy/secrets.env.example"
 cat >"$tmp/deploy/secrets.env" <<'EOF'
 SPRING_DATASOURCE_PASSWORD=stub
+SPRING_FLYWAY_PASSWORD=stub
+POSTGRES_PASSWORD=stub
 DATAPIPELINES_REDIS_PASSWORD=stub
 DATAPIPELINES_JWT_SECRET=stub
 DATAPIPELINES_DB_ENCRYPTION_KEY=stub
@@ -174,7 +176,7 @@ grep -q "app.sh --scaffold" <<<"$out" \
 $out"
 
 # 6. --demo nyc,trade with every loader exited 0 -> the demo line, exit 0, and the check
-#    asked about EVERY loader of both families (four services), with -a.
+#    asked about EVERY loader of both families (five services), with -a.
 make_stub_docker "running" "admin@local.test|t" 0
 make_stub_curl up
 out=$(run_start_demo nyc,trade) || fail "a demo start whose loaders all exited 0 must exit 0, got:
@@ -187,7 +189,7 @@ if grep -qi "top bar" <<<"$out"; then
   fail "the demo message still names the retired top-bar MCP key (keys v2, auth.md §7.4), got:
 $out"
 fi
-for svc in sample-data sample-data-mysql sample-data-trade sample-data-trade-mysql; do
+for svc in sample-data-roles sample-data sample-data-mysql sample-data-trade sample-data-trade-mysql; do
   grep -q "ps -a --format json $svc\$" "$ARGV_LOG" \
     || fail "the loader check never asked compose about $svc (with -a; exited one-shots are hidden without it)"
 done
@@ -212,6 +214,27 @@ if grep -q "demo data loaded (" <<<"$out"; then
   fail "the success line was printed over a failed loader:
 $out"
 fi
+
+# 7b. #1236: a deploy/secrets.env from before the metadata database's three logins -> refused BEFORE anything is
+#     built or started, naming exactly what is missing and saying the data stays.
+cp "$tmp/deploy/secrets.env" "$tmp/secrets.kept"
+grep -vE '^(SPRING_FLYWAY_PASSWORD|POSTGRES_PASSWORD)=' "$tmp/secrets.kept" >"$tmp/deploy/secrets.env"
+make_stub_docker "running" "admin@local.test|t"
+make_stub_curl up
+: >"$ARGV_LOG"
+if out=$(run_start 10); then
+  fail "--start with no migration or administrator password must refuse, but it succeeded:
+$out"
+fi
+grep -q "has no value for: SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD\." <<<"$out" \
+  || fail "the refusal must name both missing variables and no other, got:
+$out"
+grep -q "your data stays" <<<"$out" || fail "the refusal must say the data is safe, got:
+$out"
+if grep -qE ' (up|run|build) ' "$ARGV_LOG"; then
+  fail "the refusal came after something had already been started: $(cat "$ARGV_LOG")"
+fi
+mv "$tmp/secrets.kept" "$tmp/deploy/secrets.env"
 
 # 8. #281: --start never packages build outputs it did not write. A host `./gradlew` and
 #    the containerized one share modules/*/build; a checkout built by both packaged a jar

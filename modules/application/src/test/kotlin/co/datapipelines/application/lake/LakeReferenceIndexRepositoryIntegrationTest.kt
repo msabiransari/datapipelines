@@ -42,7 +42,7 @@ class LakeReferenceIndexRepositoryIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        jdbc.jdbcTemplate.execute("TRUNCATE lake_reference_scans, pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE lake_reference_scans, pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )

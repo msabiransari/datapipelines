@@ -16,10 +16,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -57,14 +54,10 @@ import java.util.concurrent.TimeUnit
  * same restore succeeding once the plant is gone, so the refusal is the plant's doing. The four race molds run again
  * for the new arms; order B for the dashboard discards a template TWO levels down, so the walk is what sees it.
  */
-@SpringBootTest(
-    classes = [co.datapipelines.DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // one ordered scenario per restore arm of every family, sharing one booted context
-class RestoreOutboundPinsE2eTest {
+class RestoreOutboundPinsE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -794,7 +787,6 @@ class RestoreOutboundPinsE2eTest {
     @AfterAll
     fun shutdown() {
         pool.shutdownNow()
-        oidc.close()
     }
 
     companion object {
@@ -818,36 +810,12 @@ class RestoreOutboundPinsE2eTest {
         private val WORKSPACE_ID: String = UUID.randomUUID().toString()
         private val ADMIN_ID: String = UUID.randomUUID().toString()
         private val KEY_IDENTITY: String = UUID.randomUUID().toString()
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val KEY = E2eAuth.generateKey("e2e-517c-restore-key")
         private val SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_ID, "e2e-517c-restore@datapipelines.test", WORKSPACE)
 
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            // API mode: this suite only authors — no dispatching context may take other suites' runs.
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
 
         @JvmStatic
         @BeforeAll

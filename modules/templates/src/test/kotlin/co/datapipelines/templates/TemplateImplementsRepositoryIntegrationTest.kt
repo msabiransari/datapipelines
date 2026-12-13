@@ -41,7 +41,7 @@ class TemplateImplementsRepositoryIntegrationTest {
     fun setUp() {
         templates = TemplateRepository(jdbc)
         citations = TemplateImplementsRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$workspaceId', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )

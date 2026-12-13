@@ -107,7 +107,8 @@ class LocalAuthService(
             log.info("event=auth.login.local_outcome outcome=user_inactive email={}", email)
             return LocalLoginResult.Inactive(user)
         }
-        userRepository.recordLocalLoginSuccess(user.id)
+        // #1237: clear lockout counters only — `last_login_at` is strictly deferred until verified MFA completes.
+        userRepository.clearLockout(user.id)
         return LocalLoginResult.Success(user)
     }
 

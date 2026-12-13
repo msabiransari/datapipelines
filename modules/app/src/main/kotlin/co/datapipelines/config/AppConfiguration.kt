@@ -4,11 +4,13 @@ import co.datapipelines.web.endpoints.ConversionLocks
 import co.datapipelines.web.endpoints.StartupConversion
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory
+import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import javax.sql.DataSource
 
 /**
  * The app module's own bean wiring (015, module-structure.md §8.4): `app` is the
@@ -31,6 +33,16 @@ class AppConfiguration {
         transactionManager: PlatformTransactionManager,
         locks: ConversionLocks,
     ): ConversionStartup = ConversionStartup(steps, TransactionTemplate(transactionManager), locks)
+
+    /**
+     * #1236 — Flyway migrates only after the database's own answer about the two metadata logins. Boot hands its one
+     * `Flyway` to this strategy instead of calling `migrate()` itself.
+     */
+    @Bean
+    internal fun metadataLoginGuard(
+        environment: Environment,
+        dataSource: DataSource,
+    ): FlywayMigrationStrategy = MetadataLoginGuard(environment.getRequiredProperty("spring.datasource.username"), dataSource)
 
     companion object {
         /**
@@ -57,6 +69,9 @@ class AppConfiguration {
  *   linked when defined. Named as a string because `modules/lake` is not on this module's compile classpath.
  *
  * [ORG_CONTEXT] projects validated organization settings and is always defined.
+ *
+ * #1236 adds Boot's two Flyway beans ([FLYWAY_BEANS]), linked when defined: the metadata logins are judged as text
+ * before a connection is opened, and a runtime login that is not a plain identifier never reaches a migration.
  */
 internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
     // SpreadOperator: `setDependsOn` is a Java varargs setter with no array overload; the copy is of a handful of
@@ -73,7 +88,8 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
         }
         val lakeProperties =
             beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == LAKE_PROPERTIES_CLASS }
-        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties).forEach { name ->
+        val flyway = FLYWAY_BEANS.filter(beanFactory::containsBeanDefinition)
+        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties + flyway).forEach { name ->
             val definition = beanFactory.getBeanDefinition(name)
             val existing = definition.dependsOn.orEmpty()
             if (VALIDATOR !in existing) definition.setDependsOn(*existing, VALIDATOR)
@@ -89,6 +105,9 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
 
         /** `OrgConfiguration.orgContext`'s bean name (modules/web). */
         const val ORG_CONTEXT = "orgContext"
+
+        /** Boot's `FlywayAutoConfiguration` bean names; absent in a context that disables Flyway. */
+        val FLYWAY_BEANS = listOf("flyway", "flywayInitializer")
 
         /** The lake's `@ConfigurationProperties` class (modules/lake), bound only while the lake is enabled. */
         const val LAKE_PROPERTIES_CLASS = "co.datapipelines.lake.LakeProperties"

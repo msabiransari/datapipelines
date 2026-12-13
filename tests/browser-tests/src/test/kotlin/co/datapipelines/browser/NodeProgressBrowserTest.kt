@@ -184,7 +184,7 @@ class NodeProgressBrowserTest : BrowserSuite() {
             }""",
             mapOf(
                 "name" to name,
-                "url" to SharedBrowserE2e.jdbcUrl.substringBefore("?"),
+                "url" to SharedBrowserE2e.businessUrl,
                 "user" to SharedBrowserE2e.username,
                 "password" to SharedBrowserE2e.password,
                 "pool" to SharedBrowserE2e.SOURCE_DATASOURCE_POOL_FIELDS,

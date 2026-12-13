@@ -241,18 +241,14 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
     ): AuditLogoutHandler = AuditLogoutHandler(auditLogger, clientAddressResolver)
 
-    @Suppress("LongParameterList") // the wiring bean — every parameter is an @Bean reference (019 precedent)
     @Bean
     fun oidcSuccessHandler(
         userService: UserService,
-        jwtService: JwtService,
         auditLogger: AuditLogger,
         authProperties: AuthProperties,
-        workspaceService: WorkspaceService,
         clientAddressResolver: ClientAddressResolver,
-        mailNotices: MailNotices,
-    ): OidcSuccessHandler =
-        OidcSuccessHandler(userService, jwtService, auditLogger, authProperties, workspaceService, clientAddressResolver, mailNotices)
+        mfaService: MfaService,
+    ): OidcSuccessHandler = OidcSuccessHandler(userService, auditLogger, authProperties, clientAddressResolver, mfaService)
 
     /** The provider-login failure path (auth.md §5.5): WARN, audit, opaque redirect. */
     @Bean
@@ -298,6 +294,7 @@ class AuthConfiguration {
         auditLogger: AuditLogger,
         jwtService: JwtService,
         userService: UserService,
+        mfaRepository: MfaRepository,
         authProperties: AuthProperties,
         authErrorWriter: AuthErrorWriter,
         workspaceService: WorkspaceService,
@@ -305,12 +302,11 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
         promotionProperties: PromotionProperties,
         meterRegistry: ObjectProvider<MeterRegistry>,
-        principalLiveness: PrincipalLiveness,
     ): AuthFilters =
         AuthFilters(
             apiKey = ApiKeyFilter(apiKeyService, apiKeyRepository, auditLogger, clientAddressResolver, authErrorWriter),
-            jwt = JwtAuthenticationFilter(jwtService, userService, clientAddressResolver, principalLiveness),
-            oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, userService),
+            jwt = JwtAuthenticationFilter(jwtService, mfaRepository, authProperties, clientAddressResolver),
+            oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, mfaRepository, authProperties),
             loginRateLimit =
                 LoginRateLimitFilter(
                     clientAddressResolver,

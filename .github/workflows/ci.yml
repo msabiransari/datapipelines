@@ -197,6 +197,15 @@ concurrency:
 permissions:
   contents: read
 
+# #1232: setup-gradle saves its Gradle-home cache only on the default branch (main) and only
+# restores it everywhere else. Every develop job therefore started from main's last saved cache
+# and downloaded each dependency develop had added since, several jobs at once on every push,
+# and Maven Central answered 429. A push to main or develop now saves its own entry; pull
+# requests and other refs stay read-only, so no unreviewed ref seeds a cache a protected
+# branch restores. cold-verify never uses the cache (see above).
+env:
+  GRADLE_CACHE_READ_ONLY: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')) }}
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -220,6 +229,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
       # Size Gradle for THIS runner (2 vCPU / 7 GB), not for the repo's defaults, which
       # gradle.properties sizes for a 96-thread dev box (DEVELOPMENT.md §9.5). A per-machine
       # gradle.properties in the Gradle user home wins over the repo's — the documented
@@ -383,6 +394,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
       # #696: Docker veth IPv6 address churn can abort Chromium's in-flight script loads.
       # Change only the default for NEW interfaces, then prove it on a fresh veth pair.
       # Existing runner interfaces (including loopback) keep their current settings.
@@ -481,6 +494,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
       # Size Gradle for THIS runner (2 vCPU / 7 GB), not for the repo's defaults, which
       # gradle.properties sizes for a 96-thread dev box (DEVELOPMENT.md §9.5). A per-machine
       # gradle.properties in the Gradle user home wins over the repo's — the documented
@@ -570,6 +585,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
       - name: the tools the example's tests need (the runner's Node and openssl)
         run: |
           node --version

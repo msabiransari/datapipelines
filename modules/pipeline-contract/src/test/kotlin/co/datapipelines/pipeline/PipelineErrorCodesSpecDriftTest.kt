@@ -221,6 +221,10 @@ class PipelineErrorCodesSpecDriftTest {
                 PipelineErrorCodes.Auth.KEY_WORKSPACE_INACTIVE,
                 // 180 — "deactivated" is a state of the PRINCIPAL, not of a named entity.
                 PipelineErrorCodes.Auth.PRINCIPAL_DEACTIVATED,
+                // #1237 — MFA assurance, authority availability, and admission rate limit carry no entity dimension.
+                PipelineErrorCodes.Auth.MFA_REQUIRED,
+                PipelineErrorCodes.Auth.AUTHORIZATION_UNAVAILABLE,
+                PipelineErrorCodes.Auth.RATE_LIMITED,
                 // 112 — the workspace domain's two: "the last admin" and "deactivated" are
                 // states of the WORKSPACE, with no entity dimension under it.
                 PipelineErrorCodes.Workspace.LAST_ADMIN,

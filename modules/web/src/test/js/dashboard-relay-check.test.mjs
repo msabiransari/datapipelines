@@ -191,6 +191,9 @@ const NOCLOSE = surgeryAll("no-upstream-close", [
 // - PLANT_R10_UPSTREAM_CLOSE_DELAY_MS delays closing the trickle upstream socket after downstream
 //   `res.destroy()`, forcing `runTrickle()` to observe `rec.closedMono === null` on its initial
 //   `pollRecords()` and poll `waitRecord` until upstream closure settles.
+// - PLANT_R10_STREAM_CLOSE_DELAY_MS does the same for the three stream timer-cut cases (R9.no-headers,
+//   R10.stream-idle, R10.idle-reset; ids 31, 21, 34): the relay cuts on time and the browser sees the
+//   end first, while the upstream close reaches the stand-in later (#1195).
 // - PLANT_R10_PREWARM_MS opens the trickle upstream TCP connection immediately after reading the
 //   browser request body (post-dispatch) and waits before entering `relayUpstream` (where the R10
 //   `answerTimer` starts), exercising pre-warmed socket acceptance before timer start.
@@ -205,7 +208,7 @@ const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
   ],
   [
     "    const destroyUpstream = () => {\n      if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n      if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n    };",
-    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
+    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : /aaaaaaaaaa(21|31|34)/.test(path) ? Number(process.env.PLANT_R10_STREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
   ],
   [
     "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {",
@@ -213,7 +216,7 @@ const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
   ],
   [
     "        for await (const chunk of upstreamRes) {\n          if (finished || finalized) return;",
-    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
+    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            if (/aaaaaaaaaa(21|31|34)/.test(path) && Number(process.env.PLANT_R10_STREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
   ],
   [
     "  await relayUpstream(req, res, {\n    path: relPath,",
@@ -2055,7 +2058,7 @@ async function roundWithExtraPort(name, buildOptions, { signal = null } = {}) {
   }, { signal: effectiveSignal }));
 }
 
-async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, signal = null, verify }) {
+async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = timedFence(30000), checkEnv = {}, omitLog = false, signIn = true, signal = null, verify }) {
   signal = signal ?? currentSignalStore.getStore() ?? null;
   if (signal && signal.aborted) {
     throw Object.assign(new Error(`${name}: cancelled before round start`), { name: "AbortError" });
@@ -2109,7 +2112,10 @@ async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = 
     await verify(r.code, combined, { relayPort, standInPort, stdout: r.out, relayOut: relay.out(), log });
   } catch (e) {
     keepTmp = true;
-    assert.fail(`${name}: exit ${r.code}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
+    // #1195: pool() keeps a failure's first 10 lines, and the tail below can lose the verdict that failed; so the
+    // lines that did not pass lead, on the first line.
+    const notPassing = combined.split("\n").filter((l) => /^\s*(FAIL|UNVERIFIED) /.test(l)).slice(0, 8).map((l) => l.trim().slice(0, 200));
+    assert.fail(`${name}: exit ${r.code}; not passing: ${notPassing.length ? notPassing.join(" ; ") : "none"}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
   }
 }
 
@@ -3589,6 +3595,14 @@ const tlsCerts = () => {
   return tlsCertsCache;
 };
 const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.availableParallelism() : 0;
+// #1195: the CI runner has 2 vCPUs. A.1 and A.4 judge the relay's timers to the millisecond, and 4 or 8 rounds at
+// once there (three Node processes each) made their verdicts depend on load, not on the relay. On a host with fewer
+// than 8 CPUs those two tests run one round per CPU, and every round's and both tests' time fences double. On a
+// larger host nothing changes. The C2 matrix keeps its width: it judges verdict bookkeeping, not timers, and at one
+// round per CPU it would outgrow the file's Gradle bound (EDITOR_JS_FILE_BOUND_SECONDS).
+const SMALL_HOST = HOST_PARALLELISM > 0 && HOST_PARALLELISM < 8;
+const timedWidth = (width) => (SMALL_HOST ? Math.max(1, Math.min(width, HOST_PARALLELISM)) : width);
+const timedFence = (ms) => (SMALL_HOST ? 2 * ms : ms);
 // Preserve top-level leaf filtering, including runtimes that filter a suite before
 // visiting its children. A filtered invocation never needs an overlapping window.
 const hasNameFilter = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg)) ||
@@ -3604,7 +3618,7 @@ else registerQualificationWindow();
 function registerQualificationWindow() {
 // ------------------------------------------------------------------------------------------------ A.1 the reference relay is clean
 
-test("A.1 the reference relay is clean at both terminal states", { timeout: 90000 }, async (t) => {
+test("A.1 the reference relay is clean at both terminal states", { timeout: timedFence(90000) }, async (t) => {
   const obsJson = makeObsDir("a1-instrumented-json");
   const obsHuman = makeObsDir("a1-instrumented-human");
   let humanOut = "";
@@ -3736,7 +3750,7 @@ test("A.1 the reference relay is clean at both terminal states", { timeout: 9000
       },
     }),
   ];
-  await pool(rounds, 4, { signal: t.signal });
+  await pool(rounds, timedWidth(4), { signal: t.signal });
 
   // human/JSON identity: every sub-check the human output prints appears in the JSON with the
   // same status (R19 prints its single sentence as the rule line itself, and R16's second sub
@@ -3792,7 +3806,7 @@ test("A.1b a relay that does not host the client's files", { timeout: 40000 }, a
 
 // ------------------------------------------------------------------------------------------------ A.4 the plants
 
-test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { timeout: 150000 }, async (t) => {
+test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { timeout: timedFence(150000) }, async (t) => {
   const trafficFile = (n) => {
     const p = path.join(TMP, `traffic-${n}.log`);
     try { fs.unlinkSync(p); } catch { /* fresh */ }
@@ -3901,6 +3915,34 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m);
         assert.match(out, /^  PASS R10\.stream-idle /m);
         assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    // #1195: a relay that cuts on time but whose upstream close reaches the stand-in after the browser
+    // has seen the end. The rows wait for the close, so they pass; judged on the first snapshot they
+    // printed "cut at ? ms" and failed.
+    () => round("A.4 R9/R10 stream upstream close lands after the browser's end", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_STREAM_CLOSE_DELAY_MS: "40" },
+      args: ["--only", "R9,R10"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.doesNotMatch(out, /\? ms/, "a timer-cut row judged before the upstream close settled");
+        assert.match(out, /^  PASS R9\.no-headers /m);
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    // #1195, the other half: a relay that never closes upstream after those cuts still fails all three.
+    () => round("A.4 R9/R10 stream upstream never closed", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_STREAM_CLOSE_DELAY_MS: "600000" },
+      args: ["--only", "R9,R10"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.no-headers .*the relay cut at \? ms/m);
+        assert.match(out, /^  FAIL R10\.stream-idle .*at \? ms after the headers/m);
+        assert.match(out, /^  FAIL R10\.idle-reset .*at \? ms after the last write/m);
       },
     }),
     () => round("A.4 R10 post-dispatch prewarmed socket early cut", {
@@ -4173,7 +4215,7 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
       },
     }),
   ];
-  await pool(rounds, 8, { signal: t.signal });
+  await pool(rounds, timedWidth(8), { signal: t.signal });
 });
 
 // Regression: the LATE plant exists to delay streaming SSE frames/heartbeats (R14/R15/R10.idle-reset/

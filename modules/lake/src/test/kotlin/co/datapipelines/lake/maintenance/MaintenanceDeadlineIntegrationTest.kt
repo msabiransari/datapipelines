@@ -142,8 +142,8 @@ class MaintenanceDeadlineIntegrationTest {
         } finally {
             runCatching { release(lock) }
             lock.close()
-            LakeTestDb.jdbc.execute("DROP TRIGGER IF EXISTS zz_test_957_hold ON iceberg_tables")
-            LakeTestDb.jdbc.execute("DROP FUNCTION IF EXISTS test_957_hold()")
+            LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS zz_test_957_hold ON iceberg_tables")
+            LakeTestDb.ownerJdbc.execute("DROP FUNCTION IF EXISTS test_957_hold()")
         }
     }
 
@@ -156,11 +156,11 @@ class MaintenanceDeadlineIntegrationTest {
      * BEFORE trigger, which took FOR SHARE on the lease row) is held inside its transaction until the test lets it go.
      */
     private fun installHoldTrigger() {
-        LakeTestDb.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE OR REPLACE FUNCTION test_957_hold() RETURNS trigger LANGUAGE plpgsql AS " +
                 "\$\$ BEGIN PERFORM pg_advisory_xact_lock_shared($ADVISORY_KEY); RETURN NEW; END \$\$",
         )
-        LakeTestDb.jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "CREATE TRIGGER zz_test_957_hold AFTER UPDATE ON iceberg_tables FOR EACH ROW EXECUTE FUNCTION test_957_hold()",
         )
     }

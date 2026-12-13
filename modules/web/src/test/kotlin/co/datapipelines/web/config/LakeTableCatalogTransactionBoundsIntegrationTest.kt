@@ -4,6 +4,7 @@ import co.datapipelines.application.datasources.LakeTableRepository
 import co.datapipelines.datasources.LakeRegisteredTable
 import co.datapipelines.datasources.LakeTableCatalog
 import co.datapipelines.datasources.ManagedLakeTable
+import co.datapipelines.web.MetadataLogins
 import co.datapipelines.web.TestRepoFiles
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -70,7 +71,9 @@ class LakeTableCatalogTransactionBoundsIntegrationTest {
     fun open() {
         container.start()
         val unpooled = DriverManagerDataSource(container.jdbcUrl, container.username, container.password)
-        TestRepoFiles.migrationPaths().forEach { path -> JdbcTemplate(unpooled).execute(TestRepoFiles.read(path)) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val owner = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        TestRepoFiles.migrationPaths().forEach { path -> owner.execute(MetadataLogins.migration(TestRepoFiles.read(path))) }
         admin = NamedParameterJdbcTemplate(unpooled)
         pool = pool("lake-867", size = 1)
         plain = JdbcTemplate(pool)
@@ -271,7 +274,7 @@ class LakeTableCatalogTransactionBoundsIntegrationTest {
     ) = HikariDataSource(
         HikariConfig().apply {
             jdbcUrl = container.jdbcUrl
-            username = container.username
+            username = MetadataLogins.RUNTIME
             password = container.password
             maximumPoolSize = size
             minimumIdle = size

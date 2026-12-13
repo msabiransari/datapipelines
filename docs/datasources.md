@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.93 (frozen contract — additive-only changes after this point)
+**Status:** v2.96 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-13
 
 ---
 
@@ -676,6 +676,27 @@ DP does not rewrite saved SQL and sets no legacy parser option: what an author w
 
 **2026-12-11: two statements stop working (compatibility).** A node on a `DUCKDB` or `LAKE` datasource, or on DuckDB staging, can no longer run `ATTACH` (an in-memory one included) or `IMPORT DATABASE`: the author-SQL guard refuses both (§5.8), and the node fails with `pipeline.node.query_execution_failed`. Text that only holds the bare word `attach` is refused too. Both ran on a 1.5 release. Before upgrading, search saved SQL for both words.
 
+### 5.10 The metadata database is never a datasource
+
+A SQL datasource may never reach the application's own database, and may never sign in as one of its logins (#1236). The metadata database holds every user, key hash, sealed credential and session; a pipeline that could read it would be a way around every permission in the product.
+
+**What is refused.** Two independent rules, on `POSTGRES` datasources (the metadata database speaks nothing else):
+
+| Reason | The datasource |
+|---|---|
+| `target` | reaches the host, port **and** database of `spring.datasource.url`, whoever it signs in as; or names a place nobody can check (a `service` definition, a URL the driver cannot read, a value holding a control character) |
+| `login` | signs in as `spring.datasource.username` or `spring.flyway.user`, whatever database it names |
+
+A **different database on the same server, under its own login, is an ordinary datasource** and is admitted.
+
+**What is compared** is where the connection would really go, not the URL's text. The driver's own reading of the URL, its properties and the pool's login is asked for, so a property or URL argument that redirects the host, port, database or user redirects the answer too; a URL with no host is this machine; a URL with no database means the one named after the login; every host of a multi-host list counts. Host names are compared after folding case, a trailing dot, an IP address's spellings and the loopback ones. No name is resolved, so a second DNS name or address for the same server has to be listed in `datapipelines.datasources.metadata-host-aliases` ([Configuration §3.26](configuration.md#326-datasource-pools)). The database's own privileges ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)) hold either way.
+
+**When.** At save (§9, before the §5.4 test pool build) and again before every physical connection: a pool build (§5.2), a connection test (§8.1), and the bootstrap credential check (§8A.3 rule 3). The second check matters because a row can be older than the rule, or written straight into the table.
+
+**What the caller sees.** `datasource.validation.metadata_target_forbidden`, and no connection is opened. At save it is a validation error on `jdbc_url` (`target`) or `username` (`login`). At a test it is HTTP 400 rather than a failed `TestResult`: the answer is not "could not connect". A pipeline run carries the same code in its error, never `pipeline.execution.datasource_unreachable`.
+
+**Upgrading with such a datasource.** Startup reads the saved registrations once, connects to none of them, and logs one WARN for each it will refuse, `event=datasource.metadata_target_conflict` with the datasource's name and the reason and nothing else. The application starts, every other datasource works, and the refused one stays unusable until an administrator points it at another database or deletes it. A **new** bootstrap entry (§8A) that breaks the rule refuses startup, like any other invalid entry.
+
 ---
 
 ## 6. Datasource Registry
@@ -693,9 +714,10 @@ interface DatasourceRegistry {
     fun save(datasource: Datasource, actor: UUID): Datasource   // create or update; validates first (§5.4, §9). actor: created_by (Metadata DB §4.10) + the §7.4 audit actor
     fun delete(name: String): DeleteResult         // soft delete; fails if in use
     fun poolFor(datasource: Datasource): ConnectionPool   // lazy, thread-safe (§5.2)
-    fun testConnection(name: String): TestResult?  // null = no such datasource (caller maps to 404); §8.1's "HTTP 200 always" applies only when it exists — records the outcome on the row (§8.1B)
+    fun testConnection(name: String): TestResult?  // null = no such datasource (caller maps to 404); records the outcome on the row (§8.1B). Throws MetadataTargetForbiddenException, with nothing opened or recorded, for a §5.10 refusal
     fun validate(datasource: Datasource): ValidationResult
     fun resyncBootstrapCredential(name: String, fileCredential: String): CredentialResync  // §8A.3 rule 3; defaults to NOT_APPLICABLE
+    fun metadataTargetConflicts(): List<MetadataTargetConflict>  // §5.10's start-up inventory: saved rows that will be refused; opens none of them
 }
 ```
 
@@ -736,7 +758,8 @@ data class ParameterSetDatasourceReference(
 
 /** Which branch of §8A.3 rule 3 ran for one bootstrap entry. */
 enum class CredentialResync {
-    NO_LIVE_ROW, CREDENTIAL_MATCHES, STORED_WORKS, RESYNCED, BOTH_FAILED, STORED_UNREADABLE, NOT_APPLICABLE
+    NO_LIVE_ROW, CREDENTIAL_MATCHES, STORED_WORKS, RESYNCED, BOTH_FAILED, STORED_UNREADABLE, MANAGED_ROW,
+    METADATA_TARGET_FORBIDDEN, NOT_APPLICABLE
 }
 
 /** The stored outcome of the last connection test (§8.1B) — the persisted twin of TestResult. */
@@ -909,7 +932,7 @@ The version byte (§7.1) makes rotation **lazy-safe**: there is no big-bang re-e
 **The flow an operator runs:**
 
 1. Generate a key: `openssl rand -base64 32`.
-2. Add it as the next version and make it current ([Configuration §3.20](configuration.md#320-credential-key-provider)):
+2. Add it as the next version ([Configuration §3.20](configuration.md#320-credential-key-provider)):
 
    ```yaml
    datapipelines:
@@ -920,18 +943,44 @@ The version byte (§7.1) makes rotation **lazy-safe**: there is no big-bang re-e
        encryption-key-current: 2
    ```
 
-3. Restart. Every NEW encryption carries version 2. Every existing row keeps decrypting under the version it carries, because version 1 is still configured.
-4. Rows migrate to the current key **as their passwords are next saved** — no pass over the table, no downtime.
-5. Retire version 1 only when no row still carries it. That is one query, and it is the only thing that answers the question:
+   - **Single replica:** add version 2, set `encryption-key-current: 2`, and restart.
+   - **Multiple replicas (rolling restart):** first add version 2 to every replica while keeping `encryption-key-current: 1` explicitly pinned (omitting `encryption-key-current` defaults to the highest configured version), and finish rolling every replica so every replica can open version 2 before any replica seals with it — an un-restarted replica rejects a version-2 row with `CredentialDecryptionException`. Only after every replica holds version 2, change `encryption-key-current` to `2` and roll every replica again so every replica seals new writes with version 2.
+3. Once every replica runs with version 2 as its current key, every new encryption carries version 2 while existing rows keep decrypting under the version they carry, because version 1 is still configured.
+4. Datasource rows migrate to the current key **as their passwords are next saved** — no pass over the table, no downtime.
+5. **Removing a key.** Under the `env` provider — the one this build ships — **version 1 is never removed**: `datapipelines.db.encryption-key` is version 1, it is read at every start, and the application refuses to start without it ([Configuration §3.20](configuration.md#320-credential-key-provider)). After a rotation away from version 1 the setting stays configured; once the checklist below is clear for version 1, nothing is sealed under it any more. What an operator can remove is an **additional** version (2 to 255), by deleting its entry from `encryption-keys`. **Retirement checklist — remove an additional version only after EVERY replica runs with a newer version as its current key AND every store on the shared key is clear of the version being removed:**
 
-   ```sql
-   SELECT get_byte(credential_encrypted, 0) AS key_version, count(*)
-   FROM datasources
-   WHERE credential_encrypted IS NOT NULL
-   GROUP BY 1 ORDER BY 1;
+   - **Datasource credentials (`public.datasources.credential_encrypted`):**
+
+     ```sql
+     SELECT get_byte(credential_encrypted, 0) AS key_version, count(*)
+     FROM public.datasources
+     WHERE credential_encrypted IS NOT NULL
+     GROUP BY 1 ORDER BY 1;
+     ```
+
+   - **Legacy unread sealed API-key copies (`public.api_keys.secret_sealed`)** — one-time copies left from migrated login-minted keys (newly minted keys never store one):
+
+     ```sql
+     SELECT get_byte(secret_sealed, 0) AS key_version, count(*)
+     FROM public.api_keys
+     WHERE secret_sealed IS NOT NULL
+     GROUP BY 1 ORDER BY 1;
+     ```
+
+   - **Management MFA active seeds (`public.member_authenticators.secret_sealed`) and setups in progress (`public.member_mfa_challenges.pending_secret_sealed`):** run `dp-admin mfa-rewrap --batch-size 100` on any replica, repeating until one run exits `0` with `remaining=0 pending=0` ([Deployment §5.1](deployment.md#51-what-the-app-requires-to-start)). Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment; then it rewraps active seeds; then it counts, in one snapshot, every active seed and every setup still open on an older key. A setup still open stays in `pending` until it completes (the next run rewraps its seed) or expires and is closed by a later run; never edit rows by hand to clear a count.
+
+   While either SQL query reports any row on the version being removed, or `dp-admin mfa-rewrap` reports `remaining` or `pending` above `0`, removing that version's key makes those rows undecryptable (and can lock out a member whose setup finishes on the old key). Only when both SQL queries report no row on that version AND a `dp-admin mfa-rewrap` run taken after every replica uses the newer version as current prints `remaining=0 pending=0` may that version's entry be deleted from `encryption-keys` and the deployment restarted.
+
+   **Worked removal — version 2 retired in favour of version 3.** Add version 3 as step 2 adds version 2 (on multiple replicas, pinned to `encryption-key-current: 2` until every replica holds version 3), set `encryption-key-current: 3` and roll every replica, then run the checklist above for version 2 until it is clear. The final configuration keeps version 1 and drops only version 2:
+
+   ```yaml
+   datapipelines:
+     db:
+       encryption-key: ${DATAPIPELINES_DB_ENCRYPTION_KEY}          # version 1: required at every start, never removed
+       encryption-keys:
+         3: ${DATAPIPELINES_DB_ENCRYPTION_KEY_V3}                  # version 2's entry deleted
+       encryption-key-current: 3
    ```
-
-   While that reports any `key_version = 1`, removing the version-1 key makes those rows undecryptable. When it reports only `2`, `datapipelines.db.encryption-key` may be replaced with the version-2 material (and `encryption-keys` emptied) at the next restart.
 
 **Deliberately NOT shipped:** a rotation *endpoint* or CLI that decrypts and re-encrypts every row. It is not needed for correctness under versioned blobs, and it is a bulk-decrypt surface — every stored password in memory in one pass, behind a trigger an operator can be talked into pulling. The audit event `datasource.key_rotation` ([Enums §15](enums.md#15-authauditevent--auth-audit-log-events)) stays registered and is emitted by nothing. An operator who needs every row moved NOW — a suspected key compromise — re-enters the affected credentials, which also rotates the *database* passwords, which is what a key compromise actually calls for.
 
@@ -1121,7 +1170,7 @@ Or on failure:
 }
 ```
 
-Note: connection test failure is **not** an HTTP error. The caller asked "can I connect?" and got an honest answer. HTTP 200 always (provided the datasource exists). The `data` object is the wire form of `TestResult` (§6.1).
+Note: connection test failure is **not** an HTTP error. The caller asked "can I connect?" and got an honest answer. HTTP 200 always, provided the datasource exists and may be connected to at all: a datasource that reaches the metadata database is refused with `400 datasource.validation.metadata_target_forbidden` and nothing is tried (§5.10). The `data` object is the wire form of `TestResult` (§6.1). The datasources screen and the MCP tool `datasources_test` report the same code.
 
 ### 8.1B The last test's outcome is stored, and listed
 
@@ -1297,6 +1346,9 @@ actor is resolved, before the server accepts traffic. `created_by` is that actor
   | stored fails, the FILE's authenticates | **the credential alone is updated** — not the name, the display name, the URL, the properties, the readonly flag or the binding — the pool is evicted, and a WARN names the datasource |
   | neither authenticates | the row is left alone and an ERROR names the datasource and the environment variable an operator would change |
   | the stored ciphertext cannot be DECRYPTED | the row is left alone and an ERROR names the encryption key. A credential that could not be READ is not one that failed a LOGIN, and overwriting it would paper over a key problem every other datasource shares |
+
+  A row §5.10 refuses (it reaches the metadata database) is never reconciled: the check comes before
+  the credentials are compared, nothing is probed, the stored credential stays, and startup goes on.
 
   A **soft-deleted** row is never reconciled: rule 1 promises a deleted datasource never
   resurrects, and writing its credential back would be a resurrection in all but the flag.
@@ -1712,6 +1764,7 @@ Every rule below runs on **create and update**, before the row is written (§2 p
 | `datasource.validation.password_missing` | The credential SECRET is required on create, for every `credential.kind` but `none` — and on an UPDATE that changes the kind, since keeping the stored secret would relabel it (§3.4). The code keeps its pre-087 spelling — the catalog ([Pipeline Contract §13.8](pipeline-contract.md#138-datasource)) is the authority for concrete codes and this rule did not gain one; its meaning is widened, not moved. |
 | `datasource.validation.properties_invalid` | The **test pool build** (§5.4) succeeded: `properties.hikari.*` names/values are accepted by `HikariConfig`, `properties.jdbc.*` is a flat string map, no server-managed key (`jdbcUrl`, `username`, `password`, `driverClassName`, `dataSourceClassName`, `poolName`, `exceptionOverrideClassName`, …) is present under `hikari`, no refused key (§5.6) or server-managed/credential key is present under `jdbc`, and `properties` contains no namespace other than `hikari` / `jdbc`; and `introspection_include_schemas`, when present, lists exact schema names over the legal-identifier alphabet of the supported dialects — letters, digits, `_`, `$`, `#`, lowercase (entries outside the alphabet are rejected; §3.3). Also the §3.4 credential-shape rules: `credential.kind` is one this dialect's driver accepts, `username` is present exactly when the kind allows it, and `secret` is absent for `kind: none`; and a payload carrying both `credential` and the legacy `username`/`password` pair. The offending field and the underlying Hikari/driver message are returned in `details`. |
 | `datasource.validation.query_timeout_invalid` | `query_timeout_seconds`, when present, is an integer ≥ 1 |
+| `datasource.validation.metadata_target_forbidden` | The datasource does not reach the application's own metadata database and does not sign in as one of its logins (§5.10, #1236) |
 | `datasource.validation.duplicate_name` | Create with a name that already exists. `name` is the PRIMARY KEY ([Metadata DB §4.10](metadata-db.md#410-datasources)), so uniqueness is GLOBAL including soft-deleted rows — a deleted datasource's name is not reusable until hard-deleted (corrected 2026-08-08: pipelines reference datasources by name, so silent reuse would repoint history; consistent with pipeline `duplicate_name`). No reactivate-on-recreate path in v1. |
 | `datasource.driver_not_loaded` | The JDBC driver class for `dialect` is on the classpath (§10.3) |
 
@@ -1942,7 +1995,10 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-12 | v2.93 | #1264 | §4.2A: the LAKE adapter renders a temporary S3 output secret for the trusted compaction scratch initializer. |
+| 2026-12-12 | v2.96 | #1264 — renumbered at merge after #1237's v2.95 | §4.2A: the LAKE adapter renders a temporary S3 output secret for the trusted compaction scratch initializer. |
+| 2026-12-12 | v2.95 | 1237 (#1237, management member MFA, round 8) | **§7.3, step 5:** under the shipped `env` provider version 1 (`datapipelines.db.encryption-key`) is required at every start and is never removed; only an additional version (2 to 255) is retired, by deleting its `encryption-keys` entry. The retirement checklist names the version being removed, not version 1; the sentence allowing version 1 to be removed goes; a worked removal (version 2 retired in favour of version 3) shows the final configuration. The MFA bullet describes `dp-admin mfa-rewrap` as built: it first closes older-key setups expired more than a minute, waiting for one completing at that moment, then counts every setup still open on an older key. |
+| 2026-12-12 | v2.94 | 1237 (#1237, management member MFA, round 7) | **§7.3:** replace the single datasource query with the shared-key retirement checklist across all four stores (`datasources.credential_encrypted`, `api_keys.secret_sealed`, `member_authenticators.secret_sealed`, and `member_mfa_challenges.pending_secret_sealed`) and state the single-replica and multi-replica rolling-restart key-rollout order before retiring an old key. |
+| 2026-12-11 | v2.93 | 1236 (#1236) — renumbered at sync after #1255's v2.92 | New **§5.10** (renumbered from §5.9 at sync after #1229's §5.9): a datasource never reaches the metadata database or signs in as one of its logins; `datasource.validation.metadata_target_forbidden` at save (§9) and before every connection. **§8.1:** that refusal is a 400, not a failed `TestResult`. **§6.1:** `metadataTargetConflicts`. **§8A.3 rule 3:** a refused row is never reconciled. |
 | 2026-12-11 | v2.92 | #1255 | §8C.9: scanner version 3. A site renders over the deployment's org and platform values (#1245) and a key another node writes takes its sample (#1256), so the boot backfill re-scans what is indexed. No wire change. |
 | 2026-12-11 | v2.91 | #1256 | §8C.9 "A site": a key another node of the pipeline writes is rendered from its §12.6 sample (never the deployment's value), so a LAKE node referencing it is indexed and never blocks the release. |
 | 2026-12-11 | v2.90 | 1257 (#1257) | **§7D:** the DuckDB / LAKE row now says where the row estimate comes from (the first `~N row` or `~N rows` annotation, the root's when the root carries one) and what `scan` holds without a pruning marker (the plan's first scan node, `SEQ_SCAN`/`READ_PARQUET`/`TABLE_SCAN`/`INDEX_SCAN`, absent when the plan has none). DuckDB 2.0 draws a node's name in the box's top border and the ungrouped aggregate's root carries the estimate, so the summary reads both while keeping the earlier spelling. |

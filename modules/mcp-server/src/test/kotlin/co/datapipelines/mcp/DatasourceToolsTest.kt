@@ -4,6 +4,8 @@ import co.datapipelines.application.semantics.FactEnrichment
 import co.datapipelines.datasources.ColumnInfo
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.MetadataTargetForbiddenException
+import co.datapipelines.datasources.MetadataTargetReason
 import co.datapipelines.datasources.TableInfo
 import co.datapipelines.datasources.TestResult
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -354,6 +356,20 @@ class DatasourceToolsTest {
                     .write(payload) shouldNotContain "jdbc:"
             },
         )
+    }
+
+    @Test
+    fun `testing a datasource the metadata rule refuses is the same error REST answers with`() {
+        every { registry.getVisible("pg-prod", McpFixtures.WORKSPACE_ID) } returns McpFixtures.datasource()
+        every { registry.testConnection(any<Datasource>()) } throws MetadataTargetForbiddenException("pg-prod", MetadataTargetReason.TARGET)
+
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                DatasourcesTestTool(registry).call(McpArguments(mapOf("name" to "pg-prod")), adminCtx)
+            }
+
+        refused.code shouldBe PipelineErrorCodes.Datasource.METADATA_TARGET_FORBIDDEN
+        refused.details shouldBe mapOf("datasource" to "pg-prod", "reason" to "target")
     }
 
     @Test

@@ -1,21 +1,13 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.VisualizationReleaseCascadeFixtures.Companion.checkStatus
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 
 /** Real production wiring; no test transaction, replacement release port, or substituted evidence gate. */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class VisualizationReleaseCascadeRollbackE2eTest {
+class VisualizationReleaseCascadeRollbackE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -101,35 +93,6 @@ class VisualizationReleaseCascadeRollbackE2eTest {
     }
 
     private companion object {
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
+        private val JWT_SECRET get() = SharedApp.jwtSecret
     }
 }

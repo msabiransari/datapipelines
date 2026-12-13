@@ -1587,7 +1587,7 @@ class PromotionStepReceiveIntegrationTest {
 
     /** [body] with a count of the rows ever inserted into `dashboard_versions`: a rollback does not take a sequence back. */
     private fun countingDashboardInserts(body: (() -> Int) -> Unit) {
-        jdbc.execute("CREATE SEQUENCE r1234_inserts")
+        jdbc.execute("CREATE SEQUENCE r1234_inserts; GRANT USAGE ON SEQUENCE r1234_inserts TO PUBLIC")
         jdbc.execute(
             "CREATE FUNCTION r1234_count() RETURNS trigger LANGUAGE plpgsql AS " +
                 "'BEGIN PERFORM nextval(''r1234_inserts''); RETURN NEW; END'",

@@ -34,6 +34,7 @@ com.google.code.findbugs:jsr305:3.0.2=testRuntimeClasspath
 com.google.code.gson:gson:2.14.0=testCompileClasspath,testRuntimeClasspath
 com.google.errorprone:error_prone_annotations:2.48.0=testCompileClasspath
 com.google.errorprone:error_prone_annotations:2.49.0=testRuntimeClasspath
+com.google.zxing:core:3.5.4=testCompileClasspath,testRuntimeClasspath
 com.h2database:h2:2.3.232=testRuntimeClasspath
 com.jayway.jsonpath:json-path:2.9.0=testCompileClasspath,testRuntimeClasspath
 com.microsoft.playwright:driver-bundle:1.62.0=testCompileClasspath,testRuntimeClasspath

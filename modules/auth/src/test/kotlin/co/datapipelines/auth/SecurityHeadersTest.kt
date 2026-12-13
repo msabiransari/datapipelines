@@ -60,6 +60,12 @@ class SecurityHeadersTest {
     @Autowired
     private lateinit var jwtService: JwtService
 
+    @Autowired
+    private lateinit var mfaRepository: MfaRepository
+
+    @Autowired
+    private lateinit var mfaSealer: MfaSealer
+
     private lateinit var session: String
 
     private val client: HttpClient =
@@ -75,7 +81,7 @@ class SecurityHeadersTest {
         DefaultWorkspaceFixture.ensure(jdbc)
         val tag = UUID.randomUUID().toString().take(TAG_LENGTH)
         val user = UserRepository(jdbc).insert("headers-$tag@company.com", "Headers", null, "keycloak", "sub-headers-$tag", isAdmin = true)
-        session = jwtService.issue(user)
+        session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
     }
 
     private fun headersFor(uri: String): MockHttpServletResponse {
@@ -429,7 +435,7 @@ class SecurityHeadersTest {
         @DynamicPropertySource
         fun props(registry: DynamicPropertyRegistry) {
             registry.add("spring.datasource.url") { SharedPostgres.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedPostgres.postgres.username }
+            registry.add("spring.datasource.username") { MetadataLogins.RUNTIME }
             registry.add("spring.datasource.password") { SharedPostgres.postgres.password }
             registry.add("datapipelines.jwt.secret") { JWT_SECRET }
             registry.add("datapipelines.auth.base-url") { "https://dp.example.com" }

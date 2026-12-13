@@ -93,8 +93,9 @@ if [ ! -f deploy/secrets.env ]; then
   cp "$SRC" deploy/secrets.env
   echo "copied deploy/secrets.env from $SRC (secrets stay local; file is git-ignored)"
 fi
-DB_PASSWORD=$(grep -E '^SPRING_DATASOURCE_PASSWORD=' deploy/secrets.env | head -1 | cut -d= -f2- | tr -d '"')
-[ -n "$DB_PASSWORD" ] || fail "SPRING_DATASOURCE_PASSWORD not found in deploy/secrets.env"
+for key in SPRING_DATASOURCE_PASSWORD SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD; do
+  grep -qE "^$key=." deploy/secrets.env || fail "$key not found in deploy/secrets.env (docs/deployment.md §4.1.1)"
+done
 "${COMPOSE[@]}" config --quiet || fail "compose config invalid"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" .
 echo "image: $(docker image inspect "$IMAGE" --format '{{.Id}} {{.Created}}')"
@@ -150,16 +151,18 @@ echo "API key minted: ${API_KEY:0:12}…"
 rm -f "$JAR1" "$LOGIN_PAGE"
 
 # ---------------------------------------------------------------- fixtures
-say "fixtures: pg-meta datasource, pg_sleep template + pipeline"
+say "fixtures: pg-business datasource, pg_sleep template + pipeline"
+. tests/integration-tests/multi-instance/business-db.sh
+create_business_database
 CODE=$(curl -s -o /tmp/mi094-ds.json -w '%{http_code}' -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"pg-meta\",\"display_name\":\"Metadata PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/datapipelines\",\"username\":\"datapipelines\",\"password\":\"$DB_PASSWORD\"}" \
+  -d "{\"name\":\"pg-business\",\"display_name\":\"Business PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/$BUSINESS_DB\",\"username\":\"$BUSINESS_USER\",\"password\":\"$BUSINESS_PASSWORD\"}" \
   "http://localhost:$APP1_PORT/api/v1/datasources")
 [ "$CODE" = "201" ] || { cat /tmp/mi094-ds.json; fail "datasource create answered $CODE"; }
 
 # The effective pool settings the 094 read surface publishes — quoted into the
 # transcript because they are what the retirement is about.
 say "the datasource's EFFECTIVE pool settings (§5, the new \`pool\` object)"
-curl -s -H "DP-API-Key: $API_KEY" "http://localhost:$APP1_PORT/api/v1/datasources/pg-meta" | jq -c '.data.pool'
+curl -s -H "DP-API-Key: $API_KEY" "http://localhost:$APP1_PORT/api/v1/datasources/pg-business" | jq -c '.data.pool'
 
 CODE=$(curl -s -o /tmp/mi094-tpl.json -w '%{http_code}' -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
   -d "{\"id\":\"test/pg_slow.sql\",\"dialect\":\"POSTGRES\",\"display_name\":\"Slow read\",\"description\":\"SELECT over pg_sleep — the 094 mid-query probe. Declares no parameters.\",\"imports\":[],\"body\":\"SELECT 'slept' AS v FROM (SELECT pg_sleep($SLEEP_SECONDS)) s\"}" \
@@ -167,7 +170,7 @@ CODE=$(curl -s -o /tmp/mi094-tpl.json -w '%{http_code}' -H "DP-API-Key: $API_KEY
 [ "$CODE" = "201" ] || { cat /tmp/mi094-tpl.json; fail "template create answered $CODE"; }
 
 PIPE_JSON=$(curl -s -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d '{"schema_version":1,"name":"test/mi094_slow","display_name":"MI094 Slow","description":"094 retire-then-close harness: one DQL node that sleeps, caller output.","parameters":{},"nodes":[{"id":"slow","description":"pg_sleep","type":"DQL","source":"pg-meta","template":{"id":"test/pg_slow.sql","version":1},"depends_on":[]}]}' \
+  -d '{"schema_version":1,"name":"test/mi094_slow","display_name":"MI094 Slow","description":"094 retire-then-close harness: one DQL node that sleeps, caller output.","parameters":{},"nodes":[{"id":"slow","description":"pg_sleep","type":"DQL","source":"pg-business","template":{"id":"test/pg_slow.sql","version":1},"depends_on":[]}]}' \
   "http://localhost:$APP1_PORT/api/v1/pipelines")
 PIPELINE_ID=$(echo "$PIPE_JSON" | jq -r '.data.id // empty')
 [ -n "$PIPELINE_ID" ] || fail "pipeline create failed: $PIPE_JSON"
@@ -219,8 +222,8 @@ note "DELETE /pipelines/$PIPELINE_ID on app2 → $CODE"
 [ "$CODE" = "204" ] || { cat /tmp/mi094-delp.json; fail "pipeline delete answered $CODE"; }
 
 CODE=$(curl -s -o /tmp/mi094-deld.json -w '%{http_code}' -X DELETE -H "DP-API-Key: $API_KEY" \
-  "http://localhost:$APP2_PORT/api/v1/datasources/pg-meta")
-note "DELETE /datasources/pg-meta on app2 → $CODE"
+  "http://localhost:$APP2_PORT/api/v1/datasources/pg-business")
+note "DELETE /datasources/pg-business on app2 → $CODE"
 [ "$CODE" = "204" ] || { cat /tmp/mi094-deld.json; fail "datasource delete answered $CODE"; }
 
 note "the statement is STILL live: $(psql_meta "SELECT COUNT(*) FROM pg_stat_activity WHERE query LIKE '%pg_sleep%' AND query NOT LIKE '%pg_stat_activity%'")"
@@ -249,8 +252,8 @@ docker logs "$APP1" 2>&1 | grep -q 'pool_invalidated_remotely' \
 
 say "step 7: the datasource is gone — neither instance will build a pool for it again"
 for port in $APP1_PORT $APP2_PORT; do
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "DP-API-Key: $API_KEY" "http://localhost:$port/api/v1/datasources/pg-meta")
-  note "GET /datasources/pg-meta on :$port → $CODE (404 once the §6.3 60s metadata cache has turned over)"
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "DP-API-Key: $API_KEY" "http://localhost:$port/api/v1/datasources/pg-business")
+  note "GET /datasources/pg-business on :$port → $CODE (404 once the §6.3 60s metadata cache has turned over)"
 done
 
 RESULT=PASS

@@ -1,5 +1,7 @@
 package co.datapipelines
 
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.testcontainers.containers.PostgreSQLContainer
 import java.sql.DriverManager
 
@@ -50,6 +52,21 @@ internal object SharedPostgres {
             .withPassword(PASSWORD)
             .withReuse(true)
             .also(::boot)
+    }
+
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): the triggers and DDL a
+     * fixture plants. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
+    }
+
+    /** A fresh EMPTY database on the shared server, for a suite whose subject is what start-up does to one. */
+    fun scratchDatabase(name: String): String {
+        ownerJdbc.execute("""DROP DATABASE IF EXISTS "$name" WITH (FORCE)""")
+        ownerJdbc.execute("""CREATE DATABASE "$name" OWNER "$USER"""")
+        return postgres.jdbcUrl.substringBefore('?').substringBeforeLast('/') + "/$name"
     }
 
     private fun boot(container: PostgreSQLContainer<*>) {

@@ -56,7 +56,7 @@ class WorkspaceMembershipIntegrationTest {
         // after every truncate. `demo` is re-seeded here too — not because a migration ships
         // it (V23 deliberately does not; `DemoWorkspaceSeeder` owns it at boot) but because
         // this suite asserts the world a BOOTED deployment has, and it never boots one.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +

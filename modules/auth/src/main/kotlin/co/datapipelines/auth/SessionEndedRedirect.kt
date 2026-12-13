@@ -34,6 +34,9 @@ object SessionEndedRedirect {
     /** The deactivated-account landing (`LocalLoginController`, `OidcSuccessHandler`, [AuthEntryPoint]'s `302`). */
     const val INACTIVE_PATH = "/login?error=inactive"
 
+    /** The MFA-required landing (#1237, dp-auth-spec §4). */
+    const val MFA_REQUIRED_PATH = "/login?error=mfa_required"
+
     private const val HX_REQUEST = "HX-Request"
 
     /** The surfaces that answer machines and are never redirected toward a login page. */
@@ -54,6 +57,7 @@ object SessionEndedRedirect {
             refusal.status != HttpServletResponse.SC_UNAUTHORIZED -> null
             !isHtmx(request) || isApiOrMcp(request) -> null
             refusal is PrincipalDeactivatedException -> INACTIVE_PATH
+            refusal is MfaRequiredException -> MFA_REQUIRED_PATH
             else -> EXPIRED_PATH
         }
 

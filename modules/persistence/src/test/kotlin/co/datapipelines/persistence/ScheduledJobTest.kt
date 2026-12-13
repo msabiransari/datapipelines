@@ -24,6 +24,7 @@ class ScheduledJobTest {
                 "parameter_evaluation_sweep",
                 "parameter_evaluation_retention",
                 "capture_retention",
+                "mfa_retention",
             )
     }
 

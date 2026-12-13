@@ -1,20 +1,12 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
-import java.security.SecureRandom
-import java.util.Base64
 
 /**
  * The OIDC-only regression proof (026): a deployment with ONLY OIDC configured —
@@ -31,11 +23,7 @@ import java.util.Base64
  * events) is pinned unchanged by the pre-existing `OidcLoginIntegrationTest` in
  * the auth module, which this round did not modify.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
-class OidcOnlyRegressionE2eTest {
+class OidcOnlyRegressionE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -102,56 +90,13 @@ class OidcOnlyRegressionE2eTest {
     }
 
     companion object {
-        private const val SECRET_BYTES = 32
-
         private val CSRF_COOKIE = Regex("""dp_csrf=([^;]+)""")
-
-        private val random = SecureRandom()
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
 
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            // Generated per run — no literal secret in any test fixture (HIGH-2).
-            registry.add("datapipelines.jwt.secret") { randomSecret() }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            // OIDC ONLY — local.enabled deliberately untouched (its default is false).
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
+        private val oidc get() = SharedApp.oidc
     }
 }

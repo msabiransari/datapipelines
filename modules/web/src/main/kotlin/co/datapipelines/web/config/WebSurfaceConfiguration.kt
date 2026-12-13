@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.ExecutionLauncher
 import co.datapipelines.application.endpoints.EndpointServeAudit
+import co.datapipelines.auth.AuthAdmissionLimiter
 import co.datapipelines.auth.LastUsedWorkspaceStore
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.executor.CancellationFlags
@@ -44,6 +45,7 @@ import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.pipelines.SubPipelineExecutionRunner
 import co.datapipelines.web.pipelines.WebIdempotencyMetrics
 import co.datapipelines.web.ratelimit.RateLimiter
+import co.datapipelines.web.ratelimit.RedisAuthAdmissionLimiter
 import co.datapipelines.web.ratelimit.RedisRateLimiter
 import co.datapipelines.web.sse.ExecutionEventRecorder
 import co.datapipelines.web.sse.ExecutionStreamRegistry
@@ -74,6 +76,7 @@ import java.util.concurrent.ScheduledExecutorService
  * `ExecutorJson` is the mapper whose module set already covers them.
  */
 @Configuration
+@Suppress("TooManyFunctions")
 class WebSurfaceConfiguration {
     /** T114: the execution lists' one-batch-query pipeline-name lookup (076 §D). */
     @Bean
@@ -93,6 +96,10 @@ class WebSurfaceConfiguration {
      */
     @Bean
     fun lastUsedWorkspaceStore(redis: StringRedisTemplate): LastUsedWorkspaceStore = RedisLastUsedWorkspaceStore(redis)
+
+    /** #1237: shared Redis admission limiter for MFA and OAuth endpoints (fail-closed on Redis outage). */
+    @Bean
+    fun authAdmissionLimiter(redis: StringRedisTemplate): AuthAdmissionLimiter = RedisAuthAdmissionLimiter(redis)
 
     /**
      * Actuator resolves `HealthIndicator` beans by name; `h2_factory` is the health-path
@@ -163,9 +170,10 @@ class WebSurfaceConfiguration {
         principalLiveness: co.datapipelines.auth.PrincipalLiveness,
         workspaceService: co.datapipelines.auth.WorkspaceService,
         userService: co.datapipelines.auth.UserService,
+        mfaRepository: co.datapipelines.auth.MfaRepository,
     ): co.datapipelines.web.sse.ExecutionStreamAuthority =
         co.datapipelines.web.sse
-            .ExecutionStreamAuthority(executions, principalLiveness, workspaceService, userService)
+            .ExecutionStreamAuthority(executions, principalLiveness, workspaceService, userService, mfaRepository)
 
     /**
      * The execution registry plus the one per-user SSE cap's other two terms (#384). Both are read

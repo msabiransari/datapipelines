@@ -40,7 +40,7 @@ class LakeTableRepositoryIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        jdbc.update("TRUNCATE lake_tables, datasources, users CASCADE", emptyMap<String, Any>())
+        SharedPostgres.ownerJdbc.execute("TRUNCATE lake_tables, datasources, users CASCADE")
         userId = UUID.randomUUID()
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject) " +

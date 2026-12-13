@@ -41,7 +41,7 @@ class PipelineCheckRunRepositoryIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        jdbc.update("TRUNCATE pipeline_check_runs, pipelines, users CASCADE", emptyMap<String, Any>())
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipeline_check_runs, pipelines, users CASCADE")
         // The default workspace is a migration SEED, and sibling specs on this shared database
         // truncate it away — re-seed rather than assume (the SharedPostgres discipline: each
         // spec restores what it needs).

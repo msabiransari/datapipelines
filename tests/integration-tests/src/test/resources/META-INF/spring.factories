@@ -1,0 +1,6 @@
+# #1236 — every context these tests boot signs in to the metadata database as an installation does.
+org.springframework.context.ApplicationContextInitializer=\
+co.datapipelines.integration.MetadataLoginsInitializer
+
+org.springframework.test.context.TestExecutionListener=\
+co.datapipelines.integration.IntegrationSpringTraceListener

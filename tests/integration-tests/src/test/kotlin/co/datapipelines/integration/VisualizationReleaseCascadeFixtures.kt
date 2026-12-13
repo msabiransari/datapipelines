@@ -20,7 +20,9 @@ internal class VisualizationReleaseCascadeFixtures(
     private val userId = UUID.randomUUID().toString()
     private val workspace = "cascade453" + UUID.randomUUID().toString().replace("-", "")
     val template = "$workspace/shape.jsonata"
-    private val session = E2eSession.jwt(secret, userId, "$workspace@e2e.test", workspace)
+
+    // Lazy: E2eSession.jwt seeds the member's MFA factor only once init has inserted the user row (#1237).
+    private val session by lazy { E2eSession.jwt(secret, userId, "$workspace@e2e.test", workspace) }
     lateinit var id: String
         private set
     lateinit var staleHash: String
@@ -179,6 +181,8 @@ internal class VisualizationReleaseCascadeFixtures(
         execute("DELETE FROM workspace_members WHERE workspace_id = ?::uuid", workspaceId)
         execute("DELETE FROM audit_log WHERE user_id = ?::uuid", userId)
         execute("DELETE FROM workspaces WHERE id = ?::uuid", workspaceId)
+        // The factor E2eSession.jwt seeded references the user row (#1237).
+        execute("DELETE FROM member_authenticators WHERE member_id = ?::uuid", userId)
         execute("DELETE FROM users WHERE id = ?::uuid", userId)
     }
 

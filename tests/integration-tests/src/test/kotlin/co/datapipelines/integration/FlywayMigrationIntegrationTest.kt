@@ -5,17 +5,19 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.GenericContainer
 import java.security.SecureRandom
+import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.Base64
@@ -41,8 +43,14 @@ import javax.sql.DataSource
 @SpringBootTest(classes = [DatapipelinesApplication::class])
 @Suppress("LargeClass") // one class per shipped migration family, asserted schema-line-by-schema-line (§5.10)
 class FlywayMigrationIntegrationTest {
-    @Autowired
-    private lateinit var dataSource: DataSource
+    /**
+     * The catalog as the login that OWNS it sees it: `information_schema` shows a login only what it may touch, and the
+     * application may not even read the migration history (V70, #1236). What the application itself may do is
+     * `MetadataPrivilegeSplitIntegrationTest`'s subject.
+     */
+    private val dataSource: DataSource by lazy {
+        DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.MIGRATOR, postgres.password)
+    }
 
     // One row per shipped migration: the list grows with every migration by design (#785 took it past 60 lines).
     @Test
@@ -218,6 +226,11 @@ class FlywayMigrationIntegrationTest {
                 // #1111 (V69) — the namespace-writes opt-in on a GET binding, false by default and on every existing row,
                 // CHECKed to GET rows only (metadata-db §4.14).
                 "69|endpoint binding namespace writes|true",
+                // #1236 (V70) — the application stops owning its own database: the empty schema `customer_auth`, and
+                // grants that leave the runtime login able to read and write rows and no more (metadata-db §7.9).
+                "70|metadata privilege split|true",
+                // #1237 (V71) — management member MFA: authenticators, single-use enrollment authorizations, challenges.
+                "71|member mfa|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -1904,6 +1917,146 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
+    fun `V71 keeps the pending notice on users and the runtime login can take it`() {
+        val field =
+            query(
+                """
+                SELECT data_type || '|' || is_nullable || '|' || column_default
+                  FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'new_user_notice_pending'
+                """.trimIndent(),
+            ) { it.getString(1) }
+        field shouldContainExactly listOf("boolean|NO|false")
+        columnsOf("member_mfa_challenges") shouldContainExactlyInAnyOrder
+            listOf(
+                "id",
+                "token_digest",
+                "member_id",
+                "purpose",
+                "login_method",
+                "provider",
+                "primary_authenticated_at",
+                "return_to",
+                "handoff_id",
+                "enrollment_auth_id",
+                "pending_secret_sealed",
+                "pending_encryption_key_version",
+                "authorized_factor_epoch",
+                "failed_attempts",
+                "max_attempts",
+                "expires_at",
+                "consumed_at",
+                "created_at",
+            )
+
+        val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
+        runtime.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val id = UUID.randomUUID()
+                insertMemberWithDefaultNotice(connection, id)
+                connection.prepareStatement("UPDATE public.users SET new_user_notice_pending = ? WHERE id = ?").use { statement ->
+                    statement.setObject(2, id)
+                    statement.setBoolean(1, true)
+                    statement.executeUpdate() shouldBe 1
+                    statement.setBoolean(1, false)
+                    statement.executeUpdate() shouldBe 1
+                }
+            } finally {
+                connection.rollback()
+            }
+        }
+    }
+
+    @Test
+    fun `V71 enforces authorized_factor_epoch on REPLACE challenges only`() {
+        val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
+        runtime.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val memberId = UUID.randomUUID()
+                insertMemberWithDefaultNotice(connection, memberId)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = null)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = 0)
+                assertChallengeEpochCheckRejected(connection, memberId, purpose = "LOGIN_CHALLENGE", authorizedFactorEpoch = 1)
+                insertChallengeRow(connection, memberId, purpose = "REPLACE", authorizedFactorEpoch = 1)
+                insertChallengeRow(connection, memberId, purpose = "LOGIN_CHALLENGE", authorizedFactorEpoch = null)
+            } finally {
+                connection.rollback()
+            }
+        }
+    }
+
+    private fun assertChallengeEpochCheckRejected(
+        connection: Connection,
+        memberId: UUID,
+        purpose: String,
+        authorizedFactorEpoch: Int?,
+    ) {
+        val savepoint = connection.setSavepoint()
+        try {
+            val ex =
+                shouldThrow<SQLException> {
+                    insertChallengeRow(connection, memberId, purpose, authorizedFactorEpoch)
+                }
+            ex.sqlState shouldBe "23514"
+            ex.message.shouldNotBeNull().shouldContain("chk_member_mfa_challenges_authorized_epoch")
+        } finally {
+            connection.rollback(savepoint)
+        }
+    }
+
+    private fun insertChallengeRow(
+        connection: Connection,
+        memberId: UUID,
+        purpose: String,
+        authorizedFactorEpoch: Int?,
+    ) {
+        val challengeId = UUID.randomUUID()
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.member_mfa_challenges (
+                    id, token_digest, member_id, purpose, login_method, provider,
+                    primary_authenticated_at, authorized_factor_epoch, expires_at
+                ) VALUES (?, ?, ?, ?, 'pwd', 'local', NOW(), ?, NOW() + INTERVAL '5 minutes')
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, challengeId)
+                statement.setString(2, "v71-epoch-$challengeId")
+                statement.setObject(3, memberId)
+                statement.setString(4, purpose)
+                if (authorizedFactorEpoch == null) {
+                    statement.setNull(5, java.sql.Types.INTEGER)
+                } else {
+                    statement.setInt(5, authorizedFactorEpoch)
+                }
+                statement.executeUpdate() shouldBe 1
+            }
+    }
+
+    private fun insertMemberWithDefaultNotice(
+        connection: Connection,
+        id: UUID,
+    ) {
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject)
+                VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, id)
+                statement.setString(2, "v71-$id@example.test")
+                statement.setString(3, id.toString())
+                statement.executeQuery().use { result ->
+                    result.next() shouldBe true
+                    result.getBoolean(1) shouldBe false
+                }
+            }
+    }
+
+    @Test
     fun `V8 adds the typed-template column and relaxes dialect to nullable`() {
         // template-hierarchy-design §5.1 (046): `type` is NOT NULL backfilled 'sql' — every
         // pre-V8 template is SQL by construction, so the default IS the truthful value — and
@@ -1974,6 +2127,10 @@ class FlywayMigrationIntegrationTest {
                 "lake_tables_managed",
                 "lake_table_definition_versions",
                 "lake_column_semantics",
+                // #1237 (V71) — management member MFA tables (metadata-db §5A, §8.7).
+                "member_authenticators",
+                "member_mfa_challenges",
+                "member_mfa_enrollment_authorizations",
                 "lake_deliveries",
                 "lake_delivery_attempts",
                 // #957 (V60) — the maintenance run rows (metadata-db §4.55).
@@ -2119,6 +2276,18 @@ class FlywayMigrationIntegrationTest {
                 "lake_table_references.lake_table_references_pkey",
                 "lake_tables.lake_tables_pkey",
                 "lake_tables.uq_lake_tables_datasource_namespace_name",
+                // #1237 (V71) — management member MFA PKs, digest UNIQUEs, open partial indexes, expiry indexes, and
+                // the challenge → enrollment-authorization FK index the authorization purge probes (r2 C7).
+                "member_authenticators.member_authenticators_pkey",
+                "member_mfa_challenges.idx_member_mfa_challenges_enrollment_auth",
+                "member_mfa_challenges.idx_member_mfa_challenges_expires_at",
+                "member_mfa_challenges.idx_member_mfa_challenges_member_open",
+                "member_mfa_challenges.member_mfa_challenges_pkey",
+                "member_mfa_challenges.uq_member_mfa_challenges_digest",
+                "member_mfa_enrollment_authorizations.idx_member_mfa_enroll_auth_expires_at",
+                "member_mfa_enrollment_authorizations.idx_member_mfa_enroll_auth_member_open",
+                "member_mfa_enrollment_authorizations.member_mfa_enrollment_authorizations_pkey",
+                "member_mfa_enrollment_authorizations.uq_member_mfa_enroll_auth_digest",
                 // #798 (V54) — the four PKs, a namespace / table name each registered once, one DRAFT per table.
                 "lake_deliveries.lake_deliveries_pkey",
                 "lake_deliveries.uq_lake_deliveries_key",
@@ -2456,6 +2625,19 @@ class FlywayMigrationIntegrationTest {
                 "chk_learned_facts_via",
                 // 137 (V27) — mail_sends.kind is the closed welcome | password_reset | new_user list.
                 "chk_mail_sends_kind",
+                // #1237 (V71) — management member MFA state, epoch, step, purpose, method, attempt, expiry, seed checks.
+                "chk_member_authenticators_active_seed",
+                "chk_member_authenticators_epoch",
+                "chk_member_authenticators_last_step",
+                "chk_member_authenticators_status",
+                "chk_member_mfa_challenges_attempts",
+                "chk_member_mfa_challenges_authorized_epoch",
+                "chk_member_mfa_challenges_expiry",
+                "chk_member_mfa_challenges_login_method",
+                "chk_member_mfa_challenges_pending_seed",
+                "chk_member_mfa_challenges_purpose",
+                "chk_member_mfa_enroll_auth_expiry",
+                "chk_member_mfa_enroll_auth_via",
                 // #376 (V48) — the evaluation history's state machine, closed lists and the outcomes bound (§4.37/§4.38).
                 "chk_parameter_evaluation_queries_codes",
                 "chk_parameter_evaluation_queries_outcome",

@@ -66,6 +66,11 @@ data class AuthProperties(
      * rule requires either a configured provider or this flag, and logs the acknowledgement.
      */
     val allowLocalOnly: Boolean = false,
+    /**
+     * `datapipelines.auth.oauth.*` (dp-auth-spec §4, configuration.md §3.4, #1237): OAuth toggle
+     * (defaults false; management MFA runs independently) and shared per-account MFA admission budget.
+     */
+    val oauth: OAuth = OAuth(),
 ) {
     data class Oidc(
         val providers: List<Provider> = emptyList(),
@@ -212,6 +217,16 @@ data class AuthProperties(
     data class Lockout(
         val maxFailures: Int = 5,
         val durationMinutes: Long = 15,
+    )
+
+    /**
+     * `datapipelines.auth.oauth.*` (#1237, dp-auth-spec §4): OAuth feature toggle and shared MFA
+     * per-account rate limit (5/min, range 1–10000). Management MFA is enforced regardless of
+     * [enabled]; only enabling OAuth requires an HTTPS [baseUrl] origin.
+     */
+    data class OAuth(
+        val enabled: Boolean = false,
+        val mfaPerAccount: Int = 5,
     )
 
     /**

@@ -143,10 +143,7 @@ class SchedulesShotsBrowserTest : BrowserSuite() {
         try {
             val v = session.page
             v.setViewportSize(1440, 900)
-            v.navigate("$baseUrl/login")
-            v.fill("#login-email", viewer.email)
-            v.fill("#login-password", viewer.oneTimePassword)
-            v.click("form button[type=submit]")
+            login(v, viewer.email, viewer.oneTimePassword)
             v.waitForURL("**/dashboard")
             // The page is already at /dashboard, so a URL wait is satisfied by the document from
             // BEFORE the switch and the schedules navigation raced the redirect (#354). The fixture

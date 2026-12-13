@@ -26,6 +26,8 @@
   --app-auth-dot-cell: 0.875rem;
   /* Record/prototype: subpixel illustrative grid dots. */
   --app-auth-dot-radius: 0.04375rem;
+  /* Keep the ordinary setup QR at its original size. Larger symbols have an intrinsic minimum. */
+  --app-mfa-qr-min-size: 13rem;
 }
 
 .app-auth-body { background: var(--surface-page); color: var(--text-primary); }
@@ -183,4 +185,85 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .app-auth *, .app-auth *::before, .app-auth *::after { transition: none !important; animation: none !important; }
+}
+
+/* #1237 — MFA ceremony card layout (pre-session password, enroll, challenge, replace). */
+.app-mfa-card {
+  width: 100%;
+  max-width: 28rem;
+  margin-inline: auto;
+  padding: var(--space-8);
+  background: var(--surface-default);
+  border: var(--space-px) solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+.app-mfa-card h1 {
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  margin: var(--space-2) 0 var(--space-3);
+}
+.app-mfa-subtitle {
+  font-size: var(--app-text-support);
+  color: var(--text-secondary);
+  line-height: var(--leading-relaxed);
+  margin: 0 0 var(--space-6);
+}
+.app-mfa-account {
+  font-size: var(--app-text-badge);
+  color: var(--text-muted);
+  margin: 0 0 var(--space-5);
+  overflow-wrap: anywhere;
+}
+.app-mfa-qr-box {
+  display: flex;
+  justify-content: safe center;
+  overflow-x: auto;
+  padding: var(--space-4);
+  margin: 0 0 var(--space-5);
+  background: var(--surface-raised);
+  border: var(--space-px) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.app-mfa-qr {
+  flex: none;
+  min-width: var(--app-mfa-qr-min-size);
+  width: auto;
+  height: auto;
+  max-width: none;
+  display: block;
+}
+.app-mfa-secret-block {
+  padding: var(--space-3);
+  margin: 0 0 var(--space-5);
+  background: var(--surface-inset);
+  border: var(--space-px) solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--app-text-badge);
+  overflow-wrap: anywhere;
+}
+.app-mfa-secret-label {
+  display: block;
+  font-family: var(--font-sans);
+  font-size: var(--app-text-meta);
+  color: var(--text-muted);
+  margin-bottom: var(--space-1);
+}
+.app-mfa-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+.app-mfa-cancel-form {
+  margin-top: var(--space-4);
+}
+.app-mfa-card .ds-button {
+  width: 100%;
+  justify-content: center;
+}
+.app-mfa-card .ds-input {
+  width: 100%;
 }

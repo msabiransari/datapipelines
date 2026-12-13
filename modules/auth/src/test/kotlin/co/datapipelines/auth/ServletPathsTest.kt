@@ -76,7 +76,7 @@ class ServletPathsTest {
                 User(userId, "u@c.com", "U", null, "kc", "s", true, false, Instant.now(), Instant.now(), null),
             )
         val filter =
-            JwtAuthenticationFilter(jwtService, mockk<UserService>(), ClientAddressResolver(emptyList()), mockk<PrincipalLiveness>())
+            JwtAuthenticationFilter(jwtService, mockk<MfaRepository>(), AuthProperties(), ClientAddressResolver(emptyList()))
 
         val request =
             request("/dp", "/dp/mcp").apply {

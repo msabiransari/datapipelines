@@ -48,7 +48,7 @@ internal object LakeTestDb {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = postgres.jdbcUrl
-                username = postgres.username
+                username = MetadataLogins.RUNTIME
                 password = postgres.password
                 maximumPoolSize = POOL_SIZE
             },
@@ -60,7 +60,11 @@ internal object LakeTestDb {
     val leases: LakeLeases by lazy { LakeLeases(jdbc, holderInstance = "lake-test") }
 
     /** The migrated database as the lake's catalog sees it (DriverManager, never the Hikari pool). */
-    fun catalogDatabase(url: String = urlFor(DATABASE)): CatalogDatabase = CatalogDatabase(url, postgres.username, postgres.password)
+    fun catalogDatabase(url: String = urlFor(DATABASE)): CatalogDatabase {
+        // The migrated database is the application's, so the catalog reaches it as the application does (#1236).
+        val login = if ("/$DATABASE" in url) MetadataLogins.RUNTIME else postgres.username
+        return CatalogDatabase(url, login, postgres.password)
+    }
 
     /** A plain JDBC URL to [database] on the container, without SSL/GSS negotiation (the proxy parses the protocol). */
     fun urlFor(
@@ -80,7 +84,7 @@ internal object LakeTestDb {
 
     /** Empties every table the lake writes and puts the catalog back in `normal` mode. TRUNCATE fires no row trigger. */
     fun reset() {
-        jdbc.execute("TRUNCATE iceberg_tables, iceberg_namespace_properties, lake_leases, lake_table_revisions RESTART IDENTITY")
+        ownerJdbc.execute("TRUNCATE iceberg_tables, iceberg_namespace_properties, lake_leases, lake_table_revisions RESTART IDENTITY")
         jdbc.execute("UPDATE lake_control SET mode = 'normal'")
     }
 
@@ -107,6 +111,14 @@ internal object LakeTestDb {
         return (outcome as? LeaseOutcome.Acquired)?.lease ?: error("lease $kind $name not acquired: $outcome")
     }
 
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): `TRUNCATE`, DDL and
+     * the trigger switches a fixture needs. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
+    }
+
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
         DriverManager.getConnection(urlFor(container, "postgres"), container.username, container.password).use { connection ->
@@ -119,8 +131,9 @@ internal object LakeTestDb {
                 statement.execute("""CREATE DATABASE "$DATABASE" OWNER "${container.username}"""")
             }
         }
-        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, container.username, container.password))
-        migrations().forEach { jdbc.execute(it.readText()) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        migrations().forEach { jdbc.execute(MetadataLogins.migration(it.readText())) }
     }
 
     /** The shipped migrations, version order — derived, never pinned (the modules' `ShippedMigrations`). */

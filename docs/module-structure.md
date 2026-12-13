@@ -1,9 +1,9 @@
 # Module Structure Specification
 
-**Status:** v1.35 (frozen contract — additive-only changes after this point)
+**Status:** v1.37 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** (all other specs — this spec operationalizes them into code structure)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -104,7 +104,7 @@ datapipelines/
 #### Persistence ownership rule (normative)
 
 1. **Repositories live in their owning domain module**, never in a shared `persistence` module and never in `web`. Each owning module takes `org.springframework:spring-jdbc` (via `spring-boot-starter-jdbc`) and uses `NamedParameterJdbcTemplate` per §8.1.
-2. **The schema is owned by one module: `app`.** The Flyway dependency (`flyway-core` + `flyway-database-postgresql`) and every migration script under `src/main/resources/db/migration/` live in `app` only. Domain modules read and write tables; they never create or alter them. DDL authority is [Metadata DB §4](metadata-db.md#4-table-definitions); the migration file layout is [Metadata DB §7.1](metadata-db.md#71-file-structure).
+2. **The schema is owned by one module: `app`.** The Flyway dependency (`flyway-core` + `flyway-database-postgresql`) and every migration script under `src/main/resources/db/migration/` live in `app` only. Domain modules read and write tables; they never create or alter them. Since #1236 they could not if they tried: the application's login owns nothing, and only the migration login, which `app`'s Flyway alone uses, may alter the schema ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)). DDL authority is [Metadata DB §4](metadata-db.md#4-table-definitions); the migration file layout is [Metadata DB §7.1](metadata-db.md#71-file-structure).
 3. **Redis is a dependency of exactly two modules**: `dag` (result store, idempotency keys, cancellation flags) and `web` (post-completion SSE event log, per-user rate-limit counters, and — since 050 — the datasource pool-invalidation pub/sub channel, the one Redis *message* beside all the Redis *state*). Both take `spring-boot-starter-data-redis` (Lettuce client, the starter's default). No other module talks to Redis.
 4. **The `DataSource` bean for the metadata DB is a single app-level bean** (Spring Boot autoconfiguration from the `spring.datasource.*` keys defined in [configuration.md §3](configuration.md)). Modules inject `NamedParameterJdbcTemplate`, never construct their own pool. This is distinct from the *user* datasource pools owned by `ConnectionPoolManager` in the `datasources` module.
 
@@ -550,7 +550,7 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 - `org.springframework.boot:spring-boot-starter-web` — serves the root-level `/health` and `/ready` probes (rest-api.md §11), which lived here from P0 (added 2026-08-07; if the probe controller moves to `web`, this dependency reverts with it — the §4.2 internal table is unaffected either way).
 - `org.springframework.boot:spring-boot-starter-actuator`
 - `io.micrometer:micrometer-registry-prometheus` (`runtimeOnly`, BOM-managed; #708) — the Prometheus registry behind `/actuator/prometheus` on the management port ([Observability §4.2](observability.md#42-exposure)). It lives in `app` because which registry exports the meters is a deployment concern: the library modules register meters against `micrometer-core`'s `MeterRegistry` only and never name a backend.
-- `org.flywaydb:flyway-core` + `org.flywaydb:flyway-database-postgresql` — schema migration. **This module is the only one that depends on Flyway** (§3.1 rule 2). The Postgres module is a separate artifact since Flyway 10 and is required for a Postgres target.
+- `org.flywaydb:flyway-core` + `org.flywaydb:flyway-database-postgresql` — schema migration. **This module is the only one that depends on Flyway** (§3.1 rule 2). `flyway-core` is on its compile classpath (#1236): `MetadataLoginGuard` is the strategy Boot runs the migrations through. The Postgres module is a separate artifact since Flyway 10 and is required for a Postgres target.
 - `org.postgresql:postgresql` — the metadata-DB driver at runtime (also bundled by `datasources` for user datasources; the version catalog pins it once).
 
 **Public API:**
@@ -1147,6 +1147,8 @@ Konsist tests (pinned in the catalog, TEST dependency only):
 
 Konsist lives in existing test source sets only — no dedicated Gradle module.
 
+ZXing Core is an independent QR decoder used by `modules/auth` unit tests and `tests/browser-tests` browser tests (`testImplementation` in both). The product encodes its own setup image and carries no ZXing dependency.
+
 ---
 
 ## 8. Spring Boot Conventions
@@ -1424,6 +1426,8 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |
+| 2026-12-11 | v1.36 | 1236 (#1236) — renumbered at sync after #1248's v1.35 | **§3.1 rule 2, §5.10:** the application's database login cannot alter the schema; `app` compiles against `flyway-core`. |
 | 2026-12-11 | v1.35 | 1248 (#1248, DP Locale typed presentation) | **§5.25:** `locale` gains the typed display — `SitePresentations`, its field descriptors, values and errors. `typesystem` becomes an `api` dependency, because a descriptor names a `LogicalType`. No new module or edge. |
 | 2026-12-11 | v1.34 | 1247 (#1247, DP Locale message packs) | New layer-1 module `locale`, the shipped message packs of the presentation locale (§3 list and matrix row, §4.1 box, §4.2 row `typesystem` and note, new §5.25). No consumer declares it yet. |
 | 2026-12-11 | v1.33 | 1229 (#1229) | **§5.1:** the shared DuckDB JDBC guard includes standing refusals for reviewed engine capabilities. |

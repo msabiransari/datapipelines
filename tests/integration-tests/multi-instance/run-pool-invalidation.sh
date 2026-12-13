@@ -90,8 +90,9 @@ if [ ! -f deploy/secrets.env ]; then
   cp "$SRC" deploy/secrets.env
   echo "copied deploy/secrets.env from $SRC (secrets stay local; file is git-ignored)"
 fi
-DB_PASSWORD=$(grep -E '^SPRING_DATASOURCE_PASSWORD=' deploy/secrets.env | head -1 | cut -d= -f2- | tr -d '"')
-[ -n "$DB_PASSWORD" ] || fail "SPRING_DATASOURCE_PASSWORD not found in deploy/secrets.env"
+for key in SPRING_DATASOURCE_PASSWORD SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD; do
+  grep -qE "^$key=." deploy/secrets.env || fail "$key not found in deploy/secrets.env (docs/deployment.md §4.1.1)"
+done
 "${COMPOSE[@]}" config --quiet || fail "compose config invalid"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" .
 echo "image: $(docker image inspect "$IMAGE" --format '{{.Id}} {{.Created}}')"
@@ -137,19 +138,16 @@ echo "API key minted: ${API_KEY:0:12}…"
 rm -f "$JAR1"
 
 # ---------------------------------------------------------------- fixtures
-say "fixtures: second PG login, pg-meta datasource, current_user template + pipeline"
+say "fixtures: second PG login, pg-business datasource, current_user template + pipeline"
+. tests/integration-tests/multi-instance/business-db.sh
+create_business_database
 # The distinguishable identity: after the PUT, app2's rebuilt pool connects as mi050_b
-# (same password as the metadata user — the PUT keeps the stored credential).
-docker exec "$PG" psql -U datapipelines -d datapipelines -tAc \
-  "CREATE ROLE mi050_b LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null 2>&1 \
-  || docker exec "$PG" psql -U datapipelines -d datapipelines -tAc \
-    "ALTER ROLE mi050_b LOGIN PASSWORD '$DB_PASSWORD'" >/dev/null
-docker exec "$PG" psql -U datapipelines -d datapipelines -tAc \
-  "GRANT CONNECT ON DATABASE datapipelines TO mi050_b" >/dev/null
-echo "second PG login mi050_b ready (same password as datapipelines)"
+# (same password as the business user — the PUT keeps the stored credential).
+psql_business_admin datapipelines "CREATE ROLE mi050_b LOGIN PASSWORD '$BUSINESS_PASSWORD'"
+echo "second PG login mi050_b ready (same password as $BUSINESS_USER)"
 
 CODE=$(curl -s -o /tmp/mi050-ds.json -w '%{http_code}' -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"pg-meta\",\"display_name\":\"Metadata PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/datapipelines\",\"username\":\"datapipelines\",\"password\":\"$DB_PASSWORD\"}" \
+  -d "{\"name\":\"pg-business\",\"display_name\":\"Business PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/$BUSINESS_DB\",\"username\":\"$BUSINESS_USER\",\"password\":\"$BUSINESS_PASSWORD\"}" \
   "http://localhost:$APP1_PORT/api/v1/datasources")
 [ "$CODE" = "201" ] || { cat /tmp/mi050-ds.json; fail "datasource create answered $CODE"; }
 
@@ -159,7 +157,7 @@ CODE=$(curl -s -o /tmp/mi050-tpl.json -w '%{http_code}' -H "DP-API-Key: $API_KEY
 [ "$CODE" = "201" ] || { cat /tmp/mi050-tpl.json; fail "template create answered $CODE"; }
 
 PIPE_JSON=$(curl -s -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d '{"schema_version":1,"name":"mi050_whoami","display_name":"MI050 Whoami","description":"050 pool-invalidation harness: one DQL node reading current_user, caller output.","parameters":{},"nodes":[{"id":"who","description":"current_user","type":"DQL","source":"pg-meta","template":{"id":"pg_who.sql","version":1},"depends_on":[]}]}' \
+  -d '{"schema_version":1,"name":"mi050_whoami","display_name":"MI050 Whoami","description":"050 pool-invalidation harness: one DQL node reading current_user, caller output.","parameters":{},"nodes":[{"id":"who","description":"current_user","type":"DQL","source":"pg-business","template":{"id":"pg_who.sql","version":1},"depends_on":[]}]}' \
   "http://localhost:$APP1_PORT/api/v1/pipelines")
 PIPELINE_ID=$(echo "$PIPE_JSON" | jq -r '.data.id // empty')
 [ -n "$PIPELINE_ID" ] || fail "pipeline create failed: $PIPE_JSON"
@@ -170,13 +168,13 @@ say "step 1: execute on app2 (:$APP2_PORT) — warms app2's pool from the OLD ro
 EXEC1=$(execute_on $APP2_PORT)
 USER1=$(result_user "$EXEC1")
 echo "execution $EXEC1 served by app2 → current_user=$USER1"
-[ "$USER1" = "datapipelines" ] || fail "expected the OLD row's user (datapipelines), got $USER1"
+[ "$USER1" = "$BUSINESS_USER" ] || fail "expected the OLD row's user ($BUSINESS_USER), got $USER1"
 docker logs "$APP2" 2>&1 | grep -c 'pool_invalidated_remotely' | sed 's/^/  app2 remote-invalidation lines so far: /' || true
 
 say "step 2: PUT the datasource on app1 (:$APP1_PORT) — username → mi050_b (password kept)"
 CODE=$(curl -s -o /tmp/mi050-put.json -w '%{http_code}' -X PUT -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d "{\"display_name\":\"Metadata PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/datapipelines\",\"username\":\"mi050_b\"}" \
-  "http://localhost:$APP1_PORT/api/v1/datasources/pg-meta")
+  -d "{\"display_name\":\"Business PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/$BUSINESS_DB\",\"username\":\"mi050_b\"}" \
+  "http://localhost:$APP1_PORT/api/v1/datasources/pg-business")
 [ "$CODE" = "200" ] || { cat /tmp/mi050-put.json; fail "datasource PUT answered $CODE"; }
 echo "PUT on app1 answered 200 — row committed, local pool evicted synchronously, name published"
 

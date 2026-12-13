@@ -307,6 +307,9 @@ scaffold_secrets_env() {
   DP_GEN_HEX_A=$(openssl rand -hex 24) \
   DP_GEN_HEX_B=$(openssl rand -hex 24) \
   DP_GEN_HEX_C=$(openssl rand -hex 24) \
+  DP_GEN_HEX_D=$(openssl rand -hex 24) \
+  DP_GEN_B64_24C=$(openssl rand -base64 24) \
+  DP_GEN_B64_24D=$(openssl rand -base64 24) \
   DP_APP_URL="$APP_URL" \
   python3 - "$SECRETS_TEMPLATE" "$SECRETS_ENV" <<'PY'
 import os, re, sys
@@ -320,11 +323,14 @@ FILL = {
     "DATAPIPELINES_JWT_SECRET": os.environ["DP_GEN_B64_32"],
     "DATAPIPELINES_DB_ENCRYPTION_KEY": os.environ["DP_GEN_B64_32B"],
     "SPRING_DATASOURCE_PASSWORD": os.environ["DP_GEN_B64_24"],
+    "SPRING_FLYWAY_PASSWORD": os.environ["DP_GEN_B64_24C"],
+    "POSTGRES_PASSWORD": os.environ["DP_GEN_B64_24D"],
     "DATAPIPELINES_REDIS_PASSWORD": os.environ["DP_GEN_B64_24B"],
     "DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD": os.environ["DP_GEN_PW"],
     "SAMPLE_PG_PASSWORD": os.environ["DP_GEN_HEX_A"],
     "SAMPLE_MYSQL_PASSWORD": os.environ["DP_GEN_HEX_B"],
     "SAMPLE_MYSQL_ROOT_PASSWORD": os.environ["DP_GEN_HEX_C"],
+    "SAMPLE_PG_PROVISION_PASSWORD": os.environ["DP_GEN_HEX_D"],
     "DATAPIPELINES_AUTH_BASE_URL": os.environ["DP_APP_URL"],
     "DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL": "admin@local.test",
 }
@@ -383,6 +389,28 @@ scaffold_only() {
          a laptop.
     2. ./app.sh --start [--demo nyc,trade]
 EOM
+}
+
+# #1236 — the metadata database's logins, before anything is built or started. A deploy/secrets.env
+# that predates them names one of the three passwords, and Compose would start the database with the
+# other two empty; say what to add instead. This script never writes into an existing secrets file.
+require_database_logins() {
+  local key missing=() keys=(SPRING_DATASOURCE_PASSWORD SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD)
+  if ((DEMO_NYC)); then keys+=(SAMPLE_PG_PROVISION_PASSWORD); fi
+  for key in "${keys[@]}"; do
+    [[ -n $(effective "$key") ]] || missing+=("$key")
+  done
+  ((${#missing[@]})) || return 0
+  die "$SECRETS_ENV has no value for: ${missing[*]}.
+    The metadata database now has a login for the application, one for its migrations and
+    one for the database's own administrator (docs/deployment.md §4.1.1). Nothing was started
+    and nothing changed. If this installation already holds data:
+      1. POSTGRES_PASSWORD=<what SPRING_DATASOURCE_PASSWORD is in that file now>
+         PostgreSQL keeps the password its volume was created with, so this one is not new.
+      2. SPRING_DATASOURCE_PASSWORD=<new>, SPRING_FLYWAY_PASSWORD=<new>, and for --demo nyc
+         SAMPLE_PG_PROVISION_PASSWORD=<new>: 'openssl rand -hex 24' makes one.
+      3. If the file sets SPRING_DATASOURCE_USERNAME, delete that line.
+    Then start again: your data stays, and docs/deployment.md §8.3 says what happens."
 }
 
 # ---------------------------------------------------------------- build
@@ -477,8 +505,8 @@ sys.exit(0 if any(r.get("State") == "running" for r in rows) else 1)
 # psql yet), and the caller falls back to describing the file honestly.
 seeded_admin() { # -> "<email>|<must_change_password>"  (empty when none)
   "${COMPOSE[@]}" exec -T postgres \
-    psql -qtAX -U datapipelines -d datapipelines \
-    -c "SELECT email || '|' || must_change_password FROM users WHERE provider = 'bootstrap' ORDER BY created_at LIMIT 1" \
+    sh -c 'psql -qtAX -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' seeded-admin \
+    "SELECT email || '|' || must_change_password FROM users WHERE provider = 'bootstrap' ORDER BY created_at LIMIT 1" \
     2>/dev/null | tr -d '[:space:]' || true
 }
 
@@ -553,6 +581,9 @@ wait_until_healthy() {
     if ! app_container_running; then
       echo "---- app container, last 40 log lines ----"
       "${COMPOSE[@]}" logs --tail 40 datapipelines || true
+      # The app is not started at all when the step before it fails, and its own log is then empty.
+      echo "---- database logins step (postgres-roles), last 20 log lines ----"
+      "${COMPOSE[@]}" logs --tail 20 postgres-roles || true
       die "the app container is not running — full logs: ./app.sh --logs"
     fi
     # A progress line every 15s: silence for six minutes is indistinguishable from a hang,
@@ -580,7 +611,7 @@ EOM
 # loaders with exit 1 and --start reported success). The list is what SHOULD have run
 # for the families asked for — a model query could only say what did.
 demo_loader_services() {
-  if ((DEMO_NYC)); then printf '%s\n' sample-data sample-data-mysql; fi
+  if ((DEMO_NYC)); then printf '%s\n' sample-data-roles sample-data sample-data-mysql; fi
   if ((DEMO_TRADE)); then printf '%s\n' sample-data-trade sample-data-trade-mysql; fi
   if ((DEMO_LAKE)); then printf '%s\n' sample-data-lake; fi
 }
@@ -660,6 +691,7 @@ start() {
   [[ -f $SECRETS_ENV ]] || seeds_now=true
   scaffold_secrets_env
   assemble_compose # the file may have just been created; the list must carry it
+  require_database_logins
   if ((do_build)); then
     build
   else

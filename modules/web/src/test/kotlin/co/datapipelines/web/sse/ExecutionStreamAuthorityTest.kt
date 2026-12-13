@@ -7,8 +7,12 @@ import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.LastUsedWorkspaceStore
+import co.datapipelines.auth.LiveSessionAuthority
+import co.datapipelines.auth.MfaFactorStatus
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.User
+import co.datapipelines.auth.UserKind
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.Workspace
 import co.datapipelines.auth.WorkspaceContentCheck
@@ -28,6 +32,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DataAccessResourceFailureException
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -46,6 +51,7 @@ class ExecutionStreamAuthorityTest {
     private val repository = mockk<WorkspaceRepository>()
     private val executions = mockk<ExecutionRepository>()
     private val users = mockk<UserService>()
+    private val mfaRepository = mockk<MfaRepository>()
 
     private val userId = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
@@ -55,16 +61,19 @@ class ExecutionStreamAuthorityTest {
         Workspace(UUID.randomUUID(), "other", "other", isPersonal = false, createdBy = null, isDeleted = false, createdAt = Instant.now())
 
     /** The open-time snapshot: the member was an author with `acme` resolved, claim stamped. */
-    private fun subscriberAtOpen(superAdmin: Boolean = false) =
-        AuthenticatedPrincipal(
-            userId = userId,
-            email = "member@acme.test",
-            displayName = "Member",
-            authMethod = AuthMethod.OIDC,
-            workspaceName = "acme",
-            workspace = WorkspaceContext(ws.id, "acme", WorkspaceRole.AUTHOR),
-            superAdmin = superAdmin,
-        )
+    private fun subscriberAtOpen(
+        superAdmin: Boolean = false,
+        mfaEpoch: Int? = 1,
+    ) = AuthenticatedPrincipal(
+        userId = userId,
+        email = "member@acme.test",
+        displayName = "Member",
+        authMethod = AuthMethod.OIDC,
+        workspaceName = "acme",
+        workspace = WorkspaceContext(ws.id, "acme", WorkspaceRole.AUTHOR),
+        superAdmin = superAdmin,
+        mfaEpoch = mfaEpoch,
+    )
 
     private fun authority(nowMillis: () -> Long = System::currentTimeMillis) =
         ExecutionStreamAuthority(
@@ -72,12 +81,26 @@ class ExecutionStreamAuthorityTest {
             PrincipalLiveness(users, WorkspaceLiveness { true }),
             workspaceService(),
             users,
+            mfaRepository,
             nowMillis,
         )
 
-    private fun liveUser(isAdmin: Boolean = false) {
+    private fun liveUser(
+        isAdmin: Boolean = false,
+        factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
+        factorEpoch: Int? = 1,
+    ) {
         every { users.isActive(userId) } returns true
         every { users.snapshot(userId) } returns userRow(isAdmin)
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+            LiveSessionAuthority(
+                userId = userId,
+                isActive = true,
+                isAdmin = isAdmin,
+                kind = UserKind.HUMAN,
+                factorStatus = factorStatus,
+                factorEpoch = factorEpoch,
+            )
     }
 
     private fun userRow(admin: Boolean): User = mockk { every { isAdmin } returns admin }
@@ -335,6 +358,27 @@ class ExecutionStreamAuthorityTest {
 
         stream.isRevoked shouldBe true
         stream.isExpired shouldBe false
+    }
+
+    @Test
+    fun `live MFA assurance allows matching epoch and revokes reset epoch, inactive factor, missing epoch, or DB failure (#1237 r9 C1)`() {
+        memberships(WorkspaceRole.AUTHOR)
+        ownRun()
+
+        liveUser(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.ALLOWED
+
+        liveUser(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 2)
+        authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
+
+        liveUser(factorStatus = MfaFactorStatus.INACTIVE, factorEpoch = 1)
+        authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
+
+        liveUser(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
+        authority().verdict(subscriberAtOpen(mfaEpoch = null), executionId) shouldBe StreamVerdict.REVOKED
+
+        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
+        authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
     }
 
     private fun workspaceService() =

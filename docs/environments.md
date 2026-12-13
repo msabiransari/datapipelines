@@ -180,7 +180,7 @@ java -jar datapipelines-app.jar
 
 `set -a` exports every variable the files assign; `set +a` stops. That is the whole integration — and the profile carrying the posture's defaults is selected by `DATAPIPELINES_POSTURE` alone, with no `SPRING_PROFILES_ACTIVE` in sight.
 
-**No inversions.** Before 2026-09-06 a laptop had to load a third file *after* the secrets, to undo a database password and a Redis `requirepass` that belonged to a different machine. `deploy/compose.laptop-infra.yml` now starts its Postgres and Redis from the same two variables the application binds, so there is one value per credential and the order never has to be argued with.
+**No inversions.** Before 2026-09-06 a laptop had to load a third file *after* the secrets, to undo a database password and a Redis `requirepass` that belonged to a different machine. `deploy/compose.laptop-infra.yml` now starts its Postgres and Redis from the same variables the application binds, so there is one value per credential and the order never has to be argued with.
 
 ### systemd
 
@@ -191,14 +191,17 @@ EnvironmentFile=/etc/datapipelines/secrets.env
 ExecStart=/usr/bin/java -jar /opt/datapipelines/app.jar
 ```
 
-Two lines, and `systemd` applies them in order — the same precedence as everything else here.
+Two lines, and `systemd` applies them in order — the same precedence as everything else here. Leave `POSTGRES_PASSWORD` and `SAMPLE_PG_PROVISION_PASSWORD` out of that `secrets.env`: they are for the step that sets up the database ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)), and the application has no use for a database administrator's password.
 
 ### Kubernetes
 
 ```bash
 kubectl create configmap dp-defaults --from-env-file=deploy/env/defaults.env
-kubectl create secret generic dp-secrets --from-env-file=deploy/secrets.env
+grep -vE '^(POSTGRES_|SAMPLE_)' deploy/secrets.env > app-secrets.env   # the application's secrets only
+kubectl create secret generic dp-secrets --from-env-file=app-secrets.env && rm app-secrets.env
 ```
+
+The `grep` leaves out the database administrator's and the sample loader's passwords: the pod must not hold them. Create the two logins the application does use before the first pod starts ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)).
 
 then, in the pod spec:
 
@@ -248,6 +251,8 @@ A secret is anything that would let someone else act as this deployment, or read
 - `DATAPIPELINES_JWT_SECRET` — forges any session if leaked.
 - `DATAPIPELINES_DB_ENCRYPTION_KEY` — decrypts every stored datasource credential. **Back it up before you need it:** losing it makes those credentials unrecoverable.
 - `SPRING_DATASOURCE_PASSWORD`, `DATAPIPELINES_REDIS_PASSWORD` — the infrastructure.
+- `SPRING_FLYWAY_PASSWORD` — the login that owns the metadata database's schema ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)).
+- `POSTGRES_PASSWORD`, `SAMPLE_PG_PROVISION_PASSWORD` — a database administrator and the sample loader. Compose needs them; **the application never does, and must not be given them** (§4, Kubernetes and systemd).
 - `GOOGLE_CLIENT_SECRET` (or your own provider's).
 - `DATAPIPELINES_DEPLOYMENT_PROMOTION_SERVER_KEY` and `..._TARGET_KEY` — bearer credentials between two deployments.
 - `DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD` — a one-time admin credential, and refused under `hardened` for that reason.
@@ -309,8 +314,8 @@ docker compose -f deploy/compose.yml logs datapipelines | grep config.posture   
 ```
 
 Five lines, because the file you would otherwise have hand-assembled is generated. Without
-`app.sh` it is `cp deploy/secrets.env.example deploy/secrets.env`, `chmod 600`, and four
-`openssl rand -base64 32 | 24` values pasted into the four keys section 1 names.
+`app.sh` it is `cp deploy/secrets.env.example deploy/secrets.env`, `chmod 600`, and six
+`openssl rand -base64 32 | 24` values pasted into the six keys section 1 names.
 
 Line 5 prints what the deployment thinks it is:
 
@@ -326,7 +331,8 @@ chmod 600 /etc/datapipelines/secrets.env                           # 2
 $EDITOR /etc/datapipelines/secrets.env                             # 3  the secrets, plus
                                                                    #    DATAPIPELINES_ENV,
                                                                    #    DATAPIPELINES_POSTURE,
-                                                                   #    SPRING_DATASOURCE_URL,
+                                                                   #    SPRING_DATASOURCE_URL and _USERNAME,
+                                                                   #    SPRING_FLYWAY_USER,
                                                                    #    DATAPIPELINES_REDIS_HOST
 set -a                                                             # 4
 . deploy/env/defaults.env                                          # 5
@@ -347,6 +353,7 @@ To evaluate the product instead, on a laptop, the whole thing is one line — `.
 
 | Date | Version | Change |
 |---|---|---|
+| 2026-12-11 | v1.9 | §4, §6, §9 (#1236): the metadata database has a runtime login and a migration login; the administrator's and the sample loader's passwords stay out of the application's environment. |
 | 2026-12-04 | v1.8 | §7: an API is promoted only to a level-2 target, as its own row with the same version numbers; against a level-1 target no API is listed. |
 | 2026-12-02 | v1.7 | §7 (#523): the two servers may be upgraded in either order — a new sender refuses an older target before the first push (`steps_unsupported`), a new target refuses an older sender whole (`sender_outdated`); no API is promoted until #879. |
 | 2026-12-01 | v1.6 | §7 (#1152): a receiver can also send — a chain is each server pointing at the next as its one target; links versioning §10.1. |

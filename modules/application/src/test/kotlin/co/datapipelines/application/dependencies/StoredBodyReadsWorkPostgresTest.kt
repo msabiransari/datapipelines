@@ -43,7 +43,7 @@ import java.time.Instant
  */
 class StoredBodyReadsWorkPostgresTest {
     private val jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
-    private val seed = ReleaseArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
 
     /** The read under control: the statement it marks, the column read inside its bracket, and the read the clock moves at. */
     enum class Read(

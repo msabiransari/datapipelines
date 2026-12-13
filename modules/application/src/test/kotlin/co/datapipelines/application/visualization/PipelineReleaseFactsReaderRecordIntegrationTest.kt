@@ -1,5 +1,6 @@
 package co.datapipelines.application.visualization
 
+import co.datapipelines.application.MetadataLogins
 import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.pipeline.CreateLifecycle
@@ -69,16 +70,17 @@ class PipelineReleaseFactsReaderRecordIntegrationTest {
     fun setUp() {
         // The discipline every suite on this shared database follows: clean what it touches,
         // re-seed the V4-seeded default workspace sibling specs truncate away.
-        jdbc.jdbcTemplate.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) " +
                 "VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )
         owner = insertUser()
-        jdbc.jdbcTemplate.execute("DROP TABLE IF EXISTS e328_source")
+        SharedPostgres.ownerJdbc.execute("DROP TABLE IF EXISTS e328_source")
         // The REAL datasource table: the release's record is read from it once, then the table
         // changes underneath.
-        jdbc.jdbcTemplate.execute("CREATE TABLE e328_source (month DATE NOT NULL, amount NUMERIC(12,2))")
+        SharedPostgres.ownerJdbc.execute("CREATE TABLE e328_source (month DATE NOT NULL, amount NUMERIC(12,2))")
+        SharedPostgres.ownerJdbc.execute("GRANT SELECT ON e328_source TO ${MetadataLogins.RUNTIME}")
     }
 
     /** The one-node DQL pipeline body over `e328_source`, whose single node is the caller. */
@@ -142,7 +144,7 @@ class PipelineReleaseFactsReaderRecordIntegrationTest {
 
         // The datasource changes underneath — the column's type widens. The RELEASE's answer
         // must not move: it is read from the record, never from the live schema.
-        jdbc.jdbcTemplate.execute("ALTER TABLE e328_source ALTER COLUMN amount TYPE NUMERIC(12,4)")
+        SharedPostgres.ownerJdbc.execute("ALTER TABLE e328_source ALTER COLUMN amount TYPE NUMERIC(12,4)")
         val after = checkNotNull(reader.releaseOf(WORKSPACE, ArtifactRef("e328/released", released.version.version)))
         after.outputColumns shouldBe fact.outputColumns
     }

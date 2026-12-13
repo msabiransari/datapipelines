@@ -4,6 +4,7 @@ import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
+import org.springframework.dao.DataAccessException
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.filter.OncePerRequestFilter
@@ -77,28 +78,7 @@ class WorkspaceResolutionFilter(
             }
 
             AuthMethod.OIDC -> {
-                val resolved =
-                    if (switch != null) {
-                        val context =
-                            try {
-                                workspaceService.resolveSwitch(principal, switch)
-                            } catch (e: WorkspaceNotFoundException) {
-                                log.info(
-                                    "DP-Workspace switch refused user_id={} path={} client={}",
-                                    principal.userId,
-                                    request.requestURI,
-                                    clientAddressResolver.clientAddressOf(request),
-                                )
-                                authErrorWriter.write(request, response, e)
-                                return
-                            }
-                        lastUsedWorkspaceStore?.recordUsed(principal.userId, context.name)
-                        context
-                    } else {
-                        workspaceService.resolveForSession(principal, principal.workspaceName)
-                    }
-                SecurityContextHolder.getContext().authentication =
-                    UsernamePasswordAuthenticationToken(principal.copy(workspace = resolved), null, authentication.authorities)
+                if (!handleOidcWorkspace(principal, switch, authentication.authorities, request, response)) return
             }
 
             AuthMethod.PROMOTION -> {
@@ -117,6 +97,64 @@ class WorkspaceResolutionFilter(
             }
         }
         filterChain.doFilter(request, response)
+    }
+
+    private fun handleOidcWorkspace(
+        principal: AuthenticatedPrincipal,
+        switch: String?,
+        authorities: Collection<org.springframework.security.core.GrantedAuthority>,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): Boolean {
+        val resolved =
+            try {
+                resolveSessionWorkspace(principal, switch, request, response)
+            } catch (e: DataAccessException) {
+                log.warn(
+                    "Workspace resolution unavailable user_id={} path={} client={} cause={}",
+                    principal.userId,
+                    request.requestURI,
+                    clientAddressResolver.clientAddressOf(request),
+                    e.javaClass.simpleName,
+                )
+                authErrorWriter.write(request, response, AuthorizationUnavailableException(cause = e))
+                return false
+            }
+        if (resolved.aborted) return false
+        SecurityContextHolder.getContext().authentication =
+            UsernamePasswordAuthenticationToken(principal.copy(workspace = resolved.context), null, authorities)
+        return true
+    }
+
+    private data class WorkspaceResolutionOutcome(
+        val context: WorkspaceContext?,
+        val aborted: Boolean = false,
+    )
+
+    private fun resolveSessionWorkspace(
+        principal: AuthenticatedPrincipal,
+        switch: String?,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): WorkspaceResolutionOutcome {
+        if (switch == null) {
+            return WorkspaceResolutionOutcome(workspaceService.resolveForSession(principal, principal.workspaceName))
+        }
+        val context =
+            try {
+                workspaceService.resolveSwitch(principal, switch)
+            } catch (e: WorkspaceNotFoundException) {
+                log.info(
+                    "DP-Workspace switch refused user_id={} path={} client={}",
+                    principal.userId,
+                    request.requestURI,
+                    clientAddressResolver.clientAddressOf(request),
+                )
+                authErrorWriter.write(request, response, e)
+                return WorkspaceResolutionOutcome(null, aborted = true)
+            }
+        lastUsedWorkspaceStore?.recordUsed(principal.userId, context.name)
+        return WorkspaceResolutionOutcome(context)
     }
 
     companion object {

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/auth :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-center">
+    <section class="app-mfa-card" aria-labelledby="mfa-replace-retry-title">
+      <p class="app-eyebrow">Authenticator management</p>
+      <h1 id="mfa-replace-retry-title">Verify replacement code</h1>
+      <p class="app-mfa-subtitle">Enter the current 6-digit code from your new authenticator app to finish replacing your factor.</p>
+      <div th:if="${errorMessage}" class="app-alert app-alert-danger u-mb-md" role="alert" th:text="${errorMessage}">Error</div>
+      <form method="post" th:action="@{/auth/mfa/replace}" hx-boost="false">
+        <input type="hidden" name="stage" value="verify">
+        <div class="app-login-field">
+          <label for="mfa-replace-retry-code">New 6-digit verification code</label>
+          <input id="mfa-replace-retry-code" type="text" name="code" class="ds-input ds-mono" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*[0-9]{3} ?[0-9]{3}\s*">
+        </div>
+        <div class="app-mfa-actions">
+          <button type="submit" class="ds-button ds-button-primary">Confirm replacement</button>
+        </div>
+      </form>
+      <form method="post" th:action="@{/auth/mfa/replace}" hx-boost="false" class="app-mfa-cancel-form">
+        <input type="hidden" name="stage" value="cancel">
+        <button type="submit" class="ds-button ds-button-ghost">Cancel</button>
+      </form>
+    </section>
+  </div>
+</th:block>
+</html>

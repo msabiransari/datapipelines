@@ -43,7 +43,7 @@ class LearnedFactRepositoryIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = LearnedFactRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
         actor = insertUser("learner@example.com", "sub-learner")
         alpha = insertWorkspace("alpha")
         beta = insertWorkspace("beta")

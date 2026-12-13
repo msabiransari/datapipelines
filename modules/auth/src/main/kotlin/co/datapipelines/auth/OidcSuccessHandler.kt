@@ -10,22 +10,23 @@ import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler
 
 /**
- * Provider login callback (auth.md §5.5). Fully provider-agnostic — reads
+ * Provider login callback (auth.md §5.5, §5B). Fully provider-agnostic — reads
  * `authorizedClientRegistrationId` (whatever the deployment named the provider) and
  * the login's identity claims — the ID token of an OIDC login, or the user-info attributes
  * [OAuth2IdentityUserService] shaped for an OAuth 2.0 login (#655) — provisions/links the
- * user, issues the internal JWT, and sets the `dp_session` cookie (HttpOnly, Secure,
- * **SameSite=Lax**, §5.5/§8).
+ * user, clears any stale `dp_session`, opens a 5-minute MFA pre-session (`dp_mfa_tx`,
+ * HttpOnly, Secure, **SameSite=Lax**, path `/auth/mfa`), and redirects into the authenticator
+ * step (`/auth/mfa/enroll` or `/auth/mfa/challenge`). It never issues `dp_session` directly:
+ * workspace resolution, invitation materialisation, the first-login ops notice, `last_login_at`,
+ * `auth.login.success`, and assured `dp_session` minting wait for verified TOTP completion in
+ * [MfaLoginCompletion] (#1237).
  *
- * Lax, not Strict, and deliberately so (T33, observed live 2026-08-28): the post-login
- * landing arrives over the cross-site redirect chain from the IdP, where Strict withholds
- * the cookie — and a reload of that landing re-uses the cross-site initiator, so the user
- * stays logged out forever. The full reasoning is at [sessionCookie]. This KDoc and
- * auth.md §8.4 both claimed Strict until 096 §F while the code had set Lax since T33;
- * two texts leaning on a defence the code does not provide is worse than the weaker
- * defence, because the CSRF argument in §8.4 was written on top of them.
+ * `SameSite=Lax`, not Strict, stays on both `dp_mfa_tx` and the post-MFA `dp_session` (T33,
+ * observed live 2026-08-28): the callback arrives over the cross-site redirect chain from the IdP,
+ * where Strict withholds the cookie — and a reload of that landing re-uses the cross-site
+ * initiator, so the user stays logged out forever. The full reasoning is at [sessionCookie].
  *
- * ## Rejection paths (§4.2/§4.3) — each audited, each issuing NO session cookie
+ * ## Rejection paths (§4.2/§4.3) — each audited, each issuing NO session or pre-session cookie
  * | Condition | Audit event | Redirect |
  * |---|---|---|
  * | no `email` claim | `auth.login.oidc_error` | `/login?error=oidc_error` |
@@ -52,13 +53,10 @@ import org.springframework.security.web.authentication.SimpleUrlAuthenticationSu
  */
 class OidcSuccessHandler(
     private val userService: UserService,
-    private val jwtService: JwtService,
     private val auditLogger: AuditLogger,
     private val authProperties: AuthProperties,
-    private val workspaceService: WorkspaceService,
     private val clientAddressResolver: ClientAddressResolver,
-    /** The §5A.8 new-user notice on the CREATE branch only; [MailNotices.NONE] is for test slices. */
-    private val mailNotices: MailNotices = MailNotices.NONE,
+    private val mfaService: MfaService,
 ) : SimpleUrlAuthenticationSuccessHandler() {
     override fun onAuthenticationSuccess(
         request: HttpServletRequest,
@@ -82,10 +80,8 @@ class OidcSuccessHandler(
         val pictureUrl = claims["picture"] as String?
         val providerSubject = claims["sub"] as String
 
-        val (user, created) =
-            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)
-                ?: return
-        completeLogin(user, created, email, registrationId, request, response)
+        val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
+        completePrimaryLogin(user, registrationId, request, response)
     }
 
     /**
@@ -193,11 +189,14 @@ class OidcSuccessHandler(
             null
         }
 
-    /** The tail of a successful login: workspace, notice, cookie, last-login stamp, audit. */
-    private fun completeLogin(
+    /**
+     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237,
+     * dp-auth-spec §4): clears any stale `dp_session`, issues `dp_mfa_tx`, and defers
+     * `workspaceForLogin`, new-user notices, `last_login_at`, `auth.login.success`, and
+     * `dp_session` minting until TOTP verification succeeds.
+     */
+    private fun completePrimaryLogin(
         user: User,
-        created: Boolean,
-        email: String,
         registrationId: String,
         request: HttpServletRequest,
         response: HttpServletResponse,
@@ -207,34 +206,15 @@ class OidcSuccessHandler(
             redirectStrategy.sendRedirect(request, response, "/login?error=inactive")
             return
         }
-
-        // §4.2 step 4 (design §5.1/§7): resolve the workspace the JWT stamps — last-used,
-        // else first membership, else the freshly provisioned personal workspace
-        // (auto-per-user only; the hook is a no-op in the other modes).
-        val activeWorkspace = workspaceService.workspaceForLogin(user, email, LoginMethod.OIDC)
-        // §5A.8: sys-ops hears about a FIRST social login — the branch that inserted the row,
-        // which `findOrCreateByEmail` reports as `created`. A returning user sends nothing.
-        // After the workspace resolution, so the notice can name where the account landed.
-        if (created) {
-            mailNotices.newUser(user, createdBy = "self-service via $registrationId", workspace = activeWorkspace?.name)
-        }
-
-        response.addCookie(sessionCookie(jwtService.issue(user, activeWorkspace?.name, LoginMethod.OIDC)))
-        userService.updateLastLogin(user.id)
-        auditLogger.log(
-            event = "auth.login.success",
-            userId = user.id,
-            sourceIp = clientAddressResolver.clientAddressOf(request),
-            userAgent = request.getHeader("User-Agent"),
-            details =
-                mapOf(
-                    "email" to email,
-                    "provider" to registrationId,
-                    "active_workspace" to activeWorkspace?.name,
-                ),
-        )
-        // 033: the signed-in landing page moved to /dashboard (`/` is the public site).
-        redirectStrategy.sendRedirect(request, response, "/dashboard")
+        response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+        val started =
+            mfaService.beginPrimaryLogin(
+                user = user,
+                loginMethod = LoginMethod.OIDC,
+                provider = registrationId,
+            )
+        response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
+        redirectStrategy.sendRedirect(request, response, started.redirectPath)
     }
 
     /**
@@ -294,8 +274,6 @@ class OidcSuccessHandler(
         redirectStrategy.sendRedirect(request, response, "/login?error=oidc_error")
     }
 
-    private fun sessionCookie(jwt: String): Cookie = sessionCookie(jwt, authProperties)
-
     companion object {
         const val SESSION_COOKIE = "dp_session"
     }
@@ -318,11 +296,12 @@ private const val SECONDS_PER_HOUR = 3600L
 fun sessionCookie(
     jwt: String,
     authProperties: AuthProperties,
+    maxAgeSeconds: Int = (authProperties.jwt.ttlHours * SECONDS_PER_HOUR).toInt(),
 ): Cookie =
     Cookie(OidcSuccessHandler.SESSION_COOKIE, jwt).apply {
         isHttpOnly = true
         secure = authProperties.secureCookies()
         path = "/"
-        maxAge = (authProperties.jwt.ttlHours * SECONDS_PER_HOUR).toInt()
+        maxAge = maxAgeSeconds.coerceAtLeast(1)
         setAttribute("SameSite", "Lax")
     }

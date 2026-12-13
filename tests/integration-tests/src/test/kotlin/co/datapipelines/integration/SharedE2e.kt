@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import org.springframework.context.ApplicationContext
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
@@ -14,6 +15,7 @@ import software.amazon.awssdk.services.s3.model.ObjectIdentifier
 import java.net.URI
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * ONE Postgres, ONE Redis and (round 141) ONE MinIO for this module's whole test JVM — the singleton
@@ -73,6 +75,10 @@ internal object SharedE2e {
     private const val REDIS_IMAGE = "redis:7-alpine"
     private const val REDIS_PORT = 6379
 
+    @Volatile
+    internal var isPostgresStarted: Boolean = false
+        private set
+
     /** The shared Postgres, started and reset to an empty database on first touch. */
     val postgres: PostgreSQLContainer<*> by lazy {
         PostgreSQLContainer(PG_IMAGE)
@@ -101,6 +107,7 @@ internal object SharedE2e {
                     }
                     statement.execute("""CREATE DATABASE "$DATABASE" OWNER "$USER"""")
                 }
+                isPostgresStarted = true
             }
     }
 
@@ -245,6 +252,40 @@ internal object SharedE2e {
  * for suites whose context seeds a bootstrap actor at boot.
  */
 internal object E2eClean {
+    /** Monotonic counter incremented every time [clear] truncates the shared database. */
+    @Volatile
+    internal var cleanEpoch: Long = 0L
+        private set
+
+    private data class ActiveSharedContext(
+        val ownerClass: Class<*>,
+        val appCtx: ApplicationContext,
+    )
+
+    private val activeSharedContext = AtomicReference<ActiveSharedContext?>()
+
+    /**
+     * Registers [appCtx] as the active shared-context callback owner for [ownerClass] so any
+     * [beforeSeeding] / [beforeContext] truncation during [ownerClass] synchronizes in-memory
+     * caches and retired pools with the freshly truncated database.
+     */
+    internal fun registerActiveSharedContext(
+        ownerClass: Class<*>,
+        appCtx: ApplicationContext,
+    ) {
+        activeSharedContext.set(ActiveSharedContext(ownerClass, appCtx))
+    }
+
+    /**
+     * Unregisters the active shared-context callback only if [ownerClass] still owns it, so a
+     * subsequent dedicated suite's `@BeforeAll` [beforeContext] cannot invoke a stale context.
+     */
+    internal fun unregisterActiveSharedContext(ownerClass: Class<*>) {
+        activeSharedContext.updateAndGet { current ->
+            if (current != null && current.ownerClass == ownerClass) null else current
+        }
+    }
+
     /** The V4-seeded `default` workspace (metadata-db §4.11) — a pinned literal, not a guess. */
     private const val DEFAULT_WORKSPACE =
         "INSERT INTO workspaces (id, name, display_name) VALUES " +
@@ -312,6 +353,12 @@ internal object E2eClean {
                 if ("lake_control" in tables) statement.execute(LAKE_CONTROL)
                 if ("lake_profiles" in tables) statement.execute(LAKE_PROFILES)
             }
+        }
+        synchronized(this) {
+            cleanEpoch += 1L
+        }
+        activeSharedContext.get()?.let { active ->
+            syncApplicationStateWithDatabase(active.appCtx)
         }
     }
 }

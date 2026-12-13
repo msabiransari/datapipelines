@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.89
+**Status:** v1.94
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-13
 
 ---
 
@@ -224,6 +224,40 @@ Registering a datasource whose dialect has no driver on the classpath fails at s
 
 Connection keys (URL, credentials, Hikari pool size) are defined in [Configuration §2 / §3.13](configuration.md#2-required-configuration).
 
+#### 4.1.1 The metadata database's logins
+
+The database is used through **three logins, and the application is given two of them** (#1236):
+
+| Login | Shipped name | Settings | Who signs in with it |
+|---|---|---|---|
+| runtime | `dp_runtime` | `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | the application. It reads and writes rows and owns nothing |
+| migration | `dp_migrator` | `SPRING_FLYWAY_USER`, `SPRING_FLYWAY_PASSWORD` | the application's startup migrations, and nothing after them. It owns the database |
+| administrator | `datapipelines` | `POSTGRES_USER`, `POSTGRES_PASSWORD` | you, and the provisioning step below. **Never given to the application** |
+
+Give each its own password. What each may do, and what startup checks about them, is [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236).
+
+**The provisioning step** (`deploy/postgres/provision-roles.sh`) makes the first two logins exist with the passwords you give it and makes the second the owner of the database and everything in it. It touches no row, drops nothing, and is safe to run again: the second run changes nothing. Run it before the first start, after changing either password, and once when upgrading an installation from before the split (§8.3).
+
+- **Compose** runs it for you: the `postgres-roles` service runs before every application start, on a new volume and an old one alike. To run it on its own:
+  ```bash
+  docker compose -f deploy/compose.yml \
+    --env-file deploy/env/defaults.env --env-file deploy/secrets.env run --rm postgres-roles
+  ```
+- **A database you host** (Kubernetes, systemd, a managed service): run it once, from anywhere that has `psql` 14 or newer and reaches the database, signed in as an administrator:
+  ```bash
+  PGHOST=<host> PGPORT=5432 PGDATABASE=datapipelines PGUSER=<administrator> PGPASSWORD=<…> \
+  SPRING_DATASOURCE_USERNAME=dp_runtime SPRING_DATASOURCE_PASSWORD=<…> \
+  SPRING_FLYWAY_USER=dp_migrator SPRING_FLYWAY_PASSWORD=<…> \
+    deploy/postgres/provision-roles.sh
+  ```
+  The administrator does not have to be a superuser. It must own the database and its objects, or be able to give them away, and be able to create roles.
+
+Where the operator's own practice is to create roles another way, do that instead: what matters is the state, and the application refuses to start, naming what is wrong, when it is not the one [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236) lists.
+
+**The demo's sample loader has a login of its own,** `SAMPLE_PG_PROVISION_USER` (`dp_sample_loader`) and `SAMPLE_PG_PROVISION_PASSWORD`. It may create databases and roles, because it restores the sample database and its read-only login, and it has no rights in the metadata database. The service `sample-data-roles` runs `deploy/postgres/provision-roles.sh sample` before the load, and hands it a sample database loaded before the split. Running `provision-roles.sh sample` by hand requires the administrator `PG*` variables, both metadata login names (`SPRING_DATASOURCE_USERNAME` and `SPRING_FLYWAY_USER` — names only, never their passwords), `SAMPLE_PG_PROVISION_USER`, `SAMPLE_PG_PROVISION_PASSWORD`, `SAMPLE_PG_DB` and `SAMPLE_DB_USER`. Before changing any role, membership or owner, the step refuses if either metadata login name is missing, if the loader or the reader matches `SPRING_DATASOURCE_USERNAME`, `SPRING_FLYWAY_USER` or `PGUSER` or matches each other, if `SAMPLE_PG_DB` is `PGDATABASE` or is owned by a metadata login, if an existing loader or reader is a member (directly or transitively) of any of those three protected identities, or if an existing reader holds `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; a sample database owned by the administrator stays accepted for pre-split hand-over. It relies on PostgreSQL 16, where a login that may create roles may not change roles it did not create; on an older server, do not run the demo beside a metadata database you care about.
+
+A datasource may not reach this database or use the first two logins ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
+
 ### 4.2 Redis (result store and coordination)
 
 - **Version**: 6+ recommended.
@@ -328,13 +362,20 @@ Use the exact environment placeholders in [Configuration §5](configuration.md#5
 
 The app **fail-fasts** on startup if any of the following is missing. Full definitions: [Configuration §2](configuration.md#2-required-configuration).
 
-1. Metadata Postgres: `spring.datasource.url`, `spring.datasource.username`, `spring.datasource.password`.
+1. Metadata Postgres: `spring.datasource.url`, `spring.datasource.username`, `spring.datasource.password`, and the login its migrations run as, `spring.flyway.user` and `spring.flyway.password`. Both logins must already exist in the database (§4.1.1).
 2. Redis: `datapipelines.redis.host`.
 3. `datapipelines.jwt.secret` — internal JWT signing secret.
 4. `datapipelines.db.encryption-key` — AES-256 master key for datasource credentials. **There is no fallback source**: no KMS lookup, no auto-generated key file. Lose it and every stored datasource credential is unrecoverable, so it belongs in a secret manager and in the operator's backup plan. (KMS sourcing is a [ROADMAP §2](ROADMAP.md#2-v11-candidates) item.)
 5. **At least one authentication method**: a fully-configured OIDC provider under `datapipelines.auth.oidc.providers` (each with `client-id`, `client-secret`, and `issuer-uri`), **or** local password accounts (`datapipelines.auth.local.enabled=true`, [Auth §5A](auth.md#5a-local-password-accounts-optional)). The first admin comes from `datapipelines.auth.bootstrap-admin-email` either way ([Auth §4.4](auth.md#44-bootstrap-admin)). A provider entry whose `client-id` is empty is ignored with a WARN, not counted. The client-id/secret env var names are chosen by the deployment (`GOOGLE_CLIENT_ID`, `OKTA_CLIENT_ID`, …) — they are the one deliberate exception to the derivation rule above.
 
-   **The operator's first-admin story with local accounts** (no IdP): set `datapipelines.auth.bootstrap-admin-email` to the admin address, enable `datapipelines.auth.local.enabled`, and seed the one-time credential — preferably as a pre-computed hash from `./gradlew :modules:auth:hashPassword` into `datapipelines.auth.local.bootstrap-password-hash` (the plaintext form exists for demos). Hand the password to the admin out-of-band; the app forces a change at first login ([Auth §5A.2](auth.md#5a2-seeding-the-first-admin)), and a deployment still running the seeded credential announces itself with a startup WARN. Every account after the first is created by an admin on the user-administration screen — there is no self-registration and no self-service email reset: a forgotten password means an admin resets it there, which issues a new one-time credential under the same forced-change rule. **With outbound mail configured** (`DATAPIPELINES_MAIL_HOST` + `DATAPIPELINES_MAIL_FROM` — any SMTP server, Postmark's included; the nine variables are [Configuration §3.27](configuration.md#327-mail) and `deploy/secrets.env.example` names them) that credential is **emailed to the user** and sys-ops (`DATAPIPELINES_MAIL_OPS_TO`) hears about every new user, local or first social login ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)); the admin screen then shows where the password went, not what it was. Mail is on exactly when those two are set — there is no flag — and it then also requires `DATAPIPELINES_AUTH_BASE_URL` (the login URL in the mail).
+   **The operator's first-admin story with local accounts** (no IdP): set `datapipelines.auth.bootstrap-admin-email` to the admin address, enable `datapipelines.auth.local.enabled`, and seed the one-time credential — preferably as a pre-computed hash from `./gradlew :modules:auth:hashPassword` into `datapipelines.auth.local.bootstrap-password-hash` (the plaintext form exists for demos). Hand the password to the admin out-of-band; the app forces a change at first login ([Auth §5A.2](auth.md#5a2-seeding-the-first-admin)), and a deployment still running the seeded credential announces itself with a startup WARN. Every account after the first is created by an admin on the user-administration screen — there is no self-registration and no self-service email reset: a forgotten password means an admin resets it there, which issues a new one-time credential under the same forced-change rule. **With outbound mail configured** (`DATAPIPELINES_MAIL_HOST` + `DATAPIPELINES_MAIL_FROM` — any SMTP server, Postmark's included; the nine variables are [Configuration §3.27](configuration.md#327-mail) and `deploy/secrets.env.example` names them) that credential is **emailed to the user** and sys-ops (`DATAPIPELINES_MAIL_OPS_TO`) hears about each new local account or a social member's first verified sign-in ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)); the admin screen then shows where the password went, not what it was. Mail is on exactly when those two are set — there is no flag — and it then also requires `DATAPIPELINES_AUTH_BASE_URL` (the login URL in the mail).
+
+   **Management MFA bootstrap and last-admin recovery (#1237):** every management sign-in (local password or OIDC) requires an enrolled TOTP authenticator app ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). First-time enrollment and recovery require a single-use 15-minute enrollment authorization token:
+   - **First admin (local password):** after the seeded bootstrap admin starts and changes their temporary password at `/auth/mfa/password`, issue the token from the host using the existing app service and `/usr/local/bin/dp-admin`: `docker compose -f deploy/compose.yml exec -T datapipelines dp-admin mfa-bootstrap --bootstrap-admin` (stdout emits only the single-use token; diagnostics go to stderr). Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
+   - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
+   - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
+   - **Encryption key rotation rewrap:** after every replica is running with the new key version as current (for multi-replica rolling restarts, configure the new key everywhere before switching `datapipelines.db.encryption-key-current`), run `dp-admin mfa-rewrap --batch-size 100` until one run exits `0` with stdout `rewrapped=<n> remaining=0 pending=0 current_key_version=<v>`. On exit `0`, stdout prints `rewrapped=<n> remaining=<n> pending=<n> current_key_version=<v>`: `remaining` counts active authenticators still on an older key (run `dp-admin mfa-rewrap` again to rewrap them), and `pending` counts every setup in progress (enrollment or replacement) still open on an older key. Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment, so a setup leaves `pending` only by completing (its seed is then counted in `remaining`) or by being closed (`pending` above `0` with no failed row is exit `0` — wait until those setups finish or expire, then run `dp-admin mfa-rewrap` again after the minute has passed). Each member's seed is rewrapped in its own transaction. A seed that cannot be opened, resealed or verified is left as it was and passed over; the run then exits `1` with nothing on stdout, and stderr names each such member (`dp-admin: rewrap failed member=<uuid> failure=<class>`) and ends with `dp-admin: rewrap incomplete rewrapped=<n> failed=<n> remaining=<n> pending=<n> current_key_version=<v>`. Seeds rewrapped in that run stay rewrapped. A failed seed keeps `remaining` above `0`, so the old key cannot be retired yet: reset that member's factor with assisted recovery or `dp-admin mfa-bootstrap --member <uuid>` (an inactive factor is no longer counted), then run the rewrap again. Remove an additional version (by deleting its entry from `datapipelines.db.encryption-keys`) only after every replica runs with a newer version as current, one `dp-admin mfa-rewrap` run prints `remaining=0 pending=0`, and every other store in the [shared-key retirement checklist](datasources.md#73-key-rotation) is clear of that version. Version 1 (`datapipelines.db.encryption-key`) stays configured: the shipped `env` provider refuses to start without it.
+   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, or the rewrap summary) as its last step, and only on exit `0`. A nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). A failure while the command shuts down after its result is one stderr line and does not change the exit code.
 
 Everything else has a default and is optional. One optional key adds a startup requirement of its own: `datapipelines.scheduler.notifications.enabled=true` (scheduler notification mail, off by default — [Scheduler §2.3](scheduler.md#23-notification-settings-442), #442b) refuses to start, naming the keys, unless the shared mail transport (`datapipelines.mail.host` and `.from`, [Configuration §3.27](configuration.md#327-mail)) and `datapipelines.auth.base-url` (the link every notice carries) are set; under the `development` posture it also sends nothing until `datapipelines.scheduler.notifications.recipient-domains` lists a domain.
 
@@ -461,6 +502,24 @@ front of it:
   forms, mixed content for htmx requests.)
 - Forward the client address (`X-Forwarded-For`) and declare the edge in
   `datapipelines.auth.trusted-proxies` — the paragraph above.
+- **Pass `Host` through unchanged, and either declare the edge or set the public origin
+  (#1237).** Every sign-in step under `/auth/mfa/*` (and the recovery API) refuses a request
+  whose `Origin` (or, without one, `Referer`) is not the app's own. Behind the edge the app
+  sees `http` while the browser sends `Origin: https://<host>`, so the app needs one of two
+  things to recognise its own page:
+  - the edge's address in `datapipelines.auth.trusted-proxies` — then, for a request whose
+    direct peer is that edge, `https://<the request's own Host>` counts as the app's origin
+    (with the port only when `Host` carries a non-default one). The app reads the peer from
+    the connection and the host from `Host`; it reads no `X-Forwarded-Proto` or
+    `X-Forwarded-Host` for this; or
+  - `datapipelines.auth.base-url` set to the public `https` origin.
+
+  **With neither, nobody can complete sign-in**: every MFA step answers 403
+  `auth.csrf.invalid`. Each refusal logs one INFO line from `SameOriginGuard` such as
+  `CSRF rejected reason=origin_mismatch method=POST path=/auth/mfa/challenge client=203.0.113.7`
+  (the reason, method, path and resolved client; never the `Origin` value). An edge that
+  rewrites `Host` to an internal name needs `base-url`, because the request's own host is then
+  not the one the browser sees.
 
 The reference edge for datapipelines.co lives in its own repository by design; this
 section is the contract it implements, not its configuration.
@@ -1324,16 +1383,37 @@ with the instruction to stop every other instance on the database. The success l
    ./scripts/local-write-compatibility-report.sh <new datapipelines-app.jar>`. It starts no
    application and opens no customer connection. It prints one line per current, schedule-pinned
    and API-pinned version (`unchanged`, `enrolled`, `refused` with its reason, or `unreadable`) and a
-   `SUMMARY` line. It runs BEFORE the migrations of step 7, so it reads the schema the previous
+   `SUMMARY` line. It runs BEFORE the migrations of step 8, so it reads the schema the previous
    release still owns: a route stored before V65 is reported as a `GET` route, none dropped. A
    `refused` line is refused after the upgrade with the same reason; fix it or accept it before
    deploying. What it inspects, its exit codes and how to act on each line:
    [DAG Executor §16.7](dag-executor.md#167-operating-the-transaction-1036). The engines and
    operations the transaction admits: [§16.6](dag-executor.md#166-engine-qualification-1036).
-6. Signal shutdown and let the instance drain (§8.3.1 — this is automatic, not a manual step).
-7. Start the new version (migrations apply on startup).
-8. Verify `/health` returns UP.
-9. Restore traffic.
+6. **Builds from V70 on (#1236), once: the application gets a login of its own.** An installation
+   from before ran everything as one login. Do this while the old version is still serving; it is
+   not affected until step 8.
+   1. **Keep the login and password you have now.** They become the administrator's: under
+      Compose, `POSTGRES_PASSWORD` is the value `SPRING_DATASOURCE_PASSWORD` has today (and
+      `POSTGRES_USER` is `datapipelines`, or whatever `SPRING_DATASOURCE_USERNAME` is today if you
+      changed it). PostgreSQL keeps the password its volume was created with, so a new value here
+      would simply not work.
+   2. **Choose the two new logins' passwords:** new values for `SPRING_DATASOURCE_PASSWORD` and
+      `SPRING_FLYWAY_PASSWORD` (`openssl rand -base64 24`), with `SPRING_DATASOURCE_USERNAME` and
+      `SPRING_FLYWAY_USER` left at their defaults, `dp_runtime` and `dp_migrator`. Delete an old
+      `SPRING_DATASOURCE_USERNAME` line. With the nyc demo, also `SAMPLE_PG_PROVISION_PASSWORD`.
+   3. **Look for datasources that use the metadata database.** They stop working, on purpose
+      ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). The new
+      version names each one in a `datasource.metadata_target_conflict` warning when it starts;
+      point it at a database of its own, or delete it.
+
+   With `./app.sh` and Compose there is nothing else to do: the step that creates the logins and
+   hands the database over runs at the next start, and `./app.sh --start` refuses before stopping
+   anything if a password is missing. For a database you host, run §4.1.1's step between steps 7
+   and 8, with the old version stopped: the hand-over changes the owner under it.
+7. Signal shutdown and let the instance drain (§8.3.1 — this is automatic, not a manual step).
+8. Start the new version (migrations apply on startup).
+9. Verify `/health` returns UP.
+10. Restore traffic.
 
 For k8s: rolling update via `kubectl rollout`. Each terminated pod flips its readiness and cancels its in-flight executions on the way out (§8.3.1); the `preStop` and `terminationGracePeriodSeconds` settings in §8.3.2 keep that orderly.
 
@@ -1422,6 +1502,15 @@ lifecycle:
 - **Execution commit outcomes (V66, #1035/#1036): older-image boundary.** An image older than V66 refuses to start on a migrated database (Flyway: `Detected applied migration not resolved locally: execution commit outcome downgrade barrier`). It cannot read `OUTCOME_UNKNOWN`, and its stale sweep would relabel an attempted commit `ABORTED`. To roll back deliberately, stop admitting runs (pause schedules, set `datapipelines.endpoints.mutations-enabled=false`, stop interactive traffic). Let in-flight runs drain (§8.3.1) or abort them. Keep every `OUTCOME_UNKNOWN` execution and its record; never rewrite one to `FAILED`. Settle each one by checking its target database ([DAG Executor §16.7](dag-executor.md#167-operating-the-transaction-1036)). Then run [Metadata DB §7.5](metadata-db.md#75-rolling-back-v66-execution-commit-outcomes-1035)'s documented block, which refuses while an unknown outcome or an unsettled commit attempt exists. An older image runs every writing run as independent commits again.
 - **Published mutation reservations (V67, #1039): no barrier, drain first.** An image older than V67 starts on a migrated database and simply refuses every published `POST`, `PUT` and `DELETE` (`503 endpoint.mutations_disabled`); it never reads `published_mutation_reservations`. Before rolling back, set `datapipelines.endpoints.mutations-enabled=false` — which withholds FRESH mutations only, so clients' identical retries and polling of already admitted runs keep working while they settle — and let admitted runs finish. After the rollback, polling of a mutation-started run answers `404` and a retry answers `503 endpoint.mutations_disabled` until the newer image returns (the reservations survive, so the retry is then answered from its original run); the optional table removal is [Metadata DB §7.6](metadata-db.md#76-rolling-back-v67-published-mutation-reservations-1039).
 - **Replay digests and `DATAPIPELINES_JWT_SECRET` (#1039).** A published mutation's reservation is found by a keyed digest derived from the JWT signing secret, so every replica must share that secret (it already must, for sessions). Rotating it makes every live reservation unrecognisable: an identical retry of a request admitted under the old secret is then admitted as a NEW request and can run again. Rotate only with mutations drained — `mutations-enabled=false`, admitted runs settled, and clients told that retries spanning the rotation are new requests — or after `datapipelines.idempotency.ttl-seconds` has passed since the last admission.
+- **The privilege split (V70, #1236): no barrier, but the older image needs the old login.** The runtime login cannot migrate, and an older image migrates as the login it runs as. Two ways back, and the choice is yours:
+  - *The image only:* take traffic off, stop every instance, set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` to the administrator's (the pair the installation ran as before), start the older image, check `/health`, restore traffic. The database is left as it is.
+  - *The database as well:* take traffic off, stop every instance, restore the pre-upgrade backup **as a whole**, put back the pre-upgrade `secrets.env`, start the older image, check `/health`, restore traffic. Anything written since the backup is lost. From a `pg_dump -Fc` backup, as the administrator:
+    ```bash
+    dropdb --if-exists datapipelines && pg_restore --create --dbname=postgres --exit-on-error <backup>
+    ```
+    `--create` is what brings back the database's own owner and grants; without it, run §4.1.1's provisioning step afterwards. Roles belong to the server and not to a database, so they are not in the backup: restoring onto a **new** server, run §4.1.1's step (or create the roles) first.
+
+  Do not take the pieces of a schema change away by hand instead ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)).
 - **For MINOR upgrades**: schema changes are additive; rollback usually works.
 - **For MAJOR upgrades**: take a DB backup before upgrade; restore it to roll back.
 
@@ -1502,8 +1591,11 @@ services:
       - "8080:8080"
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/datapipelines
-      SPRING_DATASOURCE_USERNAME: datapipelines
+      # REQUIRED — two logins, set up by `postgres-roles` below (§4.1.1).
+      SPRING_DATASOURCE_USERNAME: dp_runtime
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: dp_migrator
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD}
 
       DATAPIPELINES_REDIS_HOST: redis
       # REQUIRED whenever redis runs with --requirepass. Must be the SAME value
@@ -1528,19 +1620,41 @@ services:
       # The OIDC provider list is a nested structure — supply it as YAML.
       - ./application.yml:/etc/datapipelines/application.yml:ro
     depends_on:
-      - postgres
-      - redis
+      postgres-roles:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: datapipelines
+      # The administrator. The application is never given it.
       POSTGRES_USER: datapipelines
-      POSTGRES_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
+
+  # Makes the application's two logins, before every start; harmless the second time.
+  postgres-roles:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/opt/postgres-roles/provision-roles.sh"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: datapipelines
+      PGUSER: datapipelines
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_DATASOURCE_USERNAME: dp_runtime
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_FLYWAY_USER: dp_migrator
+      SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD}
+    volumes:
+      - ./postgres:/opt/postgres-roles:ro   # deploy/postgres in the repository
+    depends_on:
+      - postgres
+    restart: "no"
 
   redis:
     image: redis:7-alpine
@@ -1944,7 +2058,12 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-13 | v1.89 | 1265 (#1265) | **§6.6:** the process memory admission gains the *writer* term with the lake on: each open delivery's append writer database, `min(staging-memory-limit, 512 MiB)` (2 × 512 MiB = 1 GiB at the shipped defaults), so the enabled non-heap terms total 5 GiB. A container that admitted 4 GiB plus the heap within 90 % of its limit with no more than 1 GiB to spare now refuses to start: raise the limit, or lower `scratch-bytes`, `max-delivery-bytes` or `staging-memory-limit`. |
+| 2026-12-13 | v1.94 | 1265 (#1265) — renumbered at merge after #1237's v1.93 | **§6.6:** the process memory admission gains the *writer* term with the lake on: each open delivery's append writer database, `min(staging-memory-limit, 512 MiB)` (2 × 512 MiB = 1 GiB at the shipped defaults), so the enabled non-heap terms total 5 GiB. A container that admitted 4 GiB plus the heap within 90 % of its limit with no more than 1 GiB to spare now refuses to start: raise the limit, or lower `scratch-bytes`, `max-delivery-bytes` or `staging-memory-limit`. |
+| 2026-12-12 | v1.93 | 1237 (#1237, management member MFA, round 8) | **§5.1, rewrap bullet:** `pending` counts every setup still open on an older key; each run first closes those expired more than a minute, waiting for one completing at that moment. Removal is of an additional `encryption-keys` version; version 1 stays configured because the `env` provider refuses to start without it. |
+| 2026-12-12 | v1.92 | 1237 (#1237, management member MFA, round 7) | **§5.1:** `dp-admin mfa-rewrap` now prints `pending=<n>` on both its stdout summary and its stderr incomplete line, explains `remaining` vs `pending`, requires `remaining=0 pending=0` after every replica runs the new current key, and links to the [Datasources §7.3](datasources.md#73-key-rotation) shared-key retirement checklist. |
+| 2026-12-12 | v1.91 | 1237 (#1237, management member MFA, round 6) | **§5.1:** after either issuer supplies an enrollment token, begin a fresh sign-in and use the token within 15 minutes. |
+| 2026-12-12 | v1.90 | 1237 (#1237, management member MFA, round 2) | **§6.2, "What the edge sets":** new item — the edge passes `Host` through unchanged and the operator either declares it in `datapipelines.auth.trusted-proxies` or sets `datapipelines.auth.base-url` to the public `https` origin; with neither, no one can complete sign-in, and the refusal's log line is shown; an edge that rewrites `Host` needs `base-url`. **§5.1, MFA bootstrap:** `dp-admin` writes stdout last and only on exit 0 (a nonzero exit means nothing usable was delivered; run it again); `mfa-rewrap` runs one transaction per member, passes over a seed it cannot rewrap, names it on stderr and exits 1, and the remedy (reset that member's factor). |
+| 2026-12-11 | v1.89 | 1236 (#1236, the metadata database's logins) — renumbered at sync after #1229's v1.88 | New **§4.1.1**: the runtime, migration and administrator logins, the provisioning step, the sample loader's own login (and the sample step's required variables and pre-mutation identity/database refusals). **§5.1 item 1:** the migration login is required. **§8.3:** the one-time upgrade step (steps 6–9 renumbered 7–10). **§8.4:** rolling back V70. **Appendix A:** the sketch has both logins and `postgres-roles`. |
 | 2026-12-11 | v1.88 | 1229 (#1229) | **§3.1.1:** search saved SQL for `attach` and `import database`, and check each lake's `attach` locations, before crossing to DuckDB 2.0. |
 | 2026-12-11 | v1.87 | 1229 (#1229) | **§3.1:** require the bundled table-function review before refreshing catalog expectations on a DuckDB upgrade. |
 | 2026-12-10 | v1.86 | 1229 (#1229) | **§3.1:** the image bundles the DuckDB extensions for core v2.0.1. **New §3.1.1 "Upgrading a deployment across DuckDB 2.0":** the saved SQL to compare first, which database files 1.5 can still open, and the rollback that keeps the writes made on 2.0. |

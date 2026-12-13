@@ -48,7 +48,7 @@ internal class PlanHarness {
     fun reset() {
         profiles.reset()
         m.reset()
-        LakeTestDb.jdbc.execute("TRUNCATE lake_maintenance_plan")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE lake_maintenance_plan")
     }
 
     fun close() {

@@ -45,7 +45,7 @@ internal object VisualizationTestDb {
         HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = postgres.jdbcUrl
-                username = postgres.username
+                username = MetadataLogins.RUNTIME
                 password = postgres.password
                 maximumPoolSize = POOL_SIZE
             },
@@ -58,7 +58,7 @@ internal object VisualizationTestDb {
     fun rawConnection(): Connection = DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password)
 
     fun reset() {
-        jdbc.jdbcTemplate.execute(
+        ownerJdbc.execute(
             "TRUNCATE visualization_test_screenshots, visualization_test_runs, dashboard_versions, dashboards, visualization_versions, " +
                 "visualizations, parameter_set_versions, parameter_sets CASCADE",
         )
@@ -75,6 +75,14 @@ internal object VisualizationTestDb {
         )
     }
 
+    /**
+     * The administrator's connection, for what the application itself may no longer do (#1236): `TRUNCATE`, DDL and
+     * the trigger switches a fixture needs. The code under test never gets it.
+     */
+    val ownerJdbc: JdbcTemplate by lazy {
+        JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
+    }
+
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
         DriverManager.getConnection(urlFor(container, "postgres"), container.username, container.password).use { connection ->
@@ -87,8 +95,9 @@ internal object VisualizationTestDb {
                 statement.execute("""CREATE DATABASE "$DATABASE" OWNER "${container.username}"""")
             }
         }
-        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, container.username, container.password))
-        migrations().forEach { jdbc.execute(it.readText()) }
+        MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+        val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+        migrations().forEach { jdbc.execute(MetadataLogins.migration(it.readText())) }
     }
 
     /** The shipped migrations in version order — derived, never pinned (the modules' `ShippedMigrations`). */

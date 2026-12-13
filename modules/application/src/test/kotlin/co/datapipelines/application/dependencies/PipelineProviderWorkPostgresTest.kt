@@ -53,7 +53,7 @@ import java.time.Instant
 class PipelineProviderWorkPostgresTest {
     private val dataSource = SharedPostgres.dataSource()
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val seed = ReleaseArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(dataSource)
     private val ceiling = PostgresStatementCeiling(dataSource)
 
@@ -130,7 +130,7 @@ class PipelineProviderWorkPostgresTest {
     /** The template, the datasource and the pipeline of [NODES] nodes; answers the pipeline's identity. */
     private fun store(): ReleaseNodeIdentity {
         seed.template(TEMPLATE, 1)
-        NonArtifactSeed(jdbc).apply {
+        NonArtifactSeed(jdbc, SharedPostgres.ownerJdbc).apply {
             adopt(seed.userId, seed.workspaceId)
             datasource(DATASOURCE)
         }

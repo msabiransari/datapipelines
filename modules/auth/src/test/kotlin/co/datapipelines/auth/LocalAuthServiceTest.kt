@@ -55,10 +55,10 @@ class LocalAuthServiceTest {
         audit = AuditLogger(jdbc, ObjectMapper())
         hasher = CountingHasher()
         service = LocalAuthService(users, hasher, properties, audit)
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE audit_log")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
     }
 
     // -------------------------------------------------- enumeration resistance (§5A.5)
@@ -151,7 +151,7 @@ class LocalAuthServiceTest {
     }
 
     @Test
-    fun `the correct password on an active account succeeds and stamps the login`() {
+    fun `the correct password on an active account succeeds and defers last_login_at until MFA completes`() {
         val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
 
@@ -159,7 +159,8 @@ class LocalAuthServiceTest {
 
         (result is LocalAuthService.LocalLoginResult.Success) shouldBe true
         (result as LocalAuthService.LocalLoginResult.Success).user.id shouldBe user.id
-        users.findById(user.id)?.lastLoginAt.shouldNotBeNull()
+        // #1237: primary auth clears lockout only; last_login_at is stamped in MfaLoginCompletion after MFA verification.
+        users.findById(user.id)?.lastLoginAt shouldBe null
     }
 
     // ------------------------------------- a native fault is not a wrong password (#847)

@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.79 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.83 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-12
 
 ---
 
@@ -28,6 +28,8 @@ This spec defines the **complete physical schema** for the app's own metadata Po
 - **String columns** are `TEXT` (Postgres `TEXT` has no length limit; `VARCHAR(n)` is only for enforcing max length, which we don't need for most columns).
 - **Boolean columns** default to `FALSE` unless noted.
 - **Soft deletes** use `is_deleted BOOLEAN DEFAULT FALSE`. Queries filter `WHERE is_deleted = FALSE`.
+- **Schemas.** Every table below is in `public`. `customer_auth` (V70, #1236) is empty: it is the home of the customer sign-in tables later migrations add.
+- **Ownership.** The migration login owns the database and everything in both schemas; the application runs as another login, which may read and write rows and nothing else ([§7.9](#79-the-privilege-split-v70-1236)).
 - **Encryption** uses `BYTEA` for ciphertext (AES-256-GCM, see [Datasources spec](datasources.md#7-credential-storage)).
 - **Naming**: `snake_case` for all identifiers. Table names are plural (`users`, `pipelines`). Column names are singular (`email`, `created_at`).
 - **Foreign keys** use `ON DELETE CASCADE` for child tables that don't make sense without their parent (e.g., `pipeline_versions` without `pipelines`). Use `ON DELETE RESTRICT` (default) for reference columns (e.g., `owner_id` in `pipelines` — don't delete a user who owns pipelines).
@@ -126,6 +128,7 @@ CREATE TABLE users (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_login_at       TIMESTAMPTZ,
+    new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE, -- V71, first verified social sign-in
     kind                TEXT        NOT NULL DEFAULT 'human',  -- V34 (#215): 'human' | 'service' (a key's own identity) | 'system'
     CONSTRAINT chk_users_kind CHECK (kind IN ('human', 'service', 'system'))
 );
@@ -142,6 +145,7 @@ CREATE UNIQUE INDEX uq_users_provider_subject ON users(provider, provider_subjec
   - **`NULL` is meaningful:** it means "no explicit choice — use the deployment default [`datapipelines.ui.theme`](configuration.md#310-ui)". It is not the same as storing the default's current value: a NULL row *follows* the deployment default when an operator changes it, whereas a materialized copy would silently pin the user to yesterday's default. This is why the column is nullable with no DEFAULT.
   - **No CHECK constraint.** Valid values are the theme list in [Configuration §3.10](configuration.md#310-ui), validated by the application on write. A CHECK here would mean a migration every time a theme is added, and would reject rows that were valid when written if a theme were ever retired — the wrong failure mode for a cosmetic preference.
 - `updated_at` is set by the application in every UPDATE (§2) — including deactivation, login (`last_login_at`), and the theme PATCH.
+- `new_user_notice_pending` (V71, #1237) starts FALSE for existing members and is set TRUE only by the INSERT that creates a social member. One verified login takes it via a conditional UPDATE after resolving the workspace. The mail claim is written in the same transaction. See [Auth §5.5](auth.md#55-oidc-success-handler).
 - `kind` (V34, #215, [Auth §4.7](auth.md#47-key-identities), [Enums §8](enums.md#8-userkind--what-a-users-row-is)): `human` for a person, `service` for an `endpoint` or `server` key's own identity (provider `key`, `provider_subject` = the key id, email `<key id>@keys.invalid`, no password, `is_admin` FALSE), `system` for the System actor. V34 set `system` on the System row, `human` on every other, and created one `service` row per existing endpoint/server key (inactive for a revoked key). ONE predicate, `kind = 'human'`, guards every login, linking and user-administration path; the admin users page, members lists and invitations read people only.
 - `password_hash` (V5) holds the Argon2id encoded hash of a local account's password ([Auth §5A](auth.md#5a-local-password-accounts-optional), same `SecretHasher` as API keys, §7.2). **`NULL` means OIDC-only** — such an account can never authenticate locally, and every pre-V5 row backfilled NULL. The plaintext password is never stored, never logged, and (except the one-time bootstrap seed, auth.md §5A.2) never in config.
 - `must_change_password` (V5) is set TRUE by every seed/admin-reset and cleared only by the self-service change; while TRUE the forced-change gate redirects every authenticated route to the change-password screen (auth.md §5A.4).
@@ -2710,6 +2714,9 @@ table and the test's expected-table list in the same commit.
 | `template_versions` | promotable | Template | per-template `version` — same preservation rule | `(name, version)` | Content of the artifact rows promotion transfers (versioning §6/§9.2) |
 | `datasources` | environment-local | Datasource | — | `name` | Connection secrets never leave the environment; the NAME is the cross-env contract (portability §11.1) |
 | `users` | environment-local | User | — | `email` | Identities are per-deployment; imported rows' `created_by` names the importing actor (versioning §10.6's service principal, when promotion ships) |
+| `member_authenticators` | environment-local | MemberMfa | — | — | Per-deployment encrypted TOTP authenticator seeds, monotonic replay step, and session assurance epoch (#1237); credentials never travel across environments |
+| `member_mfa_enrollment_authorizations` | environment-local | MemberMfa | — | — | Single-use hashed 15-minute enrollment and recovery authorizations issued for this deployment's members (#1237); purged after expiry |
+| `member_mfa_challenges` | environment-local | MemberMfa | — | — | Short-lived server-side MFA pre-session, step-up, and replacement transactions (#1237); purged after expiry |
 | `api_keys` | environment-local | ApiKey | — | — | Credentials are per-deployment by definition |
 | `workspaces` | environment-local | Workspace | — | `name` | Isolation topology is per-deployment |
 | `workspace_members` | environment-local | Membership | — | — | Follows `users` and `workspaces`, both local. It is also where CAPABILITY lives since V23 (§4.12), which makes it doubly local: a role granted in one environment must not travel to another — that is the whole point of having a promoter who can release on staging and not in production |
@@ -3070,6 +3077,43 @@ COMMIT;
 
 A pre-V69 binary does not ignore bindings whose key belongs to another workspace (§4.14); run the §4.14 preflight before rolling back.
 
+### 7.9 The privilege split (V70, #1236)
+
+Two logins use this database. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
+
+| Login | Key | Signs in | May |
+|---|---|---|---|
+| **runtime** (`dp_runtime`) | `spring.datasource.username` | the application's one pool | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tables; `USAGE`, `SELECT` on sequences; `USAGE` on the two schemas. It owns nothing |
+| **migration** (`dp_migrator`) | `spring.flyway.user` | startup migrations only | everything, because it owns the database, `public`, `customer_auth` and every object in them. It is not a superuser and cannot create roles |
+
+Creating the logins and handing the database over is a provisioning step that comes before the application ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)); a migration cannot do it, because an owner that may create roles is not a restricted owner.
+
+**What V70 does,** as the migration login:
+
+- creates the empty schema `customer_auth`;
+- on every table and sequence already in the two schemas, takes away what `PUBLIC` and the runtime login hold and grants the runtime login the row above. `flyway_schema_history` gets no grant at all;
+- takes `CREATE` and `TEMPORARY` on the database, all rights on both schemas and `EXECUTE` on their routines from `PUBLIC`;
+- clears the migration login's **default privileges** for `PUBLIC` and the runtime login only, on tables, sequences and routines — globally (with no schema) and in both `public` and `customer_auth`, because PostgreSQL adds global and per-schema defaults together — and then grants the runtime login `SELECT`, `INSERT`, `UPDATE`, `DELETE` on future tables and `USAGE`, `SELECT` on future sequences in each of the two schemas, so a table or sequence a later migration creates is usable by the runtime login with no grant of its own and inherits nothing from before the split. Default-privilege entries naming any other role are left alone by V70 and refused at startup when the runtime login is a member of that role;
+
+Objects an extension created belong to the extension and are left alone. `TRUNCATE` is withheld because it fires no row trigger, so it would pass under the lake's revision log ([§4.43](#443-iceberg_tables)).
+
+**Writing a later migration.** Create the table; the grants come by themselves. If the application should **not** be able to write it, add an explicit `REVOKE` after the `CREATE`: that is the one thing the defaults cannot guess. Never name `dp_runtime`; the login is `"${runtimeRole}"`, filled in from `spring.datasource.username`.
+
+**What the application checks before any migration runs.** A wrong installation is refused with Flyway's history unchanged. First the settings (`ConfigValidator`, [Configuration §7](configuration.md#7-config-validation)): both logins and passwords present, two different logins, plain identifiers. Then the database itself, asked as the migration login (`MetadataLoginGuard`):
+
+- the runtime login exists and may log in, and is not a superuser and cannot create databases or roles, replicate or bypass row security;
+- it is in no role, at any depth, that can do those things, that is one of PostgreSQL's own `pg_…` roles, that is the migration login, or over which it has `ADMIN`;
+- neither it nor a role it is in owns the database or anything in it;
+- neither holds `CREATE`, `TEMPORARY`, `TRUNCATE`, `REFERENCES`, `TRIGGER` or a grant it could pass on, or may write the migration history;
+- the migration login has no default-privilege entry (globally or in `public` or `customer_auth`, for any object kind or privilege) naming a role the runtime login is a member of at any depth — including memberships without inheritance, because `SET ROLE` reaches them. Entries for `PUBLIC` and the runtime login itself are allowed before V70 (which clears them), and an ordinary membership with no such default stays allowed. Remedy: revoke the default privilege as a database administrator (`ALTER DEFAULT PRIVILEGES FOR ROLE <migration_login> [IN SCHEMA <schema>] REVOKE ALL ON <TABLES | SEQUENCES | ROUTINES | TYPES | SCHEMAS> FROM <role>`) or remove the membership (`REVOKE <role> FROM <member>`);
+- the migration login owns the database, both schemas and every object in them. PostgreSQL only warns when someone who is not the owner grants, so without this check an unprovisioned installation would migrate and then fail on its first query;
+- the application's pool really signs in as the runtime login.
+
+**Rolling back.** There is no down migration and no barrier. Which of the two you need depends on why you are going back:
+
+- **The binary only.** An older binary ignores V70 and needs a login that may do everything, since it migrates and serves as one. Stop every instance, set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` to the database's administrator (what the installation ran as before the upgrade), and start the older binary. Nothing in the database changes. To come forward again, put the two keys back and start the new binary; the provisioning step runs first and takes back whatever the older one created.
+- **The database too.** Restore the backup taken before the upgrade, as a whole: the database, the older binary and the credentials it ran with, together ([Deployment §8.4](deployment.md#84-rollback)). Never edit `flyway_schema_history` or drop `customer_auth` to imitate a restore: once later migrations have put sign-in records there, that loses them.
+
 ---
 
 ## 8. Operational Jobs
@@ -3214,6 +3258,12 @@ DELETE FROM execution_capture_runs
 
 `:batch` is 1000 and a tick runs at most 20 batches (code constants beside the job, not configuration); a backlog drains over the following ticks. Nothing is remembered between ticks, so a restart or a failed batch is continued by the next tick from the same predicate. The expiry itself is not a bind of configuration here — it was fixed per execution at admission (§4.61). Reads refuse an expired row whether or not this has run (§4.63), so the purge only reclaims space. A failed batch logs `execution.capture_retention_failed` (class and SQLSTATE) and counts `datapipelines.scheduled_jobs.tick_failed{job=capture_retention}` ([Observability §3.4AA](observability.md)). Windows (§4.62) are not purged; reservations follow their own retirement (§4.61), and deleting one cascades its capture rows.
 
+### 8.7 Management MFA challenges and enrollment authorizations (#1237)
+
+The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
+
+Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
+
 ---
 
 ## 9. What Is NOT In This Database
@@ -3242,6 +3292,10 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
+| 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
+| 2026-12-11 | v1.81 | V71 (#1237, management member MFA) | **V71.** New `public.member_authenticators` (one per member, ACTIVE/INACTIVE state CHECK, monotonic `epoch`, AES-256-GCM `secret_sealed` + `encryption_key_version`, `last_accepted_step` replay watermark), `public.member_mfa_enrollment_authorizations` (SHA-256 digest only, 15-minute single-use bootstrap/recovery tokens, partial open index + expiry index), and `public.member_mfa_challenges` (SHA-256 digest only, bound pre-session/step-up/replace transactions, pending sealed seed, attempt ceiling, open partial index, expiry index, and `idx_member_mfa_challenges_enrollment_auth` on the `enrollment_auth_id` foreign key that the §8.7 authorization purge probes). Explicit least-privilege `REVOKE ALL` + `GRANT SELECT, INSERT, UPDATE, DELETE` to `${runtimeRole}`. §5A classifies all three `environment-local`; new §8.7 bounded retention purge (`mfa_retention`). Down path documented in the migration header, not shipped. |
+| 2026-12-11 | v1.80 | V70 (#1236, the privilege split) | **V70.** The new empty schema `customer_auth`; grants, `PUBLIC` revocations, and migration-login default privileges cleared for `PUBLIC` and the runtime login (globally and in both schemas) before granting future table DML and sequence access, leaving the application's login able to read and write rows and nothing else. New **§7.9**: the two logins, what each may do, what startup checks (including refusing migration-login default privileges that name any role the runtime login is a member of, with its revoke/membership remedy), how a later migration is written, rolling back. §2 gains the schemas and ownership lines. No table changes. |
 | 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |

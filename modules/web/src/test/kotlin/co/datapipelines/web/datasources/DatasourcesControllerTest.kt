@@ -13,12 +13,15 @@ import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceReference
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.DeleteResult
+import co.datapipelines.datasources.MetadataTargetForbiddenException
+import co.datapipelines.datasources.MetadataTargetReason
 import co.datapipelines.datasources.ParameterSetDatasourceReference
 import co.datapipelines.datasources.TableInfo
 import co.datapipelines.datasources.TestResult
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.json.JsonMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
@@ -32,6 +35,7 @@ import io.mockk.slot
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.springframework.http.HttpStatus
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import java.time.Instant
@@ -498,5 +502,17 @@ class DatasourcesControllerTest {
 
         every { registry.getVisible("nope", workspaceId) } returns null
         shouldThrow<ApiException> { controller.test("nope") }.code shouldBe "datasource.not_found"
+    }
+
+    @Test
+    fun `a datasource the metadata rule refuses is an error and a 400, not a failed connection`() {
+        authenticate()
+        every { registry.getVisible("pg-prod", workspaceId) } returns datasource()
+        every { registry.testConnection("pg-prod") } throws MetadataTargetForbiddenException("pg-prod", MetadataTargetReason.LOGIN)
+
+        val refused = shouldThrow<MetadataTargetForbiddenException> { controller.test("pg-prod") }
+
+        ApiErrorCatalog.statusesFor(refused.code) shouldBe setOf(HttpStatus.BAD_REQUEST)
+        refused.details shouldBe mapOf("datasource" to "pg-prod", "reason" to "login")
     }
 }

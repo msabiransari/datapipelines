@@ -47,29 +47,26 @@ class LoginGoldenPathBrowserTest : BrowserSuite() {
         startTrace()
         val user = seedLocalUser(uniqueEmail("golden"), generatedPassword("otp"), mustChange = true)
 
-        // Step 1: the one-time password logs in and lands on the forced-change gate.
+        // Step 1: the one-time password lands on the pre-session forced-change gate before MFA (#1237).
         login(user.email, user.oneTimePassword)
-        page.waitForURL("**/settings/password")
+        page.waitForURL("**/auth/mfa/password")
+        page.context().cookies("$baseUrl/auth/mfa/password").none { it.name == "dp_session" } shouldBe true
 
-        // Step 2: every other authenticated route bounces back to the gate.
+        // Step 2: every protected route bounces to /login because no dp_session has been minted yet.
         page.navigate("$baseUrl/dashboard")
-        page.waitForURL("**/settings/password")
+        page.waitForURL("**/login")
 
-        // Step 3: set the chosen password. The change is an ASYNC htmx post — the click
-        // runs INSIDE the wait; the 200 (and its OOB toast) is the release signal,
-        // never a sleep.
-        page.fill("#currentPassword", user.oneTimePassword)
-        page.fill("#newPassword", user.chosenPassword)
-        page.fill("#confirmPassword", user.chosenPassword)
-        val change =
-            page.waitForResponse("**/partials/account/password") {
-                page.click("#password-change-form button[type=submit]")
-            }
-        change.status() shouldBe 200
+        // Step 3: return to the active pre-session password form and set the chosen password.
+        page.navigate("$baseUrl/auth/mfa/password")
+        page.fill("#mfa-current-password", user.oneTimePassword)
+        page.fill("#mfa-new-password", user.chosenPassword)
+        page.fill("#mfa-confirm-password", user.chosenPassword)
+        page.click("form[action='/auth/mfa/password'] button[type=submit]")
 
-        // Step 4: the FORCED change redirects the browser itself (HX-Redirect → /dashboard).
-        // The earlier version of this step navigated by hand — which is exactly how the
-        // "the dialog did not go away" defect (2026-09-05) stayed invisible to the suite.
+        // Step 4: password change advances to MFA challenge (still no dp_session), then verified TOTP opens /dashboard.
+        page.waitForURL("**/auth/mfa/challenge")
+        page.context().cookies("$baseUrl/auth/mfa/challenge").none { it.name == "dp_session" } shouldBe true
+        completeMfaChallenge(page, user.email)
         page.waitForURL("**/dashboard")
         page.locator("h1").first().innerText() shouldContain "Dashboard"
         page.waitForSelector(".ds-stats .ds-stat, .ds-stats td, .ds-stats div")
@@ -80,22 +77,20 @@ class LoginGoldenPathBrowserTest : BrowserSuite() {
         startTrace()
         val user = seedLocalUser(uniqueEmail("relogin"), generatedPassword("otp"), mustChange = true)
 
-        // Complete the forced change once (this test's own precondition, own user).
+        // Complete the pre-session forced change + MFA once (this test's own precondition, own user).
         login(user.email, user.oneTimePassword)
-        page.waitForURL("**/settings/password")
-        page.fill("#currentPassword", user.oneTimePassword)
-        page.fill("#newPassword", user.chosenPassword)
-        page.fill("#confirmPassword", user.chosenPassword)
-        page.waitForResponse("**/partials/account/password") {
-            page.click("#password-change-form button[type=submit]")
-        }
+        page.waitForURL("**/auth/mfa/password")
+        page.fill("#mfa-current-password", user.oneTimePassword)
+        page.fill("#mfa-new-password", user.chosenPassword)
+        page.fill("#mfa-confirm-password", user.chosenPassword)
+        page.click("form[action='/auth/mfa/password'] button[type=submit]")
+        page.waitForURL("**/auth/mfa/challenge")
+        completeMfaChallenge(page, user.email)
+        page.waitForURL("**/dashboard")
 
         // Fresh context = logged out (the original stays open for @AfterEach to close).
         val fresh = newSession()
-        fresh.page.navigate("$baseUrl/login")
-        fresh.page.fill("#login-email", user.email)
-        fresh.page.fill("#login-password", user.chosenPassword)
-        fresh.page.click("form button[type=submit]")
+        login(fresh.page, user.email, user.chosenPassword)
         fresh.page.waitForURL("**/dashboard")
         fresh.close()
     }
@@ -183,8 +178,8 @@ class LoginGoldenPathBrowserTest : BrowserSuite() {
         val user = seedLocalUser(uniqueEmail("forcedceremony"), generatedPassword("otp"), mustChange = true)
         login(user.email, user.oneTimePassword)
 
-        page.waitForURL("**/settings/password")
-        page.locator("#password-change-form").isVisible shouldBe true
+        page.waitForURL("**/auth/mfa/password")
+        page.locator("#mfa-current-password").isVisible shouldBe true
         page.locator("nav.app-nav").count() shouldBe 0
         page.locator("#app-main").count() shouldBe 0
     }

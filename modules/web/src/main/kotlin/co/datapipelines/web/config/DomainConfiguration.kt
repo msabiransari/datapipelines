@@ -20,6 +20,8 @@ import co.datapipelines.datasources.DialectAdapters
 import co.datapipelines.datasources.LakeIntrospectionCache
 import co.datapipelines.datasources.LakeTableCatalog
 import co.datapipelines.datasources.LakeViewOutcomeRecorder
+import co.datapipelines.datasources.MetadataHostAliases
+import co.datapipelines.datasources.MetadataTargetPolicy
 import co.datapipelines.datasources.PoolInvalidationPublisher
 import co.datapipelines.datasources.SchemaIntrospector
 import co.datapipelines.datasources.crypto.CredentialEncryptor
@@ -320,6 +322,8 @@ class DomainConfiguration {
                 sealed: ByteArray,
                 aad: String,
             ): String = encryptor.decrypt(sealed, aad)
+
+            override fun currentKeyVersion(): Int = encryptor.currentKeyVersion
         }
 
     /**
@@ -379,13 +383,14 @@ class DomainConfiguration {
         lakeProperties: org.springframework.beans.factory.ObjectProvider<co.datapipelines.lake.LakeProperties>,
         poolCloser: co.datapipelines.datasources.pooling.PoolCloser,
         generationPins: co.datapipelines.datasources.pooling.ManagedGenerationPins,
+        metadataTargets: MetadataTargetPolicy,
     ): DatasourceRegistry =
         DefaultDatasourceRegistry(
             repository = repository,
             encryptor = encryptor,
             // #186: the declared file roots for in-process file-backed URLs — an empty list
             // (the default) refuses every file-backed registration at the save boundary.
-            validator = DatasourceValidator(fileRoots = fileRootsProperties.toFileRoots()),
+            validator = DatasourceValidator(fileRoots = fileRootsProperties.toFileRoots(), metadataTargets = metadataTargets),
             // #204 L4: the SAME roots instance re-checks every in-process file-backed pool build
             // (the second gate beside the validator's registration-time one).
             fileRoots = fileRootsProperties.toFileRoots(),
@@ -441,7 +446,27 @@ class DomainConfiguration {
             // threads (`PoolReaperSchedulingConfiguration.poolCloser`); application shutdown still closes in place.
             poolCloser = poolCloser,
             generationPins = generationPins,
+            metadataTargets = metadataTargets,
         )
+
+    /**
+     * #1236 (datasources.md §5.9) — the rule that no datasource reaches the application's own database or signs in as
+     * one of its logins. One instance, read off the connection settings this process really started with: the
+     * validator refuses with it at save, the registry refuses with it before each connection.
+     */
+    @Bean
+    fun metadataTargetPolicy(environment: Environment): MetadataTargetPolicy =
+        MetadataTargetPolicy.of(
+            metadataUrl = environment.getRequiredProperty("spring.datasource.url"),
+            logins =
+                listOf("spring.datasource.username", "spring.flyway.user")
+                    .mapNotNullTo(mutableSetOf()) { key -> environment.getProperty(key)?.ifBlank { null } },
+            hostAliases = MetadataHostAliases.parse(environment.getProperty(MetadataHostAliases.CONFIG_KEY)),
+        )
+
+    /** #1236 — reports, once per start, each saved datasource [metadataTargetPolicy] now refuses. */
+    @Bean
+    fun metadataTargetInventory(registry: DatasourceRegistry): MetadataTargetInventory = MetadataTargetInventory(registry)
 
     /**
      * The `pipeline-contract` port for "what do we know about this datasource" — the same

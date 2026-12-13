@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
@@ -10,12 +9,8 @@ import org.hamcrest.Matchers.hasSize
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -40,13 +35,9 @@ import java.util.UUID
  * - **a DML pipeline refused at publish** — the rule that makes serving over `GET` safe, checked
  *   where an author meets it.
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @Suppress("LargeClass") // one published tree, one seed; the cases share it rather than re-seeding
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class PublishedEndpointE2eTest {
+class PublishedEndpointE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1289,37 +1280,15 @@ class PublishedEndpointE2eTest {
         private val FOREIGN_KEY = E2eAuth.generateKey("ep-foreign-key")
 
         /** The per-run JWT secret — registered as `datapipelines.jwt.secret`; the admin's REST work is a session's (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, "ep-admin@datapipelines.test")
 
         private val postgres get() = SharedE2e.postgres
         private val source = SharedE2e.scratchDatabase("endpoints_source")
         private val redis get() = SharedE2e.redis
 
-        private const val SECRET_BYTES = 32
-
         /** Generous: the run is ~3s and a shared box is slow; the assertion is convergence. */
         private const val CURSOR_BUDGET_MS = 30_000L
         private const val POLL_MS = 250L
-
-        private fun randomSecret(): String =
-            Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { java.security.SecureRandom().nextBytes(it) })
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-            // Local accounts rather than an OIDC stub: §7 needs SOME auth method configured, and
-            // every request here presents an API key.
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
     }
 }

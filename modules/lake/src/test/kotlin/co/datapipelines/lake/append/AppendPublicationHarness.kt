@@ -66,7 +66,7 @@ internal class AppendPublicationHarness(
     /** Releases `publish799.orders` with [body]; the default is one required `id` and no partition. */
     fun reset(body: String = DEFAULT_BODY) {
         h.reset()
-        jdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries")
+        LakeTestDb.ownerJdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries")
         val draft = h.service.createDraft(NAMESPACE, TABLE, body, h.actor, WriteSurface.SESSION)
         h.service.release(draft.tableId, draft.version, h.actor, WriteSurface.SESSION)
         managed.clear()

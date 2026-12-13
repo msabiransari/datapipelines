@@ -22,9 +22,12 @@ import java.util.UUID
  */
 class OidcSuccessHandlerOAuth2PrincipalTest {
     private val userService = mockk<UserService>(relaxed = true)
-    private val jwtService = mockk<JwtService> { every { issue(any(), any(), any()) } returns "jwt" }
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
-    private val workspaceService = mockk<WorkspaceService> { every { workspaceForLogin(any(), any(), any()) } returns null }
+    private val mfaService =
+        mockk<MfaService> {
+            every { beginPrimaryLogin(any(), any(), any()) } returns
+                MfaService.PreSessionStarted("mfa-tx-token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
+        }
 
     private fun user() =
         User(UUID.randomUUID(), "alice@company.com", "Alice", null, "github", "4242", true, false, Instant.now(), Instant.now(), null)
@@ -49,11 +52,10 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
         val response = MockHttpServletResponse()
         OidcSuccessHandler(
             userService,
-            jwtService,
             auditLogger,
             AuthProperties(oidc = AuthProperties.Oidc(listOf(provider))),
-            workspaceService,
             ClientAddressResolver(emptyList()),
+            mfaService,
         ).onAuthenticationSuccess(
             MockHttpServletRequest("GET", "/login/oauth2/code/github"),
             response,
@@ -76,12 +78,14 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
             UserService.Provisioned(user(), created = false)
 
     @Test
-    fun `an OAuth2User principal provisions from its attributes - one code path with OIDC`() {
+    fun `an OAuth2User principal provisions from its attributes and enters MFA pre-session`() {
         provisions()
 
         val response = run(attributes(mapOf("email_verified" to true)), provider(emailsUri = EMAILS_URI, trust = false))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull().value shouldBe "mfa-tx-token"
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        response.redirectedUrl shouldBe MfaService.CHALLENGE_PATH
         verify {
             userService.findOrCreateByEmail(
                 email = "alice@company.com",
@@ -97,7 +101,7 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
     fun `F5 - with an emails-uri the trust knob does not stand in for a missing verification`() {
         val response = run(attributes(), provider(emailsUri = EMAILS_URI, trust = true))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
         response.redirectedUrl shouldBe "/login?error=oidc_error"
         verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
@@ -109,7 +113,7 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
 
         val response = run(attributes(), provider(emailsUri = null, trust = true))
 
-        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull()
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
         verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
     }
 

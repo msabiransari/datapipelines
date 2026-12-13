@@ -19,6 +19,7 @@ import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.util.UUID
 
@@ -34,13 +35,15 @@ import java.util.UUID
  */
 class CompleteAnswerSeed(
     private val jdbc: NamedParameterJdbcTemplate,
+    /** The database's owner, because the application's own login may not `TRUNCATE` (#1236). */
+    private val owner: JdbcTemplate,
     /** The seeding user and workspace; [IncomingParityCorpus] writes through this seed under its own pair. */
     val userId: UUID = idOf("user", "seed"),
     val workspaceId: UUID = idOf("workspace", "seed"),
 ) {
     /** Empties the metadata (every family cascades from `users`) and seeds the fixed user and workspace. */
     fun reset() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE users CASCADE")
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
                 " VALUES (:id, 'seed@example.com', 'T', 'google', 'seed')",

@@ -11,6 +11,7 @@ import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceReferences
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.DatasourceUsages
+import co.datapipelines.datasources.MetadataTargetForbiddenException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.datasources.DatasourcePoolForm
 import co.datapipelines.web.datasources.DatasourceWorkspaceRules
@@ -88,7 +89,16 @@ class DatasourcePartialController(
     ): String {
         val workspaceId = principal()?.workspace?.id
         val visible = workspaceId != null && datasources.getVisible(name, workspaceId) != null
-        val result = if (visible) datasources.testConnection(name) else null
+        val result =
+            try {
+                if (visible) datasources.testConnection(name) else null
+            } catch (refused: MetadataTargetForbiddenException) {
+                // #1236: a policy refusal, not a failed connection — the toast names the code REST and MCP answer with.
+                model.addAttribute("variant", "danger")
+                model.addAttribute("title", "Datasource not allowed")
+                model.addAttribute("message", "$name — ${refused.message} (${refused.code})")
+                return "partials/toast"
+            }
         when {
             result == null -> {
                 model.addAttribute("variant", "danger")

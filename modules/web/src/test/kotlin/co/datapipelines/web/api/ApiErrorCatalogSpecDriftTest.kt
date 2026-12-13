@@ -500,8 +500,14 @@ class ApiErrorCatalogSpecDriftTest {
          * 548 → 555 with #1133: §13.23 gains the seven `dashboard.end_user_lookup.*` rows, landed with their constants.
          *
          * 555 → 554 with #1229: §13.5 loses #994's temporary `result_incomplete` row, with its constants.
+         *
+         * 554 → 555 with #1236: §13.8 gains `datasource.validation.metadata_target_forbidden` (400), landed with its
+         * constants.
+         *
+         * 555 → 558 with #1237: §13.7 gains `auth.mfa_required` (401),
+         * `auth.authorization_unavailable` (503), and `auth.rate_limited` (429).
          */
-        const val SECTION_13_ROW_COUNT = 554
+        const val SECTION_13_ROW_COUNT = 558
 
         /**
          * §12's distinct validation codes.

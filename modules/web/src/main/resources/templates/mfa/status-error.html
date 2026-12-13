@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/auth :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-center">
+    <section class="app-mfa-card" aria-labelledby="mfa-status-error-title">
+      <p class="app-eyebrow">Authentication</p>
+      <h1 id="mfa-status-error-title" th:text="${statusTitle}">Temporarily unavailable</h1>
+      <div class="app-alert app-alert-danger u-mb-md" role="alert" th:text="${errorMessage}">Try again shortly.</div>
+      <div class="app-mfa-actions">
+        <a th:href="@{/login}" class="ds-button ds-button-secondary">Return to sign-in</a>
+      </div>
+    </section>
+  </div>
+</th:block>
+</html>

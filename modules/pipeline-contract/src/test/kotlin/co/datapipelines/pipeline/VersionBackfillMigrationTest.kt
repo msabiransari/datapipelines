@@ -63,7 +63,7 @@ class VersionBackfillMigrationTest {
         // backfill under test is still V6's — these later migrations run AFTER the pre-V6
         // rows exist, exactly as a live deployment would have received them.
         ShippedMigrations.migrations(dir).filter { it.first > 6 }.forEach { pair ->
-            jdbc.jdbcTemplate.execute(pair.second.readText())
+            jdbc.jdbcTemplate.execute(MetadataLogins.migration(pair.second.readText()))
         }
 
         repository = PipelineRepository(jdbc)

@@ -4,6 +4,7 @@ import jakarta.servlet.DispatcherType
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.http.HttpMethod
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity
 import org.springframework.security.config.http.SessionCreationPolicy
@@ -173,7 +174,16 @@ class SecurityConfig(
                 // would be invisible to all three. Registered one at a time, in ENTRIES order:
                 // a spread of the whole list into the vararg copies the array on every call and
                 // detekt refuses it, and the resulting rules are identical either way.
-                PublicPaths.PATTERNS.forEach { pattern -> auth.requestMatchers(pattern).permitAll() }
+                PublicPaths.PATTERNS.forEach { pattern ->
+                    val methods = PublicPaths.PROTOCOL_PATH_METHODS[pattern]
+                    if (methods == null) {
+                        auth.requestMatchers(pattern).permitAll()
+                    } else {
+                        methods.forEach { method ->
+                            auth.requestMatchers(HttpMethod.valueOf(method), pattern).permitAll()
+                        }
+                    }
+                }
                 auth.anyRequest().authenticated()
             }
 

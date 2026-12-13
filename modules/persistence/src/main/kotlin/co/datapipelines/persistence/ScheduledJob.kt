@@ -37,6 +37,9 @@ enum class ScheduledJob(
 
     /** Expired runtime capture detail's physical purge (`web`'s `ExecutionCaptureRetention`, hourly; #1043). */
     CAPTURE_RETENTION("capture_retention"),
+
+    /** Expired MFA challenges and enrollment authorizations purge (`auth`'s `MfaRetentionPurge`, hourly; #1237). */
+    MFA_RETENTION("mfa_retention"),
     ;
 
     companion object {

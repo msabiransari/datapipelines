@@ -55,7 +55,7 @@ class WorkspaceInvitationMaterialiseIntegrationTest {
         users = UserRepository(jdbc)
         workspaces = WorkspaceRepository(jdbc)
         invitations = WorkspaceInvitationRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         alice("inviter@company.com")

@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.109 (frozen contract — additive-only changes after this point)
+**Status:** v1.110 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -3315,6 +3315,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-12 | v1.110 | 1237 (#1237, management member MFA, round 5) | The served manual: `dashboards-errors` gains two rows in its any-route table for a signed-in person's session, `401 auth.mfa_required` (provoked by the walk, both messages) and `503 auth.authorization_unavailable` (declared not provoked; its two sentences are held against the exception that carries them). No tool, input or permission. |
 | 2026-12-10 | v1.109 | #1245 | §6.2.23: `calculators_list` answers `context_keys.org` with the org keys of the answering deployment, where it listed every name the build recognizes. §6.2.20: `pipelines_execute_node` renders and binds with the deployment's org and platform values. No argument, reply field or permission changed. |
 | 2026-12-10 | v1.108 | 1229 (#1229) | `lake_tables_register`: the Iceberg note names DuckDB 2.0.1, on which a pyiceberg table root is still refused (re-probed 2026-12-09). |
 | 2026-12-09 | v1.107 | #1134 | §6.2.63 and §6.2.64 add dashboard end-user search and test runs. The catalog has 63 tools. |

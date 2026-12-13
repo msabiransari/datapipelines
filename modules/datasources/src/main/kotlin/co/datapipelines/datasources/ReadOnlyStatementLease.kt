@@ -150,6 +150,8 @@ class ReadOnlyStatementLease(
         try {
             val pool = registry.poolFor(datasource)
             pool to pool.leaseConnection()
+        } catch (e: MetadataTargetForbiddenException) {
+            throw e // #1236: a policy refusal keeps its own code, as in ConnectionLease.lease
         } catch (e: SQLException) {
             ConnectionLease.unreachable(datasource.name, e)
         } catch (e: RuntimeException) {

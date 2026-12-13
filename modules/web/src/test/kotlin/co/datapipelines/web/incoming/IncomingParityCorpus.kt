@@ -41,6 +41,7 @@ import co.datapipelines.web.incoming.IncomingParityCorpus.CorpusClass.SOFT_DELET
 import co.datapipelines.web.incoming.IncomingParityCorpus.CorpusClass.VANISHED_VERSION
 import co.datapipelines.web.incoming.IncomingParityCorpus.ParityArm.Companion.ALL
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -69,6 +70,8 @@ import javax.sql.DataSource
  */
 class IncomingParityCorpus(
     private val dataSource: DataSource,
+    /** The database's owner, because the application's own login may not `TRUNCATE` (#1236). */
+    private val owner: JdbcTemplate,
 ) {
     private val jdbc = NamedParameterJdbcTemplate(dataSource)
     val userId: UUID = CompleteAnswerSeed.idOf("user", "parity")
@@ -138,7 +141,7 @@ class IncomingParityCorpus(
     /** Empties the metadata and writes the whole corpus. */
     fun build() {
         planted.clear()
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE users CASCADE")
         jdbc.update(
             "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
                 " VALUES (:id, 'parity@example.com', 'T', 'google', 'parity')",
@@ -477,7 +480,7 @@ class IncomingParityCorpus(
     }
 
     /** The fixed-id SQL writer shared with the complete-answer tests (same workspace and user ids as this corpus). */
-    private fun seed() = CompleteAnswerSeed(jdbc, userId, workspaceId)
+    private fun seed() = CompleteAnswerSeed(jdbc, owner, userId, workspaceId)
 
     private fun <T> inTransaction(work: () -> T): T =
         checkNotNull(

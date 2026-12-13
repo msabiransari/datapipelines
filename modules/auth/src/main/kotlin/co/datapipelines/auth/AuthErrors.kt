@@ -151,6 +151,23 @@ object AuthErrorCodes {
     const val SECRET_VERIFICATION_UNAVAILABLE = "auth.secret_verification.unavailable"
 
     /**
+     * #1237 — 401: human management session lacks live, matching TOTP authenticator assurance
+     * (missing claims, legacy token, future/stale `mfa_at`, inactive factor, or `mfa_epoch` mismatch).
+     */
+    const val MFA_REQUIRED = "auth.mfa_required"
+
+    /**
+     * #1237 — 503: authoritative primary PostgreSQL or the shared MFA/OAuth Redis limiter is unavailable.
+     * Fails closed without clearing a valid session cookie.
+     */
+    const val AUTHORIZATION_UNAVAILABLE = "auth.authorization_unavailable"
+
+    /**
+     * #1237 — 429: shared MFA/OAuth admission rate limit exceeded; includes `Retry-After`.
+     */
+    const val RATE_LIMITED = "auth.rate_limited"
+
+    /**
      * 091 — an issuance whose EXPIRY is not a usable one: an unknown preset, a custom date
      * that is not a date, or an expiry already in the past. A 400, unlike every other code
      * here: nothing is wrong with the caller's credential, the request body is wrong.
@@ -197,6 +214,9 @@ object AuthErrorCodes {
             KEY_WORKSPACE_INACTIVE,
             PRINCIPAL_DEACTIVATED,
             SECRET_VERIFICATION_UNAVAILABLE,
+            MFA_REQUIRED,
+            AUTHORIZATION_UNAVAILABLE,
+            RATE_LIMITED,
         )
 
     /**
@@ -619,4 +639,45 @@ class KeyNameTakenException(
                 put("value", name.take(MAX_ECHOED_EXPIRY_CHARS))
                 workspace?.let { put("workspace", it) }
             },
+    )
+
+/**
+ * #1237 — 401: human management session lacks valid, live MFA assurance (missing/legacy claims,
+ * future or stale `mfa_at`, inactive factor, or reset `mfa_epoch`).
+ */
+class MfaRequiredException(
+    reason: String = "Authenticator verification is required for management access",
+) : AuthException(
+        AuthErrorCodes.MFA_REQUIRED,
+        HTTP_UNAUTHORIZED,
+        reason,
+        "Authenticator verification is required. Please sign in again.",
+    )
+
+/**
+ * #1237 — 503: authoritative primary PostgreSQL or the shared MFA/OAuth limiter could not be
+ * reached. Fails closed without clearing a valid session cookie and without leaking driver details.
+ */
+class AuthorizationUnavailableException(
+    cause: Throwable? = null,
+) : AuthException(
+        AuthErrorCodes.AUTHORIZATION_UNAVAILABLE,
+        HTTP_SERVICE_UNAVAILABLE,
+        "Authorization authority is temporarily unavailable",
+        "Sign-in and authorization are temporarily unavailable on our side. Try again in a moment.",
+        cause = cause,
+    )
+
+/**
+ * #1237 — 429: shared MFA/OAuth rate budget exceeded. Response carries `Retry-After`.
+ */
+class AuthRateLimitedException(
+    val retryAfterSeconds: Long,
+    limitPerMinute: Int,
+) : AuthException(
+        AuthErrorCodes.RATE_LIMITED,
+        HTTP_TOO_MANY_REQUESTS,
+        "Too many authentication verification attempts",
+        "Too many verification attempts. Wait a moment and try again.",
+        details = mapOf("limit" to limitPerMinute, "window" to "1m", "retry_after_seconds" to retryAfterSeconds),
     )

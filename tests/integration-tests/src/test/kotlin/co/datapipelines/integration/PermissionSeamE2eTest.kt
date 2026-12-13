@@ -22,10 +22,14 @@ import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.test.annotation.DirtiesContext
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.security.SecureRandom
 import java.sql.DriverManager
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -73,7 +77,7 @@ import java.util.UUID
 )
 @Import(PermissionSeamE2eTest.SeamConfiguration::class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-class PermissionSeamE2eTest : EntryAssuranceE2eBase() {
+class PermissionSeamE2eTest {
     @LocalServerPort
     private var port: Int = 0
 
@@ -650,5 +654,39 @@ class PermissionSeamE2eTest : EntryAssuranceE2eBase() {
         private const val MINIMUM_TOOLS = 61
         private const val TOOL_REFUSED_FLOOR = 20
         private val MAPPER = ObjectMapper()
+
+        private const val SECRET_BYTES = 32
+        private val random = SecureRandom()
+
+        private val jwtSecret: String =
+            Base64
+                .getEncoder()
+                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+        private val encryptionKey: String =
+            Base64
+                .getEncoder()
+                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
+
+        private val oidc: OidcDiscoveryStub by lazy { OidcDiscoveryStub() }
+
+        @DynamicPropertySource
+        @JvmStatic
+        fun properties(registry: DynamicPropertyRegistry) {
+            registry.add("management.server.port") { "0" }
+            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
+            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
+            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
+            registry.add("datapipelines.jwt.secret") { jwtSecret }
+            registry.add("datapipelines.db.encryption-key") { encryptionKey }
+            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
+            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
+            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
+            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+        }
     }
 }

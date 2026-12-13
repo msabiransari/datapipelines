@@ -56,7 +56,7 @@ class PipelineRestorePinsIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = PipelineRepository(jdbc)
-        jdbc.jdbcTemplate.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default') ON CONFLICT DO NOTHING",
         )

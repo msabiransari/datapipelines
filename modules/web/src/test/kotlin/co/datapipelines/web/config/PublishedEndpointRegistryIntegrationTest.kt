@@ -289,7 +289,7 @@ class PublishedEndpointRegistryIntegrationTest {
 
     /** Each spec cleans the tables it touches — the shared-container discipline (SharedPostgres). */
     private fun cleanTables() {
-        jdbc.jdbcTemplate.execute("TRUNCATE endpoint_key_bindings, published_endpoints, pipelines CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE endpoint_key_bindings, published_endpoints, pipelines CASCADE")
         jdbc.jdbcTemplate.update("DELETE FROM users WHERE id = '$USER_ID'")
     }
 

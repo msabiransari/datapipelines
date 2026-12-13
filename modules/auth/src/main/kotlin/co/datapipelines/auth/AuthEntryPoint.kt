@@ -48,15 +48,19 @@ class AuthEntryPoint(
         authException: AuthenticationException,
     ) {
         val recorded = request.getAttribute(AuthAttributes.AUTH_ERROR) as? AuthException
-        if (recorded !is SecretVerificationUnavailableException && redirectsToLogin(request)) {
+        val serverFault =
+            recorded is SecretVerificationUnavailableException ||
+                recorded is AuthorizationUnavailableException
+        if (!serverFault && redirectsToLogin(request)) {
             response.status = HttpServletResponse.SC_FOUND
-            // 180 (D15): a session refused because its user was DEACTIVATED lands where the
-            // login rejection for the same state lands (`?error=inactive`), so the person is
-            // told why instead of seeing what looks like an ordinary expiry. Still relative.
-            response.setHeader(
-                "Location",
-                if (recorded is PrincipalDeactivatedException) SessionEndedRedirect.INACTIVE_PATH else LOGIN_PATH,
-            )
+            // 180 (D15) & #1237: preserve the specific login banner for deactivated or MFA-required sessions.
+            val target =
+                when (recorded) {
+                    is PrincipalDeactivatedException -> SessionEndedRedirect.INACTIVE_PATH
+                    is MfaRequiredException -> SessionEndedRedirect.MFA_REQUIRED_PATH
+                    else -> LOGIN_PATH
+                }
+            response.setHeader("Location", target)
             return
         }
         SessionEndedRedirect.writeRefusal(request, response, recorded ?: ApiKeyMissingException(), errorWriter)

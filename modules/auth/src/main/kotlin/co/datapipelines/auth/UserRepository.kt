@@ -85,6 +85,7 @@ class UserRepository(
      * The one INSERT into `users` ([UserService]'s create path). [kind] is what the row IS (V34):
      * a person, a key's identity, or the System actor — decided by the caller, never defaulted
      * past a person, so a service or system row cannot be created by forgetting to say so.
+     * Only a fresh social sign-in sets [newUserNoticePending].
      */
     @Suppress("LongParameterList") // one row, spelled out
     fun insert(
@@ -95,6 +96,7 @@ class UserRepository(
         providerSubject: String,
         isAdmin: Boolean,
         kind: UserKind = UserKind.HUMAN,
+        newUserNoticePending: Boolean = false,
     ): User {
         val params =
             MapSqlParameterSource()
@@ -105,11 +107,14 @@ class UserRepository(
                 .addValue("provider_subject", providerSubject)
                 .addValue("is_admin", isAdmin)
                 .addValue("kind", kind.wire)
+                .addValue("newUserNoticePending", newUserNoticePending)
         return jdbc
             .query(
                 """
-                INSERT INTO users (email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind)
-                VALUES (:email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind)
+                INSERT INTO public.users (
+                    email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind, new_user_notice_pending
+                )
+                VALUES (:email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind, :newUserNoticePending)
                 RETURNING *
                 """.trimIndent(),
                 params,

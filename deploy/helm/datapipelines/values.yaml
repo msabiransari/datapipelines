@@ -13,6 +13,11 @@ image:
 # REQUIRED. Name of an operator-created Secret holding the §5.1 startup
 # contract as env keys:
 #   SPRING_DATASOURCE_URL, SPRING_DATASOURCE_USERNAME, SPRING_DATASOURCE_PASSWORD
+#     the login the application runs as; it owns nothing
+#   SPRING_FLYWAY_USER, SPRING_FLYWAY_PASSWORD
+#     a DIFFERENT login, which owns the schema; the start-up migrations sign in as it
+#     Create both BEFORE installing (deployment.md §4.1.1): the app refuses to start without.
+#     The database administrator's password is not one of these keys. Never put it here.
 #   DATAPIPELINES_REDIS_HOST, DATAPIPELINES_REDIS_PASSWORD
 #   DATAPIPELINES_JWT_SECRET, DATAPIPELINES_DB_ENCRYPTION_KEY
 #   plus one authentication method (§5.1 item 5) — e.g. GOOGLE_CLIENT_ID /

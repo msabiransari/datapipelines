@@ -48,6 +48,7 @@ internal object SharedBrowserE2e {
 
     /** Module-unique. */
     private const val DATABASE = "datapipelines_browser"
+    private const val BUSINESS_DATABASE = "business"
 
     private const val USER = "dp"
     private const val PASSWORD = "dp"
@@ -121,6 +122,15 @@ internal object SharedBrowserE2e {
     }
 
     val jdbcUrl: String get() = postgres.jdbcUrl
+
+    /**
+     * A business database beside the metadata one, for a page that needs a real PostgreSQL datasource: a datasource may
+     * not be the metadata database itself (#1236, datasources.md §5.9). Empty; the URL carries no driver argument.
+     */
+    val businessUrl: String by lazy {
+        withAdminConnection(postgres) { it.execute("CREATE DATABASE $BUSINESS_DATABASE") }
+        jdbcUrl.substringBefore('?').substringBeforeLast('/') + "/$BUSINESS_DATABASE"
+    }
 
     val username: String get() = postgres.username
 

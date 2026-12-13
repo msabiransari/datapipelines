@@ -19,7 +19,7 @@ package co.datapipelines.auth
  * implementation that can seal but not open is half a contract.
  */
 interface SecretSealer {
-    /** Seals [plaintext] bound to [aad] (the key id), for storage as `BYTEA`. */
+    /** Seals [plaintext] bound to [aad] (the key id or member id), for storage as `BYTEA`. */
     fun seal(
         plaintext: String,
         aad: String,
@@ -34,4 +34,10 @@ interface SecretSealer {
         sealed: ByteArray,
         aad: String,
     ): String
+
+    /**
+     * The unsigned leading encryption key version (1..255) that [seal] stamps on new ciphertexts
+     * (#1237). Default returns 1 for test fakes that do not simulate rotation.
+     */
+    fun currentKeyVersion(): Int = 1
 }

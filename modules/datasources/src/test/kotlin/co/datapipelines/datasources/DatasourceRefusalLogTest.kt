@@ -77,7 +77,7 @@ class DatasourceRefusalLogTest {
 
     private fun metadataFixture(): Pair<NamedParameterJdbcTemplate, UUID> {
         val jdbc = NamedParameterJdbcTemplate(SharedPostgres.pooledDataSource())
-        jdbc.jdbcTemplate.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner =
             requireNotNull(
                 jdbc.queryForObject(

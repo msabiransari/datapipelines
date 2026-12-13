@@ -363,8 +363,48 @@ object PublicPaths {
                     "VisualizationTestCapabilities.authorizeUpload; no cookie is read.",
                 "353",
             ),
+            // #1237: exact pre-session MFA protocol routes (dp-auth §4, §8). Each admits only its bound
+            // server-side pre-session or step-up transaction and the exact HTTP methods in PROTOCOL_PATH_METHODS;
+            // `/auth/mfa/replace` stays outside this list and behind `@RequiredScope(Permission.AUTH_FACTOR_OWN)`.
+            PublicPath(
+                "/auth/mfa/password",
+                "Pre-session forced password change (GET, POST): bound LOGIN_PASSWORD transaction before MFA; " +
+                    "never issues dp_session.",
+                "1237",
+            ),
+            PublicPath(
+                "/auth/mfa/challenge",
+                "Pre-session and bound step-up TOTP verification (GET, POST): active server-side challenge " +
+                    "transaction; CSRF and same-origin on POST.",
+                "1237",
+            ),
+            PublicPath(
+                "/auth/mfa/enroll",
+                "Pre-session TOTP enrollment (GET blank form, POST stage=start/verify): bound LOGIN_ENROLL " +
+                    "transaction and single-use authorization.",
+                "1237",
+            ),
+            PublicPath(
+                "/auth/mfa/cancel",
+                "Pre-session cancellation (POST only): consumes the bound transaction, clears its cookie and " +
+                    "returns to /login; CSRF and same-origin.",
+                "1237",
+            ),
         )
 
     /** The patterns alone, in declaration order — what [SecurityConfig] feeds `requestMatchers`. */
     val PATTERNS: List<String> = ENTRIES.map { it.pattern }
+
+    /**
+     * Exact HTTP method allowlist for protocol paths that are public only on specific verbs (#1237).
+     * Both [SecurityConfig] and [ScopeInterceptor] consult this map so any other HTTP method on these
+     * paths stays governed / denied.
+     */
+    val PROTOCOL_PATH_METHODS: Map<String, Set<String>> =
+        mapOf(
+            "/auth/mfa/password" to setOf("GET", "POST"),
+            "/auth/mfa/challenge" to setOf("GET", "POST"),
+            "/auth/mfa/enroll" to setOf("GET", "POST"),
+            "/auth/mfa/cancel" to setOf("POST"),
+        )
 }

@@ -43,7 +43,7 @@ import javax.sql.DataSource
  * passed, the caller's still live, it ends as the family's `metadata_unavailable`.
  */
 class StoredBodyDecodeWorkPostgresTest {
-    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()))
+    private val seed = ReleaseArtifactSeed(NamedParameterJdbcTemplate(SharedPostgres.dataSource()), SharedPostgres.ownerJdbc)
 
     @BeforeEach
     fun reset() {

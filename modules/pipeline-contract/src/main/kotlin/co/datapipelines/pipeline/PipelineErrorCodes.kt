@@ -862,6 +862,23 @@ object PipelineErrorCodes {
          * counted as no attempt, and answered identically on the unknown-email path.
          */
         const val SECRET_VERIFICATION_UNAVAILABLE = "auth.secret_verification.unavailable"
+
+        /**
+         * §13.7 (#1237) — 401: the human management session lacks valid, live authenticator assurance
+         * (missing claims, future/stale `mfa_at`, inactive factor, or `mfa_epoch` predating a reset).
+         */
+        const val MFA_REQUIRED = "auth.mfa_required"
+
+        /**
+         * §13.7 (#1237) — 503: authoritative primary PostgreSQL or the shared Redis MFA/OAuth admission
+         * limiter could not be reached. Fails closed without clearing a valid session cookie.
+         */
+        const val AUTHORIZATION_UNAVAILABLE = "auth.authorization_unavailable"
+
+        /**
+         * §13.7 (#1237) — 429: shared MFA/OAuth admission rate limit exceeded. Carries `Retry-After`.
+         */
+        const val RATE_LIMITED = "auth.rate_limited"
     }
 
     /** §13.8 — datasource. Defined in datasources.md §9–10; cataloged here (D5). */
@@ -879,6 +896,12 @@ object PipelineErrorCodes {
          * the fix is the caller's; the field names the key.
          */
         const val PROPERTY_EMPTY = "datasource.validation.property_empty"
+
+        /**
+         * §13.8 (#1236) — the datasource reaches the application's own metadata database, or signs in as one of its
+         * logins. 400 at save and at use: the fix is a separate database and a separate login.
+         */
+        const val METADATA_TARGET_FORBIDDEN = "datasource.validation.metadata_target_forbidden"
         const val QUERY_TIMEOUT_INVALID = "datasource.validation.query_timeout_invalid"
         const val DUPLICATE_NAME = "datasource.validation.duplicate_name"
 

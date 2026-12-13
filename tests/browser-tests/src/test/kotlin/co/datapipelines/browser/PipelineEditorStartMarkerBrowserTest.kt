@@ -123,10 +123,7 @@ class PipelineEditorStartMarkerBrowserTest : BrowserSuite() {
         val session = newSession()
         try {
             val vp = session.page
-            vp.navigate("$baseUrl/login")
-            vp.fill("#login-email", viewer.email)
-            vp.fill("#login-password", viewer.oneTimePassword)
-            vp.click("form button[type=submit]")
+            login(vp, viewer.email, viewer.oneTimePassword)
             vp.waitForURL("**/dashboard")
             vp.navigate("$baseUrl/pipelines/$pipelineId/editor")
             vp.locator(".pe-card[data-node-id='stg']").waitFor()

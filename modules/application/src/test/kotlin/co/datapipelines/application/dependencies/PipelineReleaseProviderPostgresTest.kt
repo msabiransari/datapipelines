@@ -69,7 +69,7 @@ class PipelineReleaseProviderPostgresTest {
     private var afterStatement: () -> Unit = {}
     private val statements = ObservedStatements(SharedPostgres.dataSource()) { afterStatement() }
     private val jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
-    private val seed = ReleaseArtifactSeed(jdbc)
+    private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc)
     private val manager = DataSourceTransactionManager(statements.dataSource)
     private val ceiling = PostgresStatementCeiling(statements.dataSource)
     private val repository = PipelineRepository(ceiling.jdbc)

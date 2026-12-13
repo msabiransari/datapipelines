@@ -222,14 +222,21 @@ class RoleMatrixTest {
     }
 
     /**
-     * #1043 — runtime capture is an interactive administrator's: a workspace admin's and a super admin's session hold both
-     * capture permissions; no key does — every key role, an administrator-role `mcp` key and a context-judged key
-     * principal included — and the principal's own `holds` agrees with the matrix.
+     * #1043 / #1237 — session-only permissions (`RolePermissions.SESSION_ONLY`): runtime capture is an
+     * admin session's only, MFA factor management (`auth.factor.own`, `auth.factor.recover`) is
+     * session-only, and NO key (every key role, an administrator-role `mcp` key and a context-judged
+     * key principal included) holds any session-only permission.
      */
     @Test
     fun `the capture permissions are an admin session's only - every key is refused them`() {
-        val capture = RolePermissions.SESSION_ONLY
-        capture shouldBe setOf(Permission.EXECUTION_CAPTURE_MANAGE, Permission.EXECUTION_CAPTURE_READ)
+        val capture = setOf(Permission.EXECUTION_CAPTURE_MANAGE, Permission.EXECUTION_CAPTURE_READ)
+        RolePermissions.SESSION_ONLY shouldBe
+            setOf(
+                Permission.EXECUTION_CAPTURE_MANAGE,
+                Permission.EXECUTION_CAPTURE_READ,
+                Permission.AUTH_FACTOR_OWN,
+                Permission.AUTH_FACTOR_RECOVER,
+            )
         capture.forEach { permission ->
             withClue(permission.wire) {
                 allowed(session(WorkspaceRole.WORKSPACE_ADMIN), permission) shouldBe ScopeMatrix.Decision.Allowed
@@ -238,6 +245,10 @@ class RoleMatrixTest {
                 listOf(WorkspaceRole.VIEWER, WorkspaceRole.AUTHOR, WorkspaceRole.PROMOTER).forEach { role ->
                     allowed(session(role), permission).shouldBeInstanceOf<ScopeMatrix.Decision.Refused>()
                 }
+            }
+        }
+        RolePermissions.SESSION_ONLY.forEach { permission ->
+            withClue(permission.wire) {
                 KeyRole.entries.forEach { role ->
                     withClue(role.wire) {
                         val principal = keyRole(role).copy(workspace = context(WorkspaceRole.WORKSPACE_ADMIN))
@@ -414,7 +425,7 @@ class RoleMatrixTest {
         )
 
     private companion object {
-        /** The two permissions a session may hold with NO workspace context: the page and the REST list-own. */
-        val LIST_OWN_WORKSPACES = setOf(Permission.WORKSPACE_READ, Permission.WORKSPACE_SWITCH)
+        /** Permissions a session may hold with NO workspace context: list/switch own workspaces and replace own MFA factor. */
+        val LIST_OWN_WORKSPACES = setOf(Permission.WORKSPACE_READ, Permission.WORKSPACE_SWITCH, Permission.AUTH_FACTOR_OWN)
     }
 }

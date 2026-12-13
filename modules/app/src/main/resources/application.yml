@@ -22,6 +22,14 @@ spring:
     enabled: true
     locations: classpath:db/migration,classpath:db/downgrade-barrier
     baseline-on-migrate: false
+    # #1236 — the login that OWNS the schema, and signs in for the migrations alone (configuration.md §2). The
+    # application's own pool above runs as another login that owns nothing. No URL here on purpose: the migrations
+    # use the application's. Empty by default so a missing one is refused by name (§7) and not by Spring.
+    user: ${SPRING_FLYWAY_USER:}
+    password: ${SPRING_FLYWAY_PASSWORD:}
+    placeholders:
+      # The login the migrations grant to: always the one the application runs as.
+      runtimeRole: ${spring.datasource.username}
 
   # 075 — THE POSTURE IS THE PROFILE. `datapipelines.posture` is the operator-facing
   # contract (DATAPIPELINES_POSTURE, environments.md); the Spring profile is how the
@@ -249,6 +257,11 @@ datapipelines:
     # inert; under `hardened` the §7 rule requires either a configured OIDC provider or
     # this flag, and logs the acknowledgement so it is visible in the deployment's logs.
     allow-local-only: ${DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY:false}
+    # §3.4 (#1237, dp-auth-spec §4) — OAuth toggle (management MFA enforces independently)
+    # and the shared per-account MFA admission budget (1..10000/min, default 5).
+    oauth:
+      enabled: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:false}
+      mfa-per-account: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:5}
 
   executor:
     max-parallel-nodes: ${DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES:4}
@@ -504,6 +517,9 @@ datapipelines:
     # path, SQLite, DuckDB file) must live under. EMPTY = refused for everyone — no
     # file-backed datasource is registrable until the deployment declares where they live.
     file-roots: ${DATAPIPELINES_DATASOURCES_FILE_ROOTS:}
+    # §3.26 (#1236): other names the metadata database's host answers to, comma-separated. A datasource that reaches
+    # the metadata database under any of its names is refused. EMPTY = only the name in spring.datasource.url.
+    metadata-host-aliases: ${DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES:}
   # 137 — outbound mail (configuration.md §3.27, auth.md §5A.8): the welcome / password-reset
   # mail to a local user and the new-user notice to sys-ops. Appended after the whole
   # datapipelines: tree, like the block above (a block inserted mid-tree reparents its

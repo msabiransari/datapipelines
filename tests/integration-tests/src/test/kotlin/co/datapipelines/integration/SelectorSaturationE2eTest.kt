@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -16,11 +15,9 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.sql.DriverManager
 import java.util.UUID
@@ -37,21 +34,22 @@ import java.util.concurrent.TimeUnit
  *
  * The served reference's inline table (`dashboards-errors.md`) names this class as the row's witness;
  * `DashboardErrorReferenceE2eTest` counts the row as observed only while this test asserts the code and the sentence.
+ *
+ * `@DirtiesContext(AFTER_CLASS)`: saturates the live selector-query concurrency pool (`max-concurrent-selector-queries=1`).
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = [
-        "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=1000000",
-        "datapipelines.parameters.max-concurrent-selector-queries=1",
-        "datapipelines.parameters.max-waiting-selector-queries=0",
-    ],
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class SelectorSaturationE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.auth.base-url=http://localhost:8080",
+        "datapipelines.parameters.max-concurrent-selector-queries=1",
+        "datapipelines.parameters.max-waiting-selector-queries=0",
+        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-second=100000",
+    ],
+)
+class SelectorSaturationE2eTest : SharedLocalAuthE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -293,22 +291,6 @@ class SelectorSaturationE2eTest {
         private const val BOARD = "e1357200-0000-0000-0000-000000000001"
 
         private val KEY = E2eAuth.generateKey("dsat-dashboard", ownerId = "e1357300-0000-0000-0000-000000000001")
-        private val E2E_SECRET = E2eSession.newSecret()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
-            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { SharedE2e.redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { E2E_SECRET }
-            registry.add("datapipelines.db.encryption-key") { E2eSession.newSecret() }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.auth.local.enabled") { "true" }
-        }
+        private val E2E_SECRET get() = SharedApp.jwtSecret
     }
 }

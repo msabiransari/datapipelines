@@ -124,6 +124,7 @@ class UserServiceIdentityLinkingTest {
                 provider = "keycloak",
                 providerSubject = subject,
                 isAdmin = false,
+                newUserNoticePending = true,
             )
         } returns stored(provider = "keycloak", subject = subject)
 

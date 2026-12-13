@@ -116,7 +116,8 @@ class DashboardRuntimeConfiguration {
         workspaces: WorkspaceService,
         users: UserService,
         apiKeys: ApiKeyRepository,
-    ): RefreshStreamAuthority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys)
+        mfaRepository: co.datapipelines.auth.MfaRepository,
+    ): RefreshStreamAuthority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository)
 
     /** The `dashboard` key's binding table (L5, metadata-db §4.36). */
     @Bean

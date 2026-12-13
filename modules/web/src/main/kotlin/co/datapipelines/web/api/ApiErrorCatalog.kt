@@ -430,6 +430,12 @@ object ApiErrorCatalog {
             PipelineErrorCodes.ExecutionCapture.EXPIRED to "The captured details of this execution have expired and were removed.",
             PipelineErrorCodes.ExecutionCapture.INVALID to
                 "Capture applies to POST, PUT and DELETE APIs, and a correlation filter must be one UUID.",
+            PipelineErrorCodes.Auth.MFA_REQUIRED to
+                "Authenticator verification is required. Sign in again and complete your authenticator check.",
+            PipelineErrorCodes.Auth.AUTHORIZATION_UNAVAILABLE to
+                "Sign-in and authorization are temporarily unavailable on our side. Try again in a moment.",
+            PipelineErrorCodes.Auth.RATE_LIMITED to
+                "Too many verification attempts. Wait a moment and try again.",
             PipelineErrorCodes.Lake.CAPACITY_BUSY to "Delivery capacity is busy. Retry when an ingestion slot and scratch are available.",
             PipelineErrorCodes.Lake.APPEND_GRANT_MISSING to "The execution has no checked authority to append to the lake.",
             PipelineErrorCodes.Lake.APPEND_OUTCOME_UNKNOWN to
@@ -527,6 +533,9 @@ object ApiErrorCatalog {
                 "The dependencies couldn't be read right now. Try again in a few seconds.",
             PipelineErrorCodes.Dependencies.RESPONSE_TOO_LARGE to
                 "This object has too many dependencies to show at once. Quote the correlation id when reporting this.",
+            // #1236 — the family line says "check the details"; these are refused however they are spelled.
+            PipelineErrorCodes.Datasource.METADATA_TARGET_FORBIDDEN to
+                "This connection points at the application's own database. Use a separate database and login for your data.",
             PipelineErrorCodes.Datasource.DUPLICATE_NAME to
                 "A connection with that name already exists. Pick a different name.",
             PipelineErrorCodes.Datasource.NOT_FOUND to
@@ -951,6 +960,10 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // so 503. A bare three-segment `auth.` code with no family default, wired explicitly
         // rather than resolving to the catalog's 500.
         co.datapipelines.auth.AuthErrorCodes.SECRET_VERIFICATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #1237 — management MFA session assurance, authoritative storage/limiter outage and shared rate limit.
+        co.datapipelines.auth.AuthErrorCodes.MFA_REQUIRED to HttpStatus.UNAUTHORIZED,
+        co.datapipelines.auth.AuthErrorCodes.AUTHORIZATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        co.datapipelines.auth.AuthErrorCodes.RATE_LIMITED to HttpStatus.TOO_MANY_REQUESTS,
         // 179 (D16) — a `user` key is minted by the login hook, never on demand. A 400 like
         // `auth.api_key.expiry_invalid`: the credential is fine, the KIND is not mintable on
         // a request surface.

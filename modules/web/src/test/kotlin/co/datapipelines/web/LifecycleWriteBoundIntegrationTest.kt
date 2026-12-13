@@ -369,11 +369,12 @@ class LifecycleWriteBoundIntegrationTest {
                 .withPassword("dp")
                 .also { it.start() }
 
-        val dataSource = DriverManagerDataSource(container.jdbcUrl, container.username, container.password)
+        val dataSource = DriverManagerDataSource(container.jdbcUrl, MetadataLogins.RUNTIME, container.password)
 
         init {
-            val jdbc = JdbcTemplate(dataSource)
-            TestRepoFiles.migrationPaths().forEach { path -> jdbc.execute(TestRepoFiles.read(path)) }
+            MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+            val owner = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
+            TestRepoFiles.migrationPaths().forEach { path -> owner.execute(MetadataLogins.migration(TestRepoFiles.read(path))) }
         }
 
         override fun close() {

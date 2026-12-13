@@ -10,7 +10,7 @@ import java.util.concurrent.Executor
 /**
  * What the auth flows ask for (auth.md §5A.8) — the hook points call THIS, never the transport:
  * a welcome at local-account creation, a reset mail at an admin reset, a new-user notice at
- * every user creation (local, or the OIDC callback's create branch).
+ * local account creation or the first verified sign-in after a social account is created.
  *
  * [NONE] is for auth-only test slices that construct a service directly; the application
  * always wires the real [MailNotifier], and the E2E proves it.
@@ -71,11 +71,9 @@ interface MailNotices {
  * 3. **After commit, off the request thread.** When a metadata transaction is open the send
  *    is registered as an `afterCommit` synchronization (the house pattern — `ConnectionLease`
  *    reads the same API); when none is, it is handed to the executor at once. Either way the
- *    request thread never waits on SMTP, and a send never fails a request. Today neither hook
- *    point runs inside a transaction (the create paths catch-and-reread a duplicate insert,
- *    which an aborted Postgres transaction would forbid), so the synchronization is the
- *    forward-compatible half and the direct hand-off the live one — the integration test
- *    proves both.
+ *    request thread never waits on SMTP, and a send never fails a request. A social member's
+ *    first verified sign-in takes the pending notice and records the claim in one transaction.
+ *    The local create path uses the direct hand-off. The integration test proves both.
  * 4. **Send, then record**: the claim row gets `sent_at` + the Message-ID or the error, and
  *    an audit row (`mail.sent` / `mail.failed`) carries kind, recipients, act and the id or
  *    the error class — never the body. A connect failure (the connection never opened, so

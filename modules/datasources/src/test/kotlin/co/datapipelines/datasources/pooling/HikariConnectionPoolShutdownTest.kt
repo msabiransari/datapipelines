@@ -130,6 +130,12 @@ class HikariConnectionPoolShutdownTest {
 
     private fun duckdb(): DataSource = DriverDataSource("jdbc:duckdb::memory:", "org.duckdb.DuckDBDriver", Properties(), null, null)
 
+    /**
+     * 250 ms by default because the straddle tests need Hikari's shutdown wait short: Hikari derives the
+     * DataSource's login timeout, the time it waits for a creation at close, from `connectionTimeout`. A test whose
+     * lease is only setup passes [SETUP_LEASE_TIMEOUT_MS] instead: under a full gate a DuckDB open took longer than
+     * 250 ms and the setup lease failed before the case began (2026-12-13).
+     */
     private fun hikari(
         source: DataSource,
         connectionTimeoutMs: Long = 250,
@@ -163,7 +169,7 @@ class HikariConnectionPoolShutdownTest {
             }
         lateinit var hikari: HikariDataSource
         val owner = RecordingOwner { hikari }
-        hikari = hikari(source)
+        hikari = hikari(source, connectionTimeoutMs = SETUP_LEASE_TIMEOUT_MS)
         val pool = HikariConnectionPool("lake_overlap", hikari, owner)
         pool.leaseConnection().close() // one physical connection now idle in the bag
         armed.countDown()
@@ -202,7 +208,7 @@ class HikariConnectionPoolShutdownTest {
             }
         lateinit var hikari: HikariDataSource
         val owner = RecordingOwner { hikari }
-        hikari = hikari(source)
+        hikari = hikari(source, connectionTimeoutMs = SETUP_LEASE_TIMEOUT_MS)
         val pool = HikariConnectionPool("lake_exceptional", hikari, owner)
         pool.leaseConnection().close()
 
@@ -398,6 +404,7 @@ class HikariConnectionPoolShutdownTest {
 
     private companion object {
         const val WAIT_S = 10L
+        val SETUP_LEASE_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(WAIT_S)
         const val POLL_MS = 20L
     }
 }

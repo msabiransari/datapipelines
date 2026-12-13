@@ -102,7 +102,7 @@ internal class LakeDefinitionsHarness(
 
     fun reset() {
         LakeTestDb.reset()
-        jdbc.execute(
+        LakeTestDb.ownerJdbc.execute(
             "TRUNCATE lake_column_semantics, lake_table_definition_versions, lake_tables_managed, lake_namespaces, lake_tables CASCADE",
         )
         jdbc.update(

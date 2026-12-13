@@ -413,14 +413,17 @@ class JarSmokeE2eTest {
     @Test
     fun `a raised statement ceiling lets the REST wall clock cancel javascript and the one-slot pool recovers`() {
         val directory = linkedRuntimeIsolate()
-        val childPort = java.net.ServerSocket(0).use { it.localPort }
-        val childBase = "http://127.0.0.1:$childPort"
+        // The child's origin is HELD for the whole walk (#334): a port released before the child bound it could be taken by
+        // another fork's application, and the walk then spoke to that one — 401 for a key it never stored (gate 1b83a6e54).
+        val origin = StableOriginForwarder.open()
+        val childBase = "http://localhost:${origin.originPort}"
         val log = Files.createTempFile("jar-smoke-js-timeout", ".log").toFile()
-        val child = startTimeoutJar(directory, childPort, childBase, log)
+        val child = startTimeoutJar(directory, childBase, log)
         val json =
             com.fasterxml.jackson.databind
                 .ObjectMapper()
         try {
+            origin.forwardTo(awaitChildPort(child, log))
             awaitChildHealth(child, childBase, log)
             log.readText().lineSequence().count { it.contains("script.js: isolate loaded from") } shouldBe 1
 
@@ -484,13 +487,32 @@ class JarSmokeE2eTest {
                 child.destroyForcibly()
                 child.waitFor()
             }
+            origin.close()
             directory.toFile().deleteRecursively()
+        }
+    }
+
+    /** The child binds a kernel-allocated loopback port (`SERVER_PORT=0`, nothing to race); its own startup line names it. */
+    private fun awaitChildPort(
+        child: Process,
+        log: File,
+    ): Int {
+        val started = Regex("""Tomcat started on port (\d+)""")
+        val deadline =
+            System.nanoTime() +
+                java.time.Duration
+                    .ofSeconds(60)
+                    .toNanos()
+        while (true) {
+            started.find(log.readText())?.let { return it.groupValues[1].toInt() }
+            check(child.isAlive) { "enabled jar died: ${log.readText().takeLast(4000)}" }
+            check(System.nanoTime() < deadline) { "enabled jar never reported its port: ${log.readText().takeLast(4000)}" }
+            Thread.sleep(100)
         }
     }
 
     private fun startTimeoutJar(
         directory: Path,
-        childPort: Int,
         childBase: String,
         log: File,
     ): Process {
@@ -500,7 +522,8 @@ class JarSmokeE2eTest {
                 .redirectErrorStream(true)
                 .redirectOutput(log)
         builder.environment().putAll(appEnvironment())
-        builder.environment()["SERVER_PORT"] = childPort.toString()
+        builder.environment()["SERVER_PORT"] = "0"
+        builder.environment()["SERVER_ADDRESS"] = "127.0.0.1"
         builder.environment()["DATAPIPELINES_AUTH_BASE_URL"] = childBase
         builder.environment()["LOADER_PATH"] = directory.toString()
         builder.environment()["DATAPIPELINES_SCRIPT_JS_ISOLATE_DIR"] = directory.toString()
@@ -703,8 +726,6 @@ class JarSmokeE2eTest {
             // nothing here reads the management port — health goes through the app port.
             "MANAGEMENT_SERVER_PORT" to "0",
             "SPRING_DATASOURCE_URL" to postgres.jdbcUrl,
-            "SPRING_DATASOURCE_USERNAME" to postgres.username,
-            "SPRING_DATASOURCE_PASSWORD" to postgres.password,
             "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
             "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
             "DATAPIPELINES_JWT_SECRET" to jwtSecret,
@@ -714,7 +735,7 @@ class JarSmokeE2eTest {
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "smoke",
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "smoke",
             "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to "http://127.0.0.1:${oidcStub!!.address.port}",
-        )
+        ) + MetadataLogins.environment(postgres)
 
     /** One launch site's own temp directory, below this test JVM's (DEVELOPMENT.md §9.7, #998). */
     private fun childTempDirectory(name: String): Path = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir"), name))
@@ -778,7 +799,7 @@ class JarSmokeE2eTest {
                 s.execute(
                     "INSERT INTO datasources (name, display_name, dialect, jdbc_url, username, " +
                         "credential_encrypted, created_by, is_readonly) VALUES ('$SEEDED_DATASOURCE', " +
-                        "'Smoke DS', 'POSTGRES', '${postgres.jdbcUrl}', '${postgres.username}', " +
+                        "'Smoke DS', 'POSTGRES', '${MetadataLogins.businessDatabase(postgres)}', '${postgres.username}', " +
                         "'x'::bytea, '$USER', TRUE)",
                 )
                 // D-R7: visibility is the GRANT. Registering a datasource without one makes
@@ -826,20 +847,8 @@ class JarSmokeE2eTest {
         userId: String = USER,
         email: String = "smoke@test",
     ): String {
-        val now = Instant.now()
-        val header = b64("""{"alg":"HS256","typ":"JWT"}""")
-        val payload =
-            b64(
-                """{"sub":"$userId","email":"$email","name":"Smoke",""" +
-                    """"iss":"datapipelines","iat":${now.epochSecond},""" +
-                    """"exp":${now.plusSeconds(3600).epochSecond},"active_workspace":"smoke"}""",
-            )
-        val signature =
-            Mac.getInstance("HmacSHA256").run {
-                init(SecretKeySpec(Base64.getDecoder().decode(jwtSecret), "HmacSHA256"))
-                b64(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
-            }
-        return "$header.$payload.$signature"
+        E2eSession.seedAuthenticator(postgres.jdbcUrl, postgres.username, postgres.password, userId)
+        return E2eSession.jwt(jwtSecret, userId, email, workspace = "smoke", seedAuthenticator = false)
     }
 
     /**
@@ -994,13 +1003,5 @@ class JarSmokeE2eTest {
             Base64
                 .getEncoder()
                 .encodeToString(ByteArray(32).also { random.nextBytes(it) })
-
-        private fun b64(value: String): String =
-            Base64
-                .getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(value.toByteArray(Charsets.UTF_8))
-
-        private fun b64(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
     }
 }

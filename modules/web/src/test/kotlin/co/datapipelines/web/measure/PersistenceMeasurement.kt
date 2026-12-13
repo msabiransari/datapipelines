@@ -22,6 +22,7 @@ import co.datapipelines.executor.OperationPhase
 import co.datapipelines.executor.OperationSnapshot
 import co.datapipelines.executor.OperationState
 import co.datapipelines.executor.RedisCancellationFlags
+import co.datapipelines.web.MetadataLogins
 import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.TestRedis
 import co.datapipelines.web.config.SseProperties
@@ -354,7 +355,7 @@ class PersistenceMeasurement {
             HikariDataSource(
                 HikariConfig().apply {
                     jdbcUrl = SharedPostgres.postgres.jdbcUrl
-                    username = SharedPostgres.postgres.username
+                    username = MetadataLogins.RUNTIME
                     password = SharedPostgres.postgres.password
                     maximumPoolSize = POOL_SIZE
                     poolName = "measure-metadata"
@@ -508,8 +509,8 @@ class PersistenceMeasurement {
         fun hikariWaiting(): Int = dataSource.hikariPoolMXBean?.threadsAwaitingConnection ?: 0
 
         fun seed() {
-            jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
-            jdbc.jdbcTemplate.execute("TRUNCATE audit_log")
+            SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+            SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$DEFAULT_WORKSPACE_ID', 'default', 'Default')",
             )

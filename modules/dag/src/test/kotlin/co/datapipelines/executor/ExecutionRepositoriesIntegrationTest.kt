@@ -56,7 +56,7 @@ class ExecutionRepositoriesIntegrationTest {
         events = ExecutionEventRepository(jdbc)
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace is re-seeded after every truncate.
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",

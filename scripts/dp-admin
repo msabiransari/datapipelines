@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+exec java \
+  -Dlogging.config=classpath:logback-dp-admin.xml \
+  -Dloader.main=co.datapipelines.web.admin.DpAdminMain \
+  -cp /app/datapipelines.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher "$@"

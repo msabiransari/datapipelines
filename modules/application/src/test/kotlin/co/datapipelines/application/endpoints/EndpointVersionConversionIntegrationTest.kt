@@ -64,7 +64,7 @@ class EndpointVersionConversionIntegrationTest {
 
     @BeforeEach
     fun seed() {
-        jdbc.jdbcTemplate.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         jdbc.update(

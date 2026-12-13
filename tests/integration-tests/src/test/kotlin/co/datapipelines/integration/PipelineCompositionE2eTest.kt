@@ -1,6 +1,5 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -10,25 +9,19 @@ import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.GenericContainer
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Duration
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -52,13 +45,14 @@ import java.util.concurrent.TimeUnit
  * the static save-time guard refuses a depth-6 chain with
  * `pipeline.validation.composition_too_deep` (max-composition-depth default 5).
  */
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // one composition story in one suite; the 101 release helpers grew it past the threshold
-class PipelineCompositionE2eTest {
+@TestPropertySource(
+    properties = [
+        "datapipelines.executor.execution-timeout-seconds=15",
+    ],
+)
+class PipelineCompositionE2eTest : SharedTwoProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -1125,7 +1119,6 @@ class PipelineCompositionE2eTest {
     }
 
     companion object {
-        private const val SECRET_BYTES = 32
         private const val SSE_BUDGET_MINUTES = 2L
 
         /** Composition mapping is independent of the wall clock: January/July starts yield Q3/Q1. */
@@ -1152,14 +1145,6 @@ class PipelineCompositionE2eTest {
         private val QUARTER_THREE_ROWS = listOf(3 to "q3-gamma")
 
         /**
-         * The execution deadline for this app context, lowered so the parent-timeout scenario is a
-         * test rather than a ten-minute wait. Comfortably above scenarios 1–3 (milliseconds of H2
-         * work each) and comfortably below `node-query-timeout-seconds` (60, unchanged), so the
-         * child is killed by the PARENT's deadline and not by its own statement timeout.
-         */
-        private const val EXECUTION_TIMEOUT_SECONDS = 15
-
-        /**
          * A query H2 genuinely iterates — the `Fixtures.SLOW_SQL` shape from `dag`'s cancellation
          * suite, scaled up. `SELECT COUNT(*) FROM SYSTEM_RANGE(...)` alone is answered from the
          * range's cardinality without visiting a row; the cross join plus a predicate forces ~3.6·10⁹
@@ -1175,56 +1160,14 @@ class PipelineCompositionE2eTest {
         /** Seed rows in `id` order, the order the template returns them. */
         private val SEED_EMAILS = listOf("first@datapipelines.test", "second@datapipelines.test")
 
-        private val random = SecureRandom()
-
         /** The per-run JWT secret — registered as `datapipelines.jwt.secret` and used to sign the session (#215 B2). */
-        private val JWT_SECRET = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER_ID, "e2e-composition@datapipelines.test")
 
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 
         private val redis get() = SharedE2e.redis
-
-        private fun randomSecret(): String =
-            Base64
-                .getEncoder()
-                .encodeToString(ByteArray(SECRET_BYTES).also { random.nextBytes(it) })
-
-        private val oidc = OidcDiscoveryStub()
-
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("datapipelines.executor.execution-timeout-seconds") { EXECUTION_TIMEOUT_SECONDS }
-
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { randomSecret() }
-
-            listOf("google", "microsoft").forEachIndexed { index, name ->
-                registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
-                registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
-                registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
-            }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
     }
 }
 

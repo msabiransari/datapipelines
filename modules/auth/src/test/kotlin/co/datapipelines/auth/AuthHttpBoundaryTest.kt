@@ -72,6 +72,10 @@ class AuthHttpBoundaryTest {
 
     @Autowired private lateinit var authFilters: AuthFilters
 
+    @Autowired private lateinit var mfaRepository: MfaRepository
+
+    @Autowired private lateinit var mfaSealer: MfaSealer
+
     @Autowired private lateinit var faultable: FaultableSecretHasher
 
     @LocalServerPort
@@ -291,14 +295,14 @@ class AuthHttpBoundaryTest {
         expiredKey = seedUserKey("dpk_EXPIREDKEYAA", deadKeyOwner.id, "expired-key", Instant.now().minusSeconds(3600))
         revokedKey = seedUserKey("dpk_REVOKEDKEYAA", revokedKeyOwner.id, "revoked-key", expiresAt = null)
         apiKeyService.revokeOwn(revokedKey.substringBefore('.'), revokedKeyOwner.id)
-        session = jwtService.issue(user)
+        session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
 
         // A user mid forced-change (§5A.4): the gate reads must_change_password
         // from the row on every request, so seeding it here is enough.
         val mustChangeUser =
             UserRepository(jdbc).insert("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
         UserRepository(jdbc).setPassword(mustChangeUser.id, "not-a-real-hash", mustChange = true)
-        mustChangeSession = jwtService.issue(mustChangeUser)
+        mustChangeSession = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, mustChangeUser)
     }
 
     // ---------------------------------------------------------------- helpers

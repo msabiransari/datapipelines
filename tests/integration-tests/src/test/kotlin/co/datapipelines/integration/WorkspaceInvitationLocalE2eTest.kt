@@ -55,15 +55,8 @@ class WorkspaceInvitationLocalE2eTest {
     @Test
     @Order(1)
     fun `the admin invites an existing local user and the first login lands them in the workspace`() {
-        // The seed admin walks the forced-change path, then runs the admin half.
-        val adminLogin = postLogin(ADMIN_EMAIL, SEED_PASSWORD)
-        postPasswordChange(
-            adminLogin.sessionCookie("admin-first", userRow(ADMIN_EMAIL)),
-            adminLogin.csrfToken,
-            SEED_PASSWORD,
-            NEW_ADMIN_PASSWORD,
-            NEW_ADMIN_PASSWORD,
-        ).statusCode shouldBe 200
+        // The seed admin walks the pre-session forced-change + MFA path, then runs the admin half.
+        val adminLogin = postLogin(ADMIN_EMAIL, SEED_PASSWORD, forcedNewPassword = NEW_ADMIN_PASSWORD)
         val admin = adminLogin.sessionCookie("admin", userRow(ADMIN_EMAIL))
 
         createWorkspace(admin, adminLogin.csrfToken, WORKSPACE)
@@ -91,13 +84,10 @@ class WorkspaceInvitationLocalE2eTest {
 
         invitationRowCount() shouldBe 0
 
-        // Bob's FIRST login: the one-time password walks the forced-change path, and every
-        // membership assertion runs AFTER the gate is released (the API refuses until then).
-        val bobLogin = postLogin(BOB_EMAIL, bobOneTime)
+        // Bob's FIRST login: the one-time password walks the pre-session forced-change + MFA path.
+        val bobLogin = postLogin(BOB_EMAIL, bobOneTime, forcedNewPassword = NEW_USER_PASSWORD)
         bobLogin.statusCode shouldBe 302
         val bobSession = bobLogin.sessionCookie("bob-first", userRow(BOB_EMAIL))
-        postPasswordChange(bobSession, bobLogin.csrfToken, bobOneTime, NEW_USER_PASSWORD, NEW_USER_PASSWORD)
-            .statusCode shouldBe 200
 
         // Bob's own memberships: EXACTLY the invited workspace, with the invited author
         // flag. No `demo` — D-R11's viewer default fires only for a user with NO
@@ -143,10 +133,8 @@ class WorkspaceInvitationLocalE2eTest {
         val carolOneTime = createLocalUser(admin, adminLogin.csrfToken, CAROL_EMAIL, workspace = WORKSPACE, role = "author")
 
         check(carolOneTime.isNotBlank()) { "expected a one-time password, got blank" }
-        val carolLogin = postLogin(CAROL_EMAIL, carolOneTime)
+        val carolLogin = postLogin(CAROL_EMAIL, carolOneTime, forcedNewPassword = NEW_USER_PASSWORD)
         val carolSession = carolLogin.sessionCookie("carol-first", userRow(CAROL_EMAIL))
-        postPasswordChange(carolSession, carolLogin.csrfToken, carolOneTime, NEW_USER_PASSWORD, NEW_USER_PASSWORD)
-            .statusCode shouldBe 200
 
         given()
             .port(port)
@@ -296,10 +284,11 @@ class WorkspaceInvitationLocalE2eTest {
             }
         }
 
-    /** The real browser flow: GET /login for the cookies + hidden token, then POST. */
+    /** The real browser flow: GET /login -> POST /login -> complete pre-session MFA ceremony (#1237). */
     private fun postLogin(
         email: String,
         password: String,
+        forcedNewPassword: String? = null,
     ): LoginResponse {
         val page =
             given()
@@ -324,36 +313,28 @@ class WorkspaceInvitationLocalE2eTest {
                 .follow(false)
                 .`when`()
                 .post("/login")
-        // dp_csrf rides the PAGE response (the POST does not re-issue it); dp_session
-        // rides the POST. Merge, POST winning.
         val cookies =
             page.detailedCookies().asList().associate { it.name to it.value } +
                 response.detailedCookies().asList().associate { it.name to it.value }
+        val completed =
+            E2eMfa.completePreSessionMfa(
+                port = port,
+                email = email,
+                statusCode = response.statusCode,
+                location = response.headers.getValue("Location"),
+                cookies = cookies,
+                jdbcUrl = postgres.jdbcUrl,
+                dbUsername = postgres.username,
+                dbPassword = postgres.password,
+                forcedCurrentPassword = if (forcedNewPassword != null) password else null,
+                forcedNewPassword = forcedNewPassword,
+            )
         return LoginResponse(
-            statusCode = response.statusCode,
-            location = response.headers.getValue("Location"),
-            cookies = cookies,
+            statusCode = completed.statusCode,
+            location = completed.location,
+            cookies = completed.cookies,
         )
     }
-
-    private fun postPasswordChange(
-        session: String,
-        csrf: String,
-        current: String,
-        new: String,
-        confirm: String,
-    ): Response =
-        given()
-            .port(port)
-            .cookie("dp_session", session)
-            .cookie("dp_csrf", csrf)
-            .header("DP-CSRF-Token", csrf)
-            .contentType(ContentType.URLENC)
-            .formParam("currentPassword", current)
-            .formParam("newPassword", new)
-            .formParam("confirmPassword", confirm)
-            .`when`()
-            .post("/partials/account/password")
 
     companion object {
         /**
@@ -425,6 +406,7 @@ class WorkspaceInvitationLocalE2eTest {
             registry.add("datapipelines.auth.local.enabled") { true }
             registry.add("datapipelines.auth.bootstrap-admin-email") { ADMIN_EMAIL }
             registry.add("datapipelines.auth.local.bootstrap-password") { SEED_PASSWORD }
+            registry.add("datapipelines.auth.oauth.mfa-per-account") { 1000 }
         }
     }
 }

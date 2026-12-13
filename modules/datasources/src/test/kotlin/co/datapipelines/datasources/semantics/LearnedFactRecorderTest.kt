@@ -66,7 +66,7 @@ class LearnedFactRecorderTest {
         }
         repository = LearnedFactRepository(jdbc)
         recorder = LearnedFactRecorder(repository, SchemaIntrospector(registry), SqlProbe(registry, nodeQueryTimeoutSeconds = 60))
-        jdbc.jdbcTemplate.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
         actor =
             checkNotNull(
                 jdbc.queryForObject(

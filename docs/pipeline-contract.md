@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.128 (revised — see Change Log)
+**Status:** v1.129 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-12
 
 ---
 
@@ -1335,6 +1335,9 @@ Defined and described in [Auth §9](auth.md#9-auth-errors); cataloged here as th
 | `auth.api_key.expiry_invalid` | 400 | Key issuance named an expiry this surface cannot use: an unknown preset, a custom date that does not parse, a custom date already in the past, or `custom` with no date. `details.reason` is `unknown_preset` \| `date_unparseable` \| `date_in_past` \| `date_missing`, and `details.value` echoes the offending value truncated. A 400 rather than a 401/403: the credential is fine, the request body is not ([Auth §7.4](auth.md#74-issuance)) |
 | `auth.promotion.key_invalid` | 401 | The promotion peer credential was absent, malformed, or did not match the receiver's configured promotion server key. The SAME code answers a receiver that has no key configured at all — promotion is disabled there and fail-closed, and one code keeps the response from telling a wrong key apart from a disabled receiver ([Versioning §10.6](versioning.md#106-the-promotion-peer-credential--a-shared-server-key-ratified-2026-09-01)) |
 | `auth.secret_verification.unavailable` | 503 | The native Argon2id verification of a password or API-key secret failed for a reason that is NOT a mismatch — the native side could not allocate its memory, or the stored hash does not decode (#847). Nothing is known about the credential, so it is neither accepted nor counted as a wrong one: no failed-login count, no `auth.login.bad_credentials` / `auth.api_key.rejected` / `auth.promotion.rejected` row, nothing cached. Every surface that verifies a secret answers it — REST, `/mcp`, published endpoints, the promotion route, `POST /login` (unknown email included, so it is no enumeration signal) and the password change. The message, user message and details are fixed; the native code and text reach only the server log. Counted by `datapipelines.auth.secret_verification.failed` ([Observability §4.1](observability.md#41-metric-naming)). Retry later ([Auth §9](auth.md#9-auth-errors)) |
+| `auth.mfa_required` | 401 | Human management session lacks live, matching TOTP authenticator assurance — legacy token without MFA claims, partial claims, future or stale `mfa_at`, inactive factor, or reset `mfa_epoch` (#1237, [Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). Clears `dp_session`; HTML browser navigation redirects to `/login?error=mfa_required`, htmx carries `HX-Redirect`, API routes return this 401 envelope |
+| `auth.authorization_unavailable` | 503 | Authoritative primary PostgreSQL session-authority read or shared Redis MFA/OAuth admission limiter is unavailable (#1237). Fails closed without clearing an existing `dp_session` cookie and without exposing driver details |
+| `auth.rate_limited` | 429 | Shared Redis MFA/OAuth admission rate limit exceeded (`datapipelines.auth.oauth.mfa-per-account`, #1237). Includes `Retry-After` and fails closed across replicas |
 
 ### 13.8 Datasource
 
@@ -1349,6 +1352,7 @@ Defined and described in [Datasources §9–10](datasources.md#9-validation-rule
 | `datasource.validation.password_missing` | 400 | `password` required on create |
 | `datasource.validation.properties_invalid` | 400 | Test pool build rejected a `hikari`/`jdbc` property |
 | `datasource.validation.property_empty` | 400 | A DECLARED dialect property carries an empty, whitespace-only or null value — refused at register/update (and bootstrap) rather than stored as `""` (109 §B); the field names the key |
+| `datasource.validation.metadata_target_forbidden` | 400 | The datasource reaches the application's own metadata database, or signs in as one of its logins (#1236; [Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). Refused at save, at the connection test and before any run opens a connection; no connection is made. `details.reason` is `target` or `login` |
 | `datasource.validation.query_timeout_invalid` | 400 | `query_timeout_seconds` present but < 1 |
 | `datasource.validation.duplicate_name` | 409 | Name already exists — the namespace is global across workspaces too (workspaces design §3: `name` stays the PK/AAD anchor) |
 | `datasource.validation.workspace_forbidden` | 400 | Workspaces D8 refusal: anyone below super admin sent `global: true` on create or the `global` flag in either value on update, or mutated an INSTANCE datasource — one owned by no workspace, what `global: true` registers since V23 (update, a `readonly` flip, delete, a lake-table registry write) — or named an owning workspace the caller cannot access; `global: true` together with `workspace`; registering or re-pointing an in-process engine below super admin (#186); and every datasource write below super admin while `member-datasources-enabled` is off (workspaces design §8) |
@@ -2226,6 +2230,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-11 | v1.129 | 1236 (#1236) — renumbered at sync after #1245's v1.128 | §13.8 gains `datasource.validation.metadata_target_forbidden` (400, `details.reason` `target` or `login`): a datasource that reaches the application's own metadata database, or signs in as one of its logins, is refused at save, at the connection test and before a run connects. A run carries this code rather than `pipeline.execution.datasource_unreachable`. |
 | 2026-12-10 | v1.128 | 1245 (#1245) | **The deployment's own values, on every reader.** §7.2 states the one order a save and a run resolve a key in, and what a node resolved outside a run reads. §12.9: a composition argument names its tier in that order. §12.10 `calculator_input_unordered` also covers a composition argument and a bind inside a pinned import; a parameter, platform or org value of the same name does not satisfy the reader. §13.2 `pipeline.import.context_key_missing` also covers a composition argument, a directive and a bind inside a pinned import, on the import and on each release a promotion step lands; a key a SCRIPT node writes counts as provided. No code added. |
 | 2026-12-10 | v1.127 | 1229 (#1229) | §13.5 loses the temporary `pipeline.staging.result_incomplete` (#994): the pinned DuckDB driver (2.0.1.0) raises a mid-stream engine error itself, which fails the node as any other query failure does. |
 | 2026-12-06 | v1.126 | 1135 r5 (#1135) | **H2 pickers never read the end user** (the owner's ruling of 2026-12-06). **§13.20 gains `parameter.validation.end_user_unsupported`** (400, `details.reason` `reads_end_user` or `undecided`) for a template-backed source on an H2 datasource; the §13.20 lead names `details.reason = end_user_unsupported` on a stored picker's `pipeline.node.query_execution_failed`. §13 rows 544 → 545, landed in the SAME commit as the constants. |

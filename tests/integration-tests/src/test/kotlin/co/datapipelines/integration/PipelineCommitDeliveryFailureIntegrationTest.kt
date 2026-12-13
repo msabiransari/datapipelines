@@ -82,8 +82,7 @@ class PipelineCommitDeliveryFailureIntegrationTest {
 
     @Test
     fun `a delivery failure after the confirmed commit leaves SUCCESS, an unavailable result and the writes exactly once`() {
-        val api = CommitScenarioApi(port, ADMIN_SESSION, DATASOURCE)
-        seed(api)
+        val api = seed()
         val pipelineId =
             api.pipeline(
                 "test/cd_delivery_failure",
@@ -190,7 +189,8 @@ class PipelineCommitDeliveryFailureIntegrationTest {
         return events
     }
 
-    private fun seed(api: CommitScenarioApi) {
+    /** Seeds the user rows, THEN builds the API: E2eSession.jwt seeds the MFA factor only for a row that exists (#1237). */
+    private fun seed(): CommitScenarioApi {
         metaUpdate(
             """
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
@@ -205,6 +205,7 @@ class PipelineCommitDeliveryFailureIntegrationTest {
             ON CONFLICT (id) DO NOTHING
             """.trimIndent(),
         )
+        val api = CommitScenarioApi(port, ADMIN_SESSION, DATASOURCE)
         DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { c ->
             c.createStatement().use { s ->
                 s.execute("CREATE TABLE co_src (id INT PRIMARY KEY)")
@@ -215,6 +216,7 @@ class PipelineCommitDeliveryFailureIntegrationTest {
         api.registerDatasource(db.jdbcUrl, db.username, db.password)
         api.template("test/cd_read.sql", "SELECT id FROM co_src ORDER BY id")
         api.template("test/cd_read_one.sql", "SELECT id FROM co_src WHERE id = 1")
+        return api
     }
 
     private fun metaRow(id: String): Map<String, String?> =

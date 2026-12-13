@@ -4,6 +4,9 @@ import co.datapipelines.application.dashboards.RefreshEvent
 import co.datapipelines.application.dashboards.RefreshEvents
 import co.datapipelines.auth.ApiKeyRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveSessionAssurance
+import co.datapipelines.auth.LiveSessionAuthorityOutcome
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.UserService
@@ -198,13 +201,14 @@ internal fun projectRefreshPayload(
  *    pinned to the workspace it opened in, identity and workspace live ([PrincipalLiveness]) — then `dashboard.execute`
  *    from the key role's column. A key identity holds no membership, so the session path's `contextFor` cannot judge
  *    it; the credential re-check is what makes a revocation MID-REFRESH end the stream with the terminal verdict.
- * 2. for a member or session: the live identity (`is_admin`), and the workspace the stream OPENED in, strictly
- *    re-resolved through the membership cache and matched by immutable workspace id;
+ * 2. for a member or session: live MFA session assurance ([LiveSessionAssurance], one uncached primary-key read per
+ *    judgement of a session stream, #1237 r9 D1), the live identity (`is_admin`), and the workspace the stream OPENED
+ *    in, strictly re-resolved through the membership cache and matched by immutable workspace id;
  * 3. `dashboard.execute` — the route's own declared permission, asked of the refreshed principal.
  *
  * It does not re-run the promoter lens: the dashboard was served at open and the refresh runs to its end; what a
- * revocation cuts is the READING. An answer that cannot be established (a store error behind an expired cache entry)
- * is a refusal, never a reason to keep serving.
+ * revocation cuts is the READING. An answer that cannot be established (a store error behind an expired cache entry or
+ * the live factor read) is a refusal, never a reason to keep serving.
  */
 class RefreshStreamAuthority(
     private val liveness: PrincipalLiveness,
@@ -212,6 +216,7 @@ class RefreshStreamAuthority(
     private val users: UserService,
     /** The key store — a `dashboard` key's credential is re-checked mid-stream (L5): revoked means cut. */
     private val apiKeys: ApiKeyRepository,
+    private val mfaRepository: MfaRepository,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val log = LoggerFactory.getLogger(RefreshStreamAuthority::class.java)
@@ -271,8 +276,12 @@ class RefreshStreamAuthority(
         }
     }
 
+    @Suppress("ReturnCount") // fail-closed: every early exit is a refusal; the returns ARE the order
     private fun judgeMemberOrSession(subscriber: AuthenticatedPrincipal): RefreshStreamAccess {
         if (liveness.check(subscriber.userId, pin = null) != null) return denied(StreamVerdict.REVOKED)
+        if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
+            return denied(StreamVerdict.REVOKED)
+        }
         val user = users.snapshot(subscriber.userId) ?: return denied(StreamVerdict.REVOKED)
         val live = subscriber.copy(superAdmin = user.isAdmin)
         val context =

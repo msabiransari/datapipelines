@@ -30,6 +30,7 @@ dependencies {
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.playwright)
+    testImplementation(libs.zxing.core)
     // #8 lane 8b: the JavaScript authoring walk uses the native isolate.
     testRuntimeOnly(libs.graalvm.js.isolate.community)
 }

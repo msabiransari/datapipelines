@@ -94,8 +94,9 @@ if [ ! -f deploy/secrets.env ]; then
   cp "$SRC" deploy/secrets.env
   echo "copied deploy/secrets.env from $SRC (secrets stay local; file is git-ignored)"
 fi
-DB_PASSWORD=$(grep -E '^SPRING_DATASOURCE_PASSWORD=' deploy/secrets.env | head -1 | cut -d= -f2- | tr -d '"'"'")
-[ -n "$DB_PASSWORD" ] || fail "SPRING_DATASOURCE_PASSWORD not found in deploy/secrets.env"
+for key in SPRING_DATASOURCE_PASSWORD SPRING_FLYWAY_PASSWORD POSTGRES_PASSWORD; do
+  grep -qE "^$key=." deploy/secrets.env || fail "$key not found in deploy/secrets.env (docs/deployment.md §4.1.1)"
+done
 "${COMPOSE[@]}" config --quiet || fail "compose config invalid"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" .
 echo "image: $(docker image inspect "$IMAGE" --format '{{.Id}} {{.Created}}')"
@@ -146,9 +147,11 @@ echo "API key minted: ${API_KEY:0:12}…"
 rm -f "$JAR1"
 
 # ---------------------------------------------------------------- fixtures
-say "fixtures: datasource (metadata PG), pg_sleep template, one-node pipeline"
+say "fixtures: datasource (business PG), pg_sleep template, one-node pipeline"
+. tests/integration-tests/multi-instance/business-db.sh
+create_business_database
 CODE=$(curl -s -o /tmp/mi036-ds.json -w '%{http_code}' -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"pg-meta\",\"display_name\":\"Metadata PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/datapipelines\",\"username\":\"datapipelines\",\"password\":\"$DB_PASSWORD\"}" \
+  -d "{\"name\":\"pg-business\",\"display_name\":\"Business PG\",\"dialect\":\"POSTGRES\",\"jdbc_url\":\"jdbc:postgresql://postgres:5432/$BUSINESS_DB\",\"username\":\"$BUSINESS_USER\",\"password\":\"$BUSINESS_PASSWORD\"}" \
   "http://localhost:$APP1_PORT/api/v1/datasources")
 [ "$CODE" = "201" ] || { cat /tmp/mi036-ds.json; fail "datasource create answered $CODE"; }
 
@@ -158,7 +161,7 @@ CODE=$(curl -s -o /tmp/mi036-tpl.json -w '%{http_code}' -H "DP-API-Key: $API_KEY
 [ "$CODE" = "201" ] || { cat /tmp/mi036-tpl.json; fail "template create answered $CODE"; }
 
 PIPE_JSON=$(curl -s -H "DP-API-Key: $API_KEY" -H 'Content-Type: application/json' \
-  -d '{"schema_version":1,"name":"mi036_slow_sleep","display_name":"MI036 Slow Sleep","description":"036 two-instance harness: one DQL node running pg_sleep(300), caller output.","parameters":{},"nodes":[{"id":"sleep","description":"pg_sleep(300)","type":"DQL","source":"pg-meta","template":{"id":"pg_sleep.sql","version":1},"depends_on":[]}]}' \
+  -d '{"schema_version":1,"name":"mi036_slow_sleep","display_name":"MI036 Slow Sleep","description":"036 two-instance harness: one DQL node running pg_sleep(300), caller output.","parameters":{},"nodes":[{"id":"sleep","description":"pg_sleep(300)","type":"DQL","source":"pg-business","template":{"id":"pg_sleep.sql","version":1},"depends_on":[]}]}' \
   "http://localhost:$APP1_PORT/api/v1/pipelines")
 PIPELINE_ID=$(echo "$PIPE_JSON" | jq -r '.data.id // empty')
 [ -n "$PIPELINE_ID" ] || fail "pipeline create failed: $PIPE_JSON"

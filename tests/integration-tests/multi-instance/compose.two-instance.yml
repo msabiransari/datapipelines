@@ -27,8 +27,10 @@ x-app-common: &app-common
   restart: "no"
   environment:
     SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/datapipelines
-    SPRING_DATASOURCE_USERNAME: datapipelines
+    SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-dp_runtime}
     SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+    SPRING_FLYWAY_USER: ${SPRING_FLYWAY_USER:-dp_migrator}
+    SPRING_FLYWAY_PASSWORD: ${SPRING_FLYWAY_PASSWORD}
 
     DATAPIPELINES_REDIS_HOST: redis
     DATAPIPELINES_REDIS_PASSWORD: ${DATAPIPELINES_REDIS_PASSWORD}
@@ -76,6 +78,9 @@ x-app-common: &app-common
     # it does for the base service.
     - sample-data:/srv/sample:ro
   depends_on:
+    # #1236: the app's two database logins exist before it connects as either.
+    postgres-roles:
+      condition: service_completed_successfully
     postgres:
       condition: service_healthy
     redis:

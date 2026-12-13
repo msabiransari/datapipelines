@@ -31,7 +31,7 @@ class DashboardRefreshRepositoryIntegrationTest {
     @BeforeEach
     fun fixture() {
         VisualizationTestDb.reset()
-        jdbc.jdbcTemplate.execute("TRUNCATE pipeline_executions, pipeline_versions, pipelines CASCADE")
+        VisualizationTestDb.ownerJdbc.execute("TRUNCATE pipeline_executions, pipeline_versions, pipelines CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO dashboards (id, workspace_id, name, display_name, description, current_version, created_by) " +
                 "VALUES ('$dashboard', '$WORKSPACE', 'rr/boards/one', 'One', '', 1, '$AUTHOR')",
