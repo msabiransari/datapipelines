@@ -61,7 +61,11 @@ class CopyS3WideTextMemoryTripwireTest {
 
     private fun keys(prefix: String): List<String> =
         LakeMinio.client().use { client ->
-            client.listObjectsV2 { it.bucket(BUCKET).prefix("$prefix/") }.contents().map { it.key() }.sorted()
+            client
+                .listObjectsV2 { it.bucket(BUCKET).prefix("$prefix/") }
+                .contents()
+                .map { it.key() }
+                .sorted()
         }
 
     private companion object {
