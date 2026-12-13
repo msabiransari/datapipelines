@@ -21,8 +21,8 @@ interface AppendScratchPort {
 }
 
 /**
- * One delivery's writer database: used by one target at a time — [ParquetAppendWriter] holds the session's monitor
- * across a target's whole stage/copy/clear sequence. Every method is synchronous.
+ * One delivery's writer database. [ParquetAppendWriter] serializes each target's whole stage/copy/clear sequence
+ * per session. [close] refuses new work and never waits for an admitted operation or the target lock.
  */
 interface AppendScratchSession : AutoCloseable {
     /**
@@ -46,6 +46,6 @@ interface AppendScratchSession : AutoCloseable {
     /** Drops the staged table if it exists, also after a failed [stage]. A failure here forbids further use. */
     fun clear()
 
-    /** Closes the writer database; idempotent. */
+    /** Requests shutdown once. An admitted operation keeps its resources until it exits. */
     override fun close()
 }

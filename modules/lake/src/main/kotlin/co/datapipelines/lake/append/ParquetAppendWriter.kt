@@ -25,6 +25,8 @@ import org.apache.iceberg.types.Type
 import org.apache.iceberg.types.Types
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.WeakHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 /** Uncommitted immutable files. Publication owns the catalog transaction; no outcome ever deletes these files. */
 data class WrittenAppend(
@@ -186,8 +188,12 @@ class ParquetAppendWriter {
         val order = AppendOrder.of(table.sortOrder(), plan.bindings)
         val staged = AppendStagedTable.of(plan.schema)
         // R5: the stage/copy/clear sequence is serialized per delivery session; targets take the session in turn.
-        return synchronized(scratch) {
-            write(table, input, plan, order, staged, maxOpenPartitions, profile, scratch, operationId, checkActive)
+        val targetLock = synchronized(targetLocks) { targetLocks.getOrPut(scratch) { ReentrantLock() } }
+        targetLock.lockInterruptibly()
+        try {
+            return write(table, input, plan, order, staged, maxOpenPartitions, profile, scratch, operationId, checkActive)
+        } finally {
+            targetLock.unlock()
         }
     }
 
@@ -326,6 +332,8 @@ class ParquetAppendWriter {
             } else {
                 { it }
             }
+
+        private val targetLocks = WeakHashMap<AppendScratchSession, ReentrantLock>()
 
         /**
          * Runs [body], then drops the staged table (R5: always, once staging was attempted). A failed drop after a

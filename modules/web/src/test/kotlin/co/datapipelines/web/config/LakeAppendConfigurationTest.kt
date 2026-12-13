@@ -5,11 +5,13 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.PoolInvalidationPublisher
 import co.datapipelines.lake.LakeAutoConfiguration
 import co.datapipelines.lake.LakeLeases
+import co.datapipelines.lake.append.AppendScratchPort
 import co.datapipelines.lake.append.LakeAppendAutoConfiguration
 import co.datapipelines.lake.append.LakeAppendRuntime
 import co.datapipelines.lake.definitions.LakeDefinitionsAutoConfiguration
 import co.datapipelines.pipeline.LakeAppendPort
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.springframework.boot.autoconfigure.AutoConfigurations
@@ -53,8 +55,13 @@ class LakeAppendConfigurationTest {
         runner.run { context ->
             context.startupFailure shouldBe null
             context.getBeansOfType(LakeAppendPort::class.java).size shouldBe 0
+            context.getBeansOfType(AppendScratchPort::class.java).size shouldBe 0
             context.getBeansOfType(LakeAppendRuntime::class.java).size shouldBe 0
             context.getBeansOfType(LakeSettlementScheduler::class.java).size shouldBe 0
+        }
+        runner.withPropertyValues("datapipelines.lake.enabled=false").run { context ->
+            context.startupFailure shouldBe null
+            context.getBeansOfType(AppendScratchPort::class.java).size shouldBe 0
         }
     }
 
@@ -63,6 +70,8 @@ class LakeAppendConfigurationTest {
         runner.withPropertyValues("datapipelines.lake.enabled=true").run { context ->
             context.startupFailure shouldBe null
             context.getBeansOfType(LakeAppendPort::class.java).size shouldBe 1
+            context.getBeansOfType(AppendScratchPort::class.java).size shouldBe 1
+            context.getBean(AppendScratchPort::class.java).shouldBeInstanceOf<TrustedAppendScratch>()
             context.getBeansOfType(LakeAppendRuntime::class.java).size shouldBe 1
             context.getBeansOfType(LakeSettlementScheduler::class.java).size shouldBe 1
             context.getBeansOfType(LakeLeases::class.java).size shouldBe 1

@@ -13,6 +13,7 @@ import co.datapipelines.staging.StagingEngineMemoryLimitException
 import co.datapipelines.staging.StagingErrorCodes
 import co.datapipelines.staging.StagingPreparation
 import co.datapipelines.staging.StagingScratchLimitException
+import co.datapipelines.staging.TrustedScratchDatabase
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -22,10 +23,17 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -33,12 +41,18 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.HexFormat
 import java.util.Random
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * #1265 (design record 2026-12-11 R5, R6, §6, A9; round 2 T1, T2): the append writer's scratch port on REAL staging —
@@ -242,7 +256,214 @@ class TrustedAppendScratchTest {
         writerDirectories() shouldBe emptyList()
     }
 
+    enum class ActiveCall { STAGE, COPY }
+
+    @ParameterizedTest
+    @EnumSource(ActiveCall::class)
+    fun `close returns while the writer is active and teardown waits for the last body`(call: ActiveCall) {
+        val delivery = trackedDelivery()
+        val session = track(delivery.writer(HttpsLakeMinio.storage(delivery.bucket)))
+        if (call == ActiveCall.COPY) session.stageRows(2)
+        withBlockedWriter(
+            work = { pause ->
+                when (call) {
+                    ActiveCall.STAGE -> {
+                        session.stage(TWO_COLUMNS) { sink ->
+                            sink(0, listOf(1L, "one"))
+                            pause()
+                        }
+                    }
+
+                    ActiveCall.COPY -> {
+                        session.copy(copySql(bucket = delivery.bucket, operation = UUID.randomUUID(), ordinal = 0)) {
+                            it.next() shouldBe true
+                            pause()
+                        }
+                    }
+                }
+            },
+            whileBlocked = {
+                assertTimeoutPreemptively(CLOSE_TIMEOUT) {
+                    delivery.parent.close()
+                    session.close()
+                    assertWriterClosed(session)
+                }
+                delivery.assertRetained()
+            },
+        ).message shouldBe WRITER_UNAVAILABLE
+        delivery.assertReleased()
+        session.close()
+        delivery.parent.close()
+        delivery.assertReleased()
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `close during lazy open discards the late writer without feeding it`(closeParent: Boolean) {
+        val delivery = trackedDelivery()
+        val fed = AtomicInteger()
+        lateinit var session: AppendScratchSession
+        withBlockedWriter(
+            work = { pause ->
+                val storage = HttpsLakeMinio.storage(delivery.bucket)
+                val blockedStorage =
+                    LakeStagingStorage { connection, deadline, statements ->
+                        pause()
+                        storage.configure(connection, deadline, statements)
+                    }
+                session = track(delivery.writer(blockedStorage))
+                session.stage(TWO_COLUMNS) { fed.incrementAndGet() }
+            },
+            whileBlocked = {
+                assertTimeoutPreemptively(CLOSE_TIMEOUT) {
+                    if (closeParent) delivery.parent.close()
+                    session.close()
+                    assertWriterClosed(session)
+                }
+                delivery.assertRetained()
+            },
+        )
+        fed.get() shouldBe 0
+        Files.exists(delivery.child) shouldBe false
+        if (!closeParent) {
+            authorAnswers() shouldBe 1L
+            delivery.factory.budget.reservedBytes shouldBe RESERVATION
+            delivery.released.get() shouldBe 0
+            delivery.parent.close()
+        }
+        delivery.assertReleased()
+    }
+
+    enum class FailedCall { STAGE, COPY, CLEAR, LATE_OPEN }
+
+    @ParameterizedTest
+    @EnumSource(FailedCall::class)
+    fun `teardown failure is suppressed on the caller's failure`(call: FailedCall) {
+        val primary = SQLException("primary failure")
+        val teardown = IllegalStateException("teardown boom")
+        val preparation = mockk<StagingPreparation>()
+        val db = mockk<TrustedScratchDatabase>()
+        val session =
+            TrustedAppendScratch(LakeStagingStorage { _, _, _ -> }, STAGING_MEMORY, Clock.systemUTC())
+                .open(preparation, deadline())
+        every { db.close() } throws teardown
+        every { preparation.openTrustedSubScratch(any(), any(), any(), any()) } answers {
+            if (call == FailedCall.LATE_OPEN) session.close()
+            db
+        }
+        DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            every { db.withRoot<Unit>(any()) } answers { firstArg<(Connection) -> Unit>()(connection) }
+            val raised =
+                when (call) {
+                    FailedCall.STAGE -> {
+                        shouldThrow<SQLException> { session.stage(TWO_COLUMNS) { throw primary } }
+                    }
+
+                    FailedCall.COPY -> {
+                        session.stageRows(1)
+                        shouldThrow<SQLException> { session.copy("SELECT 1") { throw primary } }
+                    }
+
+                    FailedCall.CLEAR -> {
+                        session.stageRows(1)
+                        every { db.withRoot<Unit>(any()) } throws primary
+                        shouldThrow<SQLException> { session.clear() }
+                    }
+
+                    FailedCall.LATE_OPEN -> {
+                        shouldThrow<IllegalStateException> { session.stageRows(1) }
+                    }
+                }
+            if (call == FailedCall.LATE_OPEN) {
+                raised.message shouldBe WRITER_UNAVAILABLE
+                verify(exactly = 0) { db.withRoot<Unit>(any()) }
+            } else {
+                raised shouldBeSameInstanceAs primary
+            }
+            raised.suppressed.toList() shouldBe listOf(teardown)
+            session.clear()
+            session.close()
+            verify(exactly = 1) { db.close() }
+        }
+    }
+
     // ------------------------------------------------------------------ fixtures
+
+    private fun withBlockedWriter(
+        work: (() -> Unit) -> Unit,
+        whileBlocked: () -> Unit,
+    ): IllegalStateException {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val task =
+            FutureTask {
+                shouldThrow<IllegalStateException> {
+                    work {
+                        entered.countDown()
+                        check(release.await(WORKER_TIMEOUT, TimeUnit.SECONDS)) { "the test never released the writer" }
+                    }
+                }
+            }
+        val worker = thread(isDaemon = true, name = "append-scratch-test") { task.run() }
+        try {
+            entered.await(WORKER_TIMEOUT, TimeUnit.SECONDS) shouldBe true
+            whileBlocked()
+        } finally {
+            release.countDown()
+            worker.join(TimeUnit.SECONDS.toMillis(WORKER_TIMEOUT))
+        }
+        return task.get(WORKER_TIMEOUT, TimeUnit.SECONDS)
+    }
+
+    private fun assertWriterClosed(session: AppendScratchSession) {
+        shouldThrow<IllegalStateException> { session.stageRows(1) }.message shouldBe WRITER_UNAVAILABLE
+        shouldThrow<IllegalStateException> { session.copy("SELECT 1") { error("closed writer ran COPY") } }.message shouldBe
+            WRITER_UNAVAILABLE
+        session.clear()
+    }
+
+    private fun trackedDelivery(): TrackedDelivery {
+        val directory = scratch.resolve("staging")
+        val factory = factory(directory, STAGING_MEMORY, RESERVATION)
+        val preparation = track(factory.prepareDelivery(UUID.randomUUID(), RESERVATION))
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        return TrackedDelivery(directory, factory, preparation, track(preparation.open()), released, bucket())
+    }
+
+    private class TrackedDelivery(
+        directory: Path,
+        val factory: DuckDbStagingFactory,
+        private val preparation: StagingPreparation,
+        val parent: Staging,
+        val released: AtomicInteger,
+        val bucket: String,
+    ) {
+        private val id = preparation.executionId
+        private val parentDb = directory.resolve("exec_$id.duckdb")
+        private val parentSpill = directory.resolve("exec_$id.tmp")
+        private val marker = directory.resolve("dp-marker_$id")
+        val child: Path = parentSpill.resolve(TrustedAppendScratch.WRITER_NAME)
+
+        fun writer(storage: LakeStagingStorage): AppendScratchSession =
+            TrustedAppendScratch(storage, STAGING_MEMORY, Clock.systemUTC())
+                .open(preparation, Instant.now().plusSeconds(DEADLINE_SECONDS))
+
+        fun assertRetained() {
+            Files.exists(parentDb) shouldBe true
+            Files.exists(marker) shouldBe true
+            Files.exists(child.resolve("writer.duckdb")) shouldBe true
+            factory.budget.reservedBytes shouldBe RESERVATION
+            released.get() shouldBe 0
+        }
+
+        fun assertReleased() {
+            val paths = listOf(parentDb, parentDb.resolveSibling("${parentDb.fileName}.wal"), parentSpill, marker)
+            paths.none { Files.exists(it) } shouldBe true
+            factory.budget.reservedBytes shouldBe 0L
+            released.get() shouldBe 1
+        }
+    }
 
     /** A stage whose feed throws [failure] after one row; the judged failure the session raised. */
     private fun failingStage(failure: SQLException): Throwable {
@@ -338,19 +559,23 @@ class TrustedAppendScratchTest {
     private fun preparation(
         memoryLimitBytes: Long,
         reservationBytes: Long,
-    ): StagingPreparation {
-        val factory =
-            DuckDbStagingFactory(
-                DuckDbStagingProperties(
-                    scratchDir = scratch.resolve("staging"),
-                    memoryLimitBytes = memoryLimitBytes,
-                    expansionFactor = 4,
-                    scratchCapacityBytes = 8 * reservationBytes,
-                    threads = 1,
-                ),
-            )
-        return track(factory.prepareDelivery(UUID.randomUUID(), reservationBytes))
-    }
+    ): StagingPreparation =
+        track(factory(scratch.resolve("staging"), memoryLimitBytes, reservationBytes).prepareDelivery(UUID.randomUUID(), reservationBytes))
+
+    private fun factory(
+        directory: Path,
+        memoryLimitBytes: Long,
+        reservationBytes: Long,
+    ): DuckDbStagingFactory =
+        DuckDbStagingFactory(
+            DuckDbStagingProperties(
+                scratchDir = directory,
+                memoryLimitBytes = memoryLimitBytes,
+                expansionFactor = 4,
+                scratchCapacityBytes = 8 * reservationBytes,
+                threads = 1,
+            ),
+        )
 
     private fun <T : AutoCloseable> track(resource: T): T = resource.also { opened += it }
 
@@ -431,6 +656,9 @@ class TrustedAppendScratchTest {
         const val WIDE_ROWS = 400_000
         const val WIDE_SEED = 1265L
         const val WIDTH = 64
+        const val WORKER_TIMEOUT = 30L
+        const val WRITER_UNAVAILABLE = "the delivery's append writer failed or closed and is not reused"
+        val CLOSE_TIMEOUT: Duration = Duration.ofSeconds(5)
         const val TWO_COLUMNS = "CREATE TABLE staged_append (p INTEGER, c1 BIGINT, c2 VARCHAR)"
         const val WIDE_TABLE = TWO_COLUMNS
         const val SETTINGS =

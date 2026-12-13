@@ -22,6 +22,7 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CancellationException
+import java.util.concurrent.locks.ReentrantLock
 
 /** R6: the most native memory one append writer database may use, whatever the staging limit (2 × this at defaults). */
 const val APPEND_WRITER_MEMORY_CAP_BYTES = 536_870_912L
@@ -119,80 +120,147 @@ class TrustedAppendScratch(
         private val deadline: Instant,
     ) : AppendScratchSession {
         private val memoryLimitBytes = appendWriterMemoryBytes(stagingMemoryLimitBytes)
+        private val stateLock = Any()
+        private val operationLock = ReentrantLock()
         private var database: TrustedScratchDatabase? = null
         private var failed = false
         private var closed = false
 
-        @Synchronized
         override fun stage(
             createSql: String,
             feed: ((Int, List<Any?>) -> Unit) -> Unit,
-        ) = guarded {
-            val db = database ?: openDatabase().also { database = it }
-            db.withRoot { connection ->
-                connection.createStatement().use { it.execute(createSql) }
-                TrustedScratchAppender.append(connection, STAGED_TABLE) { sink ->
-                    feed { ordinal, values -> sink(listOf(ordinal) + values) }
+        ) = operating {
+            val db = databaseForStage()
+            guarded {
+                db.withRoot { connection ->
+                    connection.createStatement().use { it.execute(createSql) }
+                    TrustedScratchAppender.append(connection, STAGED_TABLE) { sink ->
+                        feed { ordinal, values -> sink(listOf(ordinal) + values) }
+                    }
                 }
             }
         }
 
-        @Synchronized
         override fun copy(
             sql: String,
             consume: (ResultSet) -> Unit,
-        ) = guarded {
-            val db = checkNotNull(database) { "the append writer copies only what it staged" }
-            db.withRoot { connection ->
-                connection.createStatement().use { statement ->
-                    statement.queryTimeout = remainingSeconds(deadline)
-                    statement.executeQuery(sql).use(consume)
+        ) = operating {
+            guarded {
+                val db = checkNotNull(usableDatabase()) { "the append writer copies only what it staged" }
+                db.withRoot { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.queryTimeout = remainingSeconds(deadline)
+                        statement.executeQuery(sql).use(consume)
+                    }
                 }
             }
         }
 
-        @Synchronized
+        @Suppress("TooGenericExceptionCaught") // Preserve the drop failure if discarding also fails.
         override fun clear() {
-            val db = database ?: return
-            var cleared = false
-            try {
-                db.withRoot { connection -> connection.createStatement().use { it.execute("DROP TABLE IF EXISTS $STAGED_TABLE") } }
-                cleared = true
-            } finally {
-                if (!cleared) discard() // a writer that could not clear is never reused
+            if (databaseToClear() == null) return
+            withOperationLock {
+                val db = databaseToClear() ?: return@withOperationLock
+                try {
+                    db.withRoot { connection -> connection.createStatement().use { it.execute("DROP TABLE IF EXISTS $STAGED_TABLE") } }
+                } catch (primary: Throwable) {
+                    discardAfter(primary)
+                    throw primary
+                }
             }
         }
 
-        @Synchronized
         override fun close() {
-            closed = true
-            release()
+            val db =
+                synchronized(stateLock) {
+                    closed = true
+                    detachDatabase()
+                }
+            db?.close()
+        }
+
+        private fun operating(step: () -> Unit) {
+            usableDatabase() // Refuse work after close even when a previous operation is still holding the lock.
+            withOperationLock {
+                usableDatabase()
+                step()
+                usableDatabase()
+            }
+        }
+
+        private inline fun withOperationLock(step: () -> Unit) {
+            operationLock.lockInterruptibly()
+            try {
+                step()
+            } finally {
+                operationLock.unlock()
+            }
+        }
+
+        private fun usableDatabase(): TrustedScratchDatabase? =
+            synchronized(stateLock) {
+                check(!closed && !failed) { WRITER_UNAVAILABLE }
+                database
+            }
+
+        private fun databaseToClear(): TrustedScratchDatabase? =
+            synchronized(stateLock) {
+                if (closed || failed) null else database
+            }
+
+        private fun databaseForStage(): TrustedScratchDatabase {
+            usableDatabase()?.let { return it }
+            val opened = guarded(::openDatabase)
+            synchronized(stateLock) {
+                if (!closed && !failed) {
+                    database = opened
+                    return opened
+                }
+            }
+            val refusal = IllegalStateException(WRITER_UNAVAILABLE)
+            closeAfter(opened, refusal)
+            throw refusal
         }
 
         private fun openDatabase(): TrustedScratchDatabase =
             preparation.openTrustedSubScratch(WRITER_NAME, memoryLimitBytes, WRITER_THREADS, initializer(deadline))
 
         @Suppress("TooGenericExceptionCaught") // every failure discards the writer, then is judged (class KDoc)
-        private fun guarded(step: () -> Unit) {
-            check(!closed && !failed) { "the delivery's append writer failed or closed and is not reused" }
+        private inline fun <T> guarded(step: () -> T): T =
             try {
                 step()
             } catch (failure: Throwable) {
-                discard()
-                throw judged(failure)
+                val reported = judged(failure)
+                discardAfter(reported)
+                throw reported
             }
+
+        private fun discardAfter(primary: Throwable) {
+            val db =
+                synchronized(stateLock) {
+                    failed = true
+                    detachDatabase()
+                }
+            closeAfter(db, primary)
         }
 
-        private fun discard() {
-            failed = true
-            release()
-        }
-
-        /** Closes the writer database (its files are removed when its last body leaves) and forgets it. */
-        private fun release() {
-            val db = database ?: return
+        /** Under [stateLock]. The caller closes outside the lock. */
+        private fun detachDatabase(): TrustedScratchDatabase? {
+            val db = database
             database = null
-            db.close()
+            return db
+        }
+
+        @Suppress("TooGenericExceptionCaught") // A teardown failure is secondary to the failure that triggered it.
+        private fun closeAfter(
+            db: TrustedScratchDatabase?,
+            primary: Throwable,
+        ) {
+            try {
+                db?.close()
+            } catch (teardown: Throwable) {
+                if (teardown !== primary) primary.addSuppressed(teardown)
+            }
         }
 
         private fun judged(failure: Throwable): Throwable =
@@ -247,6 +315,7 @@ class TrustedAppendScratch(
         const val WRITER_THREADS = 1
         const val STAGED_TABLE = "staged_append"
         const val LAKE_SECRET = "dp_lake"
+        private const val WRITER_UNAVAILABLE = "the delivery's append writer failed or closed and is not reused"
         private const val UTC = "UTC"
         private const val LITERAL_MODE_COLUMN = 3
         private const val SETTINGS_READ_BACK =

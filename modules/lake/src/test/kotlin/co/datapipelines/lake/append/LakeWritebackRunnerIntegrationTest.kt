@@ -3,22 +3,56 @@ package co.datapipelines.lake.append
 import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
+import co.datapipelines.lake.delivery.DeliveryAdmission
+import co.datapipelines.lake.delivery.DeliveryKey
+import co.datapipelines.lake.delivery.DeliveryLanding
 import co.datapipelines.lake.delivery.LakeDeliveryState
+import co.datapipelines.lake.delivery.LakeStagingStorage
+import co.datapipelines.lake.delivery.TrustedDeliveryListing
+import co.datapipelines.logcapture.capturingLogs
+import co.datapipelines.pipeline.DatasourceFacts
+import co.datapipelines.pipeline.DatasourceRegistry
+import co.datapipelines.pipeline.DeliveryRef
+import co.datapipelines.pipeline.LakeAppendGrant
+import co.datapipelines.pipeline.LakeAppendSession
+import co.datapipelines.pipeline.LakeExecutionInput
+import co.datapipelines.pipeline.LakeExecutionLineage
+import co.datapipelines.pipeline.LakeExecutionMetadata
+import co.datapipelines.pipeline.Node
+import co.datapipelines.pipeline.NodeOutput
+import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.PipelineErrorCodes.Lake
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.WriteMode
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.ReleaseNotifications
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.services.s3.S3Client
 import java.security.MessageDigest
 import java.time.Duration
+import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
 
 /** Actual fenced catalog transactions, files, immutable recipes and permanent delivery evidence. */
 class LakeWritebackRunnerIntegrationTest {
@@ -186,6 +220,351 @@ class LakeWritebackRunnerIntegrationTest {
         }
     }
 
+    enum class ActiveCall { STAGE, COPY }
+
+    @ParameterizedTest
+    @EnumSource(ActiveCall::class)
+    fun `delivery close returns during abandoned writer work and publication stays cancelled`(call: ActiveCall) {
+        val block = BlockedWriter()
+        val cancelled = AtomicBoolean()
+        val scratch =
+            DuckDbTestAppendScratch(
+                feedRow = { ordinal, _ ->
+                    if (call == ActiveCall.STAGE) block.hold()
+                    ordinal
+                },
+                beforeCopy = { if (call == ActiveCall.COPY) block.hold() },
+            )
+        withPrepared(scratch) { delivery ->
+            h.native.withInput("SELECT 1::BIGINT AS id") { input ->
+                val target = output(AppendPublicationHarness.TABLE)
+                val append =
+                    AppendWorker {
+                        delivery.session.append(target, input) {
+                            if (cancelled.get()) throw CancellationException("delivery cancelled")
+                        }
+                    }
+                try {
+                    block.untilReleased { assertClosedWhileBlocked(delivery, target, input, cancelled, scratch) }
+                    append.failure().shouldBeInstanceOf<DatapipelinesException>().code shouldBe Lake.APPEND_FAILED
+                } finally {
+                    append.join()
+                }
+                scratch.closed.get() shouldBe 1
+                delivery.assertReleased()
+                h.withTable { it.currentSnapshot() shouldBe null }
+                h.keys(h.recipePrefix()) shouldBe emptyList()
+            }
+        }
+    }
+
+    private fun assertClosedWhileBlocked(
+        delivery: PreparedDelivery,
+        target: NodeOutput.Datasource,
+        input: ParquetWriterHarness.NativeInput,
+        cancelled: AtomicBoolean,
+        scratch: DuckDbTestAppendScratch,
+    ) {
+        cancelled.set(true)
+        assertTimeoutPreemptively(CLOSE_TIMEOUT) {
+            delivery.session.close()
+            // The target lock must also leave the scratch object's monitor available.
+            synchronized(delivery.writer.get().shouldNotBeNull()) {
+                shouldThrow<IllegalStateException> { delivery.session.append(target, input) {} }
+            }
+        }
+        delivery.reservation.released.get() shouldBe 0
+        delivery.admission.acquire { error("the ingestion slot must still be held") } shouldBe null
+        scratch.closed.get() shouldBe 0
+    }
+
+    @Test
+    fun `writer close failure logs deferred cleanup and still closes the landing`() {
+        val scratch = DuckDbTestAppendScratch()
+        withPrepared(scratch, failClose = true) { delivery ->
+            h.native.withInput("SELECT NULL::BIGINT AS id") { input ->
+                shouldThrow<DatapipelinesException> {
+                    delivery.session.append(
+                        output(AppendPublicationHarness.TABLE),
+                        input,
+                    ) {}
+                }.code shouldBe
+                    Lake.APPEND_NULL_IN_REQUIRED
+            }
+            capturingLogs { delivery.session.close() }
+                .count { it.contains("event=lake.delivery.writer_cleanup_deferred") } shouldBe 1
+            delivery.assertReleased()
+            scratch.closed.get() shouldBe 1
+        }
+    }
+
+    @Test
+    fun `two targets share one writer and the next target stages only after COPY and clear`() {
+        val otherTable = "more_orders"
+        h.addTable(otherTable)
+        val block = BlockedWriter()
+        val copying = AtomicInteger()
+        val clearedBeforeSecondStage = AtomicInteger()
+        lateinit var scratch: DuckDbTestAppendScratch
+        scratch =
+            DuckDbTestAppendScratch(
+                feedRow = { ordinal, values ->
+                    if (values.single() == 2L) clearedBeforeSecondStage.set(scratch.clears.get())
+                    ordinal
+                },
+                beforeCopy = { if (copying.incrementAndGet() == 1) block.hold() },
+            )
+        withPrepared(scratch, tables = listOf(AppendPublicationHarness.TABLE, otherTable)) { delivery ->
+            h.native.withInput("SELECT 1::BIGINT AS id") { firstInput ->
+                h.native.withInput("SELECT 2::BIGINT AS id") { secondInput ->
+                    checkSerializedTargets(delivery.session, firstInput, secondInput, otherTable, scratch, block)
+                }
+            }
+            clearedBeforeSecondStage.get() shouldBe 1
+            scratch.opened.get() shouldBe 1
+            assertRows(AppendPublicationHarness.TABLE, listOf(1L))
+            assertRows(otherTable, listOf(2L))
+        }
+    }
+
+    private fun checkSerializedTargets(
+        session: LakeAppendSession,
+        firstInput: ParquetWriterHarness.NativeInput,
+        secondInput: ParquetWriterHarness.NativeInput,
+        otherTable: String,
+        scratch: DuckDbTestAppendScratch,
+        block: BlockedWriter,
+    ) {
+        val first = AppendWorker { session.append(output(AppendPublicationHarness.TABLE), firstInput) {} }
+        var second: AppendWorker? = null
+        try {
+            block.untilReleased {
+                val pending = AppendWorker { session.append(output(otherTable), secondInput) {} }
+                second = pending
+                pending.awaitTargetLock()
+                scratch.staged.size shouldBe 1
+                scratch.clears.get() shouldBe 0
+            }
+            first.result() shouldBe 1L
+            second.shouldNotBeNull().result() shouldBe 1L
+        } finally {
+            first.join()
+            second?.join()
+        }
+        scratch.staged.size shouldBe 2
+        scratch.clears.get() shouldBe 2
+    }
+
+    private fun assertRows(
+        tableName: String,
+        expected: List<Long>,
+    ) {
+        h.withTable(tableName) { table ->
+            val files = table.newScan().planFiles().use { tasks -> tasks.map { it.file() }.toList() }
+            h.native.read(table, files).map { it.getField("id") as Long } shouldBe expected
+        }
+    }
+
+    private fun withPrepared(
+        scratch: DuckDbTestAppendScratch,
+        tables: List<String> = listOf(AppendPublicationHarness.TABLE),
+        failClose: Boolean = false,
+        run: (PreparedDelivery) -> Unit,
+    ) {
+        LakeMinio.client().use { client ->
+            val admission = DeliveryAdmission(1, 1024L, Duration.ZERO, Duration.ofMinutes(2), h.leases::catalogNowPlus)
+            val reservation = TestReservation()
+            val writer = AtomicReference<AppendScratchSession>()
+            val port =
+                object : AppendScratchPort {
+                    override fun open(
+                        reservation: AutoCloseable,
+                        deadline: Instant,
+                    ): AppendScratchSession {
+                        val opened = scratch.open((reservation as TestReservation).holdWriter(), deadline)
+                        return writerSession(opened, failClose).also(writer::set)
+                    }
+                }
+            val append = managedPort(client, admission, port)
+            val key = DeliveryKey("append_close", UUID.randomUUID().toString())
+            val prefix = key.prefix(h.properties.storage.landingPrefix)
+            client.putObject({ it.bucket(h.properties.storage.bucket).key("${prefix}rows.csv") }, RequestBody.fromString("id\n1\n"))
+            client.putObject({ it.bucket(h.properties.storage.bucket).key("${prefix}_done") }, RequestBody.empty())
+            val prepared = append.prepare(execution(tables), DeliveryRef(key.feed, key.id), emptyMap()) { reservation }
+            prepared.session.use { session ->
+                session.readCompleted()
+                run(PreparedDelivery(session, admission, reservation, writer))
+            }
+        }
+    }
+
+    private fun writerSession(
+        opened: AppendScratchSession,
+        failClose: Boolean,
+    ): AppendScratchSession =
+        if (!failClose) {
+            opened
+        } else {
+            object : AppendScratchSession by opened {
+                override fun close() {
+                    opened.close()
+                    error("test writer teardown failure")
+                }
+            }
+        }
+
+    private fun managedPort(
+        client: S3Client,
+        admission: DeliveryAdmission,
+        scratch: AppendScratchPort,
+    ): ManagedLakeAppendPort {
+        val listing =
+            TrustedDeliveryListing(
+                client,
+                h.properties.storage,
+                h.properties.admission.maxDeliveryBytes
+                    .toBytes(),
+            )
+        return ManagedLakeAppendPort(
+            h.properties,
+            DeliveryLanding(admission, listing, h.h.definitions, h.ledger, h.settler),
+            LakeStagingStorage { _, _, _ -> },
+            h.runner(client),
+            DatasourceRegistry { _, _ -> DatasourceFacts(Dialect.LAKE, readonly = true, managedLake = true) },
+            scratch,
+        )
+    }
+
+    private fun execution(tables: List<String>): LakeExecutionInput {
+        val recipe = RecipeFixtures.publication().pipeline
+        val pipeline =
+            recipe.pipeline.copy(
+                nodes = tables.map { Node(it, it, NodeType.DQL, "tempdb", TemplateRef("test/append.sql", 1), output(it), emptyList()) },
+            )
+        return LakeExecutionInput(
+            UUID.randomUUID(),
+            recipe.id,
+            recipe.version,
+            UUID.randomUUID(),
+            pipeline,
+            LakeExecutionMetadata(PipelineJson.objectMapper().writeValueAsString(pipeline), recipe.bodyHash, true),
+            recipe.resolvedParameters,
+            LakeAppendGrant(h.h.actor, "session", Instant.now()),
+            LakeExecutionLineage(),
+        )
+    }
+
+    private fun output(table: String): NodeOutput.Datasource =
+        NodeOutput.Datasource(h.properties.name, "${AppendPublicationHarness.NAMESPACE}.$table", WriteMode.APPEND)
+
+    private class PreparedDelivery(
+        val session: LakeAppendSession,
+        val admission: DeliveryAdmission,
+        val reservation: TestReservation,
+        val writer: AtomicReference<AppendScratchSession>,
+    ) {
+        fun assertReleased() {
+            reservation.released.get() shouldBe 1
+            admission.acquire { AutoCloseable {} }.shouldNotBeNull().use {
+                admission.acquire { error("the slot must have been released only once") } shouldBe null
+            }
+        }
+    }
+
+    private class TestReservation :
+        AutoCloseable,
+        ReleaseNotifications {
+        val released = AtomicInteger()
+        private val lock = Any()
+        private val callbacks = mutableListOf<() -> Unit>()
+        private var closing = false
+        private var held = false
+
+        fun holdWriter(): AutoCloseable {
+            synchronized(lock) {
+                check(!closing && !held)
+                held = true
+            }
+            return AutoCloseable { update { held = false } }
+        }
+
+        override fun afterRelease(callback: () -> Unit) {
+            synchronized(lock) {
+                if (released.get() == 0) {
+                    callbacks += callback
+                    return
+                }
+            }
+            callback()
+        }
+
+        override fun close() = update { closing = true }
+
+        private inline fun update(change: () -> Unit) {
+            val ready =
+                synchronized(lock) {
+                    change()
+                    if (!closing || held || released.get() != 0) return
+                    released.incrementAndGet()
+                    callbacks.toList().also { callbacks.clear() }
+                }
+            ready.forEach { it() }
+        }
+    }
+
+    private class BlockedWriter {
+        private val entered = CountDownLatch(1)
+        private val release = CountDownLatch(1)
+
+        fun hold() {
+            entered.countDown()
+            check(release.await(WORKER_TIMEOUT, TimeUnit.SECONDS)) { "the test never released the writer" }
+        }
+
+        fun untilReleased(assertBlocked: () -> Unit) {
+            try {
+                entered.await(WORKER_TIMEOUT, TimeUnit.SECONDS) shouldBe true
+                assertBlocked()
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    private class AppendWorker(
+        append: () -> Long,
+    ) {
+        private val task = FutureTask { runCatching(append) }
+        private val worker = thread(isDaemon = true, name = "lake-append-test") { task.run() }
+
+        fun result(): Long = task.get(WORKER_TIMEOUT, TimeUnit.SECONDS).getOrThrow()
+
+        fun failure(): Throwable? = task.get(WORKER_TIMEOUT, TimeUnit.SECONDS).exceptionOrNull()
+
+        fun join() {
+            worker.join(TimeUnit.SECONDS.toMillis(WORKER_TIMEOUT))
+        }
+
+        fun awaitTargetLock() {
+            assertTimeoutPreemptively(CLOSE_TIMEOUT) {
+                while (!task.isDone && !waitingAtTargetLock()) {
+                    if (Thread.currentThread().isInterrupted) error("the second target did not reach the lock")
+                    Thread.onSpinWait()
+                }
+                waitingAtTargetLock() shouldBe true
+            }
+        }
+
+        private fun waitingAtTargetLock(): Boolean =
+            worker.state == Thread.State.WAITING &&
+                worker.stackTrace.any { it.className == ReentrantLock::class.java.name && it.methodName == "lockInterruptibly" }
+    }
+
     private fun leaseCount(request: AppendPublicationInput): Int? =
         h.jdbc.queryForObject("SELECT count(*) FROM lake_leases WHERE operation_id = ?", Int::class.java, request.delivery.operationId)
+
+    private companion object {
+        const val WORKER_TIMEOUT = 30L
+        val CLOSE_TIMEOUT: Duration = Duration.ofSeconds(5)
+    }
 }

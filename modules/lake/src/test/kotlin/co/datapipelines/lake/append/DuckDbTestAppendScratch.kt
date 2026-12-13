@@ -74,13 +74,16 @@ internal class DuckDbTestAppendScratch(
     private inner class Session(
         private val reservation: AutoCloseable,
     ) : AppendScratchSession {
+        private val state = Any()
         private var database: LakeTestDuckDb? = null
+        private var inFlight = 0
+        private var closing = false
         private val connection: Connection get() = (database ?: database().also { database = it }).connection
 
         override fun stage(
             createSql: String,
             feed: ((Int, List<Any?>) -> Unit) -> Unit,
-        ) {
+        ) = withOperation {
             staged += createSql
             val c = connection
             c.createStatement().use { it.execute(createSql) }
@@ -110,18 +113,53 @@ internal class DuckDbTestAppendScratch(
         override fun copy(
             sql: String,
             consume: (ResultSet) -> Unit,
-        ) {
+        ) = withOperation {
             beforeCopy(sql)
             copies += sql
             connection.createStatement().use { st -> st.executeQuery(sql).use(consume) }
         }
 
-        override fun clear() {
-            clears.incrementAndGet()
-            database?.connection?.createStatement()?.use { it.execute("DROP TABLE IF EXISTS staged_append") }
-        }
+        override fun clear() =
+            withOperation(clearing = true) {
+                clears.incrementAndGet()
+                database?.connection?.createStatement()?.use { it.execute("DROP TABLE IF EXISTS staged_append") }
+            }
 
         override fun close() {
+            val finalize =
+                synchronized(state) {
+                    if (closing) return
+                    closing = true
+                    inFlight == 0
+                }
+            if (finalize) finishClose()
+        }
+
+        private inline fun withOperation(
+            clearing: Boolean = false,
+            body: () -> Unit,
+        ) {
+            synchronized(state) {
+                if (closing && clearing) return
+                check(!closing) { "the test append writer is closed" }
+                inFlight++
+            }
+            try {
+                body()
+                synchronized(state) {
+                    check(!closing || clearing) { "the test append writer is closed" }
+                }
+            } finally {
+                val finalize =
+                    synchronized(state) {
+                        inFlight--
+                        closing && inFlight == 0
+                    }
+                if (finalize) finishClose()
+            }
+        }
+
+        private fun finishClose() {
             closed.incrementAndGet()
             try {
                 database?.close()
