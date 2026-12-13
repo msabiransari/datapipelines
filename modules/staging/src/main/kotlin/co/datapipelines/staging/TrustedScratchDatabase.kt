@@ -1,5 +1,14 @@
 package co.datapipelines.staging
 
+import com.sun.security.auth.module.UnixSystem
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.sql.Connection
 import java.sql.SQLException
 import java.util.UUID
@@ -78,5 +87,143 @@ internal class DuckDbTrustedScratchDatabase(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) finalizer()
+    }
+}
+
+/**
+ * The files of one sub-scratch database (#1265 R6): `<parent spill dir>/<name>/` holding `writer.duckdb`, its WAL and
+ * its own spill directory `tmp/`. Everything lives inside the parent's spill directory, so the parent's measurement
+ * ([DuckDbStagingFiles.diskBytes]), its finalizer's recursive deletion and the crash sweep all cover it.
+ */
+internal class DuckDbSubScratchFiles(
+    parentTempDir: Path,
+    name: String,
+) {
+    /** The parent's `exec_<id>.tmp/`. */
+    val parentDir: Path = parentTempDir
+
+    /** `exec_<id>.tmp/<name>/`: the only subtree the child ever removes. */
+    val dir: Path = parentTempDir.resolve(name)
+    val database: Path = dir.resolve("writer.duckdb")
+    val tempDir: Path = dir.resolve("tmp")
+
+    /**
+     * Creates the parent's spill directory and the child's directory owner-only (`rwx------`) when missing. An existing
+     * one must not be a symbolic link, must be a directory and must belong to the process user; it is then made
+     * owner-only (the parent engine creates its spill directory with the process umask when it spills first).
+     */
+    fun prepare() {
+        ownerOnlyDirectory(parentDir)
+        ownerOnlyDirectory(dir)
+    }
+
+    /** Removes the child's subtree only, never following a symbolic link; what could not be deleted is returned. */
+    fun delete(): List<Pair<Path, IOException>> =
+        try {
+            DuckDbStagingFiles.deleteTree(dir)
+            emptyList()
+        } catch (e: IOException) {
+            listOf(dir to e)
+        }
+
+    private fun ownerOnlyDirectory(path: Path) {
+        require(!Files.isSymbolicLink(path)) { "a sub-scratch directory is a symbolic link" }
+        val posix = "posix" in path.fileSystem.supportedFileAttributeViews()
+        try {
+            if (posix) Files.createDirectory(path, PosixFilePermissions.asFileAttribute(OWNER_ONLY)) else Files.createDirectory(path)
+        } catch (_: FileAlreadyExistsException) {
+            // Checked below like a new one: not a link, a directory, the process user's.
+        }
+        require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "a sub-scratch path is not a directory" }
+        if (posix) {
+            val owner = Files.getOwner(path, LinkOption.NOFOLLOW_LINKS)
+            val processUser = path.fileSystem.userPrincipalLookupService.lookupPrincipalByName(UnixSystem().uid.toString())
+            require(owner == processUser) { "a sub-scratch directory does not belong to the process user" }
+            Files.getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).setPermissions(OWNER_ONLY)
+        }
+    }
+
+    private companion object {
+        val OWNER_ONLY: Set<PosixFilePermission> = PosixFilePermissions.fromString("rwx------")
+    }
+}
+
+/**
+ * A sub-scratch database (#1265 R6; [StagingPreparation.openTrustedSubScratch]): DP's root connection on a child of an
+ * author database, one body at a time. Unlike the standalone [DuckDbTrustedScratchDatabase]:
+ *  - after every body that returned, the PARENT's file, WAL and whole spill tree ([measureParent]; this child
+ *    included) are compared with the one reservation — past it → [StagingScratchLimitException];
+ *  - no body starts once [close] ran or the parent started closing ([parentClosing]);
+ *  - [close] does not cut a running body off: it refuses new work and the last body out runs [finalizer] (root closed,
+ *    the child's subtree removed, the parent's cleanup hold returned). It never waits: a body stuck in the driver keeps
+ *    the hold until it returns (its statement carries the caller's timeout).
+ */
+@Suppress("LongParameterList")
+internal class DuckDbSubScratchDatabase(
+    override val executionId: UUID,
+    private val root: Connection,
+    override val reservedBytes: Long,
+    private val failures: DuckDbEngineFailures,
+    private val measureParent: () -> Long,
+    private val parentClosing: () -> Boolean,
+    private val finalizer: () -> Unit,
+) : TrustedScratchDatabase {
+    private val oneBody = ReentrantLock()
+    private val state = Any()
+    private var closing = false
+    private var inFlight = 0
+    private var finalized = false
+
+    override fun <T> withRoot(body: (Connection) -> T): T {
+        synchronized(state) {
+            check(!closing && !parentClosing()) { "sub-scratch database of execution $executionId is closed" }
+            inFlight++
+        }
+        try {
+            return oneBody.withLock {
+                val result =
+                    try {
+                        body(root)
+                    } catch (e: SQLException) {
+                        throw failures.classify(e)
+                    }
+                val measured = measureParent()
+                if (measured > reservedBytes) {
+                    throw StagingScratchLimitException(executionId, reservedBytes, measuredBytes = measured, engineReading = null)
+                }
+                result
+            }
+        } finally {
+            leave()
+        }
+    }
+
+    /** The parent's combined bytes now (file, WAL, whole spill tree with this child): what the reservation bounds. */
+    override fun diskBytes(): Long = measureParent()
+
+    override fun close() {
+        val runNow =
+            synchronized(state) {
+                if (closing) return
+                closing = true
+                takeFinalizer()
+            }
+        if (runNow) finalizer()
+    }
+
+    private fun leave() {
+        val runNow =
+            synchronized(state) {
+                inFlight--
+                closing && takeFinalizer()
+            }
+        if (runNow) finalizer()
+    }
+
+    /** Under [state]: true exactly once, when closing and no body is in flight. */
+    private fun takeFinalizer(): Boolean {
+        if (inFlight > 0 || finalized) return false
+        finalized = true
+        return true
     }
 }

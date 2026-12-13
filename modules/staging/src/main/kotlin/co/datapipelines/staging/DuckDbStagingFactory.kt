@@ -121,6 +121,7 @@ class DuckDbStagingFactory internal constructor(
             reservation,
             trustedOpener = { initializer -> openTrusted(executionId, reservation, initializer) },
             opener = { initializer -> open(executionId, reservation, initializer) },
+            subOpener = { parent, request -> openSubScratch(parent as DuckDbStaging, request) },
         )
     }
 
@@ -187,6 +188,114 @@ class DuckDbStagingFactory internal constructor(
                 DuckDbEngineFailures(executionId, properties.memoryLimitBytes, reservation.bytes),
             ) { finalize(executionId, opened, files, reservation) }
         }
+
+    /**
+     * #1265 R6: a sub-scratch database inside [parent]'s reservation ([StagingPreparation.openTrustedSubScratch]). The
+     * child slot and the parent's cleanup hold are taken first ([DuckDbStaging.holdChild]: refused before any file is
+     * touched); then the directories, the root, the settings (the request's memory and threads, spill inside the child,
+     * `max_temp_directory_size` = the parent's reservation), the trusted initializer, the lock, the read-back and the
+     * combined measurement. A failure closes what was opened, removes the child's subtree and returns the hold; a parent
+     * that started closing meanwhile gets no child ([IllegalStateException]).
+     */
+    @Suppress("TooGenericExceptionCaught", "ThrowsCount") // every failure discards the child; setup failures are sanitized
+    private fun openSubScratch(
+        parent: DuckDbStaging,
+        request: SubScratchRequest,
+    ): TrustedScratchDatabase {
+        val release = parent.holdChild()
+        val executionId = parent.executionId
+        val reservationBytes = parent.reservation.bytes
+        val files = DuckDbSubScratchFiles(parent.files.tempDir, request.name)
+        var root: DuckDBConnection? = null
+        var handedOut = false
+        try {
+            val failure: Exception =
+                try {
+                    files.prepare()
+                    val opened = connect("$URL_PREFIX${files.database}", openProperties()).unwrap(DuckDBConnection::class.java)
+                    root = opened
+                    applySubScratchConfiguration(opened, files, request, reservationBytes, executionId)
+                    val measured = parent.files.diskBytes()
+                    if (measured > reservationBytes) {
+                        throw StagingScratchLimitException(executionId, reservationBytes, measured, engineReading = null)
+                    }
+                    check(!parent.closing) { "staging database for execution $executionId closed while its sub-scratch database opened" }
+                    return DuckDbSubScratchDatabase(
+                        executionId,
+                        opened,
+                        reservationBytes,
+                        DuckDbEngineFailures(executionId, request.memoryLimitBytes, reservationBytes),
+                        measureParent = parent.files::diskBytes,
+                        parentClosing = { parent.closing },
+                    ) { finalizeSubScratch(executionId, opened, files, release) }.also { handedOut = true }
+                } catch (e: SQLException) {
+                    e
+                } catch (e: IOException) {
+                    e
+                } catch (e: IllegalArgumentException) {
+                    e
+                }
+            throw creationFailed(executionId, failure)
+        } finally {
+            if (!handedOut) {
+                runCatching { root?.close() }
+                files.delete().forEach { (path, e) -> log.warn("DuckDB sub-scratch path {} of failed open {} not deleted: {}", path, executionId, e.message) }
+                release()
+            }
+        }
+    }
+
+    private fun applySubScratchConfiguration(
+        root: Connection,
+        files: DuckDbSubScratchFiles,
+        request: SubScratchRequest,
+        reservationBytes: Long,
+        executionId: UUID,
+    ) {
+        val settings =
+            listOf(
+                "SET memory_limit = '${request.memoryLimitBytes}B'",
+                "SET temp_directory = ${literal(files.tempDir.toString())}",
+                "SET max_temp_directory_size = '${reservationBytes}B'",
+                "SET threads = ${request.threads}",
+                "SET TimeZone = 'UTC'",
+                "SET autoinstall_known_extensions = false",
+                "SET autoload_known_extensions = false",
+                "SET allow_community_extensions = false",
+            )
+        root.createStatement().use { st -> settings.forEach { st.execute(it) } }
+        request.initializer.initializeSafely(root, executionId, log)
+        root.createStatement().use { st -> st.execute("SET lock_configuration = true") }
+        val failed =
+            root.createStatement().use { st ->
+                st.executeQuery(DuckDbConfigurationReadBack.subScratchSql(request.memoryLimitBytes, reservationBytes, request.threads)).use {
+                    DuckDbConfigurationReadBack.failuresOf(it, DuckDbConfigurationReadBack.SUB_SCRATCH_CHECKS)
+                }
+            }
+        if (failed.isNotEmpty()) throw SQLException("the sub-scratch database's locked configuration did not take: ${failed.joinToString()}")
+    }
+
+    /** The child's finalizer, once: root closed, its subtree removed, the parent's cleanup hold returned. Never throws. */
+    private fun finalizeSubScratch(
+        executionId: UUID,
+        root: Connection,
+        files: DuckDbSubScratchFiles,
+        release: () -> Unit,
+    ) {
+        try {
+            try {
+                root.close()
+            } catch (e: SQLException) {
+                log.warn("{}: DuckDB sub-scratch root close failed for execution {}: {}", StagingErrorCodes.CLEANUP_FAILED, executionId, e.message)
+            }
+            // What is left is inside the parent's spill directory: the parent's finalizer deletes that tree.
+            files.delete().forEach { (path, e) ->
+                log.warn("{}: DuckDB sub-scratch path {} of execution {} not deleted: {}", StagingErrorCodes.CLEANUP_FAILED, path, executionId, e.message)
+            }
+        } finally {
+            release()
+        }
+    }
 
     /** Which entry opens: the author database (external access off) or the trusted scratch database (left on). */
     private enum class OpenEntry(
@@ -425,6 +534,34 @@ internal object DuckDbConfigurationReadBack {
         "SELECT current_setting('lock_configuration'), " +
             "current_setting('memory_limit') = format_bytes($memoryLimitBytes), " +
             "current_setting('max_temp_directory_size') = format_bytes($reservationBytes)"
+
+    /**
+     * The sub-scratch database's checks (#1265 R6, Security): [TRUSTED_CHECKS], external access on, the thread count,
+     * UTC, extension autoinstall/autoload and community extensions off, and no persistent secrets.
+     */
+    val SUB_SCRATCH_CHECKS =
+        TRUSTED_CHECKS +
+            listOf(
+                "enable_external_access on",
+                "threads",
+                "TimeZone UTC",
+                "autoinstall_known_extensions off",
+                "autoload_known_extensions off",
+                "allow_community_extensions off",
+                "allow_persistent_secrets off",
+            )
+
+    /** One column per [SUB_SCRATCH_CHECKS]. */
+    fun subScratchSql(
+        memoryLimitBytes: Long,
+        reservationBytes: Long,
+        threads: Int,
+    ): String =
+        trustedSql(memoryLimitBytes, reservationBytes) +
+            ", current_setting('enable_external_access'), current_setting('threads') = $threads, " +
+            "current_setting('TimeZone') = 'UTC', NOT current_setting('autoinstall_known_extensions'), " +
+            "NOT current_setting('autoload_known_extensions'), NOT current_setting('allow_community_extensions'), " +
+            "NOT current_setting('allow_persistent_secrets')"
 
     /** The checks of [sql]'s row that do not hold — a NULL counts as not holding; all of them without a row. */
     fun failures(rs: ResultSet): List<String> = failuresOf(rs, CHECKS)

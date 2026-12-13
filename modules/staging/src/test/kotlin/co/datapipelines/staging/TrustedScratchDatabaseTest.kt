@@ -4,19 +4,24 @@ import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.longs.shouldBeGreaterThan
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * C16 (brief 969): the trusted scratch database ([StagingPreparation.openTrusted], staging.md §8.5) on real DuckDB.
@@ -200,6 +205,282 @@ class TrustedScratchDatabaseTest {
         }
     }
 
+    // ------------------------------------------------------------------ #1265 R6: the sub-scratch writer database
+
+    @Test
+    fun `A1 a sub-scratch opens inside the parent's spill directory, owner-only, locked and read back`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val parent = preparation.open()
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        val files = DuckDbSubScratchFiles(DuckDbStagingFiles(scratch, id).tempDir, WRITER)
+        Files.exists(files.database) shouldBe true
+        Files.getPosixFilePermissions(files.parentDir) shouldBe PosixFilePermissions.fromString("rwx------")
+        Files.getPosixFilePermissions(files.dir) shouldBe PosixFilePermissions.fromString("rwx------")
+        child.withRoot { c ->
+            c.text("SELECT current_setting('memory_limit')") shouldBe "32.0 MiB"
+            c.text("SELECT current_setting('max_temp_directory_size')") shouldBe "64.0 MiB"
+            c.text("SELECT current_setting('temp_directory')") shouldBe files.tempDir.toString()
+            c.text("SELECT current_setting('threads')") shouldBe "1"
+            c.text("SELECT current_setting('lock_configuration')") shouldBe "true"
+            c.text("SELECT current_setting('enable_external_access')") shouldBe "true"
+            c.text("SELECT current_setting('TimeZone')") shouldBe "UTC"
+            c.text("SELECT current_setting('autoload_known_extensions')") shouldBe "false"
+            c.text("SELECT current_setting('autoinstall_known_extensions')") shouldBe "false"
+            c.text("SELECT current_setting('allow_community_extensions')") shouldBe "false"
+            c.text("SELECT current_setting('allow_persistent_secrets')") shouldBe "false"
+            shouldThrow<SQLException> { c.exec("SET threads = 4") }.message shouldContain "locked"
+        }
+        child.reservedBytes shouldBe RESERVATION
+        child.close()
+        Files.exists(files.dir) shouldBe false
+        parent.scalarText("SELECT 7") shouldBe "7"
+        parent.close()
+        factory.budget.reservedBytes shouldBe 0L
+    }
+
+    @Test
+    fun `A1 illegal opens are refused before any file - unopened, trusted-only, failed, closing, released, second`() {
+        val factory = duckFactory(scratch)
+        val none = TrustedStagingInitializer.NONE
+        val unopened = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        shouldThrow<IllegalStateException> { unopened.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        unopened.close()
+        shouldThrow<IllegalStateException> { unopened.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        val trusted = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        trusted.openTrusted(none).use { shouldThrow<IllegalStateException> { trusted.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) } }
+        val failed = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        shouldThrow<DatapipelinesException> { failed.open { throw SQLException("open fails") } }
+        shouldThrow<IllegalStateException> { failed.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        // While the parent opens: its own initializer asks for a child.
+        val opening = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        var refusedWhileOpening = false
+        opening
+            .open {
+                refusedWhileOpening = runCatching { opening.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+                    .exceptionOrNull() is IllegalStateException
+            }.close()
+        refusedWhileOpening shouldBe true
+        val id = UUID.randomUUID()
+        val twice = factory.prepareDelivery(id, RESERVATION)
+        val parent = twice.open()
+        twice.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none).close()
+        shouldThrow<IllegalStateException> { twice.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        shouldThrow<IllegalStateException> { twice.openTrustedSubScratch("other", CHILD_MEMORY, 1, none) }
+        parent.close()
+        val closing = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        closing.open().close()
+        shouldThrow<IllegalStateException> { closing.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, none) }
+        factory.budget.reservedBytes shouldBe 0L
+        Files.exists(DuckDbStagingFiles(scratch, id).tempDir) shouldBe false
+    }
+
+    @Test
+    fun `A1 an invalid name, a memory below the floor or no thread is an IllegalArgumentException`() {
+        val factory = duckFactory(scratch)
+        val preparation = factory.prepareDelivery(UUID.randomUUID(), RESERVATION)
+        preparation.open().use {
+            listOf("", "../up", "Upper", "a/b", "x".repeat(64), ".").forEach { bad ->
+                shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(bad, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE) }
+            }
+            shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(WRITER, MIB - 1, 1, TrustedStagingInitializer.NONE) }
+            shouldThrow<IllegalArgumentException> { preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 0, TrustedStagingInitializer.NONE) }
+            // The slot was never taken: a valid open still succeeds.
+            preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE).close()
+        }
+        factory.budget.reservedBytes shouldBe 0L
+    }
+
+    @Test
+    fun `A9 a spilled parent closed first keeps the child's files and the reservation until the child closes`() {
+        val factory = duckFactory(scratch, memoryLimitBytes = SPILL_MEMORY)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, LARGE_RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        val tempDir = DuckDbStagingFiles(scratch, id).tempDir
+        parent.authorExec("CREATE TABLE sorted AS $SPILLING_SORT")
+        Files.isDirectory(tempDir) shouldBe true // the parent spilled before the child existed
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        Files.getPosixFilePermissions(tempDir) shouldBe PosixFilePermissions.fromString("rwx------")
+        child.withRoot { c -> c.exec("CREATE TABLE staged AS SELECT range AS v FROM range(1000)") }
+        val database = DuckDbSubScratchFiles(tempDir, WRITER).database
+        parent.close()
+        // The parent's finalizer waits for the child: its files, the parent's file and the reservation all survive.
+        Files.exists(database) shouldBe true
+        Files.exists(DuckDbStagingFiles(scratch, id).database) shouldBe true
+        factory.budget.reservedBytes shouldBe LARGE_RESERVATION
+        released.get() shouldBe 0
+        shouldThrow<IllegalStateException> { child.withRoot { } } // the parent's closing refuses new child work
+        child.close()
+        pathsOf(scratch, id).shouldBeEmpty()
+        Files.exists(DuckDbStagingFiles(scratch, id).marker) shouldBe false
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+        child.close()
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A9 a child closed first removes only its subtree and leaves the parent's reservation live`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        child.withRoot { c -> c.exec("CREATE TABLE staged AS SELECT range AS v FROM range(1000)") }
+        child.close()
+        Files.exists(DuckDbSubScratchFiles(DuckDbStagingFiles(scratch, id).tempDir, WRITER).dir) shouldBe false
+        factory.budget.reservedBytes shouldBe RESERVATION
+        released.get() shouldBe 0
+        parent.authorExec("CREATE TABLE still_open AS SELECT 1 AS v")
+        parent.close()
+        pathsOf(scratch, id).shouldBeEmpty()
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A9 a parent closed while the child opens discards the late child and drops its hold`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        shouldThrow<IllegalStateException> {
+            preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1) { parent.close() }
+        }
+        pathsOf(scratch, id).shouldBeEmpty()
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A9 a child whose initializer fails is creation_failed, sanitized, its files gone, the parent live`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        val failure =
+            shouldThrow<DatapipelinesException> {
+                preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1) { throw SQLException("SUB_SECRET_SENTINEL_1265") }
+            }
+        failure.code shouldBe StagingErrorCodes.CREATION_FAILED
+        failure.message.orEmpty().contains("SUB_SECRET_SENTINEL_1265") shouldBe false
+        Files.exists(DuckDbSubScratchFiles(DuckDbStagingFiles(scratch, id).tempDir, WRITER).dir) shouldBe false
+        factory.budget.reservedBytes shouldBe RESERVATION
+        parent.scalarText("SELECT 7") shouldBe "7"
+        parent.close()
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A9 a delayed call - close returns at once, the last call out finalizes, the parent waits for it`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        val inside = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val call =
+            thread {
+                child.withRoot { c ->
+                    inside.countDown()
+                    proceed.await()
+                    c.exec("CREATE TABLE late AS SELECT 1 AS v")
+                }
+            }
+        inside.await()
+        parent.close()
+        child.close()
+        val database = DuckDbSubScratchFiles(DuckDbStagingFiles(scratch, id).tempDir, WRITER).database
+        Files.exists(database) shouldBe true
+        released.get() shouldBe 0
+        proceed.countDown()
+        call.join()
+        pathsOf(scratch, id).shouldBeEmpty()
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A9 an outstanding author lease and the child both hold the parent's finalizer`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, RESERVATION)
+        val released = AtomicInteger()
+        preparation.afterRelease { released.incrementAndGet() }
+        val parent = preparation.open()
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        val leased = CountDownLatch(1)
+        val giveBack = CountDownLatch(1)
+        val lease =
+            thread {
+                runCatching {
+                    runBlocking {
+                        parent.withConnection {
+                            leased.countDown()
+                            giveBack.await()
+                        }
+                    }
+                }
+            }
+        leased.await()
+        parent.close()
+        child.close()
+        factory.budget.reservedBytes shouldBe RESERVATION
+        released.get() shouldBe 0
+        giveBack.countDown()
+        lease.join()
+        pathsOf(scratch, id).shouldBeEmpty()
+        factory.budget.reservedBytes shouldBe 0L
+        released.get() shouldBe 1
+    }
+
+    @Test
+    fun `A1 parent and child each below the reservation but together past it - the child's body is refused`() {
+        val factory = duckFactory(scratch)
+        val id = UUID.randomUUID()
+        val preparation = factory.prepareDelivery(id, OVERRUN_RESERVATION)
+        val parent = preparation.open()
+        parent.authorExec("CREATE TABLE p AS SELECT range AS v, md5(range::VARCHAR) AS h FROM range(60000)")
+        parent.authorExec("CHECKPOINT")
+        val parentFiles = DuckDbStagingFiles(scratch, id)
+        val parentOnly = Files.size(parentFiles.database)
+        val child = preparation.openTrustedSubScratch(WRITER, CHILD_MEMORY, 1, TrustedStagingInitializer.NONE)
+        val childFiles = DuckDbSubScratchFiles(parentFiles.tempDir, WRITER)
+        var chunk = 0
+        val refused =
+            shouldThrow<StagingScratchLimitException> {
+                repeat(MAX_CHUNKS) {
+                    child.withRoot { c ->
+                        c.exec("CREATE TABLE c$chunk AS SELECT range AS v, md5((range + $chunk)::VARCHAR) AS h FROM range(20000)")
+                        c.exec("CHECKPOINT")
+                    }
+                    chunk++
+                }
+            }
+        val childOnly = Files.walk(childFiles.dir).use { s -> s.filter(Files::isRegularFile).mapToLong(Files::size).sum() }
+        // Each alone is below the reservation; only their sum is past it.
+        parentOnly shouldBeLessThan OVERRUN_RESERVATION
+        childOnly shouldBeLessThan OVERRUN_RESERVATION
+        requireNotNull(refused.measuredBytes) shouldBeGreaterThan OVERRUN_RESERVATION
+        child.close()
+        parent.close()
+        factory.budget.reservedBytes shouldBe 0L
+    }
+
     private fun closeCase(use: (TrustedScratchDatabase) -> Unit) {
         val factory = duckFactory(scratch)
         val id = UUID.randomUUID()
@@ -233,5 +514,10 @@ class TrustedScratchDatabaseTest {
         const val SPILL_MEMORY = 64 * MIB
         const val SPILL_RESERVATION = 8 * MIB
         const val SPILLING_SORT = "SELECT range AS v, hash(range) AS k FROM range(10000000) ORDER BY k"
+        const val WRITER = "append_writer"
+        const val CHILD_MEMORY = 32 * MIB
+        const val LARGE_RESERVATION = 1024 * MIB
+        const val OVERRUN_RESERVATION = 8 * MIB
+        const val MAX_CHUNKS = 40
     }
 }

@@ -59,14 +59,15 @@ class DuckDbStaging internal constructor(
     override val executionId: UUID,
     private val pool: DuckDbLeasePool,
     private val config: DuckDbStagingProperties,
-    private val files: DuckDbStagingFiles,
-    private val reservation: ScratchReservation,
+    internal val files: DuckDbStagingFiles,
+    internal val reservation: ScratchReservation,
 ) : Staging {
     private val bookkeeping = Any()
     private val stagedTables = linkedSetOf<String>()
     private var stagedRowTotal = 0L
     private val running: MutableSet<Statement> = Collections.newSetFromMap(IdentityHashMap())
     private var closed = false
+    private var childSlotTaken = false
     private val failures = DuckDbEngineFailures(executionId, config.memoryLimitBytes, reservation.bytes)
 
     override suspend fun <T> withConnection(block: suspend (Connection) -> T): T = authorLease(block).also { checkScratch() }
@@ -163,6 +164,22 @@ class DuckDbStaging internal constructor(
             internalLease { connection -> DuckDbStagingSql.countTables(connection) to DuckDbStagingSql.memoryUsedBytes(connection) }
         return StagingStats(tableCount = tableCount, totalRows = synchronized(bookkeeping) { stagedRowTotal }, memoryUsedBytes = memoryUsed)
     }
+
+    /**
+     * #1265 R6: the one child slot and its cleanup hold, taken atomically before the child does any I/O. Refused with
+     * [IllegalStateException] once [close] started (the parent-closing signal is set before leases drain, even while
+     * leases are outstanding) or when the slot was ever taken. The hold defers this database's finalizer — root close,
+     * recursive deletion, marker removal, reservation release — until the child returns it.
+     */
+    internal fun holdChild(): () -> Unit =
+        synchronized(bookkeeping) {
+            check(!closed) { "staging database for execution $executionId is closing; no sub-scratch database may open" }
+            check(!childSlotTaken) { "staging database for execution $executionId already opened its one sub-scratch database" }
+            pool.hold().also { childSlotTaken = true }
+        }
+
+    /** Whether [close] started: a child opening meanwhile is discarded, and a child refuses new work. */
+    internal val closing: Boolean get() = synchronized(bookkeeping) { closed }
 
     override fun close() {
         val toCancel =

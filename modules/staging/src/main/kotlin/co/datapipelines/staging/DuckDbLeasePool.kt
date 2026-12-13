@@ -3,6 +3,7 @@ package co.datapipelines.staging
 import kotlinx.coroutines.sync.Semaphore
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The leases of one DuckDB staging database (staging.md §8.5, §9).
@@ -93,6 +94,20 @@ internal class DuckDbLeasePool(
         }
         if (runNow) finalize()
         return stillOut
+    }
+
+    /**
+     * A cleanup hold without a connection (#1265 R6): counted as an outstanding lease, so [finalize] waits for it as it
+     * waits for the last lease. Refused once [close] ran. The returned release is idempotent; the last return after
+     * [close] (lease or hold) runs [finalize].
+     */
+    fun hold(): () -> Unit {
+        synchronized(lock) {
+            refuseUnlessOpen()
+            outstanding++
+        }
+        val released = AtomicBoolean(false)
+        return { if (released.compareAndSet(false, true)) giveBack() }
     }
 
     /** Reserves a slot under the lock, opens outside it, and re-checks the state the open raced. */
