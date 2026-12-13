@@ -111,43 +111,61 @@ class JsRenderedTestTypesTest {
 
     private fun emitted(path: String): String = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/_types/$path")
 
-    private data class TimedResult<R>(
-        val value: R,
-        val completedNanos: Long,
-    )
+    /**
+     * When an evaluation of one [mapBounded] call last finished, by value or by failure. Each evaluation is capped by the
+     * product's wall clock ([JsRenderedSandbox.LIMITS]), so a healthy pool finishes one every few seconds however long the
+     * whole map takes under load; a silence of [MAP_STALL_SECONDS] is a hang (#1283).
+     */
+    private class MapProgress {
+        private val lastNanos = AtomicLong(System.nanoTime())
+
+        fun finished() {
+            lastNanos.accumulateAndGet(System.nanoTime()) { a, b -> maxOf(a, b) }
+        }
+
+        fun remainingNanos(): Long = lastNanos.get() + TimeUnit.SECONDS.toNanos(MAP_STALL_SECONDS) - System.nanoTime()
+    }
 
     private fun <R> awaitMapFuture(
-        future: Future<TimedResult<R>>,
-        deadlineNanos: Long,
+        future: Future<R>,
+        progress: MapProgress,
     ): Pair<R?, Throwable?> {
-        val remainingNanos = deadlineNanos - System.nanoTime()
-        if (remainingNanos <= 0L && !future.isDone) {
-            return null to IllegalStateException("chart guard worker pool timed out after ${MAP_TIMEOUT_SECONDS}s")
+        var outcome: Pair<R?, Throwable?>? = null
+        while (outcome == null) {
+            val remainingNanos = progress.remainingNanos()
+            outcome =
+                if (remainingNanos <= 0L && !future.isDone) {
+                    null to IllegalStateException("chart guard worker pool finished no evaluation for ${MAP_STALL_SECONDS}s")
+                } else {
+                    pollMapFuture(future, remainingNanos)
+                }
         }
-        return try {
-            val timed = future.get(remainingNanos.coerceAtLeast(0L), TimeUnit.NANOSECONDS)
-            if (timed.completedNanos > deadlineNanos) {
-                null to IllegalStateException("chart guard worker pool completed past ${MAP_TIMEOUT_SECONDS}s deadline")
-            } else {
-                timed.value to null
-            }
+        return outcome
+    }
+
+    /** One wait on [future] until the stall deadline; null when it passed, so the caller re-reads [MapProgress]. */
+    private fun <R> pollMapFuture(
+        future: Future<R>,
+        remainingNanos: Long,
+    ): Pair<R?, Throwable?>? =
+        try {
+            future.get(remainingNanos.coerceAtLeast(0L), TimeUnit.NANOSECONDS) to null
         } catch (e: ExecutionException) {
             null to (e.cause ?: e)
-        } catch (e: TimeoutException) {
-            null to IllegalStateException("chart guard worker pool timed out after ${MAP_TIMEOUT_SECONDS}s", e)
+        } catch (_: TimeoutException) {
+            null
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             null to e
         }
-    }
 
     private fun <R> collectMapFutures(
-        futures: List<Future<TimedResult<R>>>,
-        deadlineNanos: Long,
+        futures: List<Future<R>>,
+        progress: MapProgress,
     ): Pair<List<R>, Throwable?> {
         val results = ArrayList<R>(futures.size)
         for (future in futures) {
-            val (value, failure) = awaitMapFuture(future, deadlineNanos)
+            val (value, failure) = awaitMapFuture(future, progress)
             if (failure != null) return results to failure
             @Suppress("UNCHECKED_CAST")
             results.add(value as R)
@@ -182,9 +200,20 @@ class JsRenderedTestTypesTest {
         var interrupted = false
         var results: List<R> = emptyList()
         try {
-            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(MAP_TIMEOUT_SECONDS)
-            val futures = items.map { item -> pool.submit(Callable { TimedResult(work(item), System.nanoTime()) }) }
-            val (collected, failure) = collectMapFutures(futures, deadlineNanos)
+            val progress = MapProgress()
+            val futures =
+                items.map { item ->
+                    pool.submit(
+                        Callable {
+                            try {
+                                work(item)
+                            } finally {
+                                progress.finished()
+                            }
+                        },
+                    )
+                }
+            val (collected, failure) = collectMapFutures(futures, progress)
             results = collected
             primaryFailure = failure
             if (failure is InterruptedException) interrupted = true
@@ -433,7 +462,13 @@ class JsRenderedTestTypesTest {
         const val DEFAULT_WORKERS = 3
         const val MAX_WORKERS = 6
         const val IDENTITY_BATCH_FIXTURES = 6
-        const val MAP_TIMEOUT_SECONDS = 300L
+
+        /**
+         * The hang guard of [mapBounded]: no evaluation finished for this long, twelve times the product's 10 s budget per
+         * evaluation. It replaced a 300 s deadline on the whole map, which fired on a loaded full gate (2026-12-13) where
+         * the sweep had taken 210 s and 204 s on the two gates before and every evaluation stayed in budget (#1283).
+         */
+        const val MAP_STALL_SECONDS = 120L
         const val EXECUTOR_DRAIN_SECONDS = 30L
         const val CLOSE_TIMEOUT_MILLIS = 2_000L
 
