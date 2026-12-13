@@ -1613,15 +1613,21 @@ if (isolateRelay) {
  * 48279815646 and was killed at it in runs 48386784276 and 48645850391. The whole-task bound below
  * rose to 20 min by its own rule: 810 s plus the 211 s the other files took in run 48386784276's
  * gate build is 1021 s, and ~15% margin makes it 1174 s. Both stay last-resort hang fences.
+ *
+ * Raised to 1065 s (#1195): on a host with fewer than 8 CPUs the relay file now runs A.1 and A.4 one
+ * round per CPU (their timer verdicts had depended on load on the 2-vCPU CI runner). Pinned to two
+ * CPUs with the relay lock held (2026-12-12), the whole file measured 733 s, 53/53; with the same 1.45x
+ * headroom that is 1063 s, rounded to 1065 s. The whole-task bound rose to 25 min by its own rule:
+ * 1065 s plus the other files' 211 s is 1276 s, and ~15% margin makes it 1467 s.
  */
-val EDITOR_JS_FILE_BOUND_SECONDS = 810L
+val EDITOR_JS_FILE_BOUND_SECONDS = 1065L
 
 /**
  * How long ONE editor JS task runs, from its own start, before every remaining file is reported
  * NOT RUN. Under dp.test.js.forks > 1 fixedPortRelayJsTest and editorJsTest each get the whole
  * bound (#1178); a hung or unrun file in either still fails the build.
  */
-val EDITOR_JS_TEST_BOUND_MINUTES = 20L
+val EDITOR_JS_TEST_BOUND_MINUTES = 25L
 
 tasks.named("check") {
     dependsOn("editorJsTest")
