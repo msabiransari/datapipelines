@@ -141,8 +141,9 @@ class LakeWritebackRunnerIntegrationTest {
         }
     }
 
+    /** #1265: the writer stages the whole scan before its first `COPY`, so a cancellation while streaming writes no file. */
     @Test
-    fun `cancellation while streaming marks failure releases authority and retains its uncommitted file`() {
+    fun `cancellation while streaming marks failure releases authority and writes no file`() {
         LakeMinio.client().use { client ->
             h.withRequest { request, input ->
                 var writtenChecks = 0
@@ -152,7 +153,7 @@ class LakeWritebackRunnerIntegrationTest {
                     }
                 }
                 h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.FAILED
-                h.dataKeys().size shouldBe 1
+                h.dataKeys() shouldBe emptyList()
                 h.deliveries.committedEvidence(request.delivery.id) shouldBe null
                 h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
                 h.watchesClosed shouldBe 1

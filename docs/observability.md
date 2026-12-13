@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.100 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.101 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-13
 
 ---
 
@@ -489,6 +489,8 @@ Delivery storage failures report the exception class and first SQLSTATE using §
 | WARN | `lake.append.lease_release_failed` | Bounded lease release failed; expiry/takeover remains authoritative | `delivery_id`, `operation_id`, `cause`, `sql_state` |
 | WARN | `lake.append.heartbeat_failed` | Periodic metadata renewal failed; the watch loses authority and later mutations stop | `operation_id`, `cause`, `sql_state` |
 | WARN | `lake.append.settlement_deferred` | Immediate settlement failed and leaves recovery to a later sweep | `delivery_id`, `operation_id`, `cause`, `sql_state` |
+| WARN | `lake.append.writer_deadline` | A step of the delivery's append writer database ended at or after the admitted deadline (#1265). The writer is discarded and never reused; the caller receives `lake.append.authority_lost` | `deadline`, `cause`, `sql_state` |
+| WARN | `lake.delivery.writer_cleanup_deferred` | Closing the delivery's append writer database failed (#1265). Its files stay with the parent staging database, whose own close and the sweep remove them; the landing still closes | `execution_id`, `cause`, `sql_state` |
 | WARN | `lake.delivery.cleanup_deferred` | Pre-publication cleanup could not stamp every receipt; resources were released and terminal executions are sweepable | `execution_id`, `cause`, `sql_state` |
 | INFO | `lake.settle.sweep` | A normal-mode tick finished its rotating table page, or stopped where its work budget ran out | `tables` (managed tables visited), `rows` (deliveries visited), `changed` (deliveries moved to a terminal state), `exhausted` (the tick's budget was spent), `deferred_budget`, `deferred_stuck`, `deferred_failed` (the tables whose recovery stopped short because the budget was spent, a metadata read could not be waited for, or an exception), `cause=none`, `sql_state=none` |
 | INFO | `lake.settle.protection_window_aligned` | A normal-mode tick found `lake_control.protection_interval` different from this instance's `datapipelines.lake.retention.protection-days` and set it to that value (#939, [Lake §8](lake.md#8-settlement-and-recovery)). Logged only when the row changed; a cluster whose instances carry different values logs it every tick and its mirror alternates, while each instance stamps with its own value | `days` (the configured window, whole days) |
@@ -903,6 +905,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-13 | v1.101 | 1265 (#1265) | **§3.4S** gains the append writer database's two WARNs: `lake.append.writer_deadline` (a writer step past the admitted deadline; the writer is discarded) and `lake.delivery.writer_cleanup_deferred` (the writer's close failed; the parent's close and the sweep remove its files). |
 | 2026-12-10 | v1.100 | 1229 (#1229) | **§3.4Z is removed** with #994's guard: `staging.guard.unguarded_read` and `staging.guard.drop_failed` are no longer logged. §3.4's namespace sentence: thirteen catalogued, all enforced. |
 | 2026-12-10 | v1.99 | #1136 the stream limit follows the person | **§4.1** `datapipelines.dashboard.refresh.refused` gains two values of its `reason` tag beside `stream_limit`: `stream_limit_end_user`, one end user's limit behind a bound dashboard key or a "View as" member, and `stream_limit_key`, a dashboard key's. No new counter or tag. |
 | 2026-12-09 | v1.98 | #1134 | §4.1 records the per-instance dashboard test residual worker gauge. |

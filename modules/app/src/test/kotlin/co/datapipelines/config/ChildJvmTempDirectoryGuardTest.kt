@@ -366,7 +366,8 @@ private object ChildJvmLaunches {
      */
     const val NON_JVM_FLOOR = 11
 
-    private val NON_JVM_PROGRAMS = setOf("git", "bash", "node", "sh")
+    /** `openssl` (#1265): the HTTPS lake test makes its throwaway CA and server certificate with the native binary. */
+    private val NON_JVM_PROGRAMS = setOf("git", "bash", "node", "sh", "openssl")
 
     /** Builder calls that answer the same builder and leave its command alone. */
     private val BUILDER_CALLS = setOf("directory", "redirectErrorStream", "redirectOutput", "redirectError", "redirectInput", "inheritIO")
