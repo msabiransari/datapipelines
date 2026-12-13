@@ -410,6 +410,25 @@ nothing from the object store. Before anything is staged, the writer requires th
 bucket prefix holds another character fails the append before any row is staged, leaving the table as it was. The
 rule goes away once the pinned DuckDB carries the fix.
 
+**Very compressible wide text (#1304).** KNOWN LIMIT (#1304). An append that writes a large amount of unique, wide
+text that compresses extremely well to one partition in one delivery can run the append writer out of memory (512 MiB
+at shipped settings) while DuckDB writes the file to S3. Measured: 300,000 rows with a unique text of about 1,950
+characters each (585 MB of text that compresses to 5 MB) fail; 200,000 rows of the same text pass. Ordinary data is
+not affected: non-repeating text of the same size, a few repeated wide values and 8 million narrow rows all passed at
+512 MiB. The caller sees `lake.append.failed`; the delivery is recorded failed in phase publish with
+`pipeline.staging.memory_limit_exceeded`; no object is written and the table is unchanged. The way out is smaller
+deliveries, so that less of such text goes to one partition at a time. The same write to a local file needs about
+30 MiB, so the limit is expected to go away with DuckDB: it is reported there, and `CopyS3WideTextMemoryTripwireTest`
+turns red on a driver that no longer fails.
+
+**Very long text values (#1306).** A delivery whose text values are about 100,000 bytes long can fail before the
+append writer is involved. Measured at shipped settings (staging memory limit 1 GiB): 4,096 rows of 100,000 bytes
+fail, 8,192 rows of 40,000 bytes pass. The step that fails is the ordered read of the delivery's staged result (the
+second scan), which runs out of the staging database's memory before it returns a row. The Java writer before #1265
+failed the same way, so the switch did not introduce it. The caller sees `lake.append.failed`; the delivery is
+recorded failed in phase publish with `pipeline.staging.memory_limit_exceeded`; nothing is written and the table is
+unchanged.
+
 **Files are written in the table's order (#968).** On a table with sort columns the second scan of the stable result,
 the one that writes, reads it ordered by the sort columns, each ascending with nulls first (the first scan stays in
 arrival order); a string sort column is compared by Unicode code points, Iceberg's string order, whatever collation the
@@ -1301,7 +1320,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). |
+| 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
 | 2026-12-10 | v1.40 | 1229 (#1229) | §7, *Files are written in the table's order*: the sentence about a scan that ended short is removed with #994's guard. On the pinned driver (2.0.1.0) an engine error during a scan throws and fails the append. §9: the egress end-by bound states what DuckDB 2.0's retries of a throttled request do to it. |
