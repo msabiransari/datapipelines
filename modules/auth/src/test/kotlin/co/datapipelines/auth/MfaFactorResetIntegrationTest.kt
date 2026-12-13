@@ -2,8 +2,11 @@ package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -25,6 +28,8 @@ class MfaFactorResetIntegrationTest {
     private val txManager = DataSourceTransactionManager(dataSource)
     private val tx = TransactionTemplate(txManager)
     private val users = UserRepository(jdbc)
+    private val workspaces = WorkspaceRepository(jdbc)
+    private val invitations = WorkspaceInvitationRepository(jdbc)
     private val repository = MfaRepository(jdbc)
     private val auditLogger = AuditLogger(jdbc, ObjectMapper())
     private val sealer = MfaSealer(TestMfaSupport.sealer)
@@ -70,6 +75,83 @@ class MfaFactorResetIntegrationTest {
         } finally {
             cleanupMember(member.id)
             actor?.let { cleanupMember(it.id) }
+        }
+    }
+
+    @Test
+    fun `findUsersByNormalizedEmail matches stored mixed-case email and maps candidate fields`() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val lower = "mixed-lookup-$suffix@example.test"
+        val mixed = "Mixed.Lookup-$suffix@Example.Test"
+        val admin = users.insert(lower, "Mixed Admin", null, "local", "mixed-$suffix", isAdmin = true)
+        try {
+            jdbc.jdbcTemplate.update("UPDATE public.users SET email = ? WHERE id = ?", mixed, admin.id)
+
+            val found = repository.findUsersByNormalizedEmail(mixed.lowercase())
+            found shouldHaveSize 1
+            val candidate = found.single()
+            candidate.id shouldBe admin.id
+            candidate.email shouldBe mixed
+            candidate.kind shouldBe UserKind.HUMAN
+            candidate.isHuman shouldBe true
+            candidate.isActive shouldBe true
+            candidate.isAdmin shouldBe true
+
+            repository.findUsersByNormalizedEmail("absent-$suffix@example.test").shouldBeEmpty()
+        } finally {
+            cleanupMember(admin.id)
+        }
+    }
+
+    @Test
+    fun `isEligibleBootstrapMember admits active human admins, active workspace members and invitees only`() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val superAdmin = users.insert("boot-admin-$suffix@example.test", "Admin", null, "local", "ba-$suffix", isAdmin = true)
+        val activeMember = users.insert("boot-member-$suffix@example.test", "Member", null, "local", "bm-$suffix", isAdmin = false)
+        val invitee = users.insert("boot-invitee-$suffix@example.test", "Invitee", null, "local", "bi-$suffix", isAdmin = false)
+        val deactivatedOnly = users.insert("boot-deact-$suffix@example.test", "Deact", null, "local", "bd-$suffix", isAdmin = false)
+        val inactiveUser = users.insert("boot-inactive-$suffix@example.test", "Inactive", null, "local", "bin-$suffix", isAdmin = true)
+        val serviceUser =
+            users.insert(
+                "boot-svc-$suffix@example.test",
+                "Service",
+                null,
+                "api_key",
+                "bs-$suffix",
+                isAdmin = true,
+                kind = UserKind.SERVICE,
+            )
+        val createdWorkspaceIds = mutableListOf<UUID>()
+        try {
+            jdbc.jdbcTemplate.update("UPDATE public.users SET is_active = FALSE WHERE id = ?", inactiveUser.id)
+            val activeWs = workspaces.create("boot-act-$suffix", "Active WS", isPersonal = false, createdBy = activeMember.id)
+            createdWorkspaceIds += activeWs.id
+            val deactivatedWs = workspaces.create("boot-deact-$suffix", "Deact WS", isPersonal = false, createdBy = deactivatedOnly.id)
+            createdWorkspaceIds += deactivatedWs.id
+            workspaces.deactivate(deactivatedWs.id, superAdmin.id) shouldBe true
+            invitations.upsert(activeWs.id, invitee.email, WorkspaceRole.VIEWER, superAdmin.id) shouldBe true
+
+            repository.isEligibleBootstrapMember(superAdmin.id) shouldBe true
+            repository.isEligibleBootstrapMember(activeMember.id) shouldBe true
+            repository.isEligibleBootstrapMember(invitee.id) shouldBe true
+            repository.isEligibleBootstrapMember(deactivatedOnly.id) shouldBe false
+            repository.isEligibleBootstrapMember(inactiveUser.id) shouldBe false
+            repository.isEligibleBootstrapMember(serviceUser.id) shouldBe false
+            repository.isEligibleBootstrapMember(UUID.randomUUID()) shouldBe false
+        } finally {
+            cleanupWorkspaces(createdWorkspaceIds)
+            listOf(superAdmin, activeMember, invitee, deactivatedOnly, inactiveUser, serviceUser).forEach { cleanupMember(it.id) }
+        }
+    }
+
+    private fun cleanupWorkspaces(workspaceIds: List<UUID>) {
+        if (workspaceIds.isEmpty()) return
+        tx.executeWithoutResult {
+            workspaceIds.forEach { wsId ->
+                jdbc.jdbcTemplate.update("DELETE FROM public.workspace_invitations WHERE workspace_id = ?", wsId)
+                jdbc.jdbcTemplate.update("DELETE FROM public.workspace_members WHERE workspace_id = ?", wsId)
+                jdbc.jdbcTemplate.update("DELETE FROM public.workspaces WHERE id = ?", wsId)
+            }
         }
     }
 

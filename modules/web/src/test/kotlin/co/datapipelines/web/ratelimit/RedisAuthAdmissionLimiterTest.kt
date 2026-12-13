@@ -41,6 +41,7 @@ class RedisAuthAdmissionLimiterTest {
         every { redis.execute(any<RedisScript<List<*>>>(), any(), any()) } throws QueryTimeoutException("timeout")
 
         val logger = LoggerFactory.getLogger(RedisAuthAdmissionLimiter::class.java) as Logger
+        // raw-list-appender: synchronous — tryAcquire logs on the calling test thread over a mocked Redis template
         val appender = ListAppender<ILoggingEvent>().also { it.start() }
         logger.addAppender(appender)
         try {

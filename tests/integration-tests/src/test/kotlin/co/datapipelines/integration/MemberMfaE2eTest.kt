@@ -1,10 +1,9 @@
 package co.datapipelines.integration
 
 import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.logcapture.capturingLogEvents
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -375,21 +374,6 @@ class MemberMfaE2eTest {
             E2eMfa.assertRedactedDoesNotContain(auditBlob, secret, "audit_log details")
         }
         return EnrollOutcome(verifiedCookies, activatingCode)
-    }
-
-    private inline fun capturingLogEvents(
-        logger: Logger,
-        block: () -> Unit,
-    ): List<ILoggingEvent> {
-        val appender = ListAppender<ILoggingEvent>().apply { start() }
-        logger.addAppender(appender)
-        return try {
-            block()
-            appender.list.toList()
-        } finally {
-            logger.detachAppender(appender)
-            appender.stop()
-        }
     }
 
     private fun assertExactMfaHttpMethods() {

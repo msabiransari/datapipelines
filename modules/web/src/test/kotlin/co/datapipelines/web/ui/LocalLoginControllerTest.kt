@@ -165,6 +165,7 @@ class LocalLoginControllerTest {
 
         val uiLog = org.slf4j.LoggerFactory.getLogger(UiExceptionHandler::class.java) as ch.qos.logback.classic.Logger
         val loginLog = org.slf4j.LoggerFactory.getLogger(LocalLoginController::class.java) as ch.qos.logback.classic.Logger
+        // raw-list-appender: synchronous — standalone MockMvc dispatches on the test thread
         val appender = ListAppender<ILoggingEvent>()
         appender.start()
         uiLog.addAppender(appender)
