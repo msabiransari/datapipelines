@@ -413,14 +413,17 @@ class JarSmokeE2eTest {
     @Test
     fun `a raised statement ceiling lets the REST wall clock cancel javascript and the one-slot pool recovers`() {
         val directory = linkedRuntimeIsolate()
-        val childPort = java.net.ServerSocket(0).use { it.localPort }
-        val childBase = "http://127.0.0.1:$childPort"
+        // The child's origin is HELD for the whole walk (#334): a port released before the child bound it could be taken by
+        // another fork's application, and the walk then spoke to that one — 401 for a key it never stored (gate 1b83a6e54).
+        val origin = StableOriginForwarder.open()
+        val childBase = "http://localhost:${origin.originPort}"
         val log = Files.createTempFile("jar-smoke-js-timeout", ".log").toFile()
-        val child = startTimeoutJar(directory, childPort, childBase, log)
+        val child = startTimeoutJar(directory, childBase, log)
         val json =
             com.fasterxml.jackson.databind
                 .ObjectMapper()
         try {
+            origin.forwardTo(awaitChildPort(child, log))
             awaitChildHealth(child, childBase, log)
             log.readText().lineSequence().count { it.contains("script.js: isolate loaded from") } shouldBe 1
 
@@ -484,13 +487,32 @@ class JarSmokeE2eTest {
                 child.destroyForcibly()
                 child.waitFor()
             }
+            origin.close()
             directory.toFile().deleteRecursively()
+        }
+    }
+
+    /** The child binds a kernel-allocated loopback port (`SERVER_PORT=0`, nothing to race); its own startup line names it. */
+    private fun awaitChildPort(
+        child: Process,
+        log: File,
+    ): Int {
+        val started = Regex("""Tomcat started on port (\d+)""")
+        val deadline =
+            System.nanoTime() +
+                java.time.Duration
+                    .ofSeconds(60)
+                    .toNanos()
+        while (true) {
+            started.find(log.readText())?.let { return it.groupValues[1].toInt() }
+            check(child.isAlive) { "enabled jar died: ${log.readText().takeLast(4000)}" }
+            check(System.nanoTime() < deadline) { "enabled jar never reported its port: ${log.readText().takeLast(4000)}" }
+            Thread.sleep(100)
         }
     }
 
     private fun startTimeoutJar(
         directory: Path,
-        childPort: Int,
         childBase: String,
         log: File,
     ): Process {
@@ -500,7 +522,8 @@ class JarSmokeE2eTest {
                 .redirectErrorStream(true)
                 .redirectOutput(log)
         builder.environment().putAll(appEnvironment())
-        builder.environment()["SERVER_PORT"] = childPort.toString()
+        builder.environment()["SERVER_PORT"] = "0"
+        builder.environment()["SERVER_ADDRESS"] = "127.0.0.1"
         builder.environment()["DATAPIPELINES_AUTH_BASE_URL"] = childBase
         builder.environment()["LOADER_PATH"] = directory.toString()
         builder.environment()["DATAPIPELINES_SCRIPT_JS_ISOLATE_DIR"] = directory.toString()
