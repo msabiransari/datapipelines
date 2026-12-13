@@ -2,12 +2,14 @@ package co.datapipelines.lake.delivery
 
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.append.AppendPublicationHarness
+import co.datapipelines.lake.append.DuckDbTestAppendScratch
 import co.datapipelines.lake.append.LakeAppendHeartbeat
 import co.datapipelines.lake.append.LakeAppendRuntime
 import co.datapipelines.pipeline.DatasourceRegistry
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.OffsetDateTime
@@ -22,6 +24,11 @@ class LakeSettlementSweepIntegrationTest {
     @BeforeEach
     fun reset() {
         h.reset()
+        h.jdbc.update("UPDATE lake_control SET mode = 'normal', last_sweep_at = NULL WHERE id = 1")
+    }
+
+    @AfterEach
+    fun restoreControl() {
         h.jdbc.update("UPDATE lake_control SET mode = 'normal', last_sweep_at = NULL WHERE id = 1")
     }
 
@@ -176,5 +183,6 @@ class LakeSettlementSweepIntegrationTest {
             LakeProjectionInvalidation { },
             mockk<DatasourceRegistry>(),
             h.h.audit,
+            DuckDbTestAppendScratch(),
         )
 }

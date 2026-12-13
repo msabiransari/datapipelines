@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.42 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`)
+**Status:** v1.43 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -385,10 +385,49 @@ the value inside its type, decimal in apache/iceberg issue 17027, `int` and `lon
 planned) and 17027's discussion; a tripwire test in the lake module goes red when either changes.
 
 Files go under the table's `data/` prefix, using Zstandard Parquet and the applied
-partition transforms: identity, year, month, day, hour, bucket or truncate. Exceeding
-`max-open-partitions-per-append` fails. An empty result still creates a publication snapshot and permanent
+partition transforms: identity, year, month, day, hour, bucket or truncate. **The writer (#1265)** is the shared
+DuckDB `COPY … (FORMAT parquet, RETURN_STATS true)` that compaction uses. The second scan feeds each row, with its
+partition's ordinal (Iceberg computes the partition), into one staged table in the delivery's **append writer
+database** — a sub-scratch database inside the delivery's staging reservation ([Staging §8.5](staging.md)), with
+`min(staging-memory-limit, 512 MiB)` of memory, one thread and insertion order kept, created at the first append
+and reused by every target of the delivery in turn. Then one `COPY` per partition (one for an unpartitioned table)
+writes that partition's rows, in staged order, into a fresh folder `data/<operation>-<ordinal>/`, and DuckDB's
+returned statistics become the data files. Each partition's written row count must equal its staged count, then the
+total. The profile's targets apply unchanged, except that a row group is never larger than 8 MiB (the stored group
+target, the file target and 8 MiB: the smallest wins). Every eligible column chunk DuckDB dictionary-encodes gets its
+default Parquet bloom filter; a chunk that falls back to plain encoding (high cardinality) has none. Exceeding
+`max-open-partitions-per-append` fails while staging, before any `COPY`, so no object is written. A first-scan or
+second-scan refusal or cancellation writes no object either; a failure after the first `COPY` leaves that
+partition's files uncommitted for the remover. An empty result still creates a publication snapshot and permanent
 duplicate evidence, with no data file. The worker never deletes its files, even after a failure or unknown
-outcome. Every Iceberg FileIO refuses and records library deletion requests for later maintenance.
+outcome. Every Iceberg FileIO refuses and records library deletion requests for later maintenance. Files that
+Iceberg's Java writer wrote before #1265 stay in their tables and read alongside the new ones.
+
+**TEMPORARY (duckdb/duckdb-httpfs#560, #1271).** The pinned DuckDB rejects a fresh S3 output folder as nonempty when
+literal-name mode is on, so the append writer database never sets that mode, holds the lake's one secret and reads
+nothing from the object store. Before anything is staged, the writer requires the table's
+`<table>/data/<operation>-` prefix to be a plain path (letters, digits, `.`, `_`, `-`, `=` and `/`); a lake whose
+bucket prefix holds another character fails the append before any row is staged, leaving the table as it was. The
+rule goes away once the pinned DuckDB carries the fix.
+
+**Very compressible wide text (#1304).** KNOWN LIMIT (#1304). An append that writes a large amount of unique, wide
+text that compresses extremely well to one partition in one delivery can run the append writer out of memory (512 MiB
+at shipped settings) while DuckDB writes the file to S3. Measured: 300,000 rows with a unique text of about 1,950
+characters each (585 MB of text that compresses to 5 MB) fail; 200,000 rows of the same text pass. Ordinary data is
+not affected: non-repeating text of the same size, a few repeated wide values and 8 million narrow rows all passed at
+512 MiB. The caller sees `lake.append.failed`; the delivery is recorded failed in phase publish with
+`pipeline.staging.memory_limit_exceeded`; no object is written and the table is unchanged. The way out is smaller
+deliveries, so that less of such text goes to one partition at a time. The same write to a local file needs about
+30 MiB. DuckDB tracks the difference in [duckdb/duckdb-httpfs#561](https://github.com/duckdb/duckdb-httpfs/issues/561).
+`CopyS3WideTextMemoryTripwireTest` turns red on a driver that no longer fails.
+
+**Very long text values (#1306).** A delivery whose text values are about 100,000 bytes long can fail before the
+append writer is involved. Measured at shipped settings (staging memory limit 1 GiB): 4,096 rows of 100,000 bytes
+fail, 8,192 rows of 40,000 bytes pass. The step that fails is the ordered read of the delivery's staged result (the
+second scan), which runs out of the staging database's memory before it returns a row. The Java writer before #1265
+failed the same way, so the switch did not introduce it. The caller sees `lake.append.failed`; the delivery is
+recorded failed in phase publish with `pipeline.staging.memory_limit_exceeded`; nothing is written and the table is
+unchanged.
 
 **Files are written in the table's order (#968).** On a table with sort columns the second scan of the stable result,
 the one that writes, reads it ordered by the sort columns, each ascending with nulls first (the first scan stays in
@@ -1281,6 +1320,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
 | 2026-12-10 | v1.40 | 1229 (#1229) | §7, *Files are written in the table's order*: the sentence about a scan that ended short is removed with #994's guard. On the pinned driver (2.0.1.0) an engine error during a scan throws and fails the append. §9: the egress end-by bound states what DuckDB 2.0's retries of a throttled request do to it. |

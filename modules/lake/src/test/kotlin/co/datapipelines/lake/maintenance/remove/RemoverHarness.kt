@@ -118,8 +118,12 @@ internal class RemoverHarness(
     }
 
     fun close() {
-        sessions.forEach { runCatching { it.close() } }
-        sessions.clear()
+        try {
+            sessions.forEach { runCatching { it.close() } }
+            sessions.clear()
+        } finally {
+            setMode("normal")
+        }
     }
 
     /** A managed table row plus its Iceberg table, under a TABLE lease the test keeps for the remover. */

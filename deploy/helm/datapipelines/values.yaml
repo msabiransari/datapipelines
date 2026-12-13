@@ -49,7 +49,9 @@ duckdb:
 
 # configuration.md §7 / §3.36 (#819) — the process memory admission. At boot the app refuses to
 # start unless staging + reader + heap + processReserve < the container memory limit ×
-# (1 − memoryHeadroom); the limit is this pod's resources.limits.memory as its cgroup reports it.
+# (1 − memoryHeadroom), plus a writer term with the lake enabled (#1265: each open delivery's append
+# writer, min(staging memory limit, 512 MiB)); the limit is this pod's resources.limits.memory as its
+# cgroup reports it.
 # With no memory limit the boot logs the breakdown with result=not_compared and starts.
 # All three EMPTY by default, and an empty value renders NO env entry, so the application's own
 # defaults apply (1GB, 0.10, 1). 0 is a value, not "empty": memoryHeadroom: 0 is rendered.

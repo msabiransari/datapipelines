@@ -32,6 +32,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -65,6 +66,11 @@ import java.util.function.Function
  * by `id` (#968 D2). Under the same reservation it publishes, so the sort is what did not fit. Both sort columns are
  * optional in this table for that reason. (A keyless control table cannot be created any more: brief 935 requires
  * sort columns on every new table.)
+ *
+ * #1265 (the append writer: the shared DuckDB `COPY` from the delivery's append writer database, through the production
+ * `TrustedAppendScratch`): O11's `label` chunks are dictionary encoded and each carries a bloom filter; F971 (`floats_971`,
+ * sorted by the floating `approx`, then `id`) receives `+0.0` and `-0.0` alternating by id through the real staging
+ * and publication path, and comes back in Iceberg's order (every `-0.0` before every `+0.0`) with every sign bit kept.
  */
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(ManagedLakeOrderedAppendE2eTest.PublicationFetchFixture::class)
@@ -130,7 +136,7 @@ class ManagedLakeOrderedAppendE2eTest {
                 .extract()
                 .response()
         withClue("datasource creation code=${created.jsonPath().getString("error.code")}") { created.statusCode() shouldBe 201 }
-        val tables = mapOf(O11_TABLE to O11_FIELDS, O9_TABLE to O9_FIELDS, FETCH_TABLE to O11_FIELDS)
+        val tables = mapOf(O11_TABLE to O11_FIELDS, O9_TABLE to O9_FIELDS, FETCH_TABLE to O11_FIELDS, F971_TABLE to F971_FIELDS)
         tables.forEach { (table, fields) -> Reflect.createSortedTable(context, ADMIN, table, fields) }
         withClue("O9's reservation keys override the shared fixture's") {
             listOf("max-delivery-bytes", "staging-expansion-factor", "staging-memory-limit").map {
@@ -164,6 +170,108 @@ class ManagedLakeOrderedAppendE2eTest {
         withClue("nulls first: a file starts with a null k (${committed.files.map { it.firstKeys }})") {
             committed.files.any { it.firstKeys.firstOrNull() == null && it.rows > 0 } shouldBe true
         }
+        committed.files.forEach { file ->
+            val labels = labelChunks(file.location)
+            println("case=o11_labels file=${file.location.substringAfterLast('/')} chunks=$labels")
+            withClue("${file.location}: a label chunk") { labels.isNotEmpty() shouldBe true }
+            labels.forEach { chunk ->
+                withClue("${file.location}: $chunk") {
+                    chunk.dictionary shouldBe true
+                    chunk.bloom shouldBe true
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `F971 - floating zeros alternating by id publish in Iceberg's order with their signs`() {
+        val pipeline = createPipeline("SELECT id, approx FROM staged", F971_TABLE)
+        val batch = putFloats(F971_ROWS)
+        val events = execute(pipeline, batch)
+        withClue(events) { events.contains("pipeline_completed") shouldBe true }
+        state(batch) shouldBe "PUBLISHED"
+        val oracle = IcebergOracle()
+        val committed = oracle.committed(metadataLocation(F971_TABLE), F971_TABLE, firstKey = "approx")
+        committed.files.sumOf { it.rows } shouldBe F971_ROWS
+        committed.files.forEach { file ->
+            withClue("${file.location} stamp") { file.sortOrderId shouldBe committed.orderId }
+            withClue("${file.location} order") { file.inversions shouldBe 0 }
+        }
+        val values = oracle.column(metadataLocation(F971_TABLE), F971_TABLE, "approx").map { it as Double }
+        val bits = values.map(java.lang.Double::doubleToRawLongBits)
+        withClue("signs kept: half negative zeros, half positive zeros") {
+            bits.count { it == NEGATIVE_ZERO_BITS } shouldBe (F971_ROWS / 2).toInt()
+            bits.count { it == 0L } shouldBe (F971_ROWS / 2).toInt()
+        }
+        withClue("Iceberg's order in the one ordered stream: every -0.0 before every +0.0") {
+            committed.files.size shouldBe 1
+            bits.lastIndexOf(NEGATIVE_ZERO_BITS) shouldBe (F971_ROWS / 2 - 1).toInt()
+        }
+    }
+
+    /** A delivery of `(id, approx)`: `+0.0` for an even id, `-0.0` for an odd one, written by DuckDB at test time. */
+    private fun putFloats(rows: Long): String {
+        val batch = "batch_" + UUID.randomUUID().toString()
+        val dir = Files.createTempDirectory("lane1265")
+        val file = dir.resolve("input.parquet")
+        try {
+            DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute(
+                        "COPY (SELECT i::BIGINT AS id, CASE WHEN i % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS approx " +
+                            "FROM range($rows) t(i)) TO '$file' (FORMAT parquet, COMPRESSION zstd)",
+                    )
+                }
+            }
+            SharedE2e.s3Client().use { client ->
+                client.putObject({ it.bucket(BUCKET).key("landing/orders/$batch/input.parquet") }, RequestBody.fromFile(file))
+                client.putObject({ it.bucket(BUCKET).key("landing/orders/$batch/_done") }, RequestBody.empty())
+            }
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(dir)
+        }
+        return batch
+    }
+
+    /** One column chunk of `label`: whether it is dictionary encoded and has a bloom filter. */
+    private data class LabelChunk(
+        val rowGroup: Long,
+        val encodings: String,
+        val dictionary: Boolean,
+        val bloom: Boolean,
+    )
+
+    /** `label`'s chunks in the committed object at [location], from DuckDB's `parquet_metadata` of a local copy. */
+    private fun labelChunks(location: String): List<LabelChunk> {
+        val dir = Files.createTempDirectory("lane1265")
+        val file = dir.resolve("data.parquet")
+        try {
+            SharedE2e.s3Client().use { client ->
+                client.getObject({ it.bucket(BUCKET).key(location.removePrefix("s3://$BUCKET/")) }, file)
+            }
+            return labelChunks(file)
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(dir)
+        }
+    }
+
+    /** `label`'s chunks in the local Parquet [file]. */
+    private fun labelChunks(file: Path): List<LabelChunk> {
+        val sql =
+            "SELECT row_group_id, encodings::VARCHAR, dictionary_page_offset IS NOT NULL, bloom_filter_offset IS NOT NULL " +
+                "FROM parquet_metadata('$file') WHERE path_in_schema = 'label' ORDER BY row_group_id"
+        return DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(sql).use { rows -> generateSequence { if (rows.next()) labelChunk(rows) else null }.toList() }
+            }
+        }
+    }
+
+    private fun labelChunk(rows: ResultSet): LabelChunk {
+        val encodings = rows.getString(2)
+        return LabelChunk(rows.getLong(1), encodings, rows.getBoolean(3) && encodings.contains("DICTIONARY"), rows.getBoolean(4))
     }
 
     @Test
@@ -503,6 +611,7 @@ class ManagedLakeOrderedAppendE2eTest {
         fun committed(
             metadataLocation: String,
             tableName: String,
+            firstKey: String = "k",
         ): Committed {
             val table = loadTable(metadataLocation, tableName)
             val schema = call(TABLE, table, "schema")
@@ -527,7 +636,7 @@ class ManagedLakeOrderedAppendE2eTest {
                         call(CONTENT_FILE, file, "sortOrderId") as Int,
                         records.size.toLong(),
                         inversions,
-                        records.take(FIRST_KEYS).map { type(RECORD).getMethod("getField", String::class.java).invoke(it, "k") },
+                        records.take(FIRST_KEYS).map { type(RECORD).getMethod("getField", String::class.java).invoke(it, firstKey) },
                     )
                 }
             (tasks as AutoCloseable).close()
@@ -547,6 +656,27 @@ class ManagedLakeOrderedAppendE2eTest {
                 .forName("org.apache.iceberg.BaseTable")
                 .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
                 .newInstance(ops, "$NAMESPACE.$tableName")
+        }
+
+        /** [column]'s values over every committed file, in each file's order, files in scan order. */
+        @Suppress("UNCHECKED_CAST")
+        fun column(
+            metadataLocation: String,
+            tableName: String,
+            column: String,
+        ): List<Any?> {
+            val table = loadTable(metadataLocation, tableName)
+            val schema = call(TABLE, table, "schema")
+            val tasks = call("org.apache.iceberg.Scan", call(TABLE, table, "newScan"), "planFiles") as Iterable<Any?>
+            val get = type(RECORD).getMethod("getField", String::class.java)
+            return try {
+                tasks.flatMap { task ->
+                    val file = call("org.apache.iceberg.ContentScanTask", task, "file")
+                    read(schema, call(CONTENT_FILE, file, "location") as String).map { get.invoke(it, column) }
+                }
+            } finally {
+                (tasks as AutoCloseable).close()
+            }
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -668,6 +798,13 @@ class ManagedLakeOrderedAppendE2eTest {
         private const val O11_TABLE = "orders_o11"
         private const val O9_TABLE = "orders_o9"
         private const val FETCH_TABLE = "orders_later_fetch"
+        private const val F971_TABLE = "floats_971"
+        private const val F971_ROWS = 4_000L
+        private const val NEGATIVE_ZERO_BITS = Long.MIN_VALUE
+
+        /** #971's table: sorted by the floating `approx` (a DECIMAL without precision), then `id`. */
+        private const val F971_FIELDS =
+            """{"fields":[{"id":1,"name":"id","type":"BIGINTEGER"},{"id":2,"name":"approx","type":"DECIMAL"}],"sort_field_ids":[2,1]}"""
 
         /** O11's table: sorted by `k`, then the string `label`, then `id`; every sort column optional. */
         private const val O11_FIELDS =

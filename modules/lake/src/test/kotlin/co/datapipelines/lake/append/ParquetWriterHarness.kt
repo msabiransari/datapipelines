@@ -6,6 +6,7 @@ import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.LakeTestDuckDb
 import co.datapipelines.lake.LeaseKind
+import co.datapipelines.lake.parquet.ParquetFooterChunks
 import co.datapipelines.pipeline.LakeAppendInput
 import co.datapipelines.pipeline.LakeOrderKey
 import org.apache.iceberg.DataFile
@@ -17,6 +18,7 @@ import org.apache.iceberg.data.Record
 import org.apache.iceberg.data.parquet.GenericParquetReaders
 import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.parquet.ParquetValueReader
+import org.apache.parquet.format.FileMetaData
 import org.apache.parquet.format.Util
 import org.apache.parquet.schema.MessageType
 import java.io.ByteArrayInputStream
@@ -97,11 +99,36 @@ internal class ParquetWriterHarness {
                 .use { records -> records.map { it.copy() }.toList() }
         }
 
+    /** Every data object of [table]: key to size and ETag (a second write's "keys and bytes unchanged"). */
+    fun objects(table: Table): Map<String, Pair<Long, String>> =
+        LakeMinio.client().use { client ->
+            client
+                .listObjectsV2 { it.bucket(BUCKET).prefix("${table.location().removePrefix("s3://$BUCKET/")}/data/") }
+                .contents()
+                .associate { it.key() to (it.size() to it.eTag()) }
+        }
+
     /** Decode the actual on-disk footer, independently of the writer's configuration. Fixtures are small. */
     fun codecs(
         table: Table,
         file: DataFile,
-    ): Set<String> {
+    ): Set<String> =
+        footer(table, file)
+            .row_groups
+            .flatMap { it.columns }
+            .map { it.meta_data.codec.name }
+            .toSet()
+
+    /** B.3's label check: every column chunk of [file] (encodings, dictionary, bloom filter, field id). */
+    fun chunks(
+        table: Table,
+        file: DataFile,
+    ): List<ParquetFooterChunks.Chunk> = ParquetFooterChunks.chunks(footer(table, file))
+
+    private fun footer(
+        table: Table,
+        file: DataFile,
+    ): FileMetaData {
         val bytes =
             table
                 .io()
@@ -113,11 +140,7 @@ internal class ParquetWriterHarness {
                 .wrap(bytes, bytes.size - FOOTER_TRAILER_BYTES, Int.SIZE_BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .int
-        val metadata = Util.readFileMetaData(ByteArrayInputStream(bytes, bytes.size - FOOTER_TRAILER_BYTES - footerBytes, footerBytes))
-        return metadata.row_groups
-            .flatMap { it.columns }
-            .map { it.meta_data.codec.name }
-            .toSet()
+        return Util.readFileMetaData(ByteArrayInputStream(bytes, bytes.size - FOOTER_TRAILER_BYTES - footerBytes, footerBytes))
     }
 
     class NativeInput(

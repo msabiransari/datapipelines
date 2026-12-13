@@ -179,6 +179,7 @@ waived-for-cost co.datapipelines.lake.append.ParquetAppendWriterIntegrationTest 
 waived-for-cost co.datapipelines.lake.append.ParquetAppendWriterOrderedIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.append.ParquetAppendWriterProfileIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.append.ParquetAppendWriterSortedTableIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.lake.append.ParquetAppendWriterTypesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.append.RecipeProvenanceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.append.TruncatePartitionRunnerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.append.TruncatePartitionWriterIntegrationTest  starts a container or context: PostgreSQLContainer

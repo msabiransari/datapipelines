@@ -3,8 +3,10 @@ package co.datapipelines.lake.delivery
 import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.append.AppendPublicationHarness
+import co.datapipelines.lake.append.DuckDbTestAppendScratch
 import co.datapipelines.lake.append.ManagedLakeAppendPort
 import co.datapipelines.pipeline.DatasourceFacts
+import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.pipeline.DeliveryRef
 import co.datapipelines.pipeline.LakeExecutionInput
 import co.datapipelines.pipeline.LakeExecutionLineage
@@ -85,9 +87,14 @@ class ManagedLakeChangedReadIntegrationTest {
                     h.settler,
                 )
             val port =
-                ManagedLakeAppendPort(properties, landing, storage, h.runner(client)) { _, _ ->
-                    DatasourceFacts(Dialect.LAKE, readonly = true, managedLake = true)
-                }
+                ManagedLakeAppendPort(
+                    properties,
+                    landing,
+                    storage,
+                    h.runner(client),
+                    DatasourceRegistry { _, _ -> DatasourceFacts(Dialect.LAKE, readonly = true, managedLake = true) },
+                    DuckDbTestAppendScratch(),
+                )
             val pipeline =
                 Pipeline(
                     Pipeline.SUPPORTED_SCHEMA_VERSION,

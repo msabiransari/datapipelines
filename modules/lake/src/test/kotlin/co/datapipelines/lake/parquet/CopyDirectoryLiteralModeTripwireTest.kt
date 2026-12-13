@@ -44,6 +44,7 @@ class CopyDirectoryLiteralModeTripwireTest {
     private companion object {
         const val BUCKET = "dp-copy-directory-tripwire"
         const val MESSAGE =
-            "duckdb/duckdb-httpfs#560 looks fixed on the pinned driver. Remove the temporary outputs secret (#1271)."
+            "duckdb/duckdb-httpfs#560 looks fixed on the pinned driver. Remove the temporary outputs secret (#1271). " +
+                "The append writer's database then sets literal-name mode (#1265)."
     }
 }

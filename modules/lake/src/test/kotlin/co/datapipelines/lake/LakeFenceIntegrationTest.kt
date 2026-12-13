@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.sql.Connection
@@ -29,6 +30,11 @@ class LakeFenceIntegrationTest {
     @BeforeEach
     fun clean() {
         LakeTestDb.reset()
+    }
+
+    @AfterEach
+    fun restoreMode() {
+        jdbc.update("UPDATE lake_control SET mode = 'normal' WHERE id = 1")
     }
 
     @Test

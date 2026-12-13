@@ -42,6 +42,8 @@ data class AppendPublicationInput(
     val target: DeliveryTarget,
     val rows: LakeAppendInput,
     val deadline: Instant,
+    /** The delivery's writer database (#1265 R5), opened and closed by the delivery, never by the publication. */
+    val scratch: AppendScratchSession,
 )
 
 /**
@@ -119,10 +121,7 @@ class LakeWritebackRunner(
                 }
                 checkActive()
                 ensureActiveTarget(request)
-                if (!ledger.beginPublishing(
-                        request.delivery,
-                    )
-                ) {
+                if (!ledger.beginPublishing(request.delivery)) {
                     throw refusal(Lake.TABLE_BUSY, "This delivery attempt no longer owns publication.")
                 }
                 val row = request.delivery.copy(state = LakeDeliveryState.PUBLISHING)
@@ -144,6 +143,7 @@ class LakeWritebackRunner(
                             row.operationId,
                             properties.admission.maxOpenPartitionsPerAppend,
                             profiles.forTable(row.tableId), // #956 D9: the profile as it is NOW, read at every append
+                            request.scratch,
                             checkActive,
                         )
                     checkActive()

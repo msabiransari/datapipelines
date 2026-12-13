@@ -117,13 +117,13 @@ class ParquetAppendWriterOrderedIntegrationTest {
                 .asc("k", NullOrder.NULLS_FIRST)
                 .asc("id", NullOrder.NULLS_FIRST)
                 .build()
-        // A target of one byte rolls a file at every check, which the pinned writer makes every 1,000 rows.
-        val small = PROFILE.copy(targetFileBytes = 1, rowGroupBytes = SMALL_ROW_GROUP)
+        // #1265 B.3: the calibrated split target (evidence calibration/README.md), never one byte (one object per row).
+        val small = PROFILE.copy(targetFileBytes = SPLIT_TARGET, rowGroupBytes = SMALL_ROW_GROUP)
         h.withTable(schema, PartitionSpec.unpartitioned(), order) { table ->
             h.withInput("SELECT i::BIGINT AS id, ((i * 37) % 500)::INTEGER AS k FROM range($O2_ROWS) t(i)") { input ->
                 withClue("non-vacuity") { arrivalSorted(table, input) shouldBe false }
                 val written = writer.write(table, input, UUID.randomUUID(), 1, small) {}
-                written.files.size shouldBeGreaterThanOrEqual 3
+                splitAsCalibrated(table, written.files)
                 assertInTableOrder(table, written.files)
                 val ranges =
                     written.files
@@ -177,7 +177,8 @@ class ParquetAppendWriterOrderedIntegrationTest {
                 val failure = shouldThrow<DatapipelinesException> { writer.write(table, input, UUID.randomUUID(), 2, PROFILE) {} }
                 failure.code shouldBe PipelineErrorCodes.Lake.APPEND_TOO_MANY_PARTITIONS
                 failure.details["limit"] shouldBe 2
-                h.dataKeys(table).size shouldBe 2
+                // #1265: refused while staging, before the first COPY: no object at all.
+                h.dataKeys(table) shouldBe emptyList()
                 table.currentSnapshot() shouldBe null
             }
         }
@@ -253,7 +254,7 @@ class ParquetAppendWriterOrderedIntegrationTest {
      */
     @Test
     fun `F1 - a floating first key over three or more files - Iceberg's order inside and across files, signs and NaNs kept`() {
-        val small = PROFILE.copy(targetFileBytes = 1, rowGroupBytes = SMALL_ROW_GROUP)
+        val small = PROFILE.copy(targetFileBytes = SPLIT_TARGET, rowGroupBytes = SMALL_ROW_GROUP)
         h.withTable(F1_SCHEMA, PartitionSpec.unpartitioned(), F1_ORDER) { table ->
             h.withInput(F1_ROWS) { input ->
                 withClue("non-vacuity: the staged arrival order is not the table's") { arrivalSorted(table, input) shouldBe false }
@@ -261,7 +262,7 @@ class ParquetAppendWriterOrderedIntegrationTest {
                 println("(F1) ${written.files.size} files; statements ${input.statements}")
                 input.orders.last() shouldBe listOf(LakeOrderKey(1, signedZeroTieBreak = true), LakeOrderKey(2))
                 written.rows shouldBe F1_ROW_COUNT.toLong()
-                written.files.size shouldBeGreaterThanOrEqual 3
+                splitAsCalibrated(table, written.files)
                 assertInTableOrder(table, written.files)
                 val files = written.files.map { h.read(table, listOf(it)) }
                 withClue("the files, by their first rows, read as one stream in the comparator's order") {
@@ -378,10 +379,12 @@ class ParquetAppendWriterOrderedIntegrationTest {
     /**
      * Round 2 Security: the write scan's statement gains integers and the contract's fixed text only. Field and staged
      * column names written as SQL (a quote, a statement terminator, a positional reference with a collation) never reach
-     * it; the rows are still in the table's order.
+     * it. #1265: such a name is not a managed column name, so the writer refuses it before the write scan, before
+     * anything is staged and before any `COPY` text is built (the shared builder's one name check); the only statement
+     * that ran is Scan 1's fixed text, and the refusal repeats no name.
      */
     @Test
-    fun `C1 - hostile field and column names never reach the write scan's statement`() {
+    fun `C1 - hostile field and column names never reach a statement - refused before the write scan`() {
         val text = "k\"; DROP TABLE append_input799; --"
         val number = "#1 COLLATE \"nocase\""
         val schema =
@@ -398,13 +401,44 @@ class ParquetAppendWriterOrderedIntegrationTest {
         h.withTable(schema, PartitionSpec.unpartitioned(), order) { table ->
             val staged = "SELECT id AS ${quoted(number)}, k COLLATE NOCASE AS ${quoted(text)} FROM (VALUES $C1_ROWS) t(id, k)"
             h.withInput(staged) { input ->
-                val written = writer.write(table, input, UUID.randomUUID(), 1, PROFILE) {}
-                input.statements.last() shouldBe
-                    "SELECT * FROM append_input799 ORDER BY #2 COLLATE \"binary\" ASC NULLS FIRST, 1 ASC NULLS FIRST"
-                assertInTableOrder(table, written.files)
-                h.read(table, written.files).map { it.getField(text) } shouldBe C1_ORDER
+                val port = DuckDbTestAppendScratch()
+                val failure =
+                    shouldThrow<IllegalArgumentException> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 1, PROFILE, it) {} }
+                    }
+                failure.message shouldBe "a column name is not a valid managed column name"
+                input.statements shouldBe listOf("SELECT * FROM append_input799")
+                port.staged shouldBe emptyList()
+                h.dataKeys(table) shouldBe emptyList()
             }
         }
+    }
+
+    /**
+     * #1265 B.3's split rule at [SPLIT_TARGET]: 3 to 50 files, and several row groups in every full file (all but the
+     * smallest, the remainder).
+     */
+    private fun splitAsCalibrated(
+        table: Table,
+        files: List<DataFile>,
+    ) {
+        val groups =
+            files.map { file ->
+                h
+                    .chunks(table, file)
+                    .map { it.rowGroup }
+                    .distinct()
+                    .size
+            }
+        println("(split) ${files.size} files of ${files.map { it.recordCount() }} rows, $groups row groups")
+        withClue("${files.size} files in $SPLIT_FILES") { (files.size in SPLIT_FILES) shouldBe true }
+        files
+            .zip(groups)
+            .sortedByDescending { it.first.recordCount() }
+            .dropLast(1)
+            .forEach { (file, count) ->
+                withClue("row groups of a full file of ${file.recordCount()} rows") { count shouldBeGreaterThanOrEqual 2 }
+            }
     }
 
     private fun quoted(name: String) = "\"" + name.replace("\"", "\"\"") + "\""
@@ -491,6 +525,10 @@ class ParquetAppendWriterOrderedIntegrationTest {
     private companion object {
         val PROFILE = LakeProfileFixtures.builtIn()
         const val SMALL_ROW_GROUP = 4096L
+
+        /** #1265 B.3's calibrated split target for O2 and F1 (evidence calibration/README.md): 5 files each, 5–9 groups. */
+        const val SPLIT_TARGET = 2048L
+        val SPLIT_FILES = 3..50
         const val O2_ROWS = 3500
 
         /** C1: mixed case and one accented letter, staged in an order that is neither binary nor NOCASE. */

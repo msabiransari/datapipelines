@@ -46,8 +46,6 @@ internal object LakeTuningSourceGuard {
             Admitted("append/LakeBoundedJdbcTemplate.kt", "MILLIS_PER_SECOND = 1_000", "a unit conversion"),
             Admitted("append/ManagedLakeAppendPort.kt", "parts.size != 2", "a target is `namespace.table`: two parts, a grammar fact"),
             Admitted("append/RecipeWriter.kt", "PRECONDITION_FAILED = 412", "a failed conditional PUT: protocol"),
-            Admitted("append/ParquetAppendWriter.kt", "TableProperties.PARQUET_COMPRESSION", "SETS the codec, zstd (code, call 35)"),
-            Admitted("append/ParquetAppendWriter.kt", "TableProperties.PARQUET_ROW_GROUP_SIZE_BYTES", "SETS it from the profile"),
             Admitted("append/LakeWritebackRunner.kt", "LakeApplyLeases.APPLY_LEASE_TTL", "the table lease's TTL: lease protocol"),
             Admitted("append/LakeWritebackRunner.kt", "LakeApplyLeases.DEFAULT_POLL_INTERVAL", "the busy lease's poll: lease protocol"),
             Admitted("append/AppendRecipeAssembler.kt", ".properties()[\"dp.definition.version\"]", "the definition identity"),

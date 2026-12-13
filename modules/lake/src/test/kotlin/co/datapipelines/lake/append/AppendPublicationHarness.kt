@@ -161,17 +161,20 @@ internal class AppendPublicationHarness(
                 ledger.receive(
                     ReceiveDelivery(managedId(table), recipe.delivery, UUID.randomUUID(), id, execution.pipelineId),
                 )
-            block(
-                AppendPublicationInput(
-                    execution,
-                    received.delivery,
-                    recipe.delivery,
-                    DeliveryTarget(NAMESPACE, table),
+            DuckDbTestAppendScratch().session().use { scratch ->
+                block(
+                    AppendPublicationInput(
+                        execution,
+                        received.delivery,
+                        recipe.delivery,
+                        DeliveryTarget(NAMESPACE, table),
+                        rows,
+                        leases.catalogNowPlus(deadline),
+                        scratch,
+                    ),
                     rows,
-                    leases.catalogNowPlus(deadline),
-                ),
-                rows,
-            )
+                )
+            }
         }
     }
 

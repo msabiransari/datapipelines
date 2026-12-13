@@ -7,6 +7,7 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.LakeDialectAdapter
 import co.datapipelines.datasources.PoolInvalidationPublisher
 import co.datapipelines.lake.LakeProperties
+import co.datapipelines.lake.append.AppendScratchPort
 import co.datapipelines.lake.append.LakeAppendHeartbeat
 import co.datapipelines.lake.append.LakeAppendWatch
 import co.datapipelines.lake.delivery.LakeProjectionInvalidation
@@ -24,6 +25,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -84,6 +86,16 @@ class LakeAppendConfiguration {
             }
         }
     }
+
+    /**
+     * #1265 R5, R6: the append writer's scratch — a sub-scratch database of each delivery's staging database, its memory
+     * [appendWriterMemoryBytes] of the staging memory limit (the same figure `ProcessMemoryAdmission` charges).
+     */
+    @Bean
+    fun lakeAppendScratchPort(
+        properties: LakeProperties,
+        storage: LakeStagingStorage,
+    ): AppendScratchPort = TrustedAppendScratch(storage, properties.admission.stagingMemoryLimit.toBytes(), Clock.systemUTC())
 
     @Bean
     fun lakeAppendHeartbeat(scope: WebSurfaceConfiguration.ExecutionCoroutineScope): LakeAppendHeartbeat =

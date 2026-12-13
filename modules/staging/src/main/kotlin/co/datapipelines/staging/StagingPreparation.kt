@@ -7,6 +7,7 @@ import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * DP-owned setup before author SQL is exposed. Do not retain the connection. A domain refusal must
@@ -37,24 +38,84 @@ interface StagingPreparation :
      */
     fun openTrusted(initializer: TrustedStagingInitializer): TrustedScratchDatabase
 
+    /**
+     * #1265 R6 (staging.md §8.5 "The sub-scratch writer database"): a second, trusted, file-backed database inside the
+     * reservation of the author database [open] returned — `<scratch dir>/exec_<id>.tmp/<name>/` — bounded by
+     * [memoryLimitBytes] and [threads], with `max_temp_directory_size` = the reservation, [initializer] run before its
+     * configuration lock. After every successful body the PARENT's file, WAL and whole spill tree (the child included)
+     * are measured against the one reservation. The parent's finalizer waits for the child's close.
+     *
+     * Only a live author database opened from this preparation admits one child, once: before [open], while it opens,
+     * after it failed, after [openTrusted], once the author database is closing or released, and for a second or
+     * concurrent child the call fails with [IllegalStateException] before any file is touched. [name] outside
+     * `^[a-z0-9_-]{1,63}$`, [memoryLimitBytes] below the engine's floor or [threads] below one → [IllegalArgumentException].
+     * The default refuses: an implementation without sub-scratch support (H2, a test double).
+     */
+    fun openTrustedSubScratch(
+        name: String,
+        memoryLimitBytes: Long,
+        threads: Int,
+        initializer: TrustedStagingInitializer,
+    ): TrustedScratchDatabase = error("This staging preparation cannot open a sub-scratch database.")
+
     /** Releases unopened admission. An opened database retains its reservation until its own close. */
     override fun close()
+}
+
+/** What [StagingPreparation.openTrustedSubScratch] asks for, validated. */
+internal data class SubScratchRequest(
+    val name: String,
+    val memoryLimitBytes: Long,
+    val threads: Int,
+    val initializer: TrustedStagingInitializer,
+) {
+    init {
+        require(NAME.matches(name)) { "a sub-scratch name is not a valid identifier" }
+        require(memoryLimitBytes >= DuckDbStagingProperties.MIN_MEMORY_LIMIT_BYTES) {
+            "a sub-scratch memory limit is below the engine's floor"
+        }
+        require(threads > 0) { "a sub-scratch database runs at least one thread" }
+    }
+
+    private companion object {
+        val NAME = Regex("^[a-z0-9_-]{1,63}$")
+    }
 }
 
 internal class ReservedStagingPreparation(
     private val reservation: ScratchReservation,
     private val trustedOpener: (TrustedStagingInitializer) -> TrustedScratchDatabase,
     private val opener: (TrustedStagingInitializer) -> Staging,
+    private val subOpener: (Staging, SubScratchRequest) -> TrustedScratchDatabase = { _, _ ->
+        throw IllegalStateException("This staging preparation cannot open a sub-scratch database.")
+    },
 ) : StagingPreparation {
     private val claimed = AtomicBoolean(false)
+
+    /** The author database [open] handed out; null before, while it opens, after a failure and for [openTrusted]. */
+    private val author = AtomicReference<Staging?>(null)
     override val executionId: UUID get() = reservation.executionId
     override val reservedBytes: Long get() = reservation.bytes
 
     override fun afterRelease(callback: () -> Unit) = reservation.afterRelease(callback)
 
-    override fun open(initializer: TrustedStagingInitializer): Staging = claimOnce { opener(initializer) }
+    override fun open(initializer: TrustedStagingInitializer): Staging = claimOnce { opener(initializer) }.also { author.set(it) }
 
     override fun openTrusted(initializer: TrustedStagingInitializer): TrustedScratchDatabase = claimOnce { trustedOpener(initializer) }
+
+    override fun openTrustedSubScratch(
+        name: String,
+        memoryLimitBytes: Long,
+        threads: Int,
+        initializer: TrustedStagingInitializer,
+    ): TrustedScratchDatabase {
+        val request = SubScratchRequest(name, memoryLimitBytes, threads, initializer)
+        val parent =
+            checkNotNull(author.get()) {
+                "Only a live author staging database opened from this preparation admits a sub-scratch database."
+            }
+        return subOpener(parent, request)
+    }
 
     private fun <T> claimOnce(opening: () -> T): T {
         check(claimed.compareAndSet(false, true)) { "Staging admission was already opened or closed." }

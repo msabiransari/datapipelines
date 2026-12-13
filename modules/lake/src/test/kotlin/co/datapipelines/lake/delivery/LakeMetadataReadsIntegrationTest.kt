@@ -6,6 +6,8 @@ import co.datapipelines.lake.LakeCatalogs
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.LeaseKind
+import co.datapipelines.lake.append.AppendScratchPort
+import co.datapipelines.lake.append.DuckDbTestAppendScratch
 import co.datapipelines.lake.append.LakeAppendAutoConfiguration
 import co.datapipelines.lake.append.LakeAppendHeartbeat
 import co.datapipelines.lake.append.LakeAppendRuntime
@@ -362,6 +364,7 @@ class LakeMetadataReadsIntegrationTest {
             .withBean(LakeAppendHeartbeat::class.java, { mockk() })
             .withBean(LakeProjectionInvalidation::class.java, { LakeProjectionInvalidation {} })
             .withBean(DatasourceRegistry::class.java, { mockk() })
+            .withBean(AppendScratchPort::class.java, { DuckDbTestAppendScratch() })
             .withBean(AuditEventSink::class.java, { h.audit })
             .withBean(SmartLifecycle::class.java, { StoppingScheduler(stopping) })
 

@@ -1,27 +1,38 @@
 package co.datapipelines.lake.append
 
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.parquet.ParquetFooterChunks
 import co.datapipelines.lake.profiles.LakeProfileFixtures
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.apache.iceberg.PartitionSpec
 import org.apache.iceberg.Schema
+import org.apache.iceberg.Table
 import org.apache.iceberg.types.Types
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.math.BigDecimal
 import java.nio.ByteBuffer
+import java.sql.SQLException
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
-/** A4's files are real, readable, uncommitted and never deleted on refusal. */
+/**
+ * A4's files are real, readable, uncommitted and never deleted on refusal; #1265: written by the shared DuckDB `COPY`
+ * from a staged table, so a refusal before the first `COPY` leaves no object at all.
+ */
 class ParquetAppendWriterIntegrationTest {
     private val h = ParquetWriterHarness()
     private val writer = ParquetAppendWriter()
@@ -88,13 +99,25 @@ class ParquetAppendWriterIntegrationTest {
         }
     }
 
-    @Test
-    fun `a required null anywhere stops before the first data file is created`() {
+    @ParameterizedTest
+    @ValueSource(strings = ["SELECT * FROM (VALUES (1::BIGINT), (NULL::BIGINT)) t(id)", "SELECT 'x'::VARCHAR AS id"])
+    fun `a Scan 1 refusal - a required null or a type mismatch - stages nothing and writes no object`(sql: String) {
+        val port = DuckDbTestAppendScratch()
         h.withTable(ID_SCHEMA) { table ->
-            h.withInput("SELECT * FROM (VALUES (1::BIGINT), (NULL::BIGINT)) t(id)") { input ->
-                val failure = shouldThrow<DatapipelinesException> { writer.write(table, input, UUID.randomUUID(), 1, PROFILE) {} }
-                failure.code shouldBe PipelineErrorCodes.Lake.APPEND_NULL_IN_REQUIRED
+            h.withInput(sql) { input ->
+                val failure =
+                    shouldThrow<DatapipelinesException> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 1, PROFILE, it) {} }
+                    }
+                failure.code shouldBe
+                    if (sql.contains("NULL")) {
+                        PipelineErrorCodes.Lake.APPEND_NULL_IN_REQUIRED
+                    } else {
+                        PipelineErrorCodes.Lake.APPEND_TYPE_MISMATCH
+                    }
                 input.scans shouldBe 1
+                port.staged shouldBe emptyList()
+                port.copies shouldBe emptyList()
                 h.dataKeys(table) shouldBe emptyList()
                 table.currentSnapshot() shouldBe null
             }
@@ -102,30 +125,194 @@ class ParquetAppendWriterIntegrationTest {
     }
 
     @Test
-    fun `the excess partition is refused and already written files remain uncommitted`() {
+    fun `O5 - the excess partition is refused during staging, before any COPY, and no object is written`() {
         val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
+        val port = DuckDbTestAppendScratch()
         h.withTable(PARTITION_SCHEMA, spec) { table ->
             h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
-                val failure = shouldThrow<DatapipelinesException> { writer.write(table, input, UUID.randomUUID(), 2, PROFILE) {} }
+                val failure =
+                    shouldThrow<DatapipelinesException> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 2, PROFILE, it) {} }
+                    }
                 failure.code shouldBe PipelineErrorCodes.Lake.APPEND_TOO_MANY_PARTITIONS
-                h.dataKeys(table).size shouldBe 2
+                failure.details shouldBe mapOf("limit" to 2)
+                port.staged.size shouldBe 1
+                port.copies shouldBe emptyList()
+                port.clears.get() shouldBe 1
+                h.dataKeys(table) shouldBe emptyList()
                 table.currentSnapshot() shouldBe null
             }
         }
     }
 
     @Test
-    fun `caller cancellation during the writing scan closes but never removes its file`() {
+    fun `caller cancellation during the writing scan stages but writes no object`() {
+        val port = DuckDbTestAppendScratch()
         h.withTable(ID_SCHEMA) { table ->
             h.withInput("SELECT i::BIGINT AS id FROM range(3) t(i)") { input ->
                 var writes = 0
                 shouldThrow<CancellationException> {
-                    writer.write(table, input, UUID.randomUUID(), 1, LakeProfileFixtures.builtIn()) {
-                        if (input.scans == 2 && ++writes == 2) throw CancellationException("Cancelled by caller.")
+                    port.session().use { scratch ->
+                        writer.write(table, input, UUID.randomUUID(), 1, LakeProfileFixtures.builtIn(), scratch) {
+                            if (input.scans == 2 && ++writes == 2) throw CancellationException("Cancelled by caller.")
+                        }
                     }
                 }
+                port.copies shouldBe emptyList()
+                port.clears.get() shouldBe 1
+                h.dataKeys(table) shouldBe emptyList()
+                table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    @Test
+    fun `cancellation after the first partition COPY leaves its one file uncommitted and copies nothing more`() {
+        val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
+        val port = DuckDbTestAppendScratch()
+        h.withTable(PARTITION_SCHEMA, spec) { table ->
+            h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
+                shouldThrow<CancellationException> {
+                    port.session().use { scratch ->
+                        writer.write(table, input, UUID.randomUUID(), 16, PROFILE, scratch) {
+                            if (port.copies.size == 1) throw CancellationException("Cancelled by caller.")
+                        }
+                    }
+                }
+                port.copies.size shouldBe 1
+                port.clears.get() shouldBe 1
                 h.dataKeys(table).size shouldBe 1
                 table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    @Test
+    fun `G5 - a partition whose COPY returns fewer rows than were staged is refused by ordinal`() {
+        val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
+        // The stand-in drops ordinal 1's one row after the writer counted it: the permanent negative case of the check.
+        val port = DuckDbTestAppendScratch(feedRow = { ordinal, _ -> ordinal.takeIf { it != 1 } })
+        h.withTable(PARTITION_SCHEMA, spec) { table ->
+            h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
+                val failure =
+                    shouldThrow<AppendRowCountMismatch> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 16, PROFILE, it) {} }
+                    }
+                failure.message shouldBe "partition ordinal 1 wrote 0 rows where 1 were staged"
+                port.copies.size shouldBe 2
+                port.clears.get() shouldBe 1
+                table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    /**
+     * G5's permanent negative case with the total unchanged: ordinal 1's row is stored under ordinal 2, so ordinal 1
+     * returns one row too few and ordinal 2 one too many while the append's total still matches. Only the per-partition
+     * check can refuse it; without it the row would be committed in the wrong partition's file.
+     */
+    @Test
+    fun `G5 - opposite count errors in two partitions with an unchanged total are refused at the first partition`() {
+        val spec = PartitionSpec.builderFor(PARTITION_SCHEMA).identity("region").build()
+        val port = DuckDbTestAppendScratch(feedRow = { ordinal, _ -> if (ordinal == 1) 2 else ordinal })
+        h.withTable(PARTITION_SCHEMA, spec) { table ->
+            h.withInput("SELECT i::BIGINT AS id, now() AS at, i::VARCHAR AS region FROM range(3) t(i)") { input ->
+                val failure =
+                    shouldThrow<AppendRowCountMismatch> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 16, PROFILE, it) {} }
+                    }
+                failure.message shouldBe "partition ordinal 1 wrote 0 rows where 1 were staged"
+                port.clears.get() shouldBe 1
+                table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    @Test
+    fun `T3 - a table location outside the plain path is refused before anything is staged and names no location`() {
+        val port = DuckDbTestAppendScratch()
+        h.withTable(ID_SCHEMA) { real ->
+            val spaced = "${real.location()}/odd name"
+            val table = locatedAt(real, spaced)
+            h.withInput("SELECT i::BIGINT AS id FROM range(3) t(i)") { input ->
+                val failure =
+                    shouldThrow<IllegalArgumentException> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 1, PROFILE, it) {} }
+                    }
+                failure.message.orEmpty() shouldNotContain "odd name"
+                failure.message.orEmpty() shouldNotContain "s3://"
+                input.scans shouldBe 1
+                port.staged shouldBe emptyList()
+                port.copies shouldBe emptyList()
+                h.dataKeys(real) shouldBe emptyList()
+            }
+        }
+    }
+
+    @Test
+    fun `T4 - a second write with the same operation id into its filled folder is refused, keys and bytes unchanged`() {
+        h.withTable(ID_SCHEMA) { table ->
+            h.withInput("SELECT i::BIGINT AS id FROM range(3) t(i)") { input ->
+                val operation = UUID.randomUUID()
+                writer.write(table, input, operation, 1, PROFILE) {}.rows shouldBe 3
+                val before = h.objects(table)
+                before.size shouldBe 1
+                val failure = shouldThrow<SQLException> { writer.write(table, input, operation, 1, PROFILE) {} }
+                failure.message.orEmpty() shouldContain "is not empty"
+                h.objects(table) shouldBe before
+                table.currentSnapshot() shouldBe null
+            }
+        }
+    }
+
+    @Test
+    fun `G8 - an applied column name outside the managed pattern is refused before anything is staged`() {
+        val schema = Schema(Types.NestedField.required(1, "Odd Name", Types.LongType.get()))
+        val port = DuckDbTestAppendScratch()
+        h.withTable(schema) { table ->
+            h.withInput("SELECT 1::BIGINT AS \"Odd Name\"") { input ->
+                val failure =
+                    shouldThrow<IllegalArgumentException> {
+                        port.session().use { writer.write(table, input, UUID.randomUUID(), 1, PROFILE, it) {} }
+                    }
+                failure.message shouldBe "a column name is not a valid managed column name"
+                port.staged shouldBe emptyList()
+                h.dataKeys(table) shouldBe emptyList()
+            }
+        }
+    }
+
+    @Test
+    fun `B3 - 5,000 rows cycling six labels - every label chunk is dictionary encoded with a bloom filter`() {
+        val schema =
+            Schema(
+                Types.NestedField.required(1, "id", Types.LongType.get()),
+                Types.NestedField.optional(2, "label", Types.StringType.get()),
+            )
+        val sql =
+            "SELECT i::BIGINT AS id, ['alpha', 'Beta', 'gamma', 'DELTA', 'epsilon', 'Zeta'][i % 6 + 1] AS label " +
+                "FROM range($LABEL_ROWS) t(i)"
+        h.withTable(schema) { table ->
+            h.withInput(sql) { input ->
+                val written = writer.write(table, input, UUID.randomUUID(), 1, PROFILE) {}
+                written.rows shouldBe LABEL_ROWS
+                val chunks = written.files.flatMap { h.chunks(table, it) }
+                val labels = chunks.filter { it.column == "label" }
+                println("(B3 labels) $labels")
+                labels.isNotEmpty() shouldBe true
+                labels.forEach { chunk ->
+                    withClue(chunk) {
+                        chunk.dictionary shouldBe true
+                        chunk.bloom shouldBe true
+                        chunk.fieldId shouldBe 2
+                    }
+                }
+                ParquetFooterChunks.violations(chunks) shouldBe emptyList()
+                h
+                    .read(table, written.files)
+                    .map { it.getField("label") }
+                    .toSet()
+                    .size shouldBe 6
             }
         }
     }
@@ -139,6 +326,25 @@ class ParquetAppendWriterIntegrationTest {
             }
         }
     }
+
+    /** [real] seen through a handle whose location is [location]: every other call goes to [real]. */
+    private fun locatedAt(
+        real: Table,
+        location: String,
+    ): Table =
+        Proxy.newProxyInstance(Table::class.java.classLoader, arrayOf(Table::class.java)) { _, method, args ->
+            if (method.name == "location" && args.isNullOrEmpty()) {
+                location
+            } else {
+                try {
+                    method.invoke(real, *(args ?: emptyArray()))
+                } catch (
+                    @Suppress("SwallowedException") e: InvocationTargetException, // the table's own throw is its cause
+                ) {
+                    throw requireNotNull(e.cause)
+                }
+            }
+        } as Table
 
     private fun spec(partitionFunction: String): PartitionSpec =
         PartitionSpec
@@ -203,6 +409,7 @@ class ParquetAppendWriterIntegrationTest {
         val PROFILE = LakeProfileFixtures.builtIn()
 
         const val SECONDS_PER_HOUR = 3600L
+        const val LABEL_ROWS = 5_000L
         val ID_SCHEMA = Schema(Types.NestedField.required(1, "id", Types.LongType.get()))
         val PARTITION_SCHEMA =
             Schema(
