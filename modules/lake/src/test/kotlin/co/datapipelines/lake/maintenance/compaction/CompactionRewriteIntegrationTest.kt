@@ -317,13 +317,13 @@ class CompactionRewriteIntegrationTest {
     }
 
     /**
-     * #1264 B.3 (a), design record 2026-12-11 A4: every admitted `(type, transform)` pair (33) through a real run.
+     * #1264 B.3 (a), design record 2026-12-11 A4: every admitted (type, Iceberg partition function) pair (33) through a real run.
      * Each partition's rows sit in two unsorted files; every output keeps its inputs' partition, every row read back by
      * Iceberg's Parquet reader belongs to that partition (Iceberg's `PartitionKey`), the table's multiset is unchanged,
      * and DuckDB's `iceberg_scan` (signed zeros and NaN counted for the approximate type) agrees.
      */
     @Test
-    fun `B3a - all 33 admitted partition transforms rewrite inside their partition, read back by Iceberg and iceberg_scan`() {
+    fun `B3a - all 33 admitted partition functions rewrite inside their partition, read back by Iceberg and iceberg_scan`() {
         val pairs = CompactionTypeFixtures.partitionPairs()
         pairs.size shouldBe ADMITTED_PAIRS
         val passed =
@@ -338,9 +338,9 @@ class CompactionRewriteIntegrationTest {
     private fun partitionCase(
         n: Int,
         case: CompactionTypeFixtures.TypeCase,
-        transform: String,
+        partitioning: String,
     ) {
-        val table = h.table("p$n", case.partitionBody(transform))
+        val table = h.table("p$n", case.partitionBody(partitioning))
         val t0 = h.load(table)
         val rows = List(PARTITION_ROWS) { i -> record(t0.schema(), i.toLong(), case.pool.getOrNull(i % (case.pool.size + 1))) }
         val byPartition = rows.groupBy { t0.spec().partitionToPath(partitionKey(t0, it)) }
