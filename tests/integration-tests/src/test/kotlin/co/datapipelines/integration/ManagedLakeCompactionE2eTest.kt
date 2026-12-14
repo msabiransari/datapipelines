@@ -161,6 +161,8 @@ class ManagedLakeCompactionE2eTest {
         repeat(2) { n -> deliver(pipeline, twoRegions(start = n * TWO_GROUPS_ROWS, rows = TWO_GROUPS_ROWS)) }
         val before = revisions(TWO_GROUPS)
         val rows = rowCount(TWO_GROUPS)
+        val beforeKeys = liveDataKeys(TWO_GROUPS)
+        beforeKeys shouldHaveSize 4
         measure() shouldContain tableId(TWO_GROUPS).toString()
 
         val run = compact(TWO_GROUPS)
@@ -183,8 +185,9 @@ class ManagedLakeCompactionE2eTest {
         run.leftInScratch.shouldBeEmpty()
         // A.3 on the compacted objects in S3: `region` (an identity partition, one value per file) is a dictionary chunk
         // with a bloom filter and field id 2; no chunk breaks the footer rule; at least one eligible dictionary chunk.
-        val compacted = compactedKeys(TWO_GROUPS)
-        withClue("the compacted objects: $compacted") { compacted.size shouldBeGreaterThan 1 }
+        val compacted = liveDataKeys(TWO_GROUPS)
+        compacted shouldHaveSize 2
+        compacted.none { it in beforeKeys } shouldBe true
         val chunks = compacted.flatMap(::footerChunks)
         println("case=c13a_footers ${chunks.joinToString(" ")}")
         val region = chunks.filter { it.column == "region" }
@@ -230,9 +233,15 @@ class ManagedLakeCompactionE2eTest {
                 "SELECT i::BIGINT AS id, 'a*' AS region, (3-i)::INTEGER AS k, 'payload' AS payload FROM range($first, ${first + 2}) t(i)",
             )
         }
-        val source = dataKeys(LITERAL_KEY).first()
-        source shouldContain "/region=a*/"
+        val source = seedStarredInputKey(LITERAL_KEY)
+        source shouldContain "*"
+        val liveBefore = liveDataKeys(LITERAL_KEY)
+        liveBefore shouldHaveSize 2
+        liveBefore shouldContain source
+        liveBefore.count { "*" in it } shouldBe 1
         val decoy = source.replace("*", "b")
+        ("*" in decoy) shouldBe false
+        (decoy in liveBefore) shouldBe false
         val original =
             SharedE2e.s3Client().use { client ->
                 client.copyObject {
@@ -248,14 +257,23 @@ class ManagedLakeCompactionE2eTest {
         measure() shouldContain tableId(LITERAL_KEY).toString()
 
         // Four rows need more than one input-sized grant just to open DuckDB's scratch file.
-        val worker = deadlineWorker(PortObserver(PortMode.PASS), factor = LITERAL_SCRATCH_FACTOR, timeout = AMPLE)
+        var mismatch: String? = null
+        val worker =
+            deadlineWorker(PortObserver(PortMode.PASS), factor = LITERAL_SCRATCH_FACTOR, timeout = AMPLE) { failure ->
+                if (failure.javaClass.name == ROW_COUNT_MISMATCH) mismatch = failure.toString()
+            }
         val run = compact(LITERAL_KEY, worker)
 
-        withClue("the part: ${run.part}") { run.part.path("outcome").asText() shouldBe "done" }
+        withClue("the part: ${run.part}${mismatch?.let { "\n$it" }.orEmpty()}") {
+            run.part.path("outcome").asText() shouldBe "done"
+        }
         run.state shouldBe "finished"
         snapshot(LITERAL_KEY) shouldNotBe before
         rowCount(LITERAL_KEY) shouldBe 4L
-        val rows = compactedKeys(LITERAL_KEY).flatMapIndexed { index, key -> readLiteralRows(key, scratch.resolve("$index.parquet")) }
+        val liveAfter = liveDataKeys(LITERAL_KEY)
+        liveAfter.isNotEmpty() shouldBe true
+        liveAfter.none { it in liveBefore } shouldBe true
+        val rows = liveAfter.flatMapIndexed { index, key -> readLiteralRows(key, scratch.resolve("$index.parquet")) }
         rows.groupingBy { it }.eachCount() shouldBe (0..3).associate { listOf(it.toLong(), "a*", 3 - it, "payload") to 1 }
         SharedE2e.s3Client().use { client ->
             client.getObjectAsBytes { it.bucket(BUCKET).key(decoy) }.asByteArray().toList() shouldBe original
@@ -523,14 +541,46 @@ class ManagedLakeCompactionE2eTest {
         port: PortObserver,
         factor: Int,
         timeout: Duration,
+        partFailure: ((Throwable) -> Unit)? = null,
     ): (Any) -> Any =
         { scratch ->
             val compaction = bean(PART)
             val settings = copyOf(field(compaction, "settings"), "scratchFactor" to factor)
             val part = copyOf(copyOf(compaction, "scratch" to port.proxy()), "settings" to settings)
-            val parts = (field(bean(WORKER), "parts") as List<*>).map { if (it === compaction) part else it }
+            val observed = if (partFailure == null) part else observePartFailure(part, partFailure)
+            val parts = (field(bean(WORKER), "parts") as List<*>).map { if (it === compaction) observed else it }
             copyOf(copyOf(copyOf(bean(WORKER), "scratch" to scratch), "parts" to parts), "jobTimeout" to timeout)
         }
+
+    /** Preserve the worker's failure handling while letting C13e include the row-count diagnostic in its assertion. */
+    private fun observePartFailure(
+        part: Any,
+        record: (Throwable) -> Unit,
+    ): Any {
+        val partType = type("co.datapipelines.lake.maintenance.MaintenancePart")
+        return Proxy.newProxyInstance(partType.classLoader, arrayOf(partType)) { proxy, method, args ->
+            when (method.name) {
+                "equals" -> {
+                    proxy === args.single()
+                }
+
+                "hashCode" -> {
+                    System.identityHashCode(proxy)
+                }
+
+                else -> {
+                    try {
+                        method.invoke(part, *(args ?: emptyArray()))
+                    } catch (
+                        @Suppress("SwallowedException") failure: InvocationTargetException,
+                    ) {
+                        if (method.name == "run") record(failure.targetException)
+                        throw failure.targetException
+                    }
+                }
+            }
+        }
+    }
 
     // --- the production beans, observed -------------------------------------------------------------------------------
 
@@ -847,10 +897,91 @@ class ManagedLakeCompactionE2eTest {
         }
     }
 
-    /** The compaction outputs under the table's `data/`: the objects `COPY` wrote as `<operation>-<task>/<operation>-<task>-<i>`. */
-    private fun compactedKeys(table: String): List<String> {
-        val location = keyOf(metadata(table)["location"].asText()).trimEnd('/')
-        return dataKeys(table).filter { COMPACTED.matches(it.removePrefix("$location/data/")) }
+    /** Only the data objects referenced by the table's current Iceberg snapshot. */
+    private fun liveDataKeys(table: String): List<String> {
+        val io = invoke(bean(CATALOGS), "metadataFileIo") as AutoCloseable
+        return io.use {
+            val ops =
+                type("org.apache.iceberg.StaticTableOperations")
+                    .getConstructor(String::class.java, type("org.apache.iceberg.io.FileIO"))
+                    .newInstance(metadataLocation(table), io)
+            val handle =
+                type("org.apache.iceberg.BaseTable")
+                    .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
+                    .newInstance(ops, "$NAMESPACE.$table")
+            liveDataFiles(handle).map(::dataFileKey)
+        }
+    }
+
+    private fun liveDataFiles(
+        table: Any,
+        includeColumnStats: Boolean = false,
+    ): List<Any> {
+        val scanType = type("org.apache.iceberg.Scan")
+        val scan = type(ICEBERG_TABLE).getMethod("newScan").invoke(table)
+        val fileScan = if (includeColumnStats) scanType.getMethod("includeColumnStats").invoke(scan) else scan
+        val tasks = scanType.getMethod("planFiles").invoke(fileScan) as AutoCloseable
+        return tasks.use {
+            val file = type("org.apache.iceberg.ContentScanTask").getMethod("file")
+            (tasks as Iterable<*>).map { file.invoke(requireNotNull(it)) }
+        }
+    }
+
+    private fun dataFileKey(file: Any): String = keyOf(type("org.apache.iceberg.ContentFile").getMethod("location").invoke(file) as String)
+
+    /** Give one delivered file a legacy literal-star key through the same catalog fence as compaction. */
+    private fun seedStarredInputKey(table: String): String {
+        val leases = bean(LEASES)
+        val operationId = UUID.randomUUID()
+        val tableKind = type("co.datapipelines.lake.LeaseKind").enumConstants.single { (it as Enum<*>).name == "TABLE" }
+        val outcome =
+            invoke(leases, "acquire", tableKind, "$NAMESPACE.$table", operationId, SEED_LEASE_TTL, Instant.now().plus(AMPLE), "c13e-seed")
+        outcome.javaClass.simpleName shouldBe "Acquired"
+        try {
+            val session = invoke(bean(CATALOGS), "open", invoke(outcome, "getLease")) as AutoCloseable
+            return session.use { relocateStarredInput(invoke(session, "loadTable", NAMESPACE, table)) }
+        } finally {
+            invoke(leases, "release", operationId)
+        }
+    }
+
+    private fun relocateStarredInput(table: Any): String {
+        val tableType = type(ICEBERG_TABLE)
+        val location = tableType.getMethod("location").invoke(table) as String
+        val snapshot = tableType.getMethod("currentSnapshot").invoke(table)
+        val snapshotId = type("org.apache.iceberg.Snapshot").getMethod("snapshotId").invoke(snapshot) as Long
+        val source = liveDataFiles(table, includeColumnStats = true).first()
+        val starredKey = "${keyOf(location).trimEnd('/')}/data/region=a*/00000-0-legacy-star.parquet"
+        // Keep the original bytes in S3, as compaction does. The rewrite removes the original key from the live snapshot.
+        SharedE2e.s3Client().use { client ->
+            client.copyObject {
+                it
+                    .sourceBucket(BUCKET)
+                    .sourceKey(dataFileKey(source))
+                    .destinationBucket(BUCKET)
+                    .destinationKey(starredKey)
+            }
+        }
+        val spec = tableType.getMethod("spec").invoke(table)
+        val relocated = relocatedDataFile(spec, source, "s3://$BUCKET/$starredKey")
+        val rewrite = tableType.getMethod("newRewrite").invoke(table)
+        val rewriteType = type("org.apache.iceberg.RewriteFiles")
+        rewriteType.getMethod("validateFromSnapshot", Long::class.javaPrimitiveType).invoke(rewrite, snapshotId)
+        rewriteType.getMethod("rewriteFiles", Set::class.java, Set::class.java).invoke(rewrite, setOf(source), setOf(relocated))
+        unwrapped { type("org.apache.iceberg.PendingUpdate").getMethod("commit").invoke(rewrite) }
+        return starredKey
+    }
+
+    private fun relocatedDataFile(
+        spec: Any,
+        source: Any,
+        uri: String,
+    ): Any {
+        val builder = type("org.apache.iceberg.DataFiles").getMethod("builder", type("org.apache.iceberg.PartitionSpec")).invoke(null, spec)
+        val builderType = type("org.apache.iceberg.DataFiles\$Builder")
+        builderType.getMethod("copy", type("org.apache.iceberg.DataFile")).invoke(builder, source)
+        builderType.getMethod("withPath", String::class.java).invoke(builder, uri)
+        return builderType.getMethod("build").invoke(builder)
     }
 
     /** One Parquet object's column chunks, read from the footer bytes with parquet-format's own reader (by reflection). */
@@ -1189,6 +1320,7 @@ class ManagedLakeCompactionE2eTest {
         private const val DEADLINE = "deadline_sort"
         private const val LITERAL_KEY = "literal_key"
         private const val LITERAL_SCRATCH_FACTOR = 512
+        private val SEED_LEASE_TTL: Duration = Duration.ofSeconds(60)
         private const val DEADLINE_DELIVERIES = 8
         private const val DEADLINE_ROWS = 8_000_000L
         private const val MIN_ROW_GROUP_BYTES = 64 * 1024L
@@ -1210,10 +1342,12 @@ class ManagedLakeCompactionE2eTest {
         private const val ADAPTER_GRANT = 950L shl 20
         private const val MIN_COPY_MILLIS = 2_000L
         private const val FOOTER_TRAILER = 8
-        private val COMPACTED = Regex("([0-9a-f-]{36}-[0-9]+)/\\1-[0-9]+\\.parquet")
         private const val SAMPLE_MILLIS = 5L
         private const val NANOS_PER_MILLI = 1_000_000L
         private const val EXECUTE_TIMEOUT_SECONDS = 180L
+        private const val CATALOGS = "co.datapipelines.lake.LakeCatalogs"
+        private const val LEASES = "co.datapipelines.lake.LakeLeases"
+        private const val ICEBERG_TABLE = "org.apache.iceberg.Table"
         private const val WORKER = "co.datapipelines.lake.maintenance.MaintenanceWorker"
         private const val PLANNER = "co.datapipelines.lake.maintenance.plan.MaintenancePlanner"
         private const val SCRATCH = "co.datapipelines.lake.maintenance.MaintenanceScratch"
@@ -1224,6 +1358,7 @@ class ManagedLakeCompactionE2eTest {
         private const val PARQUET_COPY = "co.datapipelines.lake.parquet.DuckDbParquetCopy"
         private const val PROFILE_DOCUMENT = "co.datapipelines.lake.profiles.LakeProfileDocument"
         private const val DEADLINE_PASSED = "co.datapipelines.lake.maintenance.compaction.CompactionDeadlinePassed"
+        private const val ROW_COUNT_MISMATCH = "co.datapipelines.lake.maintenance.compaction.CompactionRowCountMismatch"
 
         /** Two regions (an identity partition), keys in scrambled order, 64-character hexadecimal payloads. */
         private const val TWO_GROUPS_FIELDS =
