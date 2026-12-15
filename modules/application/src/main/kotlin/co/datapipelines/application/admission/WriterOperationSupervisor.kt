@@ -218,7 +218,8 @@ internal object WriterOperationSupervisor {
                 Thread.currentThread().interrupt()
             }
         } catch (e: ExecutionException) {
-            if (e.cause is WriterDeadlineExceededException) onExpired(operation.commitEntered) else onFailure(operation.commitEntered)
+            val late = e.cause is WriterDeadlineExceededException || budget.expired
+            if (late) onExpired(operation.commitEntered) else onFailure(operation.commitEntered)
         }
     }
 

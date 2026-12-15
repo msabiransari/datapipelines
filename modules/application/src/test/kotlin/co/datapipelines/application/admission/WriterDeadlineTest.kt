@@ -1,6 +1,7 @@
 package co.datapipelines.application.admission
 
 import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.WriterCompatibilityStatus
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlementOutcome
@@ -109,6 +110,27 @@ class WriterDeadlineTest {
                 }
             outcome shouldBe SettledWriteExecutionOutcome.Unavailable(writer.current.decisionId, reason = "deadline_exceeded")
             verify(exactly = 0) { conn.commit() }
+        }
+    }
+
+    @Test
+    fun `an authority that does not answer by the deadline stops the write before its claim`() {
+        ScriptedWriter().activated().use { writer ->
+            val release = CountDownLatch(1)
+            every { writer.authority.requireDisclosureAllowed(any(), any()) } answers {
+                awaitIgnoringInterrupts(release)
+                LiveAuthorityVerdict.Denied("late")
+            }
+            val deadline = Instant.now().plusMillis(300)
+            val fresh = bounded { writer.execute(AdmissionSamples.admitted(deadlineAt = deadline)) }
+            fresh shouldBe SettledWriteExecutionOutcome.Unavailable(writer.current.decisionId, reason = "deadline_exceeded")
+            verify(exactly = 0) { writer.connection.prepareStatement(match { "dp_settlement.claim" in it }) }
+            verify(exactly = 0) { writer.connection.commit() }
+
+            val retried = AdmissionSamples.admitted(replayed = true, deadlineAt = Instant.now().plusMillis(300))
+            bounded { writer.execute(retried) } shouldBe
+                SettledWriteExecutionOutcome.Unavailable(retried.record.decisionId, reason = "deadline_exceeded")
+            release.countDown()
         }
     }
 

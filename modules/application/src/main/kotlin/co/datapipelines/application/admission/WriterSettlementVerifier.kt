@@ -104,6 +104,7 @@ class WriterSettlementVerifier {
         } catch (e: WriterDeadlineExceededException) {
             throw e
         } catch (_: SQLException) {
+            operation.requireBudget()
             WriterVerificationReport.unavailable("writer_query_unavailable")
         }
 

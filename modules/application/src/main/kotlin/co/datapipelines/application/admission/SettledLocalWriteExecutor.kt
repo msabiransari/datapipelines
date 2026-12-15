@@ -44,7 +44,7 @@ class SettledLocalWriteExecutor(
     private val barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
     lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
 ) {
-    private val disclosure = SettledOutcomeDisclosure(admissionStore, liveAuthority, lateAuditor)
+    private val disclosure = SettledOutcomeDisclosure(admissionStore, liveAuthority, lateAuditor, clock)
 
     /** Admits [command] and executes [operation] when, and only when, it was admitted. */
     suspend fun admitAndExecute(
@@ -94,31 +94,39 @@ class SettledLocalWriteExecutor(
         authority: WriteAuthorityContext,
         deadline: Instant,
     ): SettledWriteExecutionOutcome {
-        disclosure.accessRefusal(authority, record.decisionId)?.let { return it }
-        val current =
-            readMetadata { admissionStore.findAdmission(record.decisionId) }
-                .getOrElse { return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "metadata_unavailable") }
+        val budget = OperationBudget.until(clock, deadline)
+        if (budget.expired) return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "deadline_exceeded")
+        disclosure.accessRefusal(authority, record.decisionId, budget)?.let { return it }
+        val progress =
+            try {
+                admissionStore.readProgress(record.decisionId, deadline)
+            } catch (
+                @Suppress("TooGenericExceptionCaught") _: RuntimeException,
+            ) {
+                return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "metadata_unavailable")
+            }
         return when {
-            current == null || current.commandDigest != record.commandDigest -> {
+            progress == null || progress.record.commandDigest != record.commandDigest -> {
                 SettledWriteExecutionOutcome.Quarantined(record.decisionId, "admission_mismatch")
             }
 
-            current.state.isTerminal -> {
-                disclosure.replayTerminal(current, authority)
+            progress.record.state.isTerminal -> {
+                disclosure.replayTerminal(progress.record, authority)
             }
 
             else -> {
-                recoverFromWriter(current, authority, deadline)
+                recoverFromWriter(progress, authority, deadline)
             }
         }
     }
 
     private fun recoverFromWriter(
-        record: WriteAdmissionRecord,
+        progress: AdmissionProgress,
         authority: WriteAuthorityContext,
         deadline: Instant,
-    ): SettledWriteExecutionOutcome =
-        when (val found = settlement.lookup(record.decisionId, record.commandDigest, record.authority.datasourceId, deadline)) {
+    ): SettledWriteExecutionOutcome {
+        val record = progress.record
+        return when (val found = settlement.lookup(record.decisionId, record.commandDigest, record.authority.datasourceId, deadline)) {
             is WriterLookupOutcome.Found -> {
                 disclosure.recordAndDisclose(record, found.outcome, authority, replayed = true)
             }
@@ -132,33 +140,24 @@ class SettledLocalWriteExecutor(
             }
 
             WriterLookupOutcome.NotFound -> {
-                settleAbsent(record, authority, deadline)
+                settleAbsent(progress, authority, deadline)
             }
         }
+    }
 
     /** No receipt yet: wait while the first attempt may still run, otherwise settle so it never can. */
     private fun settleAbsent(
-        record: WriteAdmissionRecord,
+        progress: AdmissionProgress,
         authority: WriteAuthorityContext,
         deadline: Instant,
     ): SettledWriteExecutionOutcome {
-        val mayStillRun =
-            clock.instant().isBefore(record.deadlineAt) &&
-                !readMetadata { admissionStore.hasAnyClosedFence(record.decisionId) }
-                    .getOrElse { return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "metadata_unavailable") }
-        if (mayStillRun) return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "settlement_pending")
+        val record = progress.record
+        if (!progress.anyFenceClosed && clock.instant().isBefore(record.deadlineAt)) {
+            return SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, "settlement_pending")
+        }
         val settled = settlement.settle(record.decisionId, record.commandDigest, record.authority.datasourceId, deadline)
         return disclosure.recordAndDisclose(record, settled, authority, replayed = true)
     }
-
-    private fun <T> readMetadata(read: () -> T): Result<T> =
-        try {
-            Result.success(read())
-        } catch (
-            @Suppress("TooGenericExceptionCaught") e: RuntimeException,
-        ) {
-            Result.failure(e)
-        }
 
     private suspend fun dispatchFresh(
         record: WriteAdmissionRecord,
@@ -350,7 +349,7 @@ internal class SettledWriteSpan(
         return WriterOperationSupervisor.superviseSpan(writer, lease) {
             barrier.beforeClaim(decisionId)
             writer.applyLocalTimeouts(conn)
-            handoffProblem(writer, conn) ?: claimAndApply(writer, conn)
+            handoffProblem(writer, conn, budget) ?: claimAndApply(writer, conn)
         }
     }
 
@@ -358,12 +357,13 @@ internal class SettledWriteSpan(
     private fun handoffProblem(
         writer: WriterOperation,
         conn: Connection,
+        budget: OperationBudget,
     ): SpanResult? {
         if (!settlement.isRegistrationCurrent(lease)) {
             return SpanResult.Unavailable(PostgresWriterSettlement.REASON_REGISTRATION_CHANGED)
         }
         settlement.identityProblem(writer, conn, lease.pin)?.let { return SpanResult.Quarantined(it) }
-        return disclosure.accessRefusal(authority, decisionId)?.let(SpanResult::AccessRefused)
+        return disclosure.accessRefusal(authority, decisionId, budget)?.let(SpanResult::AccessRefused)
     }
 
     private fun claimAndApply(

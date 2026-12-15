@@ -375,6 +375,7 @@ class WriteAdmissionContractTest {
         deadlines.verifyDelayedLease()
         deadlines.verifyDelayedVerification()
         deadlines.verifyFenceContention()
+        deadlines.verifyBlockedRetryRead()
         deadlines.verifyReceiptContention()
         deadlines.verifyDelayedCommitAcknowledgement()
     }

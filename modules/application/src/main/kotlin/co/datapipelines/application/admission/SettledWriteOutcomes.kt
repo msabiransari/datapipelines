@@ -25,6 +25,12 @@ fun interface SettledDomainOperation {
     ): DomainWriteStep
 }
 
+/** An admission as metadata holds it now, and whether any of its fences was closed since. */
+data class AdmissionProgress(
+    val record: WriteAdmissionRecord,
+    val anyFenceClosed: Boolean,
+)
+
 /** Safe audit callback for late completions (including when access revocation suppresses disclosure). */
 fun interface LateCompletionAuditor {
     fun recordLateCompletion(

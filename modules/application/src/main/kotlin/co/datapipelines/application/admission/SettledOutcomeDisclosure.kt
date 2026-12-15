@@ -6,6 +6,8 @@ import co.datapipelines.authorization.WriteAdmissionRecord
 import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriteAuthorityContext
 import co.datapipelines.authorization.WriterSettlementOutcome
+import java.time.Clock
+import java.time.Duration
 import java.util.UUID
 
 /**
@@ -18,29 +20,39 @@ internal class SettledOutcomeDisclosure(
     private val admissionStore: WriteAdmissionStore,
     private val liveAuthority: LiveWriteAuthority,
     private val lateAuditor: LateCompletionAuditor,
+    private val clock: Clock,
 ) {
-    /** Live access at this instant, or the outcome that refuses it. An authority that throws is unavailable. */
+    /**
+     * Live access at this instant, or the outcome that refuses it. An authority that throws, or does not answer
+     * within [budget], is unavailable.
+     */
     fun accessRefusal(
         authority: WriteAuthorityContext,
         decisionId: UUID,
-    ): SettledWriteExecutionOutcome? {
-        val verdict =
-            try {
-                liveAuthority.requireDisclosureAllowed(authority, decisionId)
-            } catch (
-                @Suppress("TooGenericExceptionCaught") _: RuntimeException,
-            ) {
-                LiveAuthorityVerdict.Unavailable("live_authority_failed")
-            }
-        return refusalOf(verdict, decisionId, late = false)
-    }
+        budget: OperationBudget,
+    ): SettledWriteExecutionOutcome? = refusalOf(readAuthority(authority, decisionId, budget), decisionId, late = false)
+
+    private fun readAuthority(
+        authority: WriteAuthorityContext,
+        decisionId: UUID,
+        budget: OperationBudget,
+        failure: String = "live_authority_failed",
+    ): LiveAuthorityVerdict =
+        WriterOperationSupervisor.run(
+            budget = budget,
+            onExpired = { LiveAuthorityVerdict.Unavailable("deadline_exceeded") },
+            onFailure = { LiveAuthorityVerdict.Unavailable(failure) },
+        ) { liveAuthority.requireDisclosureAllowed(authority, decisionId) }
+
+    /** Disclosing a settled outcome is not part of the write, so the write's own deadline does not bound it. */
+    private fun disclosureBudget(): OperationBudget = OperationBudget.ofDuration(clock, DISCLOSURE_TIMEOUT)
 
     /** Replays a terminal admission: no writer lease, no writer SQL, no callback. */
     fun replayTerminal(
         record: WriteAdmissionRecord,
         authority: WriteAuthorityContext,
     ): SettledWriteExecutionOutcome =
-        accessRefusal(authority, record.decisionId)
+        accessRefusal(authority, record.decisionId, disclosureBudget())
             ?: disclosed(record.decisionId, record.state, record.receiptRef, replayed = true)
 
     /**
@@ -132,14 +144,8 @@ internal class SettledOutcomeDisclosure(
         authority: WriteAuthorityContext,
         replayed: Boolean,
     ): SettledWriteExecutionOutcome {
-        val refusal =
-            try {
-                refusalOf(liveAuthority.requireDisclosureAllowed(authority, decisionId), decisionId, late = true)
-            } catch (
-                @Suppress("TooGenericExceptionCaught") _: RuntimeException,
-            ) {
-                SettledWriteExecutionOutcome.Unavailable(decisionId, reason = "post_commit_disclosure_failed")
-            } ?: return disclosed(decisionId, state, receiptRef, replayed)
+        val verdict = readAuthority(authority, decisionId, disclosureBudget(), failure = "post_commit_disclosure_failed")
+        val refusal = refusalOf(verdict, decisionId, late = true) ?: return disclosed(decisionId, state, receiptRef, replayed)
         val audited = auditSuppressed(decisionId, state)
         return if (refusal is SettledWriteExecutionOutcome.Denied) refusal.copy(lateCompletionRecorded = audited) else refusal
     }
@@ -198,4 +204,8 @@ internal class SettledOutcomeDisclosure(
                 SettledWriteExecutionOutcome.Quarantined(decisionId, "unexpected_terminal_state")
             }
         }
+
+    private companion object {
+        val DISCLOSURE_TIMEOUT: Duration = Duration.ofMillis(OperationBudget.MAX_STATEMENT_TIMEOUT_MS)
+    }
 }

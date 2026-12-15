@@ -18,6 +18,7 @@ import org.springframework.transaction.interceptor.TransactionAspectSupport
 import java.sql.SQLException
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -188,9 +189,21 @@ open class WriteAdmissionStore(
     @Transactional("metadataTransactionManager", readOnly = true)
     open fun findAdmission(decisionId: UUID): WriteAdmissionRecord? = repository.findByDecisionId(decisionId)
 
-    /** True when any fence of [decisionId] was closed, so its first dispatch can no longer be authorized. */
+    /**
+     * Reads how far [decisionId] got, waiting no longer than [deadline]. Null when there is no such admission;
+     * throws when metadata does not answer in time.
+     */
     @Transactional("metadataTransactionManager", readOnly = true)
-    open fun hasAnyClosedFence(decisionId: UUID): Boolean = repository.hasAnyClosedFence(decisionId)
+    open fun readProgress(
+        decisionId: UUID,
+        deadline: Instant,
+    ): AdmissionProgress? {
+        val budget = OperationBudget.until(clock, deadline)
+        applyBudget(budget)
+        val record = repository.findByDecisionId(decisionId) ?: return null
+        applyBudget(budget)
+        return AdmissionProgress(record, repository.hasAnyClosedFence(decisionId))
+    }
 
     private fun admitUnderTransaction(
         command: WriteAdmissionCommand,

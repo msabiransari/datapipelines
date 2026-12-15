@@ -5,6 +5,7 @@ import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteAdmissionRecord
 import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.executor.CommitLedger
 import io.kotest.matchers.collections.shouldContainExactly
@@ -61,9 +62,9 @@ class SettledWriteRecoveryTest {
             writer.execute(open) shouldBe SettledWriteExecutionOutcome.OutcomeUnknown(open.record.decisionId, "settlement_pending")
             verify(exactly = 0) { writer.store.recordTerminalOutcome(any(), any(), any()) }
 
-            every { writer.store.hasAnyClosedFence(any()) } returns true
+            every { writer.store.readProgress(any(), any()) } returns AdmissionProgress(open.record, anyFenceClosed = true)
             writer.execute(open).shouldBeInstanceOf<SettledWriteExecutionOutcome.Quarantined>() // the scripted row is no cancel answer
-            every { writer.store.hasAnyClosedFence(any()) } throws DataAccessResourceFailureException("down")
+            every { writer.store.readProgress(any(), any()) } throws DataAccessResourceFailureException("down")
             writer.execute(open) shouldBe SettledWriteExecutionOutcome.OutcomeUnknown(open.record.decisionId, "metadata_unavailable")
         }
     }
@@ -73,21 +74,24 @@ class SettledWriteRecoveryTest {
         ScriptedWriter().activated().use { writer ->
             val admitted = AdmissionSamples.admitted(replayed = true)
             val id = admitted.record.decisionId
-            every { writer.store.findAdmission(any()) } throws DataAccessResourceFailureException("down")
+
+            fun holds(record: WriteAdmissionRecord) {
+                every { writer.store.readProgress(any(), any()) } returns AdmissionProgress(record, anyFenceClosed = false)
+            }
+            every { writer.store.readProgress(any(), any()) } throws DataAccessResourceFailureException("down")
             writer.execute(admitted) shouldBe SettledWriteExecutionOutcome.OutcomeUnknown(id, "metadata_unavailable")
-            every { writer.store.findAdmission(any()) } returns null
+            every { writer.store.readProgress(any(), any()) } returns null
             writer.execute(admitted) shouldBe SettledWriteExecutionOutcome.Quarantined(id, "admission_mismatch")
-            every { writer.store.findAdmission(any()) } returns admitted.record.copy(commandDigest = Digest32.of(ByteArray(32) { 9 }))
+            holds(admitted.record.copy(commandDigest = Digest32.of(ByteArray(32) { 9 })))
             writer.execute(admitted) shouldBe SettledWriteExecutionOutcome.Quarantined(id, "admission_mismatch")
-            every { writer.store.findAdmission(any()) } returns
-                admitted.record.copy(state = WriteAdmissionState.COMMITTED, receiptRef = receipt, settledAt = Instant.now())
+            holds(admitted.record.copy(state = WriteAdmissionState.COMMITTED, receiptRef = receipt, settledAt = Instant.now()))
             writer.execute(admitted) shouldBe SettledWriteExecutionOutcome.Committed(id, receipt, replayed = true)
             writer.allows(LiveAuthorityVerdict.Stale("moved"))
             writer.execute(admitted).shouldBeInstanceOf<SettledWriteExecutionOutcome.Denied>()
             writer.leases.get() shouldBe 0
 
             writer.allows()
-            every { writer.store.findAdmission(any()) } returns admitted.record
+            holds(admitted.record)
             writer.answers("digest_mismatch")
             writer.execute(admitted) shouldBe SettledWriteExecutionOutcome.Quarantined(id, "command_digest_mismatch")
             writer.settlement.clearVerifiedCache(AdmissionSamples.DATASOURCE_ID)
@@ -216,7 +220,7 @@ class SettledWriteRecoveryTest {
         }
     }
 
-    private fun co.datapipelines.authorization.WriteAdmissionRecord.settledAs(
+    private fun WriteAdmissionRecord.settledAs(
         state: WriteAdmissionState,
         receiptRef: UUID?,
     ) = copy(state = state, receiptRef = receiptRef, settledAt = Instant.now())

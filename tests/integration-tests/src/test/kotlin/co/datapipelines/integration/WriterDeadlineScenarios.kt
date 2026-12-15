@@ -73,6 +73,22 @@ internal class WriterDeadlineScenarios(
         }
     }
 
+    /** A retry whose metadata read is blocked learns only that the outcome is unknown, in time. */
+    fun verifyBlockedRetryRead() {
+        harness.withScenario {
+            val admitted = admit("deadline-retry")
+            val retried = harness.retryOf(spring, admitted)
+            harness.leaseCounter.set(0)
+            holding(harness.metadataAdminConnection(), "LOCK TABLE write_admissions IN ACCESS EXCLUSIVE MODE") {
+                returnsWithin(2_000) { write(retried, soon(700)) } shouldBe
+                    SettledWriteExecutionOutcome.OutcomeUnknown(admitted.record.decisionId, "metadata_unavailable")
+            }
+            harness.leaseCounter.get() shouldBe 0
+            callbacks.get() shouldBe 0
+            assertNothingWritten(admitted)
+        }
+    }
+
     /** Claim and cancellation waiting on the receipt row of a transaction that is still open. */
     fun verifyReceiptContention() {
         harness.withScenario {
@@ -165,6 +181,8 @@ internal class WriterDeadlineScenarios(
 
     private companion object {
         val WAIT_REASONS = setOf("lock_timeout", "deadline_exceeded")
-        val EXPIRY_REASONS = setOf("deadline_exceeded", "writer_unavailable")
+
+        // The server's own lock timeout and this process's deadline fall within a millisecond of each other.
+        val EXPIRY_REASONS = setOf("deadline_exceeded", "writer_unavailable", "writer_query_unavailable")
     }
 }

@@ -167,8 +167,7 @@ internal class ScriptedWriter(
         every { store.recordTerminalOutcome(any(), any(), any()) } answers {
             TerminalRecordOutcome.Settled(AdmissionSamples.settled(current, thirdArg()))
         }
-        every { store.findAdmission(any()) } answers { current }
-        every { store.hasAnyClosedFence(any()) } returns false
+        every { store.readProgress(any(), any()) } answers { AdmissionProgress(current, anyFenceClosed = false) }
     }
 
     /** The admission metadata currently holds. */
