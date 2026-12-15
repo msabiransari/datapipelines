@@ -297,6 +297,21 @@ class WriteRecoverySweepIntegrationTest {
     }
 
     @Test
+    fun `the restore-hold gate refuses to run inside a metadata transaction`() {
+        RestoreHoldPermitScenarios.aMetadataTransactionNeverSpansTheHoldGate()
+    }
+
+    @Test
+    fun `commit-window permits outlive a hold, quiesce monotonically and are released only with covering paired evidence`() {
+        RestoreHoldPermitScenarios.permitsSurviveTheHoldAndOnlyQuiescedPermitsAreReleased()
+    }
+
+    @Test
+    fun `a worker thread routes every hold-gate statement to the worker pool, and the assembly governs its settlement`() {
+        RestoreHoldPermitScenarios.workerThreadsUseOnlyTheWorkerPool()
+    }
+
+    @Test
     fun `the repair pass re-enqueues admitted rows that lost their work, in bounded rotating pages`() {
         TransitionFixture(limits = WriteRecoveryLimits(maxRepairs = 2)).use { f ->
             repeat(5) { f.admit("w-$it", grantId = "g-$it") }
