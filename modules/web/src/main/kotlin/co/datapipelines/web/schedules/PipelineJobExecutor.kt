@@ -390,12 +390,12 @@ class PipelineJobExecutor(
     @Suppress("LongParameterList")
     private fun buildScheduledRequest(
         launch: Launch,
-        workspace: WorkspaceRecord,
+        workspace: Workspace,
         principal: AuthenticatedPrincipal,
         pipelineId: UUID,
         version: Int,
-        executable: ExecutablePipelineVersion,
-        reference: java.time.ZonedDateTime,
+        executable: PipelineService.ExecutablePipeline,
+        reference: ExecutionReference,
         frozenParameters: Map<String, JsonNode>?,
         resolvedRetention: co.datapipelines.executor.ResolvedResultRetention?,
     ): ExecuteRequest =
@@ -430,7 +430,7 @@ class PipelineJobExecutor(
     private fun resolveScheduleRetention(
         workspaceId: UUID,
         pipelineName: String,
-        executable: ExecutablePipelineVersion,
+        executable: PipelineService.ExecutablePipeline,
     ): ScheduleRetentionOutcome {
         val resultSettings = executable.pipeline.settings.result
         if (resultRetentionPolicy == null && resultSettings?.isPolicyControlled != true) {

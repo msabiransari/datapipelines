@@ -142,13 +142,13 @@ class ResultSettingsMcpToolTest {
         val record = PipelineRecord(pipelineId, parsed.name, "Long MCP", "d", userId, 1, Instant.EPOCH, Instant.EPOCH)
         val executable =
             PipelineService.ExecutablePipeline(
-                record,
-                1,
-                parsed,
-                longBody,
-                "sha256:longhash",
-                PipelineVersionStatus.RELEASED,
-                false,
+                record = record,
+                version = 1,
+                pipeline = parsed,
+                bodyJson = longBody,
+                bodyHash = "sha256:longhash",
+                status = PipelineVersionStatus.RELEASED,
+                writesManagedLake = false,
             )
         val pipelineService = mockk<PipelineService>()
         val executor = mockk<PipelineExecutor>()

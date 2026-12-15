@@ -427,7 +427,7 @@ class PublishedEndpointServeService(
 
     private fun resolveEndpointRetention(
         workspaceId: UUID,
-        version: co.datapipelines.pipeline.ExecutablePipelineVersion,
+        version: PipelineService.ExecutablePipeline,
         callerTtlSeconds: Long?,
     ): EndpointRetentionResolution =
         try {
