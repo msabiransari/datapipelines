@@ -190,19 +190,11 @@ class WriteRestoreHolds internal constructor(
         while (deadlineNanos - System.nanoTime() > 0L && eligible.hasNext()) {
             val stored = eligible.next()
             val permit = stored.permit
-            when (probePermit(datasourceId, stored, deadlineNanos)) {
-                is WriterLookupOutcome.Found -> {
-                    store.deletePermit(permit.permitId, datasourceId, permit.holdEpoch)
-                    deletedAny = true
-                }
-
-                is WriterLookupOutcome.WriterUnavailable -> {
-                    break
-                }
-
-                else -> {
-                    Unit
-                }
+            val outcome = probePermit(datasourceId, stored, deadlineNanos)
+            if (outcome is WriterLookupOutcome.WriterUnavailable) break
+            if (outcome is WriterLookupOutcome.Found) {
+                store.deletePermit(permit.permitId, datasourceId, permit.holdEpoch)
+                deletedAny = true
             }
         }
         return if (deletedAny) drainStatus(datasourceId) else toDrainStatus(snapshot)
