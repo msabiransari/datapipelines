@@ -315,7 +315,15 @@ internal object DmlNodeRuns {
             sink.accept(result.columns, result.rows.asSequence())
             return NodeResult.of(nodeId = node.id, rowsOut = result.written, startedAt = startedAt, callerResultRef = null)
         }
-        val stored = resultStore.materializeRows(ctx.executionId, result.columns, result.rows.asSequence(), ctx.resultTtlSeconds)
+        val stored =
+            resultStore.materializeRows(
+                ctx.executionId,
+                result.columns,
+                result.rows.asSequence(),
+                ctx.resultTtlSeconds,
+                OperationObserver.NONE,
+                ctx.resultRetention,
+            )
         return NodeResult.of(
             nodeId = node.id,
             rowsOut = result.written,

@@ -7,6 +7,7 @@ import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.KeyRetentionPurge
 import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.ExecutionEventRetention
+import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.web.dashboards.runtime.DashboardRefreshRetention
 import co.datapipelines.web.endpoints.ExecutionCaptureRetention
@@ -217,8 +218,20 @@ class ExecutionEventRetentionSchedulerTest {
     @Test
     fun `every step's escaped failure is counted once under its own job - never a quiet tick`() {
         val registry = SimpleMeterRegistry()
+        val resultRetention = mockk<ResultRetentionCleanup>(relaxed = true)
         val counted =
-            ExecutionEventRetentionScheduler(events, keys, audit, dashboards, evaluationSweeper, evaluations, registry, capture, mfa)
+            ExecutionEventRetentionScheduler(
+                events,
+                keys,
+                audit,
+                dashboards,
+                evaluationSweeper,
+                evaluations,
+                registry,
+                capture,
+                mfa,
+                resultRetention,
+            )
         // Read before anything below registers a counter by reading it: the closed tag set, as built.
         registry
             .find(ScheduledJob.FAILED_TICK_METER)
@@ -236,6 +249,7 @@ class ExecutionEventRetentionSchedulerTest {
         every { evaluations.retainOnce() } throws IllegalStateException("d")
         every { capture.retainOnce() } throws IllegalStateException("g")
         every { mfa.purgeOnce() } throws IllegalStateException("h")
+        every { resultRetention.sweepOnce() } throws IllegalStateException("r")
         every { audit.purgeOnce() } throws IllegalStateException("f")
         counted.retain()
 
@@ -270,6 +284,7 @@ class ExecutionEventRetentionSchedulerTest {
                 "parameter_evaluation_retention",
                 "capture_retention",
                 "mfa_retention",
+                "result_retention",
                 "keys_purge",
                 "audit_retention",
             )

@@ -100,6 +100,8 @@ class ConfigValidatorCheckCountTest {
                 "modules/app/src/main/kotlin/co/datapipelines/config/MetadataDatabaseRules.kt",
                 // #1237 — OAuth toggle origin and shared MFA rate-limit bounds, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/AuthOAuthRules.kt",
+                // #1287 — result retention durations, opt-in, workspace budgets, and bindings, split out for the same size reason.
+                "modules/app/src/main/kotlin/co/datapipelines/config/ResultRetentionRules.kt",
             )
     }
 }

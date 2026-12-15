@@ -360,6 +360,8 @@ class WebSurfaceConfiguration {
         subPipelineRunner: SubPipelineRunner,
         eventRecorder: ExecutionEventRecorder,
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
     ): ExecutionStreamLauncher =
         ExecutionStreamLauncher(
             lakeAppendPort = lakeAppendPort,
@@ -391,6 +393,8 @@ class WebSurfaceConfiguration {
             scriptSupport = scriptSupport,
             eventRecorder = eventRecorder,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy,
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     /**
@@ -426,6 +430,8 @@ class WebSurfaceConfiguration {
         subPipelineRunner: SubPipelineRunner,
         eventRecorder: ExecutionEventRecorder,
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
     ): RecordingExecutionRunner =
         RecordingExecutionRunner(
             lakeAppendPort = lakeAppendPort,
@@ -454,6 +460,8 @@ class WebSurfaceConfiguration {
             // This runner serves the writable roots the stream does not: MCP runs, published
             // endpoints and the scheduler — same planner, same run-admission gate.
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy,
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     /**

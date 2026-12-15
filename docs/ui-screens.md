@@ -927,7 +927,11 @@ path that drove them, are gone.
 **2 — Reading column** (`.tplx-read`, the wider one). *Overview*: the chips (`v<n>`, the draft /
 released state, node count, `tempdb · <engine>`, datasource count), the description at a **78ch
 measure**, and a key/value strip — Datasources (name + dialect, each linked to its detail),
-Templates (`id@version`, each linked into §4.6), Created (when · by whom), Last run (status chip
+Templates (`id@version`, each linked into §4.6), Result reuse and Result retention (read-only
+display for the selected version, #1287 — marking declared reuse inactive in R01, distinguishing
+omitted caller-controlled retention, cached default `SHORT`, and explicit profiles, reactive to
+in-page version switches and reloads, escaped via `x-text`, with no edit or save control), Created
+(when · by whom), Last run (status chip
 · duration · rows · relative time, linking to the execution). *Parameters*: name / type /
 default with a `required` chip, a table **as wide as its content** with its own 22rem scroll.
 The one-row **"Settings" table is gone** — the staging engine is a chip.

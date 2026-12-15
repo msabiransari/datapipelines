@@ -14,6 +14,7 @@ import co.datapipelines.events.NodeProgress
 import co.datapipelines.events.NodeStarted
 import co.datapipelines.events.PipelineCompleted
 import co.datapipelines.events.PipelineFailed
+import co.datapipelines.pipeline.CallerNodeResolver
 import co.datapipelines.pipeline.NodeSource
 import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -24,6 +25,7 @@ import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.typesystem.DatapipelinesException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +45,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import org.springframework.dao.DataAccessException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -118,6 +121,10 @@ class PipelineExecutor(
      * runtime without a pipeline resolver) keeps today's per-statement autocommit behaviour.
      */
     private val localWritePlanner: LocalWritePlanner? = null,
+    /** #1287 — local result retention policy for root execution admission when not pre-resolved by a surface. */
+    private val resultRetentionPolicy: ResultRetentionPolicy = ResultRetentionPolicy(config.result),
+    /** #1287 — atomic per-workspace Redis budget tracker for policy-controlled caller results. */
+    private val resultBudgetTracker: ResultBudgetTracker = ResultBudgetTracker.NONE,
 ) {
     /**
      * Runs one execution end to end (§5.1).
@@ -148,7 +155,6 @@ class PipelineExecutor(
         }
     }
 
-    @Suppress("LongMethod")
     private suspend fun runExecution(
         executionId: UUID,
         request: ExecuteRequest,
@@ -180,7 +186,28 @@ class PipelineExecutor(
         // with no execution at all. Every surface also checks it earlier; this is the last line.
         RequestBodyAdmission.check(request.pipeline, request.requestBody, request.parameters.keys)
         val context = RunContext.create(config.orgContext, request.pipeline, request.parameters, executionId, startedAt, calculatorKinds)
-        val run = ExecutionRun(executionId, request, plan, startedAt, context)
+        val run = ExecutionRun(executionId, request, plan, startedAt, context, resolveRootRetention(request))
+        // #1287: nothing runs between taking the workspace's result reservation and this `finally` — a refused
+        // `execution_started` or a cancellation before the first node releases it like any later exit.
+        var reservedBudgetWorkspace: UUID? = null
+        return try {
+            reserveResultBudgetIfNeeded(run, onReserved = { reservedBudgetWorkspace = it })
+            runAdmitted(run)
+        } finally {
+            releaseUncommittedBudget(reservedBudgetWorkspace, run)
+        }
+    }
+
+    /**
+     * An admitted execution, from `execution_started` to its one terminal event. The start event is emitted
+     * OUTSIDE the `try` below: an execution whose start could not be announced has no terminal event either.
+     */
+    @Suppress("LongMethod")
+    private suspend fun runAdmitted(run: ExecutionRun): ExecutionResult {
+        val executionId = run.executionId
+        val request = run.request
+        val context = run.context
+        val startedAt = run.startedAt
 
         // §5.1 step 4 before steps 8-10: `execution_started` precedes every allocation whose
         // failure §8.2 names (`staging.creation_failed`, `staging.engine_unavailable`). Creating
@@ -280,7 +307,7 @@ class PipelineExecutor(
                     val beat = launch(dispatcher.context) { heartbeat(run) }
                     val pump = launch(dispatcher.context) { pumpProgress(run, ctx) }
                     try {
-                        val results = runNodes(plan.dag, ctx, run)
+                        val results = runNodes(run.plan.dag, ctx, run)
                         succeed(run, results)
                     } finally {
                         poller.cancel()
@@ -437,8 +464,11 @@ class PipelineExecutor(
         // lines are the one gap in the execution's correlation.
         val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
         val lease = ctx.physicalWorker?.invoke()
-        val body = scope.async { nodeRunner.run(node, ctx, startedAt) }
+        // Started only once recorded as the caller body: a body that times out at once is still one the run can see.
+        val body = scope.async(start = CoroutineStart.LAZY) { nodeRunner.run(node, ctx, startedAt) }
         if (lease != null) body.invokeOnCompletion { lease.close() }
+        if (node.id == run.plan.callerNodeId) run.callerBody = body
+        body.start()
         try {
             return withTimeout(seconds.seconds) { body.await() }
         } catch (e: TimeoutCancellationException) {
@@ -781,11 +811,24 @@ class PipelineExecutor(
             )
         }
         // §6.4.2: built from the **stored** result, never from the ResultSet.
-        if (!provisional) {
-            view?.let { emit(DataReady.from(run.request.pipelineId, it, resultUrls.urlFor(run.executionId), run.resultTtlSeconds(config))) }
-        }
+        if (!provisional && view != null) announceResult(run, view)
         metrics.executionFinished(run.request.pipelineId, ExecutionStatus.SUCCESS, run.elapsed(completedAt))
         return run.result(ExecutionStatus.SUCCESS, stats, resultRef, completedAt)
+    }
+
+    /**
+     * Announces an ordinary run's stored result, and only then marks it delivered (#1287): a result nobody was
+     * told about is discarded with its workspace charge. Both steps run under [NonCancellable], because an emit
+     * that has already reached the stream may still end by rethrowing a cancellation — and an announced result
+     * must never be deleted.
+     */
+    private suspend fun announceResult(
+        run: ExecutionRun,
+        view: StoredResultView,
+    ) = withContext(NonCancellable) {
+        val ttl = view.ttlSeconds ?: run.resultTtlSeconds(config)
+        emit(DataReady.from(run.request.pipelineId, view, resultUrls.urlFor(run.executionId), ttl))
+        run.resultCommitted.set(true)
     }
 
     /**
@@ -885,7 +928,9 @@ class PipelineExecutor(
         if (!run.dataReadyPending.compareAndSet(true, false)) return
         withContext(NonCancellable) {
             try {
-                emit(DataReady.from(run.request.pipelineId, delivery.view, delivery.url, run.resultTtlSeconds(config)))
+                val ttl = delivery.view.ttlSeconds ?: run.resultTtlSeconds(config)
+                emit(DataReady.from(run.request.pipelineId, delivery.view, delivery.url, ttl))
+                run.resultCommitted.set(true)
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Exception,
             ) {
@@ -1410,6 +1455,7 @@ class PipelineExecutor(
             values = values,
             warnings = run.warnings,
             resultTtlSeconds = run.resultTtlSeconds(config),
+            resultRetention = run.resolvedRetention,
             renderBudgetChars = config.renderOutputBudgetChars(budgetMb),
             stagingMaxMemoryMb = budgetMb,
             tempdbDialect = tempdbDialect,
@@ -1484,6 +1530,143 @@ class PipelineExecutor(
         }
     }
 
+    private fun resolveRootRetention(request: ExecuteRequest): ResolvedResultRetention? {
+        if (request.rootExecutionId != null || request.directSink != null) return null
+        request.resolvedResultRetention?.let { return it }
+        return try {
+            resultRetentionPolicy.resolveForExecution(
+                workspaceId = request.workspaceId,
+                pipelineName = request.pipeline.name,
+                bodyHash = request.lakeExecutionMetadata?.bodyHash,
+                resultSettings = request.pipeline.settings.result,
+                callerRequestedTtlSeconds = request.resultTtlSeconds,
+            )
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                metrics.resultPolicyRefused(e.details["reason"]?.toString() ?: ResultPolicyReasons.DATA_CLASS)
+            }
+            throw e
+        }
+    }
+
+    /**
+     * Takes the workspace's result reservation for a policy-controlled caller result, before any event or work
+     * (#1287). [onReserved] is called INSIDE the dispatched block: `withContext` drops its result when the caller
+     * was cancelled meanwhile, so a value returned from here could be lost with the reservation already held
+     * (the same trap as the staging open, #795 F5).
+     *
+     * A budget store that does not answer refuses the run with `result.storage_unavailable` — never an
+     * unbudgeted run. The message is fixed: the driver's own text can name the internal Redis host. The
+     * reservation may still have landed before the failure, so it is released like one that did.
+     */
+    private suspend fun reserveResultBudgetIfNeeded(
+        run: ExecutionRun,
+        onReserved: (UUID) -> Unit,
+    ) {
+        val retention = run.resolvedRetention?.takeIf { it.isPolicyControlled } ?: return
+        if (!CallerNodeResolver.hasCallerNode(run.request.pipeline)) return
+        val workspaceId = retention.workspaceId ?: run.request.workspaceId
+        val outcome =
+            withContext(dispatcher.context) {
+                try {
+                    resultBudgetTracker
+                        .reserve(
+                            workspaceId = workspaceId,
+                            executionId = run.executionId,
+                            reservedBytes = config.result.maxSizeBytes,
+                            budget = retention.budget ?: config.result.budgetFor(workspaceId),
+                            leaseExpiresAt = run.startedAt.plusSeconds(config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS),
+                        ).also { if (it is BudgetReservationOutcome.Admitted) onReserved(workspaceId) }
+                } catch (e: DataAccessException) {
+                    onReserved(workspaceId)
+                    throw DatapipelinesException(
+                        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+                        message = "Result storage is unavailable; workspace result capacity could not be reserved.",
+                        details = mapOf("execution_id" to run.executionId.toString(), "reason" to "budget_store_unavailable"),
+                        cause = e,
+                    )
+                }
+            }
+        if (outcome is BudgetReservationOutcome.Exhausted) {
+            metrics.resultPolicyRefused(ResultPolicyReasons.BUDGET)
+            throw resultRetentionPolicy.policyUnavailable(
+                requireNotNull(retention.profile),
+                ResultPolicyReasons.BUDGET,
+                "Workspace result retention budget is exhausted (${outcome.limit}).",
+            )
+        }
+    }
+
+    /**
+     * Ends the reservation of a run that announced no result (#1287): the stored rows and header go first,
+     * the workspace charge after them.
+     *
+     * A caller node abandoned at its deadline ([runWithNodeDeadline]) can still be writing. Until its body ends the
+     * whole reservation stays — the fill slot and the byte charge — held as abandoned under a lease renewed while it
+     * runs, so no admission counts on capacity a late write is about to use. When the body ends, its result is
+     * deleted and only then released. The body is read BEFORE the hold: one that ends in between is still covered.
+     */
+    private suspend fun releaseUncommittedBudget(
+        workspaceId: UUID?,
+        run: ExecutionRun,
+    ) {
+        if (workspaceId == null || run.resultCommitted.get()) return
+        val stillWriting = run.callerBody?.takeUnless { it.isCompleted }
+        if (stillWriting == null) {
+            withContext(NonCancellable + dispatcher.context) { discardUndelivered(workspaceId, run.executionId) }
+            return
+        }
+        withContext(NonCancellable + dispatcher.context) { holdAbandoned(workspaceId, run.executionId) }
+        if (stillWriting.isCompleted) {
+            withContext(NonCancellable + dispatcher.context) { discardUndelivered(workspaceId, run.executionId) }
+            return
+        }
+        CoroutineScope(dispatcher.context + SupervisorJob()).launch {
+            try {
+                while (!stillWriting.isCompleted) {
+                    withTimeoutOrNull(ABANDONED_LEASE_RENEWAL) { stillWriting.join() } ?: holdAbandoned(workspaceId, run.executionId)
+                }
+            } finally {
+                discardUndelivered(workspaceId, run.executionId)
+            }
+        }
+    }
+
+    /** Holds or renews an abandoned writer's reservation for one more execution timeout plus slack. Never throws. */
+    private fun holdAbandoned(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        val leaseExpiresAt = Instant.now().plusSeconds(config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS)
+        runCatching { resultBudgetTracker.holdAbandoned(workspaceId, executionId, leaseExpiresAt) }.onFailure {
+            LOG.warn("Reservation of abandoned caller of execution {} was not renewed ({})", executionId, it.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Deletes the stored result, then releases its charge — in that order, and the second only when the first
+     * succeeded: bytes that could not be deleted stay charged and are marked pending discard, which the retention
+     * cleanup deletes and releases once the store answers again. Never throws.
+     */
+    private fun discardUndelivered(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        val deleted = runCatching { resultStore.discard(resultStore.keyFor(executionId)) }
+        if (deleted.isFailure) {
+            runCatching { resultBudgetTracker.markPendingDiscard(workspaceId, executionId) }
+            LOG.warn(
+                "Undelivered result of execution {} was not deleted ({}); its workspace charge is kept for cleanup",
+                executionId,
+                deleted.exceptionOrNull()?.javaClass?.simpleName,
+            )
+            return
+        }
+        runCatching { resultBudgetTracker.release(workspaceId, executionId) }.onFailure {
+            LOG.warn("Workspace charge of execution {} was not released ({}); expiry frees it", executionId, it.javaClass.simpleName)
+        }
+    }
+
     private suspend fun emit(event: ExecutionEvent) = eventEmitter.emit(event)
 
     private companion object {
@@ -1491,6 +1674,12 @@ class PipelineExecutor(
 
         /** Bound on [familyAbortReason]'s cause walk — one link per composition generation, plus slack. */
         const val MAX_CAUSE_DEPTH = 32
+
+        /** Slack added to the execution timeout for in-flight workspace result budget leases (#1287). */
+        const val RESULT_BUDGET_LEASE_SLACK_SECONDS = 60L
+
+        /** How often an abandoned caller's held reservation is renewed while its body still runs (#1287). */
+        val ABANDONED_LEASE_RENEWAL = (RESULT_BUDGET_LEASE_SLACK_SECONDS / 2).coerceAtLeast(1).seconds
 
         /**
          * How often the progress pump looks for a due sample (149 §4) — a constant, not an
@@ -1514,9 +1703,18 @@ internal class ExecutionRun(
      * a moment earlier.
      */
     val context: RunContext,
+    /** #1287 — trusted server-resolved retention outcome for a root non-direct execution. */
+    val resolvedRetention: ResolvedResultRetention? = null,
 ) {
     val stats = NodeStatsCollector()
     val warnings = WarningSink()
+
+    /** #1287 — the stored caller result was announced (`data_ready`): its bytes and its workspace charge stay. */
+    val resultCommitted = AtomicBoolean()
+
+    /** #1287 — the detached body of the caller node, which can outlive the run when its deadline abandoned it. */
+    @Volatile
+    var callerBody: Deferred<NodeResult>? = null
 
     /**
      * (write-transactions §3.3) The family's local write transaction — set by the ROOT's
@@ -1560,7 +1758,8 @@ internal class ExecutionRun(
 
     fun elapsedMsAt(at: Instant): Long = elapsed(at).toMillis()
 
-    fun resultTtlSeconds(config: ExecutorConfig): Long = config.result.effectiveTtlSeconds(request.resultTtlSeconds)
+    fun resultTtlSeconds(config: ExecutorConfig): Long =
+        resolvedRetention?.ttlSeconds ?: config.result.effectiveTtlSeconds(request.resultTtlSeconds)
 
     /**
      * Emits a terminal event at most once (§12.1): "whichever of `pipeline_completed` /
@@ -1667,6 +1866,8 @@ fun pipelineExecutor(
      * datasource registry and `max-composition-depth`; left null, no run enrolls.
      */
     localWritePlanner: LocalWritePlanner? = null,
+    resultRetentionPolicy: ResultRetentionPolicy = ResultRetentionPolicy(config.result),
+    resultBudgetTracker: ResultBudgetTracker = ResultBudgetTracker.NONE,
 ): PipelineExecutor =
     PipelineExecutor(
         nodeRunner =
@@ -1696,4 +1897,6 @@ fun pipelineExecutor(
         lakeAppendPort = lakeAppendPort,
         calculatorKinds = calculatorKinds,
         localWritePlanner = localWritePlanner,
+        resultRetentionPolicy = resultRetentionPolicy,
+        resultBudgetTracker = resultBudgetTracker,
     )

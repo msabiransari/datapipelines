@@ -161,6 +161,33 @@ internal object PipelineToolPayloads {
         """{"type": "object", "description": "$REQUEST_BODY_DESCRIPTION", "properties": """ +
             """{"required": {"type": "boolean", "default": false, "description": "$REQUEST_BODY_REQUIRED_DESCRIPTION"}}}"""
 
+    /** The §6.2.4 `settings` property (#1287), shared verbatim by both authoring input schemas. */
+    const val SETTINGS_DESCRIPTION: String =
+        "Pipeline-level execution settings (tempdb, query_timeout_seconds, result). Optional settings.result " +
+            "declares result reuse (cache: boolean, false by default; declared reuse is inactive in R01 and " +
+            "runs independently) and a named retention profile (retention: SHORT, STANDARD, LONG, or EXTENDED; " +
+            "cache=true with omitted retention defaults to SHORT; omitted result preserves caller-controlled TTL)."
+
+    const val SETTINGS_RESULT_DESCRIPTION: String =
+        "Optional result reuse and retention declaration (pipeline-contract §5.4). Both cache: true and an explicit " +
+            "retention require a caller output node. Only cache: true is refused with a local DML, DDL, datasource " +
+            "write-back, or managed delivery; a pipeline without it may declare retention there. Unknown nested keys and " +
+            "nulls are refused."
+
+    const val SETTINGS_RESULT_CACHE_DESCRIPTION: String =
+        "Declare intent to reuse results (default false). In R01 each call still executes independently without sharing."
+
+    const val SETTINGS_RESULT_RETENTION_DESCRIPTION: String =
+        "Named result retention profile (uppercase). SHORT and STANDARD are allowed by default; LONG and EXTENDED " +
+            "require explicit local deployment policy approval."
+
+    val SETTINGS_PROPERTY: String =
+        """{"type": "object", "description": "$SETTINGS_DESCRIPTION", "properties": {"result": """ +
+            """{"type": "object", "description": "$SETTINGS_RESULT_DESCRIPTION", "properties": {""" +
+            """"cache": {"type": "boolean", "description": "$SETTINGS_RESULT_CACHE_DESCRIPTION"}, """ +
+            """"retention": {"type": "string", "enum": ["SHORT", "STANDARD", "LONG", "EXTENDED"], """ +
+            """"description": "$SETTINGS_RESULT_RETENTION_DESCRIPTION"}}, "additionalProperties": false}}}"""
+
     /** The §6.2.4 `checks` description (140, pipeline-contract §3.3), restated verbatim by both tools. */
     const val CHECKS_DESCRIPTION: String =
         "Release checks (pipeline-contract §3.3): at most 20 objects, each {id, name, datasource, sql, expected} — " +
@@ -259,7 +286,7 @@ class PipelinesCreateTool(
                 "display_name": {"type": "string"},
                 "description": {"type": "string"},
                 "parameters": {"type": "object", "description": "${PipelineToolPayloads.PARAMETERS_DESCRIPTION}"},
-                "settings": {"type": "object", "description": "Pipeline-level execution settings (e.g., tempdb engine)."},
+                "settings": ${PipelineToolPayloads.SETTINGS_PROPERTY},
                 "nodes": {"type": "array", "description": "${PipelineToolPayloads.NODES_DESCRIPTION}"},
                 "checks": {"type": "array", "description": "${PipelineToolPayloads.CHECKS_DESCRIPTION}"},
                 "request_body": ${PipelineToolPayloads.REQUEST_BODY_PROPERTY},
@@ -353,7 +380,7 @@ class PipelinesUpdateTool(
                 "display_name": {"type": "string"},
                 "description": {"type": "string"},
                 "parameters": {"type": "object", "description": "${PipelineToolPayloads.PARAMETERS_DESCRIPTION}"},
-                "settings": {"type": "object", "description": "Pipeline-level execution settings (e.g., tempdb engine)."},
+                "settings": ${PipelineToolPayloads.SETTINGS_PROPERTY},
                 "nodes": {"type": "array", "description": "${PipelineToolPayloads.NODES_DESCRIPTION}"},
                 "checks": {"type": "array", "description": "${PipelineToolPayloads.CHECKS_DESCRIPTION}"},
                 "request_body": ${PipelineToolPayloads.REQUEST_BODY_PROPERTY},

@@ -22,9 +22,13 @@ import co.datapipelines.executor.ExecutionResult
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorConfig
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.RetentionBinding
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.Parameter
 import co.datapipelines.pipeline.Pipeline
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineService
@@ -32,6 +36,8 @@ import co.datapipelines.pipeline.PipelineSettings
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.ResultRetentionProfile
+import co.datapipelines.pipeline.ResultSettings
 import co.datapipelines.scheduler.Admission
 import co.datapipelines.scheduler.ExecutionOutcome
 import co.datapipelines.scheduler.Launch
@@ -100,21 +106,24 @@ class PipelineJobExecutorTest {
     private val executorConfig = mockk<ExecutorConfig>()
     private val adapter = executor(draftsEligible = false)
 
-    private fun executor(draftsEligible: Boolean) =
-        PipelineJobExecutor(
-            pipelines = pipelines,
-            pipelineService = pipelineService,
-            authoring = AuthoringGuard(draftsEligible),
-            workspaces = workspaces,
-            users = users,
-            runner = runner,
-            executions = executions,
-            events = events,
-            lens = mockk(),
-            executorConfig = executorConfig,
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            mapper = mapper,
-        )
+    private fun executor(
+        draftsEligible: Boolean,
+        retentionPolicy: ResultRetentionPolicy? = null,
+    ) = PipelineJobExecutor(
+        pipelines = pipelines,
+        pipelineService = pipelineService,
+        authoring = AuthoringGuard(draftsEligible),
+        workspaces = workspaces,
+        users = users,
+        runner = runner,
+        executions = executions,
+        events = events,
+        lens = mockk(),
+        executorConfig = executorConfig,
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        mapper = mapper,
+        resultRetentionPolicy = retentionPolicy,
+    )
 
     private val workspace = Workspace(UUID.randomUUID(), "acme", "Acme", false, null, false, Instant.EPOCH)
     private val executionId = UUID.randomUUID()
@@ -600,6 +609,58 @@ class PipelineJobExecutorTest {
     }
 
     @Test
+    fun `start - a budget store outage names its code and does not block the schedule (#1287)`() {
+        val released = launchable(status = PipelineVersionStatus.RELEASED, currentVersion = 1)
+        coEvery { runner.run(any(), any(), any(), any(), any()) } throws
+            DatapipelinesException(PipelineErrorCodes.Result.STORAGE_UNAVAILABLE, "Result storage is unavailable.")
+
+        val refused = adapter.start(launchOf(released)).shouldBeInstanceOf<StartOutcome.NotStarted>()
+
+        refused.reason shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+        refused.block shouldBe false
+        refused.message shouldBe "Result storage is unavailable."
+    }
+
+    @Test
+    fun `start - an omitted result setting keeps the schedule's maximum, an explicit profile wins over it (#1287)`() {
+        val binding = RetentionBinding("approved", setOf(ResultRetentionProfile.LONG))
+        // A maximum no profile shares, so neither answer can pass for the other.
+        val config = ResultConfig(ttlMaxSeconds = 2_400, retentionBindings = mapOf(workspace.id to mapOf("a/p" to binding)))
+
+        requestFor(settings = null, config).let {
+            it.resultTtlSeconds shouldBe 2_400L
+            it.resolvedResultRetention?.ttlSeconds shouldBe 2_400L
+            it.resolvedResultRetention?.isPolicyControlled shouldBe false
+        }
+        requestFor(ResultSettings(retention = ResultRetentionProfile.LONG), config).let {
+            it.resolvedResultRetention?.ttlSeconds shouldBe 86_400L
+            it.resolvedResultRetention?.isPolicyControlled shouldBe true
+        }
+        val unbound = config.copy(retentionBindings = emptyMap())
+        requestFor(ResultSettings(retention = ResultRetentionProfile.STANDARD), unbound).let {
+            it.resolvedResultRetention?.ttlSeconds shouldBe 3_600L
+            it.resolvedResultRetention?.isPolicyControlled shouldBe true
+        }
+    }
+
+    /** The request a schedule hands the runner for a pipeline declaring [settings] under [config]. */
+    private fun requestFor(
+        settings: ResultSettings?,
+        config: ResultConfig,
+    ): ExecuteRequest {
+        val base = launchable(status = PipelineVersionStatus.RELEASED, currentVersion = 1)
+        val declared = base.copy(pipeline = base.pipeline.copy(settings = PipelineSettings(result = settings)))
+        every { pipelineService.findExecutable(workspace.id, ReadLens.Everything, base.record, 1) } returns declared
+        every { executorConfig.result } returns config
+        val requests = mutableListOf<ExecuteRequest>()
+        recordingRunner(requests)
+        executor(draftsEligible = false, retentionPolicy = ResultRetentionPolicy(config))
+            .start(launchOf(declared))
+            .shouldBeInstanceOf<StartOutcome.Started>()
+        return requests.single()
+    }
+
+    @Test
     fun `start - a bindings-carrying schedule whose snapshot lacks resolved_parameters never launches raw (#269)`() {
         val bound = executable("as_of_date" to LogicalType.DATE)
         every { pipelines.findById(workspace.id, bound.record.id) } returns bound.record
@@ -724,9 +785,9 @@ class PipelineJobExecutorTest {
         )
 
     /** A runner that writes its RUNNING row at once (A14) and records the request. */
-    private fun recordingRunner() {
+    private fun recordingRunner(requests: MutableList<ExecuteRequest> = mutableListOf()) {
         coEvery { runner.run(any(), any(), any(), any(), any()) } coAnswers {
-            val request = firstArg<ExecuteRequest>()
+            val request = firstArg<ExecuteRequest>().also(requests::add)
             arg<(UUID) -> Unit>(4).invoke(requireNotNull(request.executionId))
             ExecutionResult(
                 executionId = request.executionId!!,

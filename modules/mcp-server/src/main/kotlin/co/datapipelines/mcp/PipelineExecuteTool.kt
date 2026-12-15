@@ -136,6 +136,10 @@ class PipelineExecuteTool(
      * shape, depth, size and duplicate rules are framework execute's and the published codec's.
      */
     private val bodyDecoder: StructuredBodyDecoder = StructuredBodyDecoder(),
+    /** #1287 — local result retention policy evaluated before MCP launch. */
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy =
+        co.datapipelines.executor.ResultRetentionPolicy(resultConfig),
+    private val executorMetrics: co.datapipelines.executor.ExecutorMetrics? = null,
 ) : McpTool {
     override val definition: McpSchema.Tool =
         McpTools.tool(
@@ -230,9 +234,10 @@ class PipelineExecuteTool(
             }
 
             is LaunchDecision.Start -> {
-                val started = request.copy(executionId = decision.executionId)
+                val retention = releasingOnRefusal(ctx, decision.executionId) { resolveRetention(workspace.id, record.name, executable) }
+                val started = request.copy(executionId = decision.executionId, resolvedResultRetention = retention)
                 auditLaunch(ctx, id, decision.executionId)
-                payload(started, execute(started, workspace))
+                payload(started, launch(started, workspace, ctx))
             }
         }
     }
@@ -258,6 +263,39 @@ class PipelineExecuteTool(
                 requestBody = request.requestBody,
             ),
         ) ?: LaunchDecision.Start(null)
+
+    /**
+     * Runs [step] for a fresh start; when it throws, the key reserved for an execution that never started is
+     * released before the refusal leaves, so the same key can be retried (#1287).
+     */
+    private inline fun <T> releasingOnRefusal(
+        ctx: McpToolContext,
+        executionId: UUID?,
+        step: () -> T,
+    ): T =
+        try {
+            step()
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            launcher?.releaseNeverStarted(ctx.principal.userId, ctx.idempotencyKey, executionId)
+            throw e
+        }
+
+    /**
+     * Executes a started request. The recording runner releases the key of a run that emitted nothing itself;
+     * without one nothing is ever recorded, so a failed run's key could only attach to a missing execution.
+     */
+    private fun launch(
+        request: ExecuteRequest,
+        workspace: WorkspaceContext,
+        ctx: McpToolContext,
+    ): ExecutionResult =
+        if (executionRunner != null) {
+            execute(request, workspace)
+        } else {
+            releasingOnRefusal(ctx, request.executionId) { execute(request, workspace) }
+        }
 
     /**
      * A retry that resolved to an existing reservation (§3.5): the ORIGINAL execution's payload,
@@ -312,9 +350,31 @@ class PipelineExecuteTool(
             "has_more" to view.hasMore,
             "result_url" to resultUrls.urlFor(record.executionId),
             "expires_at" to view.expiresAt,
-            "ttl_seconds" to resultConfig.effectiveTtlSeconds(null),
+            "ttl_seconds" to (view.ttlSeconds ?: resultConfig.effectiveTtlSeconds(null)),
         )
     }
+
+    private fun resolveRetention(
+        workspaceId: UUID,
+        pipelineName: String,
+        executable: PipelineService.ExecutablePipeline,
+    ): co.datapipelines.executor.ResolvedResultRetention =
+        try {
+            resultRetentionPolicy.resolveForExecution(
+                workspaceId = workspaceId,
+                pipelineName = pipelineName,
+                bodyHash = executable.bodyHash,
+                resultSettings = executable.pipeline.settings.result,
+                callerRequestedTtlSeconds = null,
+            )
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                executorMetrics?.resultPolicyRefused(
+                    e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                )
+            }
+            throw e
+        }
 
     /**
      * The `mcp.execution.launched` row — see [launchAudit]. A failure here must not stop the
@@ -437,7 +497,7 @@ class PipelineExecuteTool(
             "has_more" to view.hasMore,
             "result_url" to resultUrls.urlFor(result.executionId),
             "expires_at" to view.expiresAt,
-            "ttl_seconds" to resultConfig.effectiveTtlSeconds(null),
+            "ttl_seconds" to (view.ttlSeconds ?: resultConfig.effectiveTtlSeconds(null)),
         )
     }
 

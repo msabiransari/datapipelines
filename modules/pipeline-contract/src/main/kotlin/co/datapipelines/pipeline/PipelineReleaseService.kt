@@ -91,6 +91,8 @@ open class PipelineReleaseService(
     private val endpointVersions: EndpointVersionConsumers,
     /** #786 B.4 — the live schedules running a draft (development posture's CURRENT draft) refuse its purge too. */
     private val schedules: ScheduleConsumers,
+    /** #1287 — local result retention policy check before release; [ResultPolicyGate.ALLOW_ALL] in unit tests. */
+    private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
 ) {
     private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
 
@@ -196,6 +198,7 @@ open class PipelineReleaseService(
         val pipeline = deserializer.readOrThrow(bodyJson)
         requireStoredName(workspaceId, pipelineId, pipeline.name)
         validator.validateOrThrow(pipeline, workspaceId, allowDraftPipelineReferences = allowDraftChildren)
+        resultPolicyGate.requireForReleaseOrActivation(workspaceId, pipeline.name, snapshot.bodyHash, pipeline.settings.result)
 
         val overridden = runCheckGate(workspaceId, pipelineId, draft.version, pipeline, actor, overrideChecksReason)
         return Prepared(
@@ -212,6 +215,12 @@ open class PipelineReleaseService(
     /** Strict §12 validation of a prepared body, in the caller's transaction: children flipped in it now read RELEASED. */
     open fun revalidateStrict(prepared: Prepared) {
         validator.validateOrThrow(prepared.pipeline, prepared.workspaceId)
+        resultPolicyGate.requireForReleaseOrActivation(
+            prepared.workspaceId,
+            prepared.pipeline.name,
+            prepared.draft.bodyHash,
+            prepared.pipeline.settings.result,
+        )
     }
 
     /**

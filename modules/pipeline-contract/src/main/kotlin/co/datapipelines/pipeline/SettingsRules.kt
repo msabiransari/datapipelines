@@ -17,6 +17,9 @@ internal object SettingsRules {
     /** Node types that run a SQL statement (§4.6) — the only ones `query_timeout_seconds` fits. */
     private val STATEMENT_NODE_TYPES = setOf(NodeType.DQL, NodeType.DML, NodeType.DDL)
 
+    private const val RESULT_OUTPUT_REASON_NO_CALLER_OUTPUT = "no_caller_output"
+    private const val RESULT_OUTPUT_REASON_INELIGIBLE_GRAPH = "ineligible_graph"
+
     fun check(
         pipeline: Pipeline,
         nodeTimeoutMaxSeconds: Int,
@@ -25,10 +28,58 @@ internal object SettingsRules {
         into: FailureCollector,
     ) {
         checkTempdb(pipeline, into)
+        checkResultSettings(pipeline, into)
         checkNodeTimeouts(pipeline, nodeTimeoutMaxSeconds, into)
         checkPipelineQueryTimeout(pipeline, nodeQueryTimeoutMaxSeconds, into)
         checkNodeQueryTimeouts(pipeline, nodeTimeoutMaxSeconds, nodeTimeoutSeconds, nodeQueryTimeoutMaxSeconds, into)
     }
+
+    /**
+     * §12.8 (#1287) — `settings.result` output and local graph eligibility:
+     * 1. Refuse `cache: true` or explicit `retention` when the pipeline has no caller output (`no_caller_output`,
+     *    given precedence over `ineligible_graph`).
+     * 2. Otherwise refuse `cache: true` (`ineligible_graph`) when any local node has type DML or DDL,
+     *    output of type [NodeOutput.Datasource], or non-null `delivery`. No other local predicate emits this reason.
+     */
+    private fun checkResultSettings(
+        pipeline: Pipeline,
+        into: FailureCollector,
+    ) {
+        val result = pipeline.settings.result ?: return
+        if (!result.isPolicyControlled) return
+        val hasCaller = pipeline.nodes.any { it.isCallerNode }
+        if (!hasCaller) {
+            val path =
+                when {
+                    result.cacheEnabled && result.retention != null -> "settings.result"
+                    result.cacheEnabled -> "settings.result.cache"
+                    else -> "settings.result.retention"
+                }
+            into.add(
+                Validation.RESULT_OUTPUT_INVALID,
+                path,
+                "Result reuse and explicit retention require a caller output node.",
+                mapOf("reason" to RESULT_OUTPUT_REASON_NO_CALLER_OUTPUT),
+            )
+            return
+        }
+        if (result.cacheEnabled && hasLocalCacheExclusion(pipeline)) {
+            into.add(
+                Validation.RESULT_OUTPUT_INVALID,
+                "settings.result.cache",
+                "Result reuse cannot be enabled on a pipeline with DML, DDL, datasource writeback or lake delivery nodes.",
+                mapOf("reason" to RESULT_OUTPUT_REASON_INELIGIBLE_GRAPH),
+            )
+        }
+    }
+
+    private fun hasLocalCacheExclusion(pipeline: Pipeline): Boolean =
+        pipeline.nodes.any { node ->
+            node.type == NodeType.DML ||
+                node.type == NodeType.DDL ||
+                node.output is NodeOutput.Datasource ||
+                node.delivery != null
+        }
 
     /**
      * §12.8 / §5.3 (156, #2) — `settings.query_timeout_seconds` (the pipeline-wide statement

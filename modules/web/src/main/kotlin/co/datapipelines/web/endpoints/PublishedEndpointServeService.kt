@@ -134,6 +134,10 @@ class PublishedEndpointServeService(
      * the surface by hand, so both answer the same rule.
      */
     private val grants: EndpointGrants = EndpointGrants(bindings, authorizer, authoring),
+    /** #1287 — local result retention policy for published endpoint runs. */
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy =
+        co.datapipelines.executor.ResultRetentionPolicy(resultConfig),
+    private val executorMetrics: co.datapipelines.executor.ExecutorMetrics? = null,
 ) {
     private val log = LoggerFactory.getLogger(PublishedEndpointServeService::class.java)
 
@@ -411,7 +415,86 @@ class PublishedEndpointServeService(
         }
     }
 
+    private sealed interface EndpointRetentionResolution {
+        data class Resolved(
+            val retention: co.datapipelines.executor.ResolvedResultRetention,
+        ) : EndpointRetentionResolution
+
+        data class Refused(
+            val outcome: Outcome.Refused,
+        ) : EndpointRetentionResolution
+    }
+
+    private fun resolveEndpointRetention(
+        workspaceId: UUID,
+        version: PipelineService.ExecutablePipeline,
+        callerTtlSeconds: Long?,
+    ): EndpointRetentionResolution =
+        try {
+            EndpointRetentionResolution.Resolved(
+                resultRetentionPolicy.resolveForExecution(
+                    workspaceId = workspaceId,
+                    pipelineName = version.pipeline.name,
+                    bodyHash = version.bodyHash,
+                    resultSettings = version.pipeline.settings.result,
+                    callerRequestedTtlSeconds = callerTtlSeconds,
+                ),
+            )
+        } catch (e: co.datapipelines.typesystem.DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                executorMetrics?.resultPolicyRefused(
+                    e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                )
+                EndpointRetentionResolution.Refused(
+                    Outcome.Refused(
+                        HTTP_SERVICE_UNAVAILABLE,
+                        e.code,
+                        e.message ?: "Result retention policy is unavailable.",
+                        e.details,
+                    ),
+                )
+            } else {
+                throw e
+            }
+        }
+
+    @Suppress("LongParameterList")
+    private fun buildEndpointRequest(
+        endpoint: PublishedEndpoint,
+        pointed: Pointed,
+        principal: AuthenticatedPrincipal,
+        validated: EndpointRequestValidator.Outcome.Valid,
+        executionId: UUID,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
+    ): ExecuteRequest {
+        val version = pointed.executable
+        return ExecuteRequest(
+            pipelineId = pointed.pipelineId,
+            pipelineVersion = version.version,
+            pipeline = version.pipeline,
+            lakeExecutionMetadata =
+                co.datapipelines.pipeline.LakeExecutionMetadata
+                    .from(version),
+            lakeAppendGrant =
+                co.datapipelines.application.LakeAppendAuthorization.grant(
+                    principal,
+                    version.writesManagedLake,
+                    java.time.Instant.now(),
+                ),
+            userId = principal.userId,
+            workspaceId = endpoint.workspaceId,
+            parameters = validated.parameters,
+            resultTtlSeconds = validated.ttlSeconds,
+            triggeredVia = ExecutionTrigger.ENDPOINT,
+            executedByKeyKind = principal.executedByKeyKind(),
+            executionId = executionId,
+            readOnly = true,
+            resolvedResultRetention = resolvedRetention,
+        )
+    }
+
     /** Launch, await with the endpoint's timeout, and shape the answer (§5.4). */
+    @Suppress("ReturnCount")
     private fun run(
         endpoint: PublishedEndpoint,
         pointed: Pointed,
@@ -419,37 +502,13 @@ class PublishedEndpointServeService(
         validated: EndpointRequestValidator.Outcome.Valid,
     ): Outcome {
         val version = pointed.executable
-        // Minted here so the 202 can NAME the execution the caller must come back for.
+        val resolvedRetention =
+            when (val retention = resolveEndpointRetention(endpoint.workspaceId, version, validated.ttlSeconds)) {
+                is EndpointRetentionResolution.Resolved -> retention.retention
+                is EndpointRetentionResolution.Refused -> return retention.outcome
+            }
         val executionId = UUID.randomUUID()
-        val request =
-            ExecuteRequest(
-                pipelineId = pointed.pipelineId,
-                pipelineVersion = version.version,
-                pipeline = version.pipeline,
-                lakeExecutionMetadata =
-                    co.datapipelines.pipeline.LakeExecutionMetadata
-                        .from(version),
-                lakeAppendGrant =
-                    co.datapipelines.application.LakeAppendAuthorization.grant(
-                        principal,
-                        version.writesManagedLake,
-                        java.time.Instant.now(),
-                    ),
-                userId = principal.userId,
-                workspaceId = endpoint.workspaceId,
-                parameters = validated.parameters,
-                resultTtlSeconds = validated.ttlSeconds,
-                triggeredVia = ExecutionTrigger.ENDPOINT,
-                // D11 / #215 A.5: attributed to the key's own identity (`userId` above) and to the
-                // credential's kind — derived, never hard-coded. The run is the KEY's: the key reads
-                // it as its own, workspace admins see it, the key's creator does not.
-                executedByKeyKind = principal.executedByKeyKind(),
-                executionId = executionId,
-                // #463: a published GET reads only — the database refuses a write where the dialect can.
-                readOnly = true,
-                // rootExecutionId stays null on purpose: a root request takes a concurrency slot,
-                // and an endpoint serve must be governed by the same limits every other run is.
-            )
+        val request = buildEndpointRequest(endpoint, pointed, principal, validated, executionId, resolvedRetention)
 
         val deferred: Deferred<ExecutionResult> = scope.async { runner.run(request, endpoint.workspaceId, ExecutionTrigger.ENDPOINT) }
         val timeout = endpointsProperties.clampTimeout(pointed.api.body.timeoutSeconds)
@@ -503,12 +562,13 @@ class PublishedEndpointServeService(
                     throw e
                 }
             }
-        return if (result == null) accepted(executionId, validated) else served(result, validated)
+        return if (result == null) accepted(executionId, resolvedRetention) else served(result, validated, resolvedRetention)
     }
 
     private fun served(
         result: ExecutionResult,
         validated: EndpointRequestValidator.Outcome.Valid,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
     ): Outcome {
         val ref = result.resultRef
         if (ref == null) {
@@ -537,7 +597,7 @@ class PublishedEndpointServeService(
                     "has_more" to (page.rows.size.toLong() < view.totalRows),
                     "result_url" to resultUrls.urlFor(result.executionId),
                     "expires_at" to view.expiresAt.toString(),
-                    "ttl_seconds" to validated.ttlSeconds,
+                    "ttl_seconds" to (view.ttlSeconds ?: resolvedRetention.ttlSeconds),
                     "warnings" to view.warnings,
                 ),
         )
@@ -545,7 +605,7 @@ class PublishedEndpointServeService(
 
     private fun accepted(
         executionId: UUID,
-        validated: EndpointRequestValidator.Outcome.Valid,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
     ): Outcome =
         Outcome.Accepted(
             executionId = executionId,
@@ -554,9 +614,8 @@ class PublishedEndpointServeService(
                     "execution_id" to executionId.toString(),
                     "result_url" to resultUrls.urlFor(executionId),
                     "status_url" to resultUrls.urlFor(executionId).removeSuffix("/result"),
-                    // The TTL the result WILL be written with — the client's own clamp, so it
-                    // knows how long it has to come back rather than having to guess.
-                    "expires_at" to Instant.now().plusSeconds(validated.ttlSeconds).toString(),
+                    // The effective expiry the result WILL be written with (#1287).
+                    "expires_at" to resolvedRetention.expiresAtFrom(Instant.now()).toString(),
                 ),
         )
 

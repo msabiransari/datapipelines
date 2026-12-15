@@ -186,6 +186,9 @@ class ExecutionStreamLauncher(
      * null in module-slice wiring and unit tests, where the emitter's direct default applies.
      */
     private val eventRecorder: co.datapipelines.web.sse.ExecutionEventRecorder? = null,
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy? = null,
+    private val resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker =
+        co.datapipelines.executor.ResultBudgetTracker.NONE,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionStreamLauncher::class.java)
 
@@ -273,8 +276,9 @@ class ExecutionStreamLauncher(
             }
         }
         try {
-            val sse = SseEmitter(NEVER_TIMEOUT)
             val workspaceId = request.principal.requireWorkspace().id
+            val resolvedRetention = resolveRetention(request, workspaceId)
+            val sse = SseEmitter(NEVER_TIMEOUT)
             val context =
                 ExecutionContext(
                     pipelineId = request.pipelineId,
@@ -307,7 +311,7 @@ class ExecutionStreamLauncher(
             scope
                 .launch {
                     try {
-                        runExecution(executor, request, eventEmitter, sse, executionId, workspaceId, releaseNeverStarted)
+                        runExecution(executor, request, eventEmitter, sse, executionId, workspaceId, resolvedRetention, releaseNeverStarted)
                     } finally {
                         releaseNeverStarted()
                     }
@@ -349,6 +353,7 @@ class ExecutionStreamLauncher(
         sse: SseEmitter,
         executionId: UUID?,
         workspaceId: UUID,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention?,
         releaseNeverStarted: () -> Unit,
     ) {
         try {
@@ -374,6 +379,7 @@ class ExecutionStreamLauncher(
                         lakeExecutionMetadata = request.lakeExecutionMetadata,
                         executionId = executionId,
                         requestBody = request.requestBody,
+                        resolvedResultRetention = resolvedRetention,
                     ),
                 )
             recordResultColumns(result, emitter)
@@ -444,6 +450,37 @@ class ExecutionStreamLauncher(
         }.onFailure { log.warn("Result columns for execution {} not recorded.", result.executionId, it) }
     }
 
+    /** #1287 — the run's trusted retention outcome, resolved once before its executor exists. */
+    private fun resolveRetention(
+        request: ExecuteLaunch,
+        workspaceId: UUID,
+    ): co.datapipelines.executor.ResolvedResultRetention? {
+        val settings = request.pipeline.settings.result
+        val policy =
+            resultRetentionPolicy
+                ?: if (settings?.isPolicyControlled == true) {
+                    co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result)
+                } else {
+                    return null
+                }
+        return try {
+            policy.resolveForExecution(
+                workspaceId = workspaceId,
+                pipelineName = request.pipeline.name,
+                bodyHash = request.lakeExecutionMetadata?.bodyHash,
+                resultSettings = settings,
+                callerRequestedTtlSeconds = request.resultTtlSeconds,
+            )
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                executorMetrics.resultPolicyRefused(
+                    e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                )
+            }
+            throw e
+        }
+    }
+
     /**
      * One executor per run — see the class KDoc. The engine is the workspace's own (T24):
      * template resolution and the render caches are scoped to it.
@@ -471,6 +508,8 @@ class ExecutionStreamLauncher(
             scripts = scriptSupport,
             lakeAppendPort = lakeAppendPort,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result),
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     private companion object {

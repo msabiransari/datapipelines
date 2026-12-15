@@ -579,6 +579,10 @@ object ApiErrorCatalog {
                 "That download format isn't supported. Choose JSON, Arrow or CSV.",
             PipelineErrorCodes.Result.TOO_LARGE to
                 "This result is too large to return. Write it back to a database instead and return a summary.",
+            PipelineErrorCodes.Result.POLICY_UNAVAILABLE to
+                "This pipeline's result retention policy or workspace storage budget is not available right now.",
+            PipelineErrorCodes.Import.RESULT_POLICY_CONFLICT to
+                "This pipeline's result retention setting is not permitted by this deployment's configuration.",
             PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED to
                 "You're sending requests faster than we allow. Wait a moment and try again.",
             PipelineErrorCodes.Limits.RATE_LIMIT_UNAVAILABLE to
@@ -708,6 +712,8 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // 400: the payload is well-formed and was valid where it was authored — it is THIS
         // deployment's configuration that conflicts with it, and the fix is an operator's.
         PipelineErrorCodes.Import.CONTEXT_KEY_MISSING to HttpStatus.CONFLICT,
+        // #1287 §13.2: valid pipeline definition whose result retention setting conflicts with local deployment policy.
+        PipelineErrorCodes.Import.RESULT_POLICY_CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Execution.NOT_FOUND to HttpStatus.NOT_FOUND,
         PipelineErrorCodes.Execution.PARAMETER_REQUIRED to HttpStatus.BAD_REQUEST,
         // §13.3 / #1038 — the structured request body refused (reason in details, never a value).
@@ -822,6 +828,8 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // store, 503 like `pipeline.script.pool_exhausted`, against the family's 500. The row is what
         // keeps §10.3's unanswered replay read apart from the expiry's 410.
         PipelineErrorCodes.Result.STORAGE_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #1287 §13.10: local retention binding unavailable or workspace result budget exhausted before work.
+        PipelineErrorCodes.Result.POLICY_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
         PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED to HttpStatus.TOO_MANY_REQUESTS,
         // 083 — the fail-closed refusal shares the 429 and differs only in the code, so a
         // client back-off written against `rate_limit.*` needs no change to honour it.

@@ -109,6 +109,7 @@ class PipelineLifecycleConfiguration {
         // #786 B.4 — the live API versions and schedules that pin a draft refuse its purge (record §14, A39).
         endpointVersions: co.datapipelines.pipeline.EndpointVersionConsumers,
         schedules: co.datapipelines.pipeline.ScheduleConsumers,
+        resultPolicyGate: co.datapipelines.pipeline.ResultPolicyGate,
     ): PipelineReleaseService =
         PipelineReleaseService(
             pipelines,
@@ -119,6 +120,7 @@ class PipelineLifecycleConfiguration {
             dashboards = dashboards,
             endpointVersions = endpointVersions,
             schedules = schedules,
+            resultPolicyGate = resultPolicyGate,
         )
 
     /**
@@ -242,6 +244,7 @@ class PipelineLifecycleConfiguration {
         bounds: ReleaseBounds,
         // #873 §D.3 — the restore recheck walks below every live pin (the shared port, bound in ReleaseConfiguration).
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
+        resultPolicyGate: co.datapipelines.pipeline.ResultPolicyGate,
     ): PipelineService =
         PipelineService(
             pipelines,
@@ -259,5 +262,6 @@ class PipelineLifecycleConfiguration {
             templateIds = templateIds,
             maxBlockers = bounds.maxBlockers,
             restoreGuard = restoreGuard,
+            resultPolicyGate = resultPolicyGate,
         )
 }

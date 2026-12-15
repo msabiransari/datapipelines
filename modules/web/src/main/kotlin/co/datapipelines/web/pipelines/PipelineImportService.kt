@@ -2,6 +2,8 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.executor.MAX_RECORDED_COLUMN_NAME_LENGTH
 import co.datapipelines.executor.MAX_RECORDED_SCHEMA_COLUMNS
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.CreateLifecycle
 import co.datapipelines.pipeline.DryRenderOutcome
@@ -91,6 +93,11 @@ class PipelineImportService(
      * (the owner's 2026-11-02 seam ruling). [ReleasedVersionObserver.NONE] for a directly constructed test.
      */
     private val observer: ReleasedVersionObserver = ReleasedVersionObserver.NONE,
+    /**
+     * #1287 — local result retention policy evaluated before persistence on import and promotion receipt
+     * (409 `pipeline.import.result_policy_conflict`).
+     */
+    private val resultRetentionPolicy: ResultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
 ) {
     /**
      * What the import stored, plus whether the pipeline row was created (`201`) or gained a version (`200`). [version]
@@ -207,6 +214,7 @@ class PipelineImportService(
     ) {
         refuseMissingContextKeys(release.pipeline, workspaceId)
         importValidation(release.pipeline.name, validator.validate(release.pipeline, workspaceId)).orThrow()
+        requireImportResultPolicy(workspaceId, release.pipeline, release.bodyHash)
         val preserved = Preserved(release.version, release.bodyHash, release.releasedAt, release.callerOutputJson)
         val inserted =
             try {
@@ -271,6 +279,16 @@ class PipelineImportService(
             null,
         )
 
+    /**
+     * #1287 — checks local result retention policy for a promotion step release before persistence.
+     */
+    fun requireStepResultPolicy(
+        workspaceId: UUID,
+        release: StepRelease,
+    ) {
+        requireImportResultPolicy(workspaceId, release.pipeline, release.bodyHash)
+    }
+
     private fun validateAndLand(
         workspaceId: UUID,
         requestedId: UUID?,
@@ -285,6 +303,13 @@ class PipelineImportService(
         refuseMissingContextKeys(pipeline, workspaceId)
         importValidation(pipeline.name, validator.validate(pipeline, workspaceId)).orThrow()
         val canonical = serializer.write(pipeline)
+        val policyBodyHash =
+            if (pipeline.settings.result?.isPolicyControlled == true) {
+                preserved?.bodyHash ?: pipelines.computeBodyHash(canonical)
+            } else {
+                null
+            }
+        requireImportResultPolicy(workspaceId, pipeline, policyBodyHash)
 
         val imported =
             if (preserved != null) {
@@ -303,6 +328,19 @@ class PipelineImportService(
         )
         observer.released(ReleasedVersion(workspaceId, ReleaseFamily.PIPELINE, imported.record.id, imported.version))
         return imported
+    }
+
+    private fun requireImportResultPolicy(
+        workspaceId: UUID,
+        pipeline: Pipeline,
+        bodyHash: String?,
+    ) {
+        resultRetentionPolicy.requireForImportOrPromotion(
+            workspaceId = workspaceId,
+            pipelineName = pipeline.name,
+            bodyHash = bodyHash,
+            resultSettings = pipeline.settings.result,
+        )
     }
 
     /** The §9.2 payload: `version` plus the `body_hash` / `released_at` / `caller_output` (#328) that ride with it. */

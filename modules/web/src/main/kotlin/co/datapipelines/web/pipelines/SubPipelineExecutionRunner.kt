@@ -641,7 +641,12 @@ class SubPipelineExecutionRunner(
                 } else {
                     DirectResultSink { schema, rows ->
                         val op = ctx.operations.observerFor(node.id)
-                        val stored = resultStore.materializeRows(ctx.executionId, schema, rows, ctx.resultTtlSeconds, op)
+                        val stored =
+                            if (ctx.resultRetention != null) {
+                                resultStore.materializeRows(ctx.executionId, schema, rows, ctx.resultTtlSeconds, op, ctx.resultRetention)
+                            } else {
+                                resultStore.materializeRows(ctx.executionId, schema, rows, ctx.resultTtlSeconds, op)
+                            }
                         ctx.warnings.addAll(stored.warnings)
                         outcome.rowsOut = stored.totalRows
                         outcome.callerResultRef = stored.key

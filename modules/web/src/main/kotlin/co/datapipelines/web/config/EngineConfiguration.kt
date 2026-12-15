@@ -20,18 +20,25 @@ import co.datapipelines.executor.LocalWritePlanner
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.RedisCancellationFlags
 import co.datapipelines.executor.RedisIdempotencyStore
+import co.datapipelines.executor.RedisResultBudgetTracker
 import co.datapipelines.executor.RedisResultStore
+import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionCleanup
+import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.SubPipelineRunner
 import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.executor.pipelineExecutor
+import co.datapipelines.pipeline.ResultPolicyGate
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import io.micrometer.core.instrument.MeterRegistry
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -53,6 +60,7 @@ import java.util.concurrent.Executors
  * not.
  */
 @Configuration
+@Suppress("TooManyFunctions")
 class EngineConfiguration {
     @Bean
     fun executionRepository(
@@ -72,15 +80,19 @@ class EngineConfiguration {
         ExecutionEventRepository(jdbc, ExecutionEventRetentionScheduler.RETENTION_STATEMENT_TIMEOUT_SECONDS)
 
     @Bean
-    fun resultConfig(properties: ResultProperties): ResultConfig =
-        ResultConfig(
-            ttlDefaultSeconds = properties.ttlDefaultSeconds,
-            ttlMinSeconds = properties.ttlMinSeconds,
-            ttlMaxSeconds = properties.ttlMaxSeconds,
-            maxSizeBytes = properties.maxSizeBytes,
-            pageSizeRows = properties.pageSizeRows,
-            pageMaxRows = properties.pageMaxRows,
-        )
+    fun resultConfig(properties: ResultProperties): ResultConfig = properties.toResultConfig()
+
+    @Bean
+    fun resultRetentionPolicy(config: ResultConfig): ResultRetentionPolicy = ResultRetentionPolicy(config)
+
+    @Bean
+    fun resultPolicyGate(policy: ResultRetentionPolicy): ResultPolicyGate =
+        ResultPolicyGate { workspaceId, pipelineName, bodyHash, resultSettings ->
+            policy.requireForReleaseOrActivation(workspaceId, pipelineName, bodyHash, resultSettings)
+        }
+
+    @Bean
+    fun resultBudgetTracker(redis: StringRedisTemplate): ResultBudgetTracker = RedisResultBudgetTracker(redis)
 
     @Bean
     fun executorConfig(
@@ -146,7 +158,34 @@ class EngineConfiguration {
         redis: StringRedisTemplate,
         config: ResultConfig,
         metrics: ExecutorMetrics,
-    ): ResultStore = RedisResultStore(redis, config, metrics)
+        policy: ResultRetentionPolicy,
+        budgetTracker: ResultBudgetTracker,
+    ): ResultStore = RedisResultStore(redis, config, metrics, policy = policy, budgetTracker = budgetTracker)
+
+    @Bean
+    fun resultRetentionCleanup(
+        resultStore: ResultStore,
+        budgetTracker: ResultBudgetTracker,
+        meterRegistry: MeterRegistry,
+    ): ResultRetentionCleanup = ResultRetentionCleanup(resultStore, budgetTracker, meterRegistry)
+
+    /**
+     * #1287 — rechecks retained policy-controlled Redis results against current local config at startup. An
+     * exception leaving an `ApplicationReadyEvent` listener fails the start, and cleanup is never worth that.
+     */
+    @Bean
+    fun resultRetentionStartupCleanup(
+        cleanup: ResultRetentionCleanup,
+    ): org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent> =
+        org.springframework.context.ApplicationListener {
+            try {
+                cleanup.sweepOnce()
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                log.warn("event=result.retention_cleanup_failed error={}", e.javaClass.simpleName)
+            }
+        }
 
     @Bean
     fun cancellationFlags(redis: StringRedisTemplate): CancellationFlags = RedisCancellationFlags(redis)
@@ -265,6 +304,8 @@ class EngineConfiguration {
         progress: ExecutionProgress,
         scriptSupport: co.datapipelines.executor.ScriptSupport,
         localWritePlanner: LocalWritePlanner,
+        resultRetentionPolicy: ResultRetentionPolicy,
+        resultBudgetTracker: ResultBudgetTracker,
     ): PipelineExecutor =
         pipelineExecutor(
             // The shared bean is a bean-of-record (mcp-server's @ConditionalOnBean); no
@@ -297,6 +338,8 @@ class EngineConfiguration {
             scripts = scriptSupport,
             lakeAppendPort = lakeAppendPort,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy,
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     /**
@@ -327,6 +370,8 @@ class EngineConfiguration {
     ): CoroutineDispatcher = executor.asCoroutineDispatcher()
 
     private companion object {
+        val log: Logger = LoggerFactory.getLogger(EngineConfiguration::class.java)
+
         const val RESULT_PATH_PREFIX = "/api/v1/executions/"
 
         /**

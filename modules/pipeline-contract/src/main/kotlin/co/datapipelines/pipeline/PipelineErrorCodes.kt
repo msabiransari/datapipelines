@@ -311,6 +311,27 @@ object PipelineErrorCodes {
          */
         const val NODE_QUERY_TIMEOUT_INVALID = "pipeline.validation.node_query_timeout_invalid"
 
+        /**
+         * §12.8 (#1287) — `settings.result` is malformed: explicit null, wrong JSON type,
+         * unknown nested property, or unknown/wrong-case retention profile.
+         * `details.reason` is one of `null`, `type`, `unknown_property`, `unsupported_profile`.
+         */
+        const val RESULT_SETTINGS_INVALID = "pipeline.validation.result_settings_invalid"
+
+        /**
+         * §12.8 (#1287) — `settings.result` declares `cache: true` or explicit `retention` on a
+         * pipeline that cannot satisfy it: no caller output (`no_caller_output`, takes precedence)
+         * or local graph ineligible for caching (`ineligible_graph`).
+         */
+        const val RESULT_OUTPUT_INVALID = "pipeline.validation.result_output_invalid"
+
+        /**
+         * §12.8 (#1287) — local result retention policy refuses release or activation of a
+         * pipeline's declared profile (`details.reason`: `missing_profile`, `disabled`, `data_class`,
+         * `budget`, `deadline`).
+         */
+        const val RESULT_POLICY_INVALID = "pipeline.validation.result_policy_invalid"
+
         /** §12.9 — a PIPELINE node's `pipeline.name` exists in the pipeline registry. */
         const val PIPELINE_NOT_FOUND = "pipeline.validation.pipeline_not_found"
 
@@ -524,6 +545,13 @@ object PipelineErrorCodes {
          * with no error anywhere, which is the one failure shape promotion exists to prevent.
          */
         const val CONTEXT_KEY_MISSING = "pipeline.import.context_key_missing"
+
+        /**
+         * §13.2 (#1287) — a valid imported or promoted pipeline's declared result retention policy
+         * is incompatible with the receiving deployment's local configuration (409, before persistence).
+         * `details.reason` is one of `missing_profile`, `disabled`, `data_class`, `budget`, `deadline`.
+         */
+        const val RESULT_POLICY_CONFLICT = "pipeline.import.result_policy_conflict"
     }
 
     /** §13.3 — pipeline execution (run-time). */
@@ -1208,6 +1236,13 @@ object PipelineErrorCodes {
         const val FORMAT_UNSUPPORTED = "result.format_unsupported"
         const val TOO_LARGE = "result.too_large"
         const val STORAGE_UNAVAILABLE = "result.storage_unavailable"
+
+        /**
+         * §13.10 (#1287) — local result retention binding is unavailable or workspace budget is
+         * exhausted before starting policy-controlled work (503).
+         * `details.reason` is one of `missing_profile`, `disabled`, `data_class`, `budget`, `deadline`.
+         */
+        const val POLICY_UNAVAILABLE = "result.policy_unavailable"
     }
 
     /**

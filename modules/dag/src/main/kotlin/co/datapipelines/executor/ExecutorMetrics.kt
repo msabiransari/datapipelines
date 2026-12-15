@@ -79,6 +79,11 @@ class ExecutorMetrics(
         if (bytes > 0) registry.counter(RESULT_BYTES_WRITTEN).increment(bytes.toDouble())
     }
 
+    /** `datapipelines.result.policy_refusals{reason}` — policy or workspace budget refusals (#1287). */
+    fun resultPolicyRefused(reason: String) {
+        registry.counter(RESULT_POLICY_REFUSALS, "reason", reason).increment()
+    }
+
     /** `datapipelines.staging.rows` — total rows staged across all executions. */
     fun rowsStaged(rows: Long) {
         registry.counter(STAGING_ROWS).increment(rows.toDouble())
@@ -154,6 +159,7 @@ class ExecutorMetrics(
         const val STAGING_ROWS = "datapipelines.staging.rows"
         const val RESULT_BYTES_WRITTEN = "datapipelines.result.bytes_written"
         const val RESULT_WRITES = "datapipelines.result.writes"
+        const val RESULT_POLICY_REFUSALS = "datapipelines.result.policy_refusals"
 
         /**
          * `outcome` tag values for [resultWritten].
@@ -166,6 +172,8 @@ class ExecutorMetrics(
         const val OUTCOME_STORED = "stored"
         const val OUTCOME_TOO_LARGE = "too_large"
         const val OUTCOME_STORAGE_UNAVAILABLE = "storage_unavailable"
+        const val OUTCOME_EXPIRED = "expired"
+        const val OUTCOME_POLICY_UNAVAILABLE = "policy_unavailable"
 
         /**
          * A registry that records into memory and exports nothing — the default when `app` has

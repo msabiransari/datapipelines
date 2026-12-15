@@ -9,6 +9,7 @@ import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.BoundedJdbc
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionEventRetention
+import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.parameters.ParameterEvaluationRepository
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.persistence.FailureShape
@@ -159,6 +160,7 @@ class RetentionSchedulingConfiguration {
         meterRegistry: MeterRegistry,
         captureRetention: ExecutionCaptureRetention,
         mfaRetention: MfaRetentionPurge,
+        resultRetentionCleanup: org.springframework.beans.factory.ObjectProvider<ResultRetentionCleanup>,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
             retention,
@@ -170,6 +172,7 @@ class RetentionSchedulingConfiguration {
             meterRegistry,
             captureRetention,
             mfaRetention,
+            resultRetentionCleanup.ifAvailable,
         )
 
     /**
@@ -234,6 +237,8 @@ class ExecutionEventRetentionScheduler(
     private val captureRetention: ExecutionCaptureRetention? = null,
     /** #1237: expired MFA challenges and enrollment authorizations purge; null (direct constructions in tests) skips the step. */
     private val mfaRetention: MfaRetentionPurge? = null,
+    /** #1287: bounded Redis result retention recheck and expiry cleanup; null skips the step. */
+    private val resultRetentionCleanup: ResultRetentionCleanup? = null,
 ) {
     private val failedTicks: Map<ScheduledJob, Counter> =
         metrics?.let { registry ->
@@ -258,6 +263,8 @@ class ExecutionEventRetentionScheduler(
         captureRetention?.let { step("capture_detail", ScheduledJob.CAPTURE_RETENTION) { it.retainOnce() } }
         // #1237: bounded cleanup of expired/consumed MFA challenges and enrollment authorizations.
         mfaRetention?.let { step("mfa", ScheduledJob.MFA_RETENTION) { it.purgeOnce() } }
+        // #1287: bounded Redis cleanup and policy tightening over workspace result expiry index.
+        resultRetentionCleanup?.let { step("result_retention", ScheduledJob.RESULT_RETENTION) { it.sweepOnce() } }
         step("keys", ScheduledJob.KEYS_PURGE) { keyPurge.purgeOnce() }
         step("audit_log", ScheduledJob.AUDIT_RETENTION) { auditRetention.purgeOnce() }
     }
@@ -295,6 +302,7 @@ class ExecutionEventRetentionScheduler(
                 ScheduledJob.PARAMETER_EVALUATION_RETENTION,
                 ScheduledJob.CAPTURE_RETENTION,
                 ScheduledJob.MFA_RETENTION,
+                ScheduledJob.RESULT_RETENTION,
                 ScheduledJob.KEYS_PURGE,
                 ScheduledJob.AUDIT_RETENTION,
             )

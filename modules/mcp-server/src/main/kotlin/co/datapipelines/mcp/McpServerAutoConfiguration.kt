@@ -189,6 +189,8 @@ class McpServerAutoConfiguration {
         org: co.datapipelines.pipeline.OrgContext,
         dashboardRuntime: ObjectProvider<DashboardMcpRuntime>? = null,
         dashboardCancellations: DashboardTestCancellationRegistry = DashboardTestCancellationRegistry(),
+        resultRetentionPolicy: ObjectProvider<co.datapipelines.executor.ResultRetentionPolicy>? = null,
+        executorMetrics: ObjectProvider<co.datapipelines.executor.ExecutorMetrics>? = null,
     ): List<McpTool> {
         val runtime =
             inlineRuntime(pipelines, templates, templateEngines, datasources, introspector, jdbc, org)
@@ -214,6 +216,8 @@ class McpServerAutoConfiguration {
                 runtime.tableLearning,
                 pipelines,
                 bodyDecoder.getIfAvailable { StructuredBodyDecoder() },
+                resultRetentionPolicy,
+                executorMetrics,
             ) +
             templateTools(
                 templateService,
@@ -333,6 +337,8 @@ class McpServerAutoConfiguration {
         tableLearning: TableLearningCheck,
         pipelines: PipelineRepository,
         bodyDecoder: StructuredBodyDecoder,
+        resultRetentionPolicy: ObjectProvider<co.datapipelines.executor.ResultRetentionPolicy>? = null,
+        executorMetrics: ObjectProvider<co.datapipelines.executor.ExecutorMetrics>? = null,
     ): List<McpTool> =
         listOf(
             PipelineExecuteTool(
@@ -347,6 +353,11 @@ class McpServerAutoConfiguration {
                 launchAudit = auditSink,
                 renderFreshness = renderFreshness,
                 bodyDecoder = bodyDecoder,
+                resultRetentionPolicy =
+                    resultRetentionPolicy?.getIfAvailable {
+                        co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result)
+                    } ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result),
+                executorMetrics = executorMetrics?.getIfAvailable(),
             ),
             PipelinesExecuteNodeTool(nodeResolver, datasources, sqlRunner, renderFreshness),
             PipelinesCreateTool(pipelineService, pipelines, tableLearning),

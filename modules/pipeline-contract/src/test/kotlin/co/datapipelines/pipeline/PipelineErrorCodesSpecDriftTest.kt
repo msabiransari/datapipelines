@@ -270,6 +270,7 @@ class PipelineErrorCodesSpecDriftTest {
                 PipelineErrorCodes.Result.FORMAT_UNSUPPORTED,
                 PipelineErrorCodes.Result.TOO_LARGE,
                 PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+                PipelineErrorCodes.Result.POLICY_UNAVAILABLE,
                 PipelineErrorCodes.TypeMapping.UNKNOWN_SOURCE_TYPE,
                 PipelineErrorCodes.TypeMapping.SQL_VARIANT,
                 PipelineErrorCodes.Limits.IDEMPOTENCY_KEY_REUSED,

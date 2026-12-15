@@ -170,6 +170,26 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.result.max-size-bytes` | `104857600` | Positive cap on the accumulated UTF-8 serialized rows of a caller result (100 MiB), measured during Redis materialization. Exceeding it deletes the partial result and fails the execution with `result.too_large`; it is not a cap on source rows or JVM heap |
 | `datapipelines.result.page-size-rows` | `1000` | Rows in the inline first page of `data_ready`, and the default `limit` for cursor reads |
 | `datapipelines.result.page-max-rows` | `100000` | Upper bound on the cursor `limit` parameter |
+| `datapipelines.result.extended-enabled` | `false` | Operator opt-in for the `EXTENDED` retention profile (#1287). `false` refuses release, activation, import, promotion, and execution of `EXTENDED` pipelines and deletes retained `EXTENDED` bytes on startup, read, and cleanup |
+| `datapipelines.result.retention.short` | `300` | Local duration in seconds for `SHORT` (#1287, env `DATAPIPELINES_RESULT_RETENTION_SHORT`). Must satisfy `0 < short < standard < long < extended` with safe UTC time arithmetic |
+| `datapipelines.result.retention.standard` | `3600` | Local duration in seconds for `STANDARD` (#1287, env `DATAPIPELINES_RESULT_RETENTION_STANDARD`) |
+| `datapipelines.result.retention.long` | `86400` | Local duration in seconds for `LONG` (#1287, env `DATAPIPELINES_RESULT_RETENTION_LONG`). Always requires an explicit local retention binding |
+| `datapipelines.result.retention.extended` | `604800` | Local duration in seconds for `EXTENDED` (#1287, env `DATAPIPELINES_RESULT_RETENTION_EXTENDED`). Always requires an explicit local retention binding plus `extended-enabled: true` |
+| `datapipelines.result.retention.<profile>` | `SHORT: 300`, `STANDARD: 3600`, `LONG: 86400`, `EXTENDED: 604800` | Map of uppercase profile names (`SHORT`, `STANDARD`, `LONG`, `EXTENDED`) to strictly increasing positive second durations (#1287) |
+| `datapipelines.result.workspace-budgets.<workspace>.max-bytes` | `4 × max-size-bytes` | Per-workspace total retained + reserved byte cap for policy-controlled results (#1287). Keyed by workspace UUID or `default`; workspace override resolves before `default`. Rejects arithmetic overflow |
+| `datapipelines.result.workspace-budgets.<workspace>.max-concurrent-fills` | `2` | Per-workspace cap on concurrent in-flight policy-controlled materializations (#1287) |
+| `datapipelines.result.workspace-budgets.<workspace>.max-results` | `64` | Per-workspace cap on in-flight plus retained policy-controlled results (#1287) |
+| `datapipelines.result.retention-bindings.<workspace>.<pipeline>.data-class` | (empty) | Local data-class label for one workspace UUID and exact pipeline name (use bracketed YAML keys `[workspace-uuid]` and `[folder/name]` to preserve exact characters, #1287). Required and nonblank per entry; never travels with a pipeline definition |
+| `datapipelines.result.retention-bindings.<workspace>.<pipeline>.allowed-profiles[]` | (empty) | Nonempty list of uppercase profile names (`SHORT`, `STANDARD`, `LONG`, `EXTENDED`) permitted for this workspace and pipeline (#1287). Replaces the default `normal` (`SHORT`/`STANDARD`) allowance without fallback |
+| `datapipelines.result.retention-bindings.<workspace>.<pipeline>.body-hash` | (none) | Optional canonical `body_hash` pin for this binding (#1287). A mismatched version is refused without fallback |
+| `datapipelines.result.retention-bindings.<workspace>.<pipeline>.expires-at` | (none) | Optional absolute ISO-8601 UTC deadline for this binding (#1287). Caps effective result expiry; an expired deadline is refused without fallback |
+
+**Offline replacement procedure for result retention changes (#1287).** Changes to `datapipelines.result.retention.*`, `extended-enabled`, `workspace-budgets`, or `retention-bindings` take effect only on restart — there is no live reload or mixed-version cutover:
+
+1. Stop inbound traffic and pause/stop scheduled execution dispatch.
+2. Drain and stop all running instances so no mixed-configuration replicas remain active.
+3. Start the validated replacement instances with identical `datapipelines.result.*` settings across every replica (`ConfigValidator` refuses startup on invalid values, missing map leaves, or overflow). Startup cleanup rechecks retained Redis entries against the new local policy, shortening expiries and deleting ineligible bytes without ever extending a stored expiry.
+4. Reopen traffic and schedules only after startup validation succeeds. Use the exact same offline replacement procedure on rollback.
 
 ### 3.6 SSE
 
@@ -1012,6 +1032,12 @@ datapipelines:
     max-size-bytes: ${DATAPIPELINES_RESULT_MAX_SIZE_BYTES:104857600}
     page-size-rows: ${DATAPIPELINES_RESULT_PAGE_SIZE_ROWS:1000}
     page-max-rows: ${DATAPIPELINES_RESULT_PAGE_MAX_ROWS:100000}
+    extended-enabled: ${DATAPIPELINES_RESULT_EXTENDED_ENABLED:false}
+    retention:
+      short: ${DATAPIPELINES_RESULT_RETENTION_SHORT:300}
+      standard: ${DATAPIPELINES_RESULT_RETENTION_STANDARD:3600}
+      long: ${DATAPIPELINES_RESULT_RETENTION_LONG:86400}
+      extended: ${DATAPIPELINES_RESULT_RETENTION_EXTENDED:604800}
 
   sse:
     heartbeat-interval-seconds: ${DATAPIPELINES_SSE_HEARTBEAT_INTERVAL_SECONDS:15}
@@ -1336,6 +1362,7 @@ On startup, the app validates:
 - `datapipelines.auth.local.lockout.max-failures` and `datapipelines.auth.local.lockout.duration-minutes` are positive integers.
 - The deprecated executor alias `datapipelines.executor.max-concurrent-executions-global` (050/R2): set alone → its value runs and startup logs one WARN naming `max-concurrent-executions-per-instance`; set together with the new key and differing → startup REFUSES naming both keys.
 - `result.ttl-min-seconds` ≤ `result.ttl-default-seconds` ≤ `result.ttl-max-seconds`.
+- **Result retention policy (§3.5, #1287):** `datapipelines.result.max-size-bytes` must not overflow the `4×` default workspace byte budget; `extended-enabled` must be a boolean; `retention.{short,standard,long,extended}` must all be set, positive, strictly increasing (`SHORT < STANDARD < LONG < EXTENDED`) and within safe UTC time arithmetic bounds; every `workspace-budgets` key must be `default` or a workspace UUID with positive `max-bytes`, `max-concurrent-fills` and `max-results` (missing leaves fail startup); every `retention-bindings` outer key must be a workspace UUID and every inner pipeline entry must carry nonblank `data-class`, nonempty uppercase `allowed-profiles`, nonblank optional `body-hash`, and valid ISO-8601 UTC optional `expires-at`.
 - `endpoints.timeout-min-seconds` ≤ `endpoints.timeout-default-seconds` ≤ `endpoints.timeout-max-seconds`, and the minimum is ≥ 1 (§3.22). Unlike the result TTLs, an ABSENT key is not a violation here — the binder default applies — so only a present, out-of-order triple refuses startup.
 - **Demo API key (§3.18, #224):** `datapipelines.bootstrap.demo-api-key`, when set to a value other than the shipped default or blank, must be a well-formed `dpk_<id>.<secret>` credential (auth §7.1: `dpk_`, 12 base32 `[A-Z2-7]` chars, a dot, a non-empty secret, ≤ 80 chars) — a malformed configured key would otherwise surface as a refused login instead of a refused boot. An operator-set value under the `hardened` posture is refused outright, the same treatment the demo flag gets (the shipped default itself does not refuse a hardened boot — "set" means the operator chose it). Blank is the kill switch, never a violation.
 - **Runtime capture durations (§3.22, #1043):** `datapipelines.endpoints.capture-window-seconds` and `datapipelines.endpoints.capture-detail-retention-hours` are each a positive integer no larger than `2147483647`, and the deadline each produces from the boot instant is no later than `9999-12-31T23:59:59Z`. The raw text is judged, so `0`, `-5`, `abc` or `99999999999` is a violation naming the key, not a binder stack trace. An absent key is not a violation — the binder default applies.

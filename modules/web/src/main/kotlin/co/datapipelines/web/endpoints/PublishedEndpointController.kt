@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.config.WebHeaders
+import co.datapipelines.web.config.singleResultTtlHeader
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
@@ -153,7 +154,7 @@ class PublishedEndpointController(
         pathVariables = emptyMap(),
         queryParameters = query,
         accept = request.getHeader(HttpHeaders.ACCEPT),
-        resultTtlSecondsHeader = request.getHeader(WebHeaders.RESULT_TTL),
+        resultTtlSecondsHeader = request.singleResultTtlHeader(),
         resultPageRowsHeader = request.getHeader(WebHeaders.RESULT_PAGE_ROWS),
     )
 

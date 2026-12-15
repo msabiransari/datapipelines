@@ -202,6 +202,12 @@ data class ExecuteRequest(
     val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
     /** Registers a physical worker for an authoring test. */
     val physicalWorker: (() -> AutoCloseable)? = null,
+    /**
+     * #1287: trusted server-resolved retention outcome for a root execution (separate from caller
+     * input [resultTtlSeconds]). Null on child executions and directSink dashboard runs, or when
+     * the executor resolves local policy directly from [pipeline].
+     */
+    val resolvedResultRetention: ResolvedResultRetention? = null,
 ) {
     /**
      * #1038: whether this execution reports a failure as a bounded code and metadata only ([BoundedFailure]):

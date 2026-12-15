@@ -34,6 +34,7 @@ own-module      co.datapipelines.config.ConfigValidatorMetadataDatabaseTest  rea
 own-module      co.datapipelines.config.ConfigValidatorOrgTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorPostureTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorRedisTimeoutTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
+own-module      co.datapipelines.config.ConfigValidatorResultRetentionTest  reaches the root (cwd,marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorSchedulerNotificationsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.LakeRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/kotlin/co/datapipelines/config/LakeRules.kt modules/app/src/main/resources/application.yml

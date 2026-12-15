@@ -1113,6 +1113,7 @@ internal class ScriptRun(
                     rows,
                     ctx.resultTtlSeconds,
                     ctx.operations.observerFor(node.id),
+                    ctx.resultRetention,
                 )
             NodeResult.of(
                 nodeId = node.id,

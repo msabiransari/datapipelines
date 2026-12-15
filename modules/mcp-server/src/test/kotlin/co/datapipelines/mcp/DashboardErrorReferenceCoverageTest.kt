@@ -302,6 +302,9 @@ class DashboardErrorReferenceCoverageTest {
             "H2EgressMapper" to DELEGATED_EXECUTION,
             "TemplateEngine" to DELEGATED_EXECUTION,
             "LocalWriteTransaction" to DELEGATED_EXECUTION + " (named as a type by ExecuteRequest; a refresh's request is read-only)",
+            "ResultRetentionPolicy" to
+                DELEGATED_EXECUTION +
+                " (RecordingExecutionRunner's per-run executor; dashboard sources pass directSink so retention policy is never invoked)",
             "TypeMappingWarning" to
                 "ExecuteRequest names the type; its two type_mapping codes are execution WARNINGS on the execution's " +
                 "own events, never a refusal and never a stream frame",

@@ -32,12 +32,28 @@ object WebHeaders {
 }
 
 /**
- * The client's requested result TTL, or null when the header is absent or unparseable.
- *
- * An unparseable value is treated as absent rather than as a 400: the server clamps the value
- * anyway (rest-api §7.4), so the worst outcome of ignoring garbage is the documented default.
+ * Returns the single consistent `DP-Result-TTL-Seconds` header value, or null when absent or when
+ * multiple conflicting header values were sent (#1287).
  */
-fun HttpServletRequest.requestedResultTtlSeconds(): Long? = getHeader(WebHeaders.RESULT_TTL)?.trim()?.toLongOrNull()
+fun HttpServletRequest.singleResultTtlHeader(): String? {
+    val values =
+        getHeaders(WebHeaders.RESULT_TTL)
+            ?.toList()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+    if (values.isEmpty()) return null
+    val distinct = values.distinct()
+    return if (distinct.size == 1) distinct.single() else null
+}
+
+/**
+ * The client's requested result TTL, or null when the header is absent, conflicting, or unparseable.
+ *
+ * An unparseable or conflicting value is treated as absent rather than as a 400: the server clamps
+ * the value anyway (rest-api §7.4), so the worst outcome of ignoring garbage is the documented default.
+ */
+fun HttpServletRequest.requestedResultTtlSeconds(): Long? = singleResultTtlHeader()?.toLongOrNull()
 
 /**
  * The client's requested inline first-page size, or null when the header is absent or
