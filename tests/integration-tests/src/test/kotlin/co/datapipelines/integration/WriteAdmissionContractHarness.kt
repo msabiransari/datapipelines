@@ -12,6 +12,8 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterDatabaseIdentity
+import co.datapipelines.application.admission.WriterFixtureControls
+import co.datapipelines.application.admission.WriterHandoffBarrier
 import co.datapipelines.application.admission.WriterSettlementPackage
 import co.datapipelines.application.admission.WriterSettlementVerifier
 import co.datapipelines.authorization.CanonicalValue
@@ -280,6 +282,9 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
         commitObserver: WriteAdmissionCommitObserver = WriteAdmissionCommitObserver.NOOP,
         lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
         loseCommitAck: Boolean = false,
+        controls: WriterFixtureControls = WriterFixtureControls(),
+        barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
+        activateOnCreate: Boolean = true,
     ): SettledWriteTestFixture =
         WriteAdmissionFixtureFactory.createPostgresFixture(
             runtimeFactory = spring.runtimeFactory,
@@ -298,6 +303,9 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
                     lateAuditor = lateAuditor,
                     loseCommitAck = loseCommitAck,
                     sharedLeaseCounter = leaseCounter,
+                    activateOnCreate = activateOnCreate,
+                    controls = controls,
+                    barrier = barrier,
                 ),
         )
 
@@ -402,8 +410,9 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
     fun countWriterTable(
         table: String,
         whereClause: String = "TRUE",
+        container: PostgreSQLContainer<*> = writerContainer,
     ): Long =
-        writerAdminConnection().use { conn ->
+        DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { conn ->
             conn.createStatement().use { stmt ->
                 stmt.executeQuery("SELECT COUNT(*) FROM $table WHERE $whereClause").use { rs ->
                     check(rs.next())

@@ -86,7 +86,6 @@ internal class WriteAdmissionBenchmarks(
                             spring.store
                                 .admit(cmd)
                                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                                .record
                         writer
                             .executeBlocking(adm) { conn, rec -> harness.applySettingsChange(conn, rec, "bench_$idx", "val-$idx") }
                             .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
@@ -114,7 +113,6 @@ internal class WriteAdmissionBenchmarks(
                 spring.store
                     .admit(harness.buildCommand(retryKey = "impaired-$idx", payloadValue = "v-$idx"))
                     .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                    .record
             }
         harness.writerAdminConnection().use { c ->
             c.createStatement().use { it.execute("GRANT SELECT ON dp_settlement.receipts TO dp_settlement_runtime") }
@@ -126,6 +124,7 @@ internal class WriteAdmissionBenchmarks(
         }
         harness.countWriterTable("app_settings") shouldBe 0L
         harness.reinstallCleanWriterSettlement()
+        harness.reactivate(writer)
         admitted.forEachIndexed { idx, rec ->
             val t0 = System.nanoTime()
             writer

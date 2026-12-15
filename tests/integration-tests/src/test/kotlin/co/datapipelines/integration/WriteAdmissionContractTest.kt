@@ -35,6 +35,10 @@ class WriteAdmissionContractTest {
     private val harness: WriteAdmissionContractHarness by lazy { WriteAdmissionContractHarness() }
     private val helpers: WriteAdmissionContractHelpers by lazy { WriteAdmissionContractHelpers(harness) }
     private val benchmarks: WriteAdmissionBenchmarks by lazy { WriteAdmissionBenchmarks(harness) }
+    private val pins: WriterPinScenarios by lazy { WriterPinScenarios(harness) }
+    private val drift: WriterDriftScenarios by lazy { WriterDriftScenarios(harness) }
+    private val deadlines: WriterDeadlineScenarios by lazy { WriterDeadlineScenarios(harness) }
+    private val recovery: WriteRecoveryScenarios by lazy { WriteRecoveryScenarios(harness) }
 
     @BeforeAll
     fun startHarness() {
@@ -79,11 +83,11 @@ class WriteAdmissionContractTest {
         harness.createApplicationContext().use { spring ->
             spring.store.provisionFences(fences.map(harness.digests::fenceKey))
             harness.createWriterFixture(spring).use { writer ->
-                val admitted =
+                val fresh =
                     spring.store
                         .admit(harness.buildCommand(retryKey = "gate2-cancel"))
                         .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                        .record
+                val admitted = fresh.record
                 val settled =
                     writer.settlement.settle(
                         admitted.decisionId,
@@ -99,7 +103,7 @@ class WriteAdmissionContractTest {
 
                 val callbackRan = AtomicInteger(0)
                 val execOutcome =
-                    writer.executeBlocking(admitted) { conn, rec ->
+                    writer.executeBlocking(fresh) { conn, rec ->
                         callbackRan.incrementAndGet()
                         harness.applySettingsChange(conn, rec, "theme", "should-not-run")
                     }
@@ -137,9 +141,9 @@ class WriteAdmissionContractTest {
 
         harness.createApplicationContext().use { spring ->
             harness.createWriterFixture(spring).use { writer ->
-                val adm = requireNotNull(spring.store.findAdmission(rolledBack.decisionId))
+                val retried = requireNotNull(spring.store.findAdmission(rolledBack.decisionId))
                 writer
-                    .executeBlocking(adm) { conn, rec -> harness.applySettingsChange(conn, rec, "theme", "retry") }
+                    .executeBlocking(WriteAdmissionOutcome.Admitted(retried, replayed = true)) { _, _ -> error("a retry never runs") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Cancelled>()
                 harness.countWriterTable("app_settings") shouldBe 0L
             }
@@ -173,14 +177,13 @@ class WriteAdmissionContractTest {
                     spring.store
                         .admit(actingCmd)
                         .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                        .record
                 val refused =
                     writer
                         .executeBlocking(admRefuse) { conn, rec ->
                             harness.applySettingsChange(conn, rec, "theme", "blocked", predicateAllowed = false)
                         }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Refused>()
 
-                harness.readWriterReceipt(admRefuse.decisionId) shouldBe ("refused" to refused.receiptRef)
+                harness.readWriterReceipt(admRefuse.record.decisionId) shouldBe ("refused" to refused.receiptRef)
                 harness.countWriterTable("app_settings") shouldBe 0L
                 harness.countWriterTable("domain_audit", "outcome = 'refused' AND actor_id = 'actor-1'") shouldBe 1L
 
@@ -188,20 +191,19 @@ class WriteAdmissionContractTest {
                     spring.store
                         .admit(actingCmd.copy(retryKey = "gate5-sql-fail"))
                         .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                        .record
                 writer
                     .executeBlocking(admSqlFail) { conn, _ ->
                         conn.createStatement().use { it.execute("SELECT 1 / 0") }
                         error("unreachable")
                     }.shouldBeInstanceOf<SettledWriteExecutionOutcome.FailedRolledBack>()
 
-                harness.readWriterReceipt(admSqlFail.decisionId) shouldBe null
+                harness.readWriterReceipt(admSqlFail.record.decisionId) shouldBe null
                 harness.countWriterTable("app_settings") shouldBe 0L
                 writer.settlement.lookup(
-                    admSqlFail.decisionId,
-                    admSqlFail.commandDigest,
+                    admSqlFail.record.decisionId,
+                    admSqlFail.record.commandDigest,
                     WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID,
-                    admSqlFail.deadlineAt,
+                    admSqlFail.record.deadlineAt,
                 ) shouldBe WriterLookupOutcome.NotFound
             }
         }
@@ -251,13 +253,12 @@ class WriteAdmissionContractTest {
                     spring.store
                         .admit(harness.buildCommand(retryKey = "gate8-restored"))
                         .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                        .record
                 val committed =
                     writer
                         .executeBlocking(adm) { conn, rec -> harness.applySettingsChange(conn, rec, "restored", "yes") }
                         .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
                 writer
-                    .executeBlocking(spring.store.findAdmission(adm.decisionId)!!) { _, _ -> error("must replay") }
+                    .executeBlocking(harness.retryOf(spring, adm)) { _, _ -> error("must replay") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
                     .receiptRef shouldBe committed.receiptRef
                 val admCancel =
@@ -352,5 +353,49 @@ class WriteAdmissionContractTest {
                     "overruns=${stats.deadlineOverruns} duplicates=${stats.duplicateEffects}",
             )
         }
+    }
+
+    @Test
+    fun `gate 11 - a swapped or repointed writer is refused before, at and after verification with zero effects on it`() {
+        pins.verifyUnpinnedWriterIsRefused()
+        pins.verifySwapClosesActivation()
+        pins.verifySwapBehindPool()
+        pins.verifyRepointBeforeLease()
+        pins.verifyRepointAtHandoff()
+    }
+
+    @Test
+    fun `gate 12 - constraint, trigger, column, inherited, default and second-login drift is refused by every check`() {
+        drift.verifyCleanInstallStoresNoDefaultAcl()
+        drift.verifyEveryDriftIsRefused()
+    }
+
+    @Test
+    fun `gate 13 - one deadline bounds leases, verification, lock waits and commit, and late commits reconcile`() {
+        deadlines.verifyDelayedLease()
+        deadlines.verifyDelayedVerification()
+        deadlines.verifyFenceContention()
+        deadlines.verifyReceiptContention()
+        deadlines.verifyDelayedCommitAcknowledgement()
+    }
+
+    @Test
+    fun `gate 14 - an uncertain retry only looks up or settles, and a terminal replay rechecks access`() {
+        recovery.verifyRetryWaitsThenCancelsOnClose()
+        recovery.verifyRetryCancelsPastDeadline()
+        recovery.verifyTerminalReplayChecksAccess()
+        recovery.verifyAdmitAndExecute()
+    }
+
+    @Test
+    fun `gate 15 - access lost between lease and claim leaves zero claim and zero effect`() {
+        recovery.verifyAuthorityAtDispatch()
+    }
+
+    @Test
+    fun `gate 16 - metadata failure, disclosure failure and conflict after a confirmed commit never report a rollback`() {
+        recovery.verifyMetadataFailureAfterCommit()
+        recovery.verifyDisclosureFailureAfterCommit()
+        recovery.verifyMetadataConflictAfterCommit()
     }
 }

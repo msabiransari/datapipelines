@@ -17,7 +17,6 @@ import co.datapipelines.authorization.WriteChannel
 import co.datapipelines.authorization.WriteCloseOutcome
 import co.datapipelines.authorization.WriteSubjectKind
 import co.datapipelines.authorization.WriterCompatibilityStatus
-import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlementOutcome
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.booleans.shouldBeTrue
@@ -96,7 +95,6 @@ internal class WriteAdmissionContractHelpers(
                     spring.store
                         .admit(harness.buildCommand(retryKey = retryKey))
                         .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                        .record
                 executeBarrierRace(writer, admitted, settingValue, forceRollback)
             }
         }
@@ -131,20 +129,21 @@ internal class WriteAdmissionContractHelpers(
                 pool.shutdownNow()
                 pool.awaitTermination(5, TimeUnit.SECONDS)
             }
-        val rec1 = r1.shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
-        val rec2 = r2.shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
-        rec1.decisionId shouldBe rec2.decisionId
+        val both = listOf(r1, r2).map { it.shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>() }
+        val winner = both.single { !it.replayed }
+        val duplicate = both.single { it.replayed }
+        duplicate.record.decisionId shouldBe winner.record.decisionId
 
         val firstExec =
             writer
-                .executeBlocking(rec1) { conn, rec -> harness.applySettingsChange(conn, rec, "theme", "v1") }
+                .executeBlocking(winner) { conn, rec -> harness.applySettingsChange(conn, rec, "theme", "v1") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
         val secondExec =
             writer
-                .executeBlocking(rec2) { _, _ -> error("must replay receipt") }
+                .executeBlocking(duplicate) { _, _ -> error("must replay receipt") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
         secondExec.receiptRef shouldBe firstExec.receiptRef
-        harness.countWriterTable("domain_audit", "decision_id = '${rec1.decisionId}'") shouldBe 1L
+        harness.countWriterTable("domain_audit", "decision_id = '${winner.record.decisionId}'") shouldBe 1L
 
         val leasesBefore = harness.leaseCounter.get()
         spring.store
@@ -170,11 +169,9 @@ internal class WriteAdmissionContractHelpers(
                 }
             }
         harness.createWriterFixture(spring, commitObserver = observer, loseCommitAck = true).use { lossyWriter ->
-            val lostAdm =
-                spring.store
-                    .admit(harness.buildCommand(retryKey = "gate6-lost-ack", payloadValue = "lost"))
-                    .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                    .record
+            val command = harness.buildCommand(retryKey = "gate6-lost-ack", payloadValue = "lost")
+            val lostAdm = spring.store.admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            val decisionId = lostAdm.record.decisionId
             val effects = AtomicInteger(0)
             lossyWriter
                 .executeBlocking(lostAdm) { conn, rec ->
@@ -183,21 +180,23 @@ internal class WriteAdmissionContractHelpers(
                 }.shouldBeInstanceOf<SettledWriteExecutionOutcome.OutcomeUnknown>()
             attempts.get() shouldBe 1
             confirmations.get() shouldBe 0
-            spring.store.findAdmission(lostAdm.decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
+            spring.store.findAdmission(decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
 
-            val authoritative =
-                writer.settlement
-                    .lookup(
-                        lostAdm.decisionId,
-                        lostAdm.commandDigest,
-                        WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID,
-                        lostAdm.deadlineAt,
-                    ).shouldBeInstanceOf<WriterLookupOutcome.Found>()
-                    .outcome
-                    .shouldBeInstanceOf<WriterSettlementOutcome.Committed>()
-            spring.store.recordTerminalOutcome(lostAdm.decisionId, lostAdm.commandDigest, authoritative)
-            spring.store.findAdmission(lostAdm.decisionId)?.state shouldBe WriteAdmissionState.COMMITTED
+            val retry = spring.store.admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            retry.replayed.shouldBeTrue()
+            val callbackInvocations = AtomicInteger(0)
+            val recovered =
+                writer
+                    .executeBlocking(retry) { _, _ ->
+                        callbackInvocations.incrementAndGet()
+                        error("a retry never runs the operation")
+                    }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
+            recovered.replayed.shouldBeTrue()
+            recovered.decisionId shouldBe decisionId
+            harness.readWriterReceipt(decisionId) shouldBe ("committed" to recovered.receiptRef)
+            callbackInvocations.get() shouldBe 0
             effects.get() shouldBe 1
+            spring.store.findAdmission(decisionId)?.state shouldBe WriteAdmissionState.COMMITTED
         }
     }
 
@@ -222,8 +221,7 @@ internal class WriteAdmissionContractHelpers(
             spring.store
                 .admit(caller2Cmd)
                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                .record
-        (adm2.decisionId != firstDecisionId).shouldBeTrue()
+        (adm2.record.decisionId != firstDecisionId).shouldBeTrue()
         val res2 =
             writer
                 .executeBlocking(adm2) { conn, rec -> harness.applySettingsChange(conn, rec, "k2", "v2") }
@@ -320,7 +318,6 @@ internal class WriteAdmissionContractHelpers(
             spring.store
                 .admit(harness.buildCommand(retryKey = "gate8-drift"))
                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                .record
         writer
             .executeBlocking(adm) { conn, rec -> harness.applySettingsChange(conn, rec, "drift", "no") }
             .shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
@@ -353,6 +350,7 @@ internal class WriteAdmissionContractHelpers(
             .status shouldBe WriterCompatibilityStatus.INCOMPATIBLE
 
         harness.reinstallCleanWriterSettlement()
+        writer.settlement.clearVerifiedCache(WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID)
         val verified = writer.settlement.verifyForActivation(WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID)
         verified.isCompatible.shouldBeTrue()
         val pinnedIdentity = requireNotNull(verified.identity)
@@ -451,12 +449,19 @@ internal class WriteAdmissionContractHelpers(
                         spring.store
                             .admit(delegatedCmd)
                             .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                            .record
                     val res1 =
                         writer
                             .executeBlocking(adm1) { conn, rec -> harness.applySettingsChange(conn, rec, "k1", "v1") }
                             .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
-                    verifyContextMutationsAndActingRules(spring, writer, delegatedCmd, adm1.decisionId, res1.receiptRef, fences1, fences2)
+                    verifyContextMutationsAndActingRules(
+                        spring,
+                        writer,
+                        delegatedCmd,
+                        adm1.record.decisionId,
+                        res1.receiptRef,
+                        fences1,
+                        fences2,
+                    )
                     verifyMidExecutionRevocation(spring, writer, delegatedCmd, lateAudits)
                 }
         }
@@ -472,7 +477,6 @@ internal class WriteAdmissionContractHelpers(
             spring.store
                 .admit(delegatedCmd.copy(retryKey = "revoke-mid-exec"))
                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                .record
         writer
             .executeBlocking(adm3) { conn, rec ->
                 harness.updateGrantState("grant-1", active = false)
@@ -480,15 +484,18 @@ internal class WriteAdmissionContractHelpers(
             }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Denied>()
             .lateCompletionRecorded
             .shouldBeTrue()
-        lateAudits shouldContain adm3.decisionId
+        lateAudits shouldContain adm3.record.decisionId
+        harness.readWriterReceipt(adm3.record.decisionId)?.first shouldBe "committed"
+        harness.countWriterTable("app_settings", "setting_key = 'k3'") shouldBe 1L
+        spring.store.findAdmission(adm3.record.decisionId)?.state shouldBe WriteAdmissionState.COMMITTED
         writer
-            .executeBlocking(spring.store.findAdmission(adm3.decisionId)!!) { _, _ -> error("must not re-run") }
+            .executeBlocking(harness.retryOf(spring, adm3)) { _, _ -> error("must not re-run") }
             .shouldBeInstanceOf<SettledWriteExecutionOutcome.Denied>()
     }
 
     private fun executeBarrierRace(
         writer: SettledWriteTestFixture,
-        admitted: co.datapipelines.authorization.WriteAdmissionRecord,
+        admitted: WriteAdmissionOutcome.Admitted,
         settingValue: String,
         forceRollback: Boolean,
     ): Pair<SettledWriteExecutionOutcome, WriterSettlementOutcome> {
@@ -517,10 +524,10 @@ internal class WriteAdmissionContractHelpers(
                 pool.submit(
                     Callable {
                         writer.settlement.settle(
-                            admitted.decisionId,
-                            admitted.commandDigest,
+                            admitted.record.decisionId,
+                            admitted.record.commandDigest,
                             WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID,
-                            admitted.deadlineAt,
+                            admitted.record.deadlineAt,
                         )
                     },
                 )
@@ -592,7 +599,6 @@ internal class WriteAdmissionContractHelpers(
                 spring.store
                     .admit(commandForB(ctx))
                     .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-                    .record
             writer
                 .executeBlocking(admB) { conn, rec -> harness.applySettingsChange(conn, rec, "unaffected_${ctx.tc.name}", "ok") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
