@@ -387,6 +387,8 @@ class EndpointsConfiguration {
         meters: MeterRegistry,
         // #1043 — the recorder of a captured admission (ExecutionCaptureConfiguration).
         captureRecorders: CaptureRecorders,
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        executorMetrics: co.datapipelines.executor.ExecutorMetrics,
     ): PublishedMutationService =
         PublishedMutationService(
             reservations = reservations,
@@ -416,6 +418,8 @@ class EndpointsConfiguration {
                 ),
             audit = audit,
             meters = meters,
+            resultRetentionPolicy = resultRetentionPolicy,
+            executorMetrics = executorMetrics,
         )
 
     /** The §5.2 hierarchical decision. Pure and stateless — one instance serves every request. */
@@ -473,6 +477,8 @@ class EndpointsConfiguration {
         workspaceLiveness: WorkspaceLiveness,
         mutations: PublishedMutationService,
         grants: EndpointGrants,
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        executorMetrics: co.datapipelines.executor.ExecutorMetrics,
     ): PublishedEndpointServeService =
         PublishedEndpointServeService(
             registry = registry,
@@ -493,6 +499,8 @@ class EndpointsConfiguration {
             workspaceLiveness = workspaceLiveness,
             mutations = mutations,
             grants = grants,
+            resultRetentionPolicy = resultRetentionPolicy,
+            executorMetrics = executorMetrics,
         )
 
     private fun timeoutBounds(properties: EndpointsProperties) =

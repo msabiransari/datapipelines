@@ -113,6 +113,8 @@ class SchedulerWebConfiguration {
         executorConfig: ExecutorConfig,
         executionScope: WebSurfaceConfiguration.ExecutionCoroutineScope,
         mapper: ObjectMapper,
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        executorMetrics: co.datapipelines.executor.ExecutorMetrics,
     ): JobExecutor =
         PipelineJobExecutor(
             pipelines = pipelines,
@@ -127,6 +129,8 @@ class SchedulerWebConfiguration {
             executorConfig = executorConfig,
             scope = executionScope,
             mapper = mapper,
+            resultRetentionPolicy = resultRetentionPolicy,
+            executorMetrics = executorMetrics,
         )
 
     /**

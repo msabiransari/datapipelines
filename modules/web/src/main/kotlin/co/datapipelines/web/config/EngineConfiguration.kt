@@ -290,6 +290,8 @@ class EngineConfiguration {
         progress: ExecutionProgress,
         scriptSupport: co.datapipelines.executor.ScriptSupport,
         localWritePlanner: LocalWritePlanner,
+        resultRetentionPolicy: ResultRetentionPolicy,
+        resultBudgetTracker: ResultBudgetTracker,
     ): PipelineExecutor =
         pipelineExecutor(
             // The shared bean is a bean-of-record (mcp-server's @ConditionalOnBean); no
@@ -322,6 +324,8 @@ class EngineConfiguration {
             scripts = scriptSupport,
             lakeAppendPort = lakeAppendPort,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy,
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     /**

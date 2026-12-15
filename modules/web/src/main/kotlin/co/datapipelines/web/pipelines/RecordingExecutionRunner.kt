@@ -125,6 +125,9 @@ class RecordingExecutionRunner(
      * null in module-slice wiring and unit tests, where the emitter's direct default applies.
      */
     private val eventRecorder: co.datapipelines.web.sse.ExecutionEventRecorder? = null,
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy? = null,
+    private val resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker =
+        co.datapipelines.executor.ResultBudgetTracker.NONE,
 ) {
     private val log = LoggerFactory.getLogger(RecordingExecutionRunner::class.java)
 
@@ -229,5 +232,7 @@ class RecordingExecutionRunner(
             scripts = scriptSupport,
             lakeAppendPort = lakeAppendPort,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result),
+            resultBudgetTracker = resultBudgetTracker,
         )
 }

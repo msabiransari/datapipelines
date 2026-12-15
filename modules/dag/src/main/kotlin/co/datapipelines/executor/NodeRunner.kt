@@ -65,6 +65,8 @@ data class NodeExecutionContext(
     val warnings: WarningSink,
     /** Already-clamped effective result TTL for this execution (REST §7.4). */
     val resultTtlSeconds: Long,
+    /** #1287 — trusted server-resolved retention outcome for policy-controlled caller results. */
+    val resultRetention: ResolvedResultRetention? = null,
     /** The per-execution render output budget (§6.1 / Staging §8) — never the engine default. */
     val renderBudgetChars: Long,
     /** The effective `max_memory_mb` for this execution's tempdb (D6). */
@@ -1195,7 +1197,15 @@ class NodeRunner(
         startedAt: Instant,
         dialect: Dialect,
     ): NodeResult {
-        val stored = resultStore.materialize(ctx.executionId, rs, dialect, ctx.resultTtlSeconds, ctx.operations.observerFor(node.id))
+        val stored =
+            resultStore.materialize(
+                ctx.executionId,
+                rs,
+                dialect,
+                ctx.resultTtlSeconds,
+                ctx.operations.observerFor(node.id),
+                ctx.resultRetention,
+            )
         ctx.warnings.addAll(stored.warnings)
         return NodeResult.of(
             nodeId = node.id,

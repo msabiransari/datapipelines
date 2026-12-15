@@ -128,6 +128,9 @@ class PipelineJobExecutor(
     private val mapper: ObjectMapper,
     /** How long [start] waits for the RUNNING row before it reports "cannot know" (the run becomes `unknown`). */
     private val startWait: Duration = DEFAULT_START_WAIT,
+    /** #1287 — local result retention policy for scheduled pipeline runs. */
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy? = null,
+    private val executorMetrics: co.datapipelines.executor.ExecutorMetrics? = null,
 ) : JobExecutor,
     ExecutorTargetExtractor {
     override val id: String = EXECUTOR_ID
@@ -364,6 +367,35 @@ class PipelineJobExecutor(
                 "The run's frozen snapshot carries no resolved parameters for a schedule with bindings.",
             )
         }
+        val resultSettings = executable.pipeline.settings.result
+        val resolvedRetention =
+            if (resultRetentionPolicy == null && resultSettings?.isPolicyControlled != true) {
+                null
+            } else {
+                try {
+                    val policy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result)
+                    policy.resolveForExecution(
+                        workspaceId = workspace.id,
+                        pipelineName = record.name,
+                        bodyHash = executable.bodyHash,
+                        resultSettings = resultSettings,
+                        callerRequestedTtlSeconds = null,
+                        legacyDefaultTtlSeconds = executorConfig.result.ttlMaxSeconds,
+                    )
+                } catch (e: DatapipelinesException) {
+                    if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                        executorMetrics?.resultPolicyRefused(
+                            e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                        )
+                        return notStarted(
+                            PipelineErrorCodes.Result.POLICY_UNAVAILABLE,
+                            block = false,
+                            e.message ?: "Result retention policy is unavailable.",
+                        )
+                    }
+                    throw e
+                }
+            }
         val request =
             ExecuteRequest(
                 pipelineId = pipelineId,
@@ -385,6 +417,7 @@ class PipelineJobExecutor(
                 // A13: the frozen reference travels with the execution — and, through the child
                 // request, with every pipeline it composes.
                 reference = reference,
+                resolvedResultRetention = resolvedRetention,
             )
         return launchAndAwaitRecord(request, workspace.id)
     }
@@ -482,6 +515,9 @@ class PipelineJobExecutor(
                 e,
             )
             val code = (e as? DatapipelinesException)?.code
+            if (code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                return notStarted(PipelineErrorCodes.Result.POLICY_UNAVAILABLE, block = false, e.message ?: code)
+            }
             notStarted(START_REFUSED, block = true, code ?: LAUNCH_REFUSED_WITHOUT_CODE)
         }
     }

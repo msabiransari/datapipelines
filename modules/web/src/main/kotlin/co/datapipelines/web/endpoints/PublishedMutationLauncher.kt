@@ -326,6 +326,7 @@ class PublishedMutationLauncher(
             reservation: PublishedMutationReservation,
             pin: MutationPin,
             admitted: MutationAdmitted,
+            resolvedResultRetention: co.datapipelines.executor.ResolvedResultRetention? = null,
         ): ExecuteRequest {
             val version = pin.executable
             return ExecuteRequest(
@@ -354,6 +355,7 @@ class PublishedMutationLauncher(
                 privateNodeValues = true,
                 // The durable reservation is the replay mechanism here; the framework's Redis store is never consulted.
                 idempotencyKey = null,
+                resolvedResultRetention = resolvedResultRetention,
             )
         }
     }

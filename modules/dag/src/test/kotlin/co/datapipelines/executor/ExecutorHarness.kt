@@ -38,6 +38,8 @@ class ExecutorHarness(
     localWritePlanner: LocalWritePlanner? = null,
     /** (#1035) Makes the emitter throw for the events it names — result delivery failing after the commit. */
     emitterFailsOn: (co.datapipelines.events.ExecutionEvent) -> Throwable? = { null },
+    resultRetentionPolicy: ResultRetentionPolicy = ResultRetentionPolicy(config.result),
+    resultBudgetTracker: ResultBudgetTracker = ResultBudgetTracker.NONE,
 ) : Closeable {
     val emitter = RecordingEmitter(emitterFailsOn)
     val flags = InMemoryCancellationFlags()
@@ -71,6 +73,8 @@ class ExecutorHarness(
             scripts = scripts,
             lakeAppendPort = lakeAppendPort,
             localWritePlanner = localWritePlanner,
+            resultRetentionPolicy = resultRetentionPolicy,
+            resultBudgetTracker = resultBudgetTracker,
         )
 
     override fun close() {

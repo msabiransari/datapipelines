@@ -134,6 +134,10 @@ class PublishedEndpointServeService(
      * the surface by hand, so both answer the same rule.
      */
     private val grants: EndpointGrants = EndpointGrants(bindings, authorizer, authoring),
+    /** #1287 — local result retention policy for published endpoint runs. */
+    private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy =
+        co.datapipelines.executor.ResultRetentionPolicy(resultConfig),
+    private val executorMetrics: co.datapipelines.executor.ExecutorMetrics? = null,
 ) {
     private val log = LoggerFactory.getLogger(PublishedEndpointServeService::class.java)
 
@@ -412,6 +416,7 @@ class PublishedEndpointServeService(
     }
 
     /** Launch, await with the endpoint's timeout, and shape the answer (§5.4). */
+    @Suppress("ReturnCount")
     private fun run(
         endpoint: PublishedEndpoint,
         pointed: Pointed,
@@ -419,6 +424,29 @@ class PublishedEndpointServeService(
         validated: EndpointRequestValidator.Outcome.Valid,
     ): Outcome {
         val version = pointed.executable
+        val resolvedRetention =
+            try {
+                resultRetentionPolicy.resolveForExecution(
+                    workspaceId = endpoint.workspaceId,
+                    pipelineName = version.pipeline.name,
+                    bodyHash = version.bodyHash,
+                    resultSettings = version.pipeline.settings.result,
+                    callerRequestedTtlSeconds = validated.ttlSeconds,
+                )
+            } catch (e: co.datapipelines.typesystem.DatapipelinesException) {
+                if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                    executorMetrics?.resultPolicyRefused(
+                        e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                    )
+                    return Outcome.Refused(
+                        HTTP_SERVICE_UNAVAILABLE,
+                        e.code,
+                        e.message ?: "Result retention policy is unavailable.",
+                        e.details,
+                    )
+                }
+                throw e
+            }
         // Minted here so the 202 can NAME the execution the caller must come back for.
         val executionId = UUID.randomUUID()
         val request =
@@ -447,6 +475,7 @@ class PublishedEndpointServeService(
                 executionId = executionId,
                 // #463: a published GET reads only — the database refuses a write where the dialect can.
                 readOnly = true,
+                resolvedResultRetention = resolvedRetention,
                 // rootExecutionId stays null on purpose: a root request takes a concurrency slot,
                 // and an endpoint serve must be governed by the same limits every other run is.
             )
@@ -503,12 +532,13 @@ class PublishedEndpointServeService(
                     throw e
                 }
             }
-        return if (result == null) accepted(executionId, validated) else served(result, validated)
+        return if (result == null) accepted(executionId, resolvedRetention) else served(result, validated, resolvedRetention)
     }
 
     private fun served(
         result: ExecutionResult,
         validated: EndpointRequestValidator.Outcome.Valid,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
     ): Outcome {
         val ref = result.resultRef
         if (ref == null) {
@@ -537,7 +567,7 @@ class PublishedEndpointServeService(
                     "has_more" to (page.rows.size.toLong() < view.totalRows),
                     "result_url" to resultUrls.urlFor(result.executionId),
                     "expires_at" to view.expiresAt.toString(),
-                    "ttl_seconds" to validated.ttlSeconds,
+                    "ttl_seconds" to (view.ttlSeconds ?: resolvedRetention.ttlSeconds),
                     "warnings" to view.warnings,
                 ),
         )
@@ -545,7 +575,7 @@ class PublishedEndpointServeService(
 
     private fun accepted(
         executionId: UUID,
-        validated: EndpointRequestValidator.Outcome.Valid,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
     ): Outcome =
         Outcome.Accepted(
             executionId = executionId,
@@ -554,9 +584,8 @@ class PublishedEndpointServeService(
                     "execution_id" to executionId.toString(),
                     "result_url" to resultUrls.urlFor(executionId),
                     "status_url" to resultUrls.urlFor(executionId).removeSuffix("/result"),
-                    // The TTL the result WILL be written with — the client's own clamp, so it
-                    // knows how long it has to come back rather than having to guess.
-                    "expires_at" to Instant.now().plusSeconds(validated.ttlSeconds).toString(),
+                    // The effective expiry the result WILL be written with (#1287).
+                    "expires_at" to resolvedRetention.expiresAtFrom(Instant.now()).toString(),
                 ),
         )
 
