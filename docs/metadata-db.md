@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.83 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.84 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-15
 
 ---
 
@@ -95,6 +95,8 @@ workspaces ──1:N── execution_capture_sessions (an administrator's captur
 execution_capture_sessions ──1:N── published_mutation_reservations (capture_session_id: the window that admitted the run for capture, nullable — §4.61)
 published_mutation_reservations ──1:N── execution_capture_values (a captured run's private values, ON DELETE CASCADE — §4.63)
 published_mutation_reservations ──1:0..1── execution_capture_runs (a captured run's closing summary, ON DELETE CASCADE — §4.64)
+write_admissions ──1:N── write_admission_fences (decision's locked authority fences at admission, ON DELETE RESTRICT — §4.66, §4.67)
+write_fences ──1:N── write_admission_fences (authority fence's linked admissions, ON DELETE RESTRICT — §4.65, §4.67)
 ```
 
 Not shown, because they are not foreign keys: `execution_capture_sessions.endpoint_id` (a window belongs to one route ENTITY; a route unpublished and published again is a new entity and inherits nothing — §4.62), `published_mutation_reservations.endpoint_id` and `.execution_id` (the origin outlives the route, and the reservation precedes the execution row — §4.61); `audit_log.key_id` names an `api_keys` row without referencing it (the audit trail outlives the key), and `template_versions.imports_json` references other template versions inside a JSONB array (validated at save time, D2 — a JSONB array cannot carry an FK). The `{id, version}` entries in that array — and the `template` refs inside `pipeline_versions.body_json` — name a template by its human id (`templates.name` since V4), never by the surrogate `templates.id`.
@@ -2496,6 +2498,150 @@ CREATE INDEX idx_execution_capture_runs_expires ON execution_capture_runs (expir
 - **The capture status** ([REST API §26.4](rest-api.md#264-read-a-captured-execution)) is derived: no summary and a running (or not yet recorded) execution → `recording`; a summary with `write_failures = 0` → `complete`; a summary with failures, or a finished execution with no summary → `incomplete`. The summary is written by the capture writers after the run's last value, so for a moment after a run ends it may not be there yet (a re-read shows it); one that never arrives means the seal failed (`execution.capture.seal_failed`) or reached storage after the detail deadline.
 - Same expiry and workspace bounds as §4.63; purged by §8.6.
 
+### 4.65 `write_fences`
+
+**Authority fence epochs for ordering write admission against revocation and authority transitions** (V72; #1285). Rows live in `public` under V70's least-privilege DML grants (`customer_auth` stays empty). Only a trusted provisioning transaction inserts a fence; absence denies admission.
+
+```sql
+CREATE TABLE public.write_fences (
+    fence_key     BYTEA   PRIMARY KEY,
+    epoch         BIGINT  NOT NULL DEFAULT 1,
+    closed        BOOLEAN NOT NULL DEFAULT FALSE,
+    transition_id UUID    NULL,
+
+    CONSTRAINT chk_write_fences_key_len
+        CHECK (octet_length(fence_key) = 32),
+    CONSTRAINT chk_write_fences_epoch
+        CHECK (epoch >= 1),
+    CONSTRAINT chk_write_fences_closed_transition
+        CHECK ((closed AND transition_id IS NOT NULL) OR (NOT closed AND transition_id IS NULL))
+);
+```
+
+**Notes:**
+- `fence_key` is a 32-byte domain-separated HMAC-SHA256 digest of authority namespace, dimension (`client`, `principal`, `actor`, `session`, `grant`, `operation_binding`, `delegation`, `upstream_authority`), and stable target IDs.
+- All fence locks are acquired in unsigned byte order (`FOR SHARE` for admission, `FOR UPDATE` for closure/transitions) before touching `write_admissions`; locks are never upgraded.
+- No triggers (V53 lake catalog remains the only trigger set in the metadata database). Guarded repository updates enforce epoch-matched state transitions.
+
+### 4.66 `write_admissions`
+
+**Durable identity and pinned authority record for each admitted protected write** (V72; #1285). Committed atomically with its `write_admission_fences` rows before any writer database connection is leased.
+
+```sql
+CREATE TABLE public.write_admissions (
+    decision_id           UUID        PRIMARY KEY,
+    command_id            BYTEA       NOT NULL,
+    command_digest        BYTEA       NOT NULL,
+    admitted_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deadline_at           TIMESTAMPTZ NOT NULL,
+    state                 TEXT        NOT NULL DEFAULT 'admitted',
+    receipt_ref           UUID        NULL,
+    settled_at            TIMESTAMPTZ NULL,
+    caller_kind           TEXT        NOT NULL,
+    caller_id             TEXT        NOT NULL,
+    client_id             TEXT        NOT NULL,
+    subject_id            TEXT        NOT NULL,
+    subject_kind          TEXT        NOT NULL,
+    acting                BOOLEAN     NOT NULL DEFAULT FALSE,
+    actor_id              TEXT        NULL,
+    channel               TEXT        NOT NULL,
+    audience              TEXT        NOT NULL,
+    scope                 TEXT        NOT NULL,
+    tenant_id             TEXT        NULL,
+    workspace_id          TEXT        NULL,
+    resource_workspace_id TEXT        NOT NULL,
+    datasource_id         TEXT        NOT NULL,
+    operation_id          TEXT        NOT NULL,
+    resource_id           TEXT        NOT NULL,
+    policy_id             TEXT        NOT NULL,
+    role_id               TEXT        NOT NULL,
+    action                TEXT        NOT NULL,
+    version               INTEGER     NOT NULL,
+    resource_version      INTEGER     NOT NULL,
+    policy_version        INTEGER     NOT NULL,
+    grant_revision        BIGINT      NOT NULL,
+    sid                   UUID        NULL,
+    session_revision      BIGINT      NULL,
+    context_revision      BIGINT      NULL,
+
+    CONSTRAINT uq_write_admissions_command_id UNIQUE (command_id),
+    CONSTRAINT chk_write_admissions_command_id_len CHECK (octet_length(command_id) = 32),
+    CONSTRAINT chk_write_admissions_command_digest_len CHECK (octet_length(command_digest) = 32),
+    CONSTRAINT chk_write_admissions_deadline CHECK (deadline_at > admitted_at),
+    CONSTRAINT chk_write_admissions_state CHECK (state IN ('admitted', 'committed', 'refused', 'cancelled')),
+    CONSTRAINT chk_write_admissions_settlement CHECK (
+        (state = 'admitted' AND receipt_ref IS NULL AND settled_at IS NULL)
+        OR (state IN ('committed', 'refused') AND receipt_ref IS NOT NULL AND settled_at IS NOT NULL)
+        OR (state = 'cancelled' AND receipt_ref IS NULL AND settled_at IS NOT NULL)
+    ),
+    CONSTRAINT chk_write_admissions_caller_kind CHECK (caller_kind IN ('human', 'delegated', 'service', 'automation', 'promotion_peer', 'maintenance')),
+    CONSTRAINT chk_write_admissions_subject_kind CHECK (subject_kind IN ('human', 'service')),
+    CONSTRAINT chk_write_admissions_acting CHECK (
+        (acting AND actor_id IS NOT NULL AND btrim(actor_id) <> '' AND actor_id <> subject_id
+            AND subject_kind = 'human' AND caller_kind IN ('human', 'delegated'))
+        OR (NOT acting AND actor_id IS NULL)
+    ),
+    CONSTRAINT chk_write_admissions_caller_subject CHECK (
+        (caller_kind = 'human' AND subject_kind = 'human'
+            AND ((acting AND caller_id = actor_id) OR (NOT acting AND caller_id = subject_id)))
+        OR (caller_kind = 'delegated' AND subject_kind = 'human'
+            AND caller_id <> subject_id AND (actor_id IS NULL OR caller_id <> actor_id))
+        OR (caller_kind IN ('service', 'automation', 'promotion_peer', 'maintenance')
+            AND subject_kind = 'service' AND caller_id = subject_id)
+    ),
+    CONSTRAINT chk_write_admissions_channel CHECK (channel IN ('screen', 'rest', 'mcp', 'agent', 'job', 'peer', 'internal', 'protocol')),
+    CONSTRAINT chk_write_admissions_scope CHECK (scope IN ('system', 'workspace', 'business', 'tenant')),
+    CONSTRAINT chk_write_admissions_scope_targets CHECK (
+        (scope = 'tenant' AND tenant_id IS NOT NULL AND btrim(tenant_id) <> '' AND workspace_id IS NULL)
+        OR (scope = 'workspace' AND workspace_id IS NOT NULL AND btrim(workspace_id) <> '' AND tenant_id IS NULL)
+        OR (scope IN ('business', 'system') AND tenant_id IS NULL AND workspace_id IS NULL)
+    ),
+    CONSTRAINT chk_write_admissions_session CHECK (
+        (subject_kind = 'human' AND sid IS NOT NULL AND session_revision IS NOT NULL AND session_revision >= 1
+            AND context_revision IS NOT NULL AND context_revision >= 1)
+        OR (subject_kind = 'service' AND sid IS NULL AND session_revision IS NULL AND context_revision IS NULL)
+    ),
+    CONSTRAINT chk_write_admissions_versions CHECK (version >= 1 AND resource_version >= 1 AND policy_version >= 1 AND grant_revision >= 1),
+    CONSTRAINT chk_write_admissions_nonblank CHECK (
+        btrim(caller_id) <> '' AND btrim(client_id) <> '' AND btrim(subject_id) <> ''
+        AND btrim(audience) <> '' AND btrim(resource_workspace_id) <> '' AND btrim(datasource_id) <> ''
+        AND btrim(operation_id) <> '' AND btrim(resource_id) <> '' AND btrim(policy_id) <> ''
+        AND btrim(role_id) <> '' AND btrim(action) <> ''
+    )
+);
+
+CREATE INDEX idx_write_admissions_admitted
+    ON public.write_admissions (admitted_at, decision_id)
+    WHERE state = 'admitted';
+```
+
+**Notes:**
+- `command_id` and `command_digest` are 32-byte keyed HMAC-SHA256 digests under a dedicated deployment subkey (`WriteAdmissionDigests.SUBKEY_LABEL`). Raw retry keys, payloads, and credentials are never stored.
+- Only one guarded compare-and-set transition is permitted: `WHERE decision_id = :decisionId AND command_digest = :commandDigest AND state = 'admitted'`, driven strictly by a proven matching terminal writer settlement outcome. Immutable columns and terminal rows are never updated or deleted in v1 (`WriteAdmissionSqlAppendOnlyTest` guards all production SQL).
+
+### 4.67 `write_admission_fences`
+
+**Immutable link table recording the exact fence keys and epochs held by each admitted write** (V72; #1285).
+
+```sql
+CREATE TABLE public.write_admission_fences (
+    decision_id UUID   NOT NULL REFERENCES public.write_admissions(decision_id) ON DELETE RESTRICT,
+    fence_key   BYTEA  NOT NULL REFERENCES public.write_fences(fence_key) ON DELETE RESTRICT,
+    epoch       BIGINT NOT NULL,
+
+    PRIMARY KEY (decision_id, fence_key),
+    CONSTRAINT chk_write_admission_fences_key_len CHECK (octet_length(fence_key) = 32),
+    CONSTRAINT chk_write_admission_fences_epoch CHECK (epoch >= 1)
+);
+
+CREATE INDEX idx_write_admission_fences_fence
+    ON public.write_admission_fences (fence_key, decision_id);
+```
+
+**Notes:**
+- `ON DELETE RESTRICT` on both foreign keys prevents cascading removal of linked admissions or fences.
+- `idx_write_admission_fences_fence` lets a fence closure enumerate every linked `admitted` decision ID under lock without scanning `write_admissions`.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -2679,6 +2825,12 @@ CREATE INDEX idx_execution_capture_runs_expires ON execution_capture_runs (expir
 | `lake_table_definition_versions` | `lake_table_definition_versions_pkey` | via PK | `(table_id, version)` fetch ([§4.50](#450-lake_table_definition_versions)) |
 | `lake_table_definition_versions` | `uq_lake_table_definition_versions_one_draft` | explicit (partial, unique) | V54: one DRAFT per table — the physical guard behind copy-on-write |
 | `lake_column_semantics` | `lake_column_semantics_pkey` | via PK | A table's columns by field id; its prefix serves the projection's delete-and-rebuild ([§4.51](#451-lake_column_semantics)) |
+| `write_fences` | `write_fences_pkey` | via PK | V72 (#1285): fence lookup and unsigned byte-order row locking (`FOR SHARE` / `FOR UPDATE`) ([§4.65](#465-write_fences)) |
+| `write_admissions` | `write_admissions_pkey` | via PK | V72 (#1285): primary lookup and guarded compare-and-set settlement by `decision_id` ([§4.66](#466-write_admissions)) |
+| `write_admissions` | `uq_write_admissions_command_id` | via UNIQUE | V72 (#1285): unique `command_id` arbiter electing one decision per caller/operation/retry key ([§4.66](#466-write_admissions)) |
+| `write_admissions` | `idx_write_admissions_admitted` | explicit (partial) | V72 (#1285): unsettled backlog walk `(admitted_at, decision_id) WHERE state = 'admitted'` ([§4.66](#466-write_admissions)) |
+| `write_admission_fences` | `write_admission_fences_pkey` | via PK | V72 (#1285): `(decision_id, fence_key)` lookup of a decision's bound fence epochs ([§4.67](#467-write_admission_fences)) |
+| `write_admission_fences` | `idx_write_admission_fences_fence` | explicit | V72 (#1285): reverse lookup `(fence_key, decision_id)` finding linked unsettled decisions during fence closure ([§4.67](#467-write_admission_fences)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -2775,6 +2927,9 @@ table and the test's expected-table list in the same commit.
 | `lake_storage_usage` | derived | LakeMaintenancePlan | — | — | Daily figures of this environment's tables, from its own measurements; kept 35 days, never promoted |
 | `lake_storage_inventory` | derived | LakeStorageInventory | — | — | The latest breakdown of this environment's own bucket, from its own cleanups; replaced by the next cleanup, never promoted |
 | `lake_maintenance_plan` | environment-local | LakeMaintenancePlan | — | — | The latest plan of this deployment's maintenance queue: runtime state, meaningless beside another environment's |
+| `write_fences` | environment-local | WriteAdmission | — | — | Per-deployment keyed authority fence epochs (`WriteAdmissionDigests` subkey) ordering admission and revocation (#1285); never promoted |
+| `write_admissions` | environment-local | WriteAdmission | — | — | Per-deployment durable write admission identities, keyed digests, and settlement states (#1285); bound to local datasource revisions and never promoted |
+| `write_admission_fences` | environment-local | WriteAdmission | — | — | Per-deployment immutable links between admitted writes and their locked fence epochs (#1285); follows `write_admissions` and `write_fences` |
 
 ---
 
@@ -3114,6 +3269,15 @@ Objects an extension created belong to the extension and are left alone. `TRUNCA
 - **The binary only.** An older binary ignores V70 and needs a login that may do everything, since it migrates and serves as one. Stop every instance, set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` to the database's administrator (what the installation ran as before the upgrade), and start the older binary. Nothing in the database changes. To come forward again, put the two keys back and start the new binary; the provisioning step runs first and takes back whatever the older one created.
 - **The database too.** Restore the backup taken before the upgrade, as a whole: the database, the older binary and the credentials it ran with, together ([Deployment §8.4](deployment.md#84-rollback)). Never edit `flyway_schema_history` or drop `customer_auth` to imitate a restore: once later migrations have put sign-in records there, that loses them.
 
+### 7.10 Rolling back V72 (write admission and revocation fences, #1285)
+
+There is no destructive down migration shipped for V72. Never drop `write_fences`, `write_admissions`, or `write_admission_fences` while any `admitted` decision IDs exist.
+
+1. **Close affected paths** by advancing and closing the relevant `write_fences` rows so no new writes admit.
+2. **Reconcile every `admitted` row** in `write_admissions` against its authoritative PostgreSQL writer database (`dp_settlement.cancel` / `dp_settlement.lookup` via `WriterSettlement.settle`) until `SELECT COUNT(*) FROM public.write_admissions WHERE state = 'admitted'` returns `0`.
+3. **Take matched checkpoints** of the metadata database and each registered writer database together.
+4. **Preserve all terminal records and fences intact**, keep revoked/closed rights closed, and disable incompatible binaries rather than deleting history. Reassess live access before reactivating prior definitions.
+
 ---
 
 ## 8. Operational Jobs
@@ -3292,6 +3456,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |
 | 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
 | 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
 | 2026-12-11 | v1.81 | V71 (#1237, management member MFA) | **V71.** New `public.member_authenticators` (one per member, ACTIVE/INACTIVE state CHECK, monotonic `epoch`, AES-256-GCM `secret_sealed` + `encryption_key_version`, `last_accepted_step` replay watermark), `public.member_mfa_enrollment_authorizations` (SHA-256 digest only, 15-minute single-use bootstrap/recovery tokens, partial open index + expiry index), and `public.member_mfa_challenges` (SHA-256 digest only, bound pre-session/step-up/replace transactions, pending sealed seed, attempt ceiling, open partial index, expiry index, and `idx_member_mfa_challenges_enrollment_auth` on the `enrollment_auth_id` foreign key that the §8.7 authorization purge probes). Explicit least-privilege `REVOKE ALL` + `GRANT SELECT, INSERT, UPDATE, DELETE` to `${runtimeRole}`. §5A classifies all three `environment-local`; new §8.7 bounded retention purge (`mfa_retention`). Down path documented in the migration header, not shipped. |

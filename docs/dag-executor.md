@@ -1743,6 +1743,17 @@ committed. The refusal names the child (`details.child`, `details.via`). Exclude
 enrolled to achieve this, and nothing is rolled back after a late detection: there is none. Each
 execution's own body re-check and the insert node's live qualification check remain as backstops.
 
+**Settled PostgreSQL write admission wrapper (#1285).** Protected application writes run through
+`SettledLocalWriteExecutor` (`modules/application`), which wraps ONE fresh registered PostgreSQL
+`LocalWriteTransaction.withParticipant` span without changing `dag` internals or standalone System
+PostgreSQL/MySQL/MSSQL execution. Inside that single span, the wrapper executes `dp_settlement.claim`,
+the locked domain predicate (covering both subject and actor when acting), the domain effect and
+domain audit, and `dp_settlement.finish`, preserving V66 `CommitLedger` attempt/confirmation stamps
+and `OUTCOME_UNKNOWN` independently. Operators install and verify the writer settlement contract v1
+with `modules/application/src/main/resources/write-settlement/v1/{install.sql,verify.sql,README.md}`
+and `scripts/check-write-settlement.sh` (exit `0` = `OK writer_contract_version=1`, `1` =
+`INCOMPATIBLE`, `2` = `UNAVAILABLE`).
+
 ### 16.5 The commit boundary and `OUTCOME_UNKNOWN` (#1035)
 
 **Ratified by the design record `pipeline-write-transactions.md` §3.5/§4; implemented in #1035.** A
@@ -2004,6 +2015,7 @@ downgrade runs as independent commits again (§16.2).
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.53 | 1285 (#1285, F02a write admission) | **§16.4:** documents `SettledLocalWriteExecutor` wrapping `LocalWriteTransaction.withParticipant` for settled PostgreSQL writes (`dp_settlement` v1) while preserving V66 `CommitLedger` / `OUTCOME_UNKNOWN` and unchanged standalone System execution, plus the packaged operator check `scripts/check-write-settlement.sh`. |
 | 2026-12-01 | v1.52 (no bump) | 846 (#846) | §5.3's heap bullet: a JavaScript body far past the heap limit is always stopped, usually as a HEAP refusal and sometimes as a timeout at the wall clock, when the sandbox's heap measurement loses the race (three measured runs of the breach suite's array-fill case; the suite accepts either stop for that one case; the cause is #1176). No behaviour changed. |
 | 2026-11-21 | v1.52 | 1036 r2 (#1036) | **§16.6 (R2):** the matrix carries the measured key type per insert row (`LocalWriteQualification.insertStatus`/`qualifiedKeyTypes`), DML admission and the node backstop refuse an unmeasured key type with `dml_insert_unqualified` (`details.key_type`) before any business statement, and the new "Measured key types" table links every admitted type to its real-driver evidence — PostgreSQL `STRING` (`text`, `varchar`, `uuid`) added by `DmlKeyTypeQualificationIntegrationTest`; `char(n)` and an upper-case UUID are stated limits. **§16.7 (R1):** the offline report reads a pre-V65 store (legacy routes reported as `GET`) as well as the current schema, held by `LocalWriteCompatibilityPackagedIntegrationTest` (packaged command, V64 then current schema). The wrapper script also honours `DATAPIPELINES_REPORT_JAVA_OPTS` for extra JVM options. |
 | 2026-11-21 | v1.51 | 1036 (#1036) | **§16.6 Engine qualification:** the runtime qualification matrix (engine, pinned driver, server, storage, operation, key mode, status, reason — `LocalWriteQualification.ROWS`, held to this table by `LocalWriteQualificationSpecDriftTest`) and the admission rules that read it: `unqualified_transactional_target` (Oracle, unavailable), `unqualified_write_operation`, and the enlist re-check; what the real-server evidence observed on PostgreSQL, MySQL and SQL Server; MySQL/SQL Server inserts and non-transactional MySQL storage stay refused. **§16.7 Operating the transaction:** no opt-in, the execution timeout, the offline compatibility report (`scripts/local-write-compatibility-report.sh`: current, schedule-pinned and API-pinned versions through the same planner, read-only, no customer connection), investigating an unknown outcome, and draining before an executor rollback. §16.4 points at both. |
