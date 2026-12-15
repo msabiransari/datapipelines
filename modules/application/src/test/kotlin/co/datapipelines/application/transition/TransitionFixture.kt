@@ -105,10 +105,22 @@ internal class ControlledWriter : WriterSettlement {
         measured(datasourceId) {
             settles.incrementAndGet()
             when (modes[datasourceId] ?: WriterMode.NORMAL) {
-                WriterMode.UNAVAILABLE -> WriterSettlementOutcome.WriterUnavailable("writer_unavailable")
-                WriterMode.QUARANTINE -> WriterSettlementOutcome.Quarantined("writer_identity_changed")
-                WriterMode.HANG -> hang().let { WriterSettlementOutcome.WriterUnavailable("deadline_exceeded") }
-                WriterMode.NORMAL -> receipts.putIfAbsent(decisionId, WriterSettlementOutcome.Cancelled) ?: WriterSettlementOutcome.Cancelled
+                WriterMode.UNAVAILABLE -> {
+                    WriterSettlementOutcome.WriterUnavailable("writer_unavailable")
+                }
+
+                WriterMode.QUARANTINE -> {
+                    WriterSettlementOutcome.Quarantined("writer_identity_changed")
+                }
+
+                WriterMode.HANG -> {
+                    hang().let { WriterSettlementOutcome.WriterUnavailable("deadline_exceeded") }
+                }
+
+                WriterMode.NORMAL -> {
+                    receipts.putIfAbsent(decisionId, WriterSettlementOutcome.Cancelled)
+                        ?: WriterSettlementOutcome.Cancelled
+                }
             }
         }
 
@@ -244,7 +256,10 @@ internal class ScriptedAuthority : LiveWriteAuthority {
     override fun requireCurrent(
         command: WriteAdmissionCommand,
         lockedEpochs: Map<Digest32, Long>,
-    ): LiveAuthorityVerdict = evaluate(command.authority).let { if (it is LiveAuthorityVerdict.Current) LiveAuthorityVerdict.Current(command.fenceTargets) else it }
+    ): LiveAuthorityVerdict =
+        evaluate(command.authority).let {
+            if (it is LiveAuthorityVerdict.Current) LiveAuthorityVerdict.Current(command.fenceTargets) else it
+        }
 
     override fun requireDisclosureAllowed(
         authority: WriteAuthorityContext,
@@ -287,7 +302,10 @@ internal class TransitionFixture(
         AnnotationConfigApplicationContext().apply {
             register(TxConfig::class.java)
             registerBean("metadataTransactionManager", PlatformTransactionManager::class.java, Supplier { txManager })
-            registerBean(WriteAdmissionStore::class.java, Supplier { WriteAdmissionFixtureFactory.createStore(runtimeFactory, authority, hook) })
+            registerBean(
+                WriteAdmissionStore::class.java,
+                Supplier { WriteAdmissionFixtureFactory.createStore(runtimeFactory, authority, hook) },
+            )
             refresh()
         }
     val store: WriteAdmissionStore = context.getBean(WriteAdmissionStore::class.java)
@@ -412,7 +430,14 @@ internal class TransitionFixture(
         closure = ClosureScope.Session(sid),
         expectedRevision = expected,
         targetRef = target,
-        pins = TransitionPins(sourceId = "tenant-1", sourceRevision = expected, targetId = target, targetRevision = 1, grantPins = listOf("grant-1")),
+        pins =
+            TransitionPins(
+                sourceId = "tenant-1",
+                sourceRevision = expected,
+                targetId = target,
+                targetRevision = 1,
+                grantPins = listOf("grant-1"),
+            ),
     )
 
     fun sessionCommand(
@@ -431,14 +456,38 @@ internal class TransitionFixture(
         client: String = CLIENT,
         proof: Digest32 = ORIGINAL_PROOF,
     ) = VerifiedTransitionContext(
-        TransitionAudience.BUSINESS, WriteCallerKind.HUMAN, actorId ?: subjectId, client, subjectId, actorId, sid, NAMESPACE,
-        WriteScopeKind.TENANT, "tenant-1", null, active, revision, proof,
+        TransitionAudience.BUSINESS,
+        WriteCallerKind.HUMAN,
+        actorId ?: subjectId,
+        client,
+        subjectId,
+        actorId,
+        sid,
+        NAMESPACE,
+        WriteScopeKind.TENANT,
+        "tenant-1",
+        null,
+        active,
+        revision,
+        proof,
     )
 
     fun admin(callerKind: WriteCallerKind = WriteCallerKind.HUMAN) =
         VerifiedTransitionContext(
-            TransitionAudience.BUSINESS, callerKind, "admin-1", CLIENT, "admin-1", null, ADMIN_SID, NAMESPACE,
-            WriteScopeKind.BUSINESS, null, null, "business", 1, ORIGINAL_PROOF,
+            TransitionAudience.BUSINESS,
+            callerKind,
+            "admin-1",
+            CLIENT,
+            "admin-1",
+            null,
+            ADMIN_SID,
+            NAMESPACE,
+            WriteScopeKind.BUSINESS,
+            null,
+            null,
+            "business",
+            1,
+            ORIGINAL_PROOF,
         )
 
     fun presenter(

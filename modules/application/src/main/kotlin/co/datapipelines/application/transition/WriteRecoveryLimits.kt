@@ -6,7 +6,7 @@ import java.time.Duration
  * The worker's bounds (#1286 §A.2.1). Code constants, not configuration keys: a knob nobody should turn.
  */
 data class WriteRecoveryLimits(
-    val tickBudget: Duration = Duration.ofSeconds(10),
+    val tickBudget: Duration = Duration.ofSeconds(DEFAULT_TICK_BUDGET_SECONDS),
     val maxDecisions: Int = 32,
     val sourcesPerTick: Int = 8,
     val decisionsPerSource: Int = 4,
@@ -14,11 +14,11 @@ data class WriteRecoveryLimits(
     val maxCompletions: Int = 32,
     val concurrency: Int = 4,
     val leaseSeconds: Long = 30,
-    val attemptBound: Duration = Duration.ofSeconds(5),
+    val attemptBound: Duration = Duration.ofSeconds(DEFAULT_ATTEMPT_BOUND_SECONDS),
     val phaseReserve: Duration = Duration.ofSeconds(2),
     val abandonGrace: Duration = Duration.ofSeconds(1),
-    val overrunAlert: Duration = Duration.ofSeconds(5),
-    val backlogAlert: Duration = Duration.ofSeconds(60),
+    val overrunAlert: Duration = Duration.ofSeconds(DEFAULT_OVERRUN_ALERT_SECONDS),
+    val backlogAlert: Duration = Duration.ofSeconds(DEFAULT_BACKLOG_ALERT_SECONDS),
 ) {
     init {
         require(maxDecisions >= 1 && sourcesPerTick >= 1 && decisionsPerSource >= 1 && concurrency >= 1) { "Limits must be positive" }
@@ -30,6 +30,10 @@ data class WriteRecoveryLimits(
     fun backoffSeconds(attempts: Int): Long = BACKOFF_SECONDS[attempts.coerceIn(0, BACKOFF_SECONDS.size - 1)]
 
     companion object {
+        const val DEFAULT_TICK_BUDGET_SECONDS = 10L
+        const val DEFAULT_ATTEMPT_BOUND_SECONDS = 5L
+        const val DEFAULT_OVERRUN_ALERT_SECONDS = 5L
+        const val DEFAULT_BACKLOG_ALERT_SECONDS = 60L
         val BACKOFF_SECONDS = listOf(1L, 2L, 4L, 8L, 16L, 30L)
         val MAX_BACKOFF_SECONDS: Long = BACKOFF_SECONDS.last()
     }

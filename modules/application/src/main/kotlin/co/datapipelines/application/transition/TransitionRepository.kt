@@ -2,8 +2,8 @@ package co.datapipelines.application.transition
 
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.TransitionAction
-import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionLifecycle
+import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriteCallerKind
@@ -166,10 +166,14 @@ internal class TransitionRepository(
                 SELECT EXISTS (
                     SELECT 1
                       FROM write_transition_fences f
+                      JOIN write_transition_fences mine_f
+                        ON mine_f.transition_id = :id
+                       AND mine_f.fence_key = f.fence_key
                       JOIN write_transitions other ON other.transition_id = f.transition_id
                       JOIN write_transitions mine ON mine.transition_id = :id
                      WHERE f.fence_key IN (:keys)
                        AND f.transition_id <> :id
+                       AND f.advanced_epoch >= mine_f.advanced_epoch
                        AND other.created_at >= mine.created_at
                 )
                 """.trimIndent(),
@@ -260,7 +264,10 @@ internal class TransitionRepository(
                 .addValue("id", cursor?.transitionId ?: ZERO_UUID)
                 .addValue("limit", limit),
         ) { rs, _ ->
-            PendingCursor(rs.getObject("created_at", OffsetDateTime::class.java).toInstant(), rs.getObject("transition_id", UUID::class.java))
+            PendingCursor(
+                rs.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+                rs.getObject("transition_id", UUID::class.java),
+            )
         }
 
     /** Age in milliseconds of the oldest pending transition, or null when none is pending. */

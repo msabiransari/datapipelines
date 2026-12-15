@@ -27,7 +27,13 @@ class WriteRecoverySchedulingConfigurationTest {
             ctx.getBeanNamesForType(WriteRecoveryRuntime::class.java).toList() shouldBe emptyList()
             scheduler.sweep()
             scheduler.sweep()
-            registry.counter(WriteRecoveryMetrics.TICK_COUNTER, WriteRecoveryMetrics.OUTCOME_TAG, WriteRecoveryMetrics.TICK_INACTIVE).count() shouldBe 2.0
+            registry
+                .counter(
+                    WriteRecoveryMetrics.TICK_COUNTER,
+                    WriteRecoveryMetrics.OUTCOME_TAG,
+                    WriteRecoveryMetrics.TICK_INACTIVE,
+                ).count() shouldBe
+                2.0
             registry.find(WriteRecoveryMetrics.DECISION_COUNTER).counters().isEmpty() shouldBe true
         }
         WriteRecoveryRuntime.inactive().isActive.shouldBeFalse()
@@ -47,11 +53,20 @@ class WriteRecoverySchedulingConfigurationTest {
         every { runtime.isActive } returns true
         every { runtime.tick() } returns
             WriteRecoveryTickReport(
-                active = true, committed = 2, cancelled = 1, deferred = 3, quarantined = 1, transitionsCompleted = 1, transitionsFailed = 1,
-                overrunMs = 6_000, oldestPendingAgeMs = 61_000, oldestTransitionAgeMs = 2_000,
+                active = true,
+                committed = 2,
+                cancelled = 1,
+                deferred = 3,
+                quarantined = 1,
+                transitionsCompleted = 1,
+                transitionsFailed = 1,
+                overrunMs = 6_000,
+                oldestPendingAgeMs = 61_000,
+                oldestTransitionAgeMs = 2_000,
             ) andThen WriteRecoveryTickReport(active = true) andThenThrows QueryTimeoutException("SENTINEL driver text")
         val scheduler = WriteRecoveryScheduler(runtime, WriteRecoveryMetrics(registry))
         scheduler.sweep()
+
         fun count(
             name: String,
             outcome: String,

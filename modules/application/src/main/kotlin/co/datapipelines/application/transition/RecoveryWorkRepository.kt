@@ -95,34 +95,41 @@ internal class RecoveryWorkRepository(
         leaseId: UUID,
         leaseSeconds: Long,
     ): List<ClaimedWork> =
-        jdbc.query(
-            """
-            WITH due AS (
-                SELECT decision_id
-                  FROM write_recovery_work
-                 WHERE datasource_id = :ds
-                   AND next_attempt_at <= pg_catalog.clock_timestamp()
-                   AND (lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())
-                 ORDER BY next_attempt_at, decision_id
-                 LIMIT :limit
-                   FOR UPDATE SKIP LOCKED
-            )
-            UPDATE write_recovery_work w
-               SET lease_id = :lease,
-                   lease_until = pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => :seconds)
-              FROM due
-             WHERE w.decision_id = due.decision_id
-            RETURNING w.decision_id, w.datasource_id, w.attempts, w.next_attempt_at
-            """.trimIndent(),
-            MapSqlParameterSource()
-                .addValue("ds", datasourceId)
-                .addValue("limit", limit)
-                .addValue("lease", leaseId)
-                .addValue("seconds", leaseSeconds.toDouble()),
-        ) { rs, _ ->
-            rs.getObject("next_attempt_at", OffsetDateTime::class.java).toInstant() to
-                ClaimedWork(rs.getObject("decision_id", UUID::class.java), rs.getString("datasource_id"), rs.getInt("attempts"), leaseId)
-        }.sortedWith(compareBy({ it.first }, { it.second.decisionId })).map { it.second }
+        jdbc
+            .query(
+                """
+                WITH due AS (
+                    SELECT decision_id
+                      FROM write_recovery_work
+                     WHERE datasource_id = :ds
+                       AND next_attempt_at <= pg_catalog.clock_timestamp()
+                       AND (lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())
+                     ORDER BY next_attempt_at, decision_id
+                     LIMIT :limit
+                       FOR UPDATE SKIP LOCKED
+                )
+                UPDATE write_recovery_work w
+                   SET lease_id = :lease,
+                       lease_until = pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => :seconds)
+                  FROM due
+                 WHERE w.decision_id = due.decision_id
+                RETURNING w.decision_id, w.datasource_id, w.attempts, w.next_attempt_at
+                """.trimIndent(),
+                MapSqlParameterSource()
+                    .addValue("ds", datasourceId)
+                    .addValue("limit", limit)
+                    .addValue("lease", leaseId)
+                    .addValue("seconds", leaseSeconds.toDouble()),
+            ) { rs, _ ->
+                rs.getObject("next_attempt_at", OffsetDateTime::class.java).toInstant() to
+                    ClaimedWork(
+                        rs.getObject("decision_id", UUID::class.java),
+                        rs.getString("datasource_id"),
+                        rs.getInt("attempts"),
+                        leaseId,
+                    )
+            }.sortedWith(compareBy({ it.first }, { it.second.decisionId }))
+            .map { it.second }
 
     /** Backs off one attempt under its lease and releases it. */
     fun defer(
@@ -222,7 +229,10 @@ internal class RecoveryWorkRepository(
                 rs.getObject("decision_id", UUID::class.java),
                 rs.getString("datasource_id"),
                 rs.getObject("deadline_at", OffsetDateTime::class.java).toInstant(),
-                AdmissionCursor(rs.getObject("admitted_at", OffsetDateTime::class.java).toInstant(), rs.getObject("decision_id", UUID::class.java)),
+                AdmissionCursor(
+                    rs.getObject("admitted_at", OffsetDateTime::class.java).toInstant(),
+                    rs.getObject("decision_id", UUID::class.java),
+                ),
             )
         }
 

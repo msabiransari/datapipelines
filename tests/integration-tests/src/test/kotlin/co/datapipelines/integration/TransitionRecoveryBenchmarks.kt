@@ -172,8 +172,19 @@ internal class TransitionRecoveryBenchmarks(
             maxOverrunMs = drain.maxOverrun,
             durableBytes = durableBytes(),
             transitionRowBytes = rowBytes(),
-            duplicateExchanges = harness.issuance.grants.groupBy { it.transitionId }.count { it.value.size > 1 },
-            lostTransitions = if (label.startsWith("baseline")) 0 else harness.metadataCount("write_transitions", "state = 'pending'").toInt(),
+            duplicateExchanges =
+                harness.issuance.grants
+                    .groupBy { it.transitionId }
+                    .count { it.value.size > 1 },
+            lostTransitions =
+                if (label.startsWith(
+                        "baseline",
+                    )
+                ) {
+                    0
+                } else {
+                    harness.metadataCount("write_transitions", "state = 'pending'").toInt()
+                },
         )
     }
 
@@ -182,7 +193,8 @@ internal class TransitionRecoveryBenchmarks(
             conn.createStatement().use { stmt ->
                 stmt
                     .executeQuery(
-                        "SELECT sum(pg_total_relation_size(t::regclass)) FROM unnest(ARRAY['write_transitions', 'write_transition_fences', " +
+                        "SELECT sum(pg_total_relation_size(t::regclass)) FROM unnest(" +
+                            "ARRAY['write_transitions', 'write_transition_fences', " +
                             "'write_transition_decisions', 'write_recovery_work']) t",
                     ).use { rs ->
                         rs.next()

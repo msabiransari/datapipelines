@@ -94,10 +94,11 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         listOf(base.metadataAdminConnection(), base.writerAdminConnection()).forEach { admin ->
             admin.use { conn ->
                 conn.createStatement().use {
-                    it.executeQuery(
-                        "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity " +
-                            "WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()",
-                    ).close()
+                    it
+                        .executeQuery(
+                            "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity " +
+                                "WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()",
+                        ).close()
                 }
             }
         }
@@ -114,13 +115,21 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         limits: WriteRecoveryLimits = WriteRecoveryLimits(),
         holdListener: ((SettledWriteTestFixture) -> RestoreHoldListener)? = null,
         admissionHook: WriteAdmissionHook? = null,
-        onCloseInvalidate: ((UUID, Map<Digest32, Long>, org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate) -> Unit)? = null,
+        onCloseInvalidate: (
+            (
+                UUID,
+                Map<Digest32, Long>,
+                org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate,
+            ) -> Unit
+        )? = null,
         isolatedWorkerPool: Boolean = true,
     ): TransitionInstance {
         val hookRef = AtomicReference<WriteAdmissionHook>()
         val spring =
             base.createApplicationContext(
-                hook = { record -> (admissionHook ?: WriteAdmissionHook.NOOP).onAdmitted(record).also { hookRef.get().onAdmitted(record) } },
+                hook = { record ->
+                    (admissionHook ?: WriteAdmissionHook.NOOP).onAdmitted(record).also { hookRef.get().onAdmitted(record) }
+                },
                 onCloseInvalidate = onCloseInvalidate,
             )
         hookRef.set(WriteRecoveryAssembly.enqueueHook(spring.runtimeFactory))
@@ -131,7 +140,11 @@ internal class TransitionRecoveryHarness : AutoCloseable {
                 WriteRecoverySpec(
                     runtimeFactory = spring.runtimeFactory,
                     admissionStore = spring.store,
-                    metadataTransactionManager = spring.context.getBean("metadataTransactionManager", PlatformTransactionManager::class.java),
+                    metadataTransactionManager =
+                        spring.context.getBean(
+                            "metadataTransactionManager",
+                            PlatformTransactionManager::class.java,
+                        ),
                     settlement = writer.settlement,
                     eligibility = eligibility,
                     applier = LiveApplier,
@@ -164,8 +177,20 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         sid: UUID = WriteAdmissionContractHarness.DEFAULT_SESSION_ID,
         revision: Long = 1,
     ) = VerifiedTransitionContext(
-        TransitionAudience.BUSINESS, WriteCallerKind.HUMAN, "user-1", "app-client-1", "user-1", null, sid, NAMESPACE, WriteScopeKind.TENANT,
-        "tenant-1", null, "tenant-1", revision, ORIGINAL_PROOF,
+        TransitionAudience.BUSINESS,
+        WriteCallerKind.HUMAN,
+        "user-1",
+        "app-client-1",
+        "user-1",
+        null,
+        sid,
+        NAMESPACE,
+        WriteScopeKind.TENANT,
+        "tenant-1",
+        null,
+        "tenant-1",
+        revision,
+        ORIGINAL_PROOF,
     )
 
     fun switch(
@@ -173,7 +198,11 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         sid: UUID = WriteAdmissionContractHarness.DEFAULT_SESSION_ID,
         expected: Long = 1,
     ) = TransitionCommand(
-        TransitionAction.CONTEXT_SWITCH, retryId, ClosureScope.Session(sid), expected, "tenant-2",
+        TransitionAction.CONTEXT_SWITCH,
+        retryId,
+        ClosureScope.Session(sid),
+        expected,
+        "tenant-2",
         TransitionPins("tenant-1", expected, targetId = "tenant-2", targetRevision = 1, grantPins = listOf("grant-1")),
     )
 
@@ -189,7 +218,11 @@ internal class TransitionRecoveryHarness : AutoCloseable {
 
     fun expediteAll() {
         base.metadataAdminConnection().use { conn ->
-            conn.createStatement().use { it.executeUpdate("UPDATE write_recovery_work SET next_attempt_at = clock_timestamp() - INTERVAL '1 second'") }
+            conn.createStatement().use {
+                it.executeUpdate(
+                    "UPDATE write_recovery_work SET next_attempt_at = clock_timestamp() - INTERVAL '1 second'",
+                )
+            }
         }
     }
 

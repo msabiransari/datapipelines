@@ -8,9 +8,9 @@ import co.datapipelines.application.transition.PairedCheckpointEvidence
 import co.datapipelines.application.transition.ReactivationOutcome
 import co.datapipelines.application.transition.RestoreHoldListener
 import co.datapipelines.application.transition.WriteRecoveryRuntime
+import co.datapipelines.authorization.ProofPresenter
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionProof
-import co.datapipelines.authorization.ProofPresenter
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteAdmissionState
 import io.kotest.matchers.collections.shouldContain
@@ -69,11 +69,17 @@ class WriteRecoveryContractTest {
         harness.instance(loseCommitAck = true).use { first ->
             val admitted = admit(first, "lost-reply")
             decisionId = admitted.record.decisionId
-            first.writer.executeBlocking(admitted) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "dark") }
+            first.writer
+                .executeBlocking(admitted) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "dark") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.OutcomeUnknown>()
             harness.base.readWriterReceipt(decisionId)?.first shouldBe "committed"
             first.record(decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
-            val pending = first.transitions.begin(harness.switch("switch-1"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            val pending =
+                first.transitions
+                    .begin(
+                        harness.switch("switch-1"),
+                        harness.browser(),
+                    ).shouldBeInstanceOf<TransitionOutcome.Pending>()
             transitionId = pending.transitionId
             proof = TransitionProof(pending.proof!!.kind, pending.proof!!.secret(), presenter())
         }
@@ -88,33 +94,55 @@ class WriteRecoveryContractTest {
             tick.transitionsCompleted shouldBe 0
             second.record(decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
             second.transitions.status(transitionId, proof).shouldBeInstanceOf<TransitionOutcome.Pending>()
-            harness.metadataCount("write_transition_decisions", "transition_id = '$transitionId' AND decision_id = '$decisionId'") shouldBe 1L
+            harness.metadataCount("write_transition_decisions", "transition_id = '$transitionId' AND decision_id = '$decisionId'") shouldBe
+                1L
         }
         harness.dropAllConnections()
 
         harness.instance().use { third ->
-            harness.expediteAll()
-            val tick = third.runtime.tick()
-            tick.committed shouldBe 1
-            tick.transitionsCompleted shouldBe 1
-            third.record(decisionId)?.state shouldBe WriteAdmissionState.COMMITTED
-            third.record(decisionId)?.receiptRef shouldBe harness.base.readWriterReceipt(decisionId)?.second
-            harness.base.countWriterTable("domain_audit", "decision_id = '$decisionId'") shouldBe 1L
-            harness.base.countWriterTable("app_settings") shouldBe 1L
-            third.transitions.status(transitionId, proof).shouldBeInstanceOf<TransitionOutcome.Completed>().activeRevision shouldBe 2
-            harness.metadataCount("write_transitions", "transition_id = '$transitionId' AND state = 'completed' AND active_revision = 2") shouldBe 1L
-            harness.metadataCount("write_recovery_work") shouldBe 0L
-
-            // The user's retry uses #1285's identity and authorization: the recorded receipt, no repeated effect...
-            val command = harness.base.buildCommand(retryKey = "lost-reply")
-            val replay = third.spring.store.admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-            third.writer.executeBlocking(replay) { _, _ -> error("a retry never repeats the effect") }
-                .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>().receiptRef shouldBe third.record(decisionId)?.receiptRef
-            // ...and, once the grant is revoked, nothing protected is returned.
-            harness.base.updateGrantState("grant-1", active = false)
-            third.spring.store.admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
-            harness.base.countWriterTable("domain_audit", "decision_id = '$decisionId'") shouldBe 1L
+            verifyRecoveredCommitAndRetry(third, decisionId, transitionId, proof)
         }
+    }
+
+    private fun verifyRecoveredCommitAndRetry(
+        third: TransitionInstance,
+        decisionId: UUID,
+        transitionId: UUID,
+        proof: TransitionProof,
+    ) {
+        harness.expediteAll()
+        val tick = third.runtime.tick()
+        tick.committed shouldBe 1
+        tick.transitionsCompleted shouldBe 1
+        third.record(decisionId)?.state shouldBe WriteAdmissionState.COMMITTED
+        third.record(decisionId)?.receiptRef shouldBe harness.base.readWriterReceipt(decisionId)?.second
+        harness.base.countWriterTable("domain_audit", "decision_id = '$decisionId'") shouldBe 1L
+        harness.base.countWriterTable("app_settings") shouldBe 1L
+        third.transitions
+            .status(transitionId, proof)
+            .shouldBeInstanceOf<TransitionOutcome.Completed>()
+            .activeRevision shouldBe 2
+        harness.metadataCount(
+            "write_transitions",
+            "transition_id = '$transitionId' AND state = 'completed' AND active_revision = 2",
+        ) shouldBe
+            1L
+        harness.metadataCount("write_recovery_work") shouldBe 0L
+
+        val command = harness.base.buildCommand(retryKey = "lost-reply")
+        val replay =
+            third.spring.store
+                .admit(command)
+                .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        third.writer
+            .executeBlocking(replay) { _, _ -> error("a retry never repeats the effect") }
+            .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
+            .receiptRef shouldBe third.record(decisionId)?.receiptRef
+        harness.base.updateGrantState("grant-1", active = false)
+        third.spring.store
+            .admit(command)
+            .shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+        harness.base.countWriterTable("domain_audit", "decision_id = '$decisionId'") shouldBe 1L
     }
 
     @Test
@@ -123,30 +151,33 @@ class WriteRecoveryContractTest {
         val inClose = CountDownLatch(1)
         val release = CountDownLatch(1)
         val closePid = AtomicReference<Int>()
-        harness.instance(
-            onCloseInvalidate = { _, _, jdbc ->
-                closePid.set(requireNotNull(jdbc.queryForObject("SELECT pg_catalog.pg_backend_pid()", emptyMap<String, Any>(), Int::class.java)))
-                inClose.countDown()
-                check(release.await(10, TimeUnit.SECONDS))
-            },
-        ).use { instance ->
-            instance.spring.store.provisionFences(harness.base.defaultFences().map(harness.base.digests::fenceKey))
-            val pool = Executors.newFixedThreadPool(2)
-            try {
-                val close = pool.submit(Callable { instance.transitions.begin(harness.logout("logout-1"), harness.browser()) })
-                check(inClose.await(10, TimeUnit.SECONDS))
-                val admit = pool.submit(Callable { instance.spring.store.admit(harness.base.buildCommand(retryKey = "after-close")) })
-                val observed = harness.base.awaitLockWait(harness.base::metadataAdminConnection, closePid.get())
-                observed.waitEventType shouldBe "Lock"
-                observed.blockingPids shouldContain closePid.get()
-                release.countDown()
-                close.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<TransitionOutcome.Terminated>()
-                admit.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>().reason shouldBe "fence_closed"
-            } finally {
-                pool.shutdownNow()
+        harness
+            .instance(
+                onCloseInvalidate = { _, _, jdbc ->
+                    closePid.set(
+                        requireNotNull(jdbc.queryForObject("SELECT pg_catalog.pg_backend_pid()", emptyMap<String, Any>(), Int::class.java)),
+                    )
+                    inClose.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                },
+            ).use { instance ->
+                instance.spring.store.provisionFences(harness.base.defaultFences().map(harness.base.digests::fenceKey))
+                val pool = Executors.newFixedThreadPool(2)
+                try {
+                    val close = pool.submit(Callable { instance.transitions.begin(harness.logout("logout-1"), harness.browser()) })
+                    check(inClose.await(10, TimeUnit.SECONDS))
+                    val admit = pool.submit(Callable { instance.spring.store.admit(harness.base.buildCommand(retryKey = "after-close")) })
+                    val observed = harness.base.awaitLockWait(harness.base::metadataAdminConnection, closePid.get())
+                    observed.waitEventType shouldBe "Lock"
+                    observed.blockingPids shouldContain closePid.get()
+                    release.countDown()
+                    close.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<TransitionOutcome.Terminated>()
+                    admit.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>().reason shouldBe "fence_closed"
+                } finally {
+                    pool.shutdownNow()
+                }
+                harness.metadataCount("write_admissions") shouldBe 0L
             }
-            harness.metadataCount("write_admissions") shouldBe 0L
-        }
     }
 
     @Test
@@ -162,7 +193,11 @@ class WriteRecoveryContractTest {
                 if (armed.getAndSet(false)) {
                     admitPid.set(
                         requireNotNull(
-                            instanceRef.get().spring.jdbc.queryForObject("SELECT pg_catalog.pg_backend_pid()", emptyMap<String, Any>(), Int::class.java),
+                            instanceRef.get().spring.jdbc.queryForObject(
+                                "SELECT pg_catalog.pg_backend_pid()",
+                                emptyMap<String, Any>(),
+                                Int::class.java,
+                            ),
                         ),
                     )
                     inAdmit.countDown()
@@ -180,10 +215,19 @@ class WriteRecoveryContractTest {
                 val observed = harness.base.awaitLockWait(harness.base::metadataAdminConnection, admitPid.get())
                 observed.blockingPids shouldContain admitPid.get()
                 release.countDown()
-                val decision = admit.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record.decisionId
+                val decision =
+                    admit
+                        .get(10, TimeUnit.SECONDS)
+                        .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                        .record.decisionId
                 val pending = close.get(10, TimeUnit.SECONDS).shouldBeInstanceOf<TransitionOutcome.Pending>()
-                harness.metadataCount("write_transition_decisions", "transition_id = '${pending.transitionId}' AND decision_id = '$decision'") shouldBe 1L
-                harness.metadataCount("write_recovery_work", "decision_id = '$decision' AND next_attempt_at <= clock_timestamp()") shouldBe 1L
+                harness.metadataCount(
+                    "write_transition_decisions",
+                    "transition_id = '${pending.transitionId}' AND decision_id = '$decision'",
+                ) shouldBe
+                    1L
+                harness.metadataCount("write_recovery_work", "decision_id = '$decision' AND next_attempt_at <= clock_timestamp()") shouldBe
+                    1L
             } finally {
                 pool.shutdownNow()
             }
@@ -198,7 +242,8 @@ class WriteRecoveryContractTest {
             val early = admit(instance, "early")
             instance.transitions.begin(harness.logout("logout-early"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
             instance.runtime.tick().cancelled shouldBe 1
-            instance.writer.executeBlocking(early) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "late") }
+            instance.writer
+                .executeBlocking(early) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "late") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Cancelled>()
             harness.base.countWriterTable("app_settings") shouldBe 0L
             harness.base.countWriterTable("domain_audit") shouldBe 0L
@@ -216,7 +261,10 @@ class WriteRecoveryContractTest {
         harness.seedDefaultGrant()
         harness.instance().use { instance ->
             val admitted = admit(instance, "refused")
-            instance.writer.executeBlocking(admitted) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "x", predicateAllowed = false) }
+            instance.writer
+                .executeBlocking(
+                    admitted,
+                ) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "x", predicateAllowed = false) }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Refused>()
             harness.expediteAll()
             val leases = harness.base.leaseCounter.get()
@@ -239,7 +287,15 @@ class WriteRecoveryContractTest {
                 // One datasource yields at most four claims per tick, so the two workers race over several rounds.
                 repeat(ROUNDS) {
                     val start = CountDownLatch(1)
-                    val ticks = listOf(a, b).map { inst -> pool.submit(Callable { start.await(); inst.runtime.tick() }) }
+                    val ticks =
+                        listOf(a, b).map { inst ->
+                            pool.submit(
+                                Callable {
+                                    start.await()
+                                    inst.runtime.tick()
+                                },
+                            )
+                        }
                     start.countDown()
                     ticks.forEach { reports += it.get(60, TimeUnit.SECONDS) }
                 }
@@ -261,7 +317,13 @@ class WriteRecoveryContractTest {
         val decisionId: UUID
         harness.instance().use { first ->
             decisionId = admit(first, "crash").record.decisionId
-            transitionId = first.transitions.begin(harness.switch("switch-crash"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>().transitionId
+            transitionId =
+                first.transitions
+                    .begin(
+                        harness.switch("switch-crash"),
+                        harness.browser(),
+                    ).shouldBeInstanceOf<TransitionOutcome.Pending>()
+                    .transitionId
         }
         // Crash after claim: a worker leased the row and died before writer I/O; the lease expires and is taken over.
         harness.base.metadataAdminConnection().use { conn ->
@@ -275,12 +337,25 @@ class WriteRecoveryContractTest {
         harness.instance().use { second ->
             second.runtime.tick().claimed shouldBe 0
             harness.base.metadataAdminConnection().use { conn ->
-                conn.createStatement().use { it.executeUpdate("UPDATE write_recovery_work SET lease_until = clock_timestamp() - INTERVAL '1 second'") }
+                conn.createStatement().use {
+                    it.executeUpdate(
+                        "UPDATE write_recovery_work SET lease_until = clock_timestamp() - INTERVAL '1 second'",
+                    )
+                }
             }
             // Crash after the last settlement, before finalization: the request path recorded the terminal outcome.
             val record = second.record(decisionId)!!
-            second.writer.settlement.settle(decisionId, record.commandDigest, WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID, record.deadlineAt)
-            second.spring.store.recordTerminalOutcome(decisionId, record.commandDigest, co.datapipelines.authorization.WriterSettlementOutcome.Cancelled)
+            second.writer.settlement.settle(
+                decisionId,
+                record.commandDigest,
+                WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID,
+                record.deadlineAt,
+            )
+            second.spring.store.recordTerminalOutcome(
+                decisionId,
+                record.commandDigest,
+                co.datapipelines.authorization.WriterSettlementOutcome.Cancelled,
+            )
         }
         harness.dropAllConnections()
         harness.instance().use { third ->
@@ -289,7 +364,11 @@ class WriteRecoveryContractTest {
             tick.transitionsCompleted shouldBe 1
             third.runtime.tick().transitionsCompleted shouldBe 0
         }
-        harness.metadataCount("write_transitions", "transition_id = '$transitionId' AND state = 'completed' AND active_revision = 2") shouldBe 1L
+        harness.metadataCount(
+            "write_transitions",
+            "transition_id = '$transitionId' AND state = 'completed' AND active_revision = 2",
+        ) shouldBe
+            1L
         harness.metadataCount("write_transitions") shouldBe 1L
     }
 
@@ -343,16 +422,26 @@ class WriteRecoveryContractTest {
             val tick = instance.runtime.tick()
             tick.cancelled shouldBe 0
             tick.deferred shouldBe 1
-            instance.writer.executeBlocking(decision) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "held") }
+            instance.writer
+                .executeBlocking(decision) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "held") }
                 .shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
             harness.base.readWriterReceipt(decision.record.decisionId) shouldBe null
 
             val pin = instance.spring.runtimeFactory.keyPinHex()
             val now = java.time.Instant.now()
             val ids = setOf(decision.record.decisionId)
-            instance.assembly.holds.reactivate(ds, PairedCheckpointEvidence(now, now.minusSeconds(5), ids, emptySet(), pin, reconciledAbsent = ids), ids)
-                .shouldBeInstanceOf<ReactivationOutcome.Refused>().reason shouldBe "writer_checkpoint_earlier"
-            instance.assembly.holds.reactivate(ds, PairedCheckpointEvidence(now, now, ids, emptySet(), pin, reconciledAbsent = ids), ids) shouldBe
+            instance.assembly.holds
+                .reactivate(
+                    ds,
+                    PairedCheckpointEvidence(now, now.minusSeconds(5), ids, emptySet(), pin, reconciledAbsent = ids),
+                    ids,
+                ).shouldBeInstanceOf<ReactivationOutcome.Refused>()
+                .reason shouldBe "writer_checkpoint_earlier"
+            instance.assembly.holds.reactivate(
+                ds,
+                PairedCheckpointEvidence(now, now, ids, emptySet(), pin, reconciledAbsent = ids),
+                ids,
+            ) shouldBe
                 ReactivationOutcome.Reactivated
             harness.expediteAll()
             instance.runtime.tick().cancelled shouldBe 1
@@ -362,19 +451,20 @@ class WriteRecoveryContractTest {
     @Test
     fun `the worker pool is the metadata runtime login, logins stay separate both ways and a standalone tick leases nothing`() {
         harness.instance().use { _ ->
-            harness.workerPool().use { pool ->
-                pool.connection.use { conn ->
-                    conn.createStatement().executeQuery("SELECT current_user").use { rs ->
-                        rs.next()
-                        rs.getString(1) shouldBe WriteAdmissionContractHarness.META_RUNTIME_USER
-                    }
-                }
-            }
+            workerPoolCurrentUser() shouldBe WriteAdmissionContractHarness.META_RUNTIME_USER
         }
         val refused =
             listOf(
-                Triple(harness.base.writerContainer.jdbcUrl, WriteAdmissionContractHarness.META_RUNTIME_USER, WriteAdmissionContractHarness.META_RUNTIME_PASSWORD),
-                Triple(harness.base.metadataContainer.jdbcUrl, WriteAdmissionContractHarness.WRITER_RUNTIME_USER, WriteAdmissionContractHarness.WRITER_RUNTIME_PASSWORD),
+                Triple(
+                    harness.base.writerContainer.jdbcUrl,
+                    WriteAdmissionContractHarness.META_RUNTIME_USER,
+                    WriteAdmissionContractHarness.META_RUNTIME_PASSWORD,
+                ),
+                Triple(
+                    harness.base.metadataContainer.jdbcUrl,
+                    WriteAdmissionContractHarness.WRITER_RUNTIME_USER,
+                    WriteAdmissionContractHarness.WRITER_RUNTIME_PASSWORD,
+                ),
             )
         refused.forEach { (url, user, password) ->
             val failure = runCatching { DriverManager.getConnection(url, user, password).close() }.exceptionOrNull()
@@ -384,6 +474,16 @@ class WriteRecoveryContractTest {
         WriteRecoveryRuntime.inactive().tick().active shouldBe false
         harness.base.leaseCounter.get() shouldBe 0
     }
+
+    private fun workerPoolCurrentUser(): String =
+        harness.workerPool().use { pool ->
+            pool.connection.use { conn ->
+                conn.createStatement().executeQuery("SELECT current_user").use { rs ->
+                    rs.next()
+                    rs.getString(1)
+                }
+            }
+        }
 
     @Test
     fun `measurements - 1 and 16 clients by 100 requests, cold and warm, healthy and impaired`() {
@@ -404,7 +504,12 @@ class WriteRecoveryContractTest {
             co.datapipelines.logcapture.capturingLogs {
                 harness.instance().use { instance ->
                     admit(instance, "sentinel")
-                    val pending = instance.transitions.begin(harness.switch("switch-sentinel"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
+                    val pending =
+                        instance.transitions
+                            .begin(
+                                harness.switch("switch-sentinel"),
+                                harness.browser(),
+                            ).shouldBeInstanceOf<TransitionOutcome.Pending>()
                     val secret = pending.proof!!.secret()
                     secrets += secret
                     val proof = TransitionProof(pending.proof!!.kind, secret, presenter())
@@ -419,7 +524,13 @@ class WriteRecoveryContractTest {
         val secret = secrets.single()
         logs.none { it.contains(secret) } shouldBe true
         harness.base.metadataAdminConnection().use { conn ->
-            listOf("write_transitions", "write_transition_fences", "write_transition_decisions", "write_recovery_work", "write_admissions").forEach { table ->
+            listOf(
+                "write_transitions",
+                "write_transition_fences",
+                "write_transition_decisions",
+                "write_recovery_work",
+                "write_admissions",
+            ).forEach { table ->
                 conn.createStatement().executeQuery("SELECT count(*) FROM $table t WHERE t::text LIKE '%' || '$secret' || '%'").use { rs ->
                     rs.next()
                     rs.getLong(1) shouldBe 0L
@@ -428,7 +539,12 @@ class WriteRecoveryContractTest {
         }
         // The one redaction authority of the log pipeline (app's internal LogRedactor, observability §9.2), reached by name.
         val redactor = Class.forName("co.datapipelines.logging.LogRedactor")
-        val scrubbed = redactor.getMethod("scrubText", String::class.java).invoke(redactor.getField("INSTANCE").get(null), "transition secret=$secret") as String
+        val scrubbed =
+            redactor
+                .getMethod(
+                    "scrubText",
+                    String::class.java,
+                ).invoke(redactor.getField("INSTANCE").get(null), "transition secret=$secret") as String
         scrubbed.contains(secret) shouldBe false
     }
 
@@ -438,7 +554,9 @@ class WriteRecoveryContractTest {
         harness.instance().use { instance ->
             repeat(3) { admit(instance, "rehearse-$it") }
             instance.transitions.begin(harness.logout("logout-rehearse"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
-            instance.spring.store.admit(harness.base.buildCommand(retryKey = "after")).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+            instance.spring.store
+                .admit(harness.base.buildCommand(retryKey = "after"))
+                .shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
             repeat(2) { instance.runtime.tick() }
             harness.metadataCount("write_recovery_work") shouldBe 0L
             harness.metadataCount("write_transitions", "state = 'pending'") shouldBe 0L
@@ -490,7 +608,11 @@ class WriteRecoveryContractTest {
                     },
                 )
             check(inClaim.await(10, TimeUnit.SECONDS))
-            instance.transitions.begin(harness.logout("logout-$expected", sid), harness.browser(sid)).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            instance.transitions
+                .begin(
+                    harness.logout("logout-$expected", sid),
+                    harness.browser(sid),
+                ).shouldBeInstanceOf<TransitionOutcome.Pending>()
             val tick = pool.submit(Callable { instance.runtime.tick() })
             val observed = harness.base.awaitLockWait(harness.base::writerAdminConnection, writerPid.get())
             observed.waitEventType shouldBe "Lock"
@@ -517,7 +639,14 @@ class WriteRecoveryContractTest {
     }
 
     private fun presenter() =
-        ProofPresenter("app-client-1", "user-1", "user-1", null, WriteAdmissionContractHarness.DEFAULT_SESSION_ID, TransitionRecoveryHarness.ORIGINAL_PROOF)
+        ProofPresenter(
+            "app-client-1",
+            "user-1",
+            "user-1",
+            null,
+            WriteAdmissionContractHarness.DEFAULT_SESSION_ID,
+            TransitionRecoveryHarness.ORIGINAL_PROOF,
+        )
 
     private companion object {
         /** Twelve decisions on one datasource, at most four per worker per tick: two workers, two rounds. */

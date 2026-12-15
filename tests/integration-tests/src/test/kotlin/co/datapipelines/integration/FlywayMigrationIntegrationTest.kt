@@ -2129,10 +2129,33 @@ class FlywayMigrationIntegrationTest {
             listOf("attempts", "datasource_id", "decision_id", "lease_id", "lease_until", "next_attempt_at")
         columnsOf("write_transitions") shouldContainExactlyInAnyOrder
             listOf(
-                "transition_id", "command_id", "command_digest", "caller_kind", "caller_id", "client_id", "subject_id", "action",
-                "namespace", "scope", "target_ref", "actor_id", "tenant_id", "workspace_id", "sid", "target_pins_json",
-                "original_proof_digest", "proof_kind", "proof_digest", "proof_expires_at", "expected_revision", "pending_revision",
-                "active_revision", "state", "created_at", "completed_at", "exchanged_at",
+                "transition_id",
+                "command_id",
+                "command_digest",
+                "caller_kind",
+                "caller_id",
+                "client_id",
+                "subject_id",
+                "action",
+                "namespace",
+                "scope",
+                "target_ref",
+                "actor_id",
+                "tenant_id",
+                "workspace_id",
+                "sid",
+                "target_pins_json",
+                "original_proof_digest",
+                "proof_kind",
+                "proof_digest",
+                "proof_expires_at",
+                "expected_revision",
+                "pending_revision",
+                "active_revision",
+                "state",
+                "created_at",
+                "completed_at",
+                "exchanged_at",
             )
         query(
             "SELECT conrelid::regclass::text || '->' || confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
@@ -2149,23 +2172,39 @@ class FlywayMigrationIntegrationTest {
         query("SELECT pg_get_expr(indpred, indrelid) FROM pg_index WHERE indexrelid = 'idx_write_transitions_pending'::regclass") {
             it.getString(1)
         } shouldContainExactly listOf("(state = 'pending'::text)")
-        query("SELECT count(*) FROM pg_trigger WHERE tgrelid::regclass::text LIKE 'write_%' AND NOT tgisinternal") { it.getLong(1) } shouldContainExactly
+        query("SELECT count(*) FROM pg_trigger WHERE tgrelid::regclass::text LIKE 'write_%' AND NOT tgisinternal") {
+            it.getLong(1)
+        } shouldContainExactly
             listOf(0L)
+        assertV73ChecksEnforced()
+    }
 
+    private fun assertV73ChecksEnforced() {
         val insert =
-            "INSERT INTO public.write_transitions (transition_id, command_id, command_digest, caller_kind, caller_id, client_id, subject_id, " +
-                "action, namespace, scope, target_ref, sid, target_pins_json, original_proof_digest, proof_kind, proof_digest, proof_expires_at, " +
-                "expected_revision, pending_revision, active_revision, state, created_at, completed_at) VALUES (gen_random_uuid(), " +
-                "decode(repeat('a1', 32), 'hex'), decode(repeat('a2', 32), 'hex'), 'human', 'u', 'c', 'u', %s, 'ns', 'business', 't', " +
-                "gen_random_uuid(), %s::jsonb, decode(repeat('a3', 32), 'hex'), %s, decode(repeat('a4', 32), 'hex'), " +
-                "now() + INTERVAL '5 minutes', 1, %s, %s, %s, now(), %s)"
+            "INSERT INTO public.write_transitions (transition_id, command_id, command_digest, caller_kind, " +
+                "caller_id, client_id, subject_id, action, namespace, scope, target_ref, sid, target_pins_json, " +
+                "original_proof_digest, proof_kind, proof_digest, proof_expires_at, expected_revision, " +
+                "pending_revision, active_revision, state, created_at, completed_at) VALUES (gen_random_uuid(), " +
+                "decode(repeat('a1', 32), 'hex'), decode(repeat('a2', 32), 'hex'), 'human', 'u', 'c', 'u', %s, " +
+                "'ns', 'business', 't', gen_random_uuid(), %s::jsonb, decode(repeat('a3', 32), 'hex'), %s, " +
+                "decode(repeat('a4', 32), 'hex'), now() + INTERVAL '5 minutes', 1, %s, %s, %s, now(), %s)"
         val pins = "'{\"v\":\"1\",\"action\":\"session.logout\"}'"
         val violations =
             mapOf(
                 "chk_write_transitions_revisions" to insert.format("'session.logout'", pins, "'browser'", "3", "1", "'pending'", "NULL"),
-                "chk_write_transitions_terminal_time" to insert.format("'session.logout'", pins, "'browser'", "2", "1", "'terminated'", "NULL"),
+                "chk_write_transitions_terminal_time" to
+                    insert.format("'session.logout'", pins, "'browser'", "2", "1", "'terminated'", "NULL"),
                 "chk_write_transitions_proof_kind" to insert.format("'session.logout'", pins, "'admin'", "2", "1", "'pending'", "NULL"),
-                "chk_write_transitions_pins" to insert.format("'session.logout'", "'{\"v\":\"1\",\"action\":\"acting.end\"}'", "'browser'", "2", "1", "'pending'", "NULL"),
+                "chk_write_transitions_pins" to
+                    insert.format(
+                        "'session.logout'",
+                        "'{\"v\":\"1\",\"action\":\"acting.end\"}'",
+                        "'browser'",
+                        "2",
+                        "1",
+                        "'pending'",
+                        "NULL",
+                    ),
                 "chk_write_recovery_work_lease" to
                     "INSERT INTO public.write_recovery_work (decision_id, datasource_id, next_attempt_at, lease_id) " +
                     "VALUES (gen_random_uuid(), 'ds', now(), gen_random_uuid())",

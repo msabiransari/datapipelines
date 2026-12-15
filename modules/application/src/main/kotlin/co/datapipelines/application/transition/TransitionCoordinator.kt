@@ -2,6 +2,7 @@ package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.CredentialIssuance
@@ -15,11 +16,11 @@ import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionError
+import co.datapipelines.authorization.TransitionLifecycle
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionProof
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionService
-import co.datapipelines.authorization.TransitionLifecycle
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
@@ -36,15 +37,17 @@ internal class TransitionParts(
     val transactions: MetadataTransactions,
     val repository: TransitionRepository,
     val work: RecoveryWorkRepository,
-    val admissionRepository: WriteAdmissionRepository,
+    val admissionFactory: WriteAdmissionRuntimeFactory,
     val admissionStore: WriteAdmissionStore,
-    val admissionDigests: WriteAdmissionDigests,
     val digests: TransitionDigests,
     val finalizer: TransitionFinalizer,
     val eligibility: TransitionEligibility,
     val issuance: CredentialIssuance,
     val clock: Clock = Clock.systemUTC(),
-)
+) {
+    val admissionRepository: WriteAdmissionRepository get() = admissionFactory.repository
+    val admissionDigests: WriteAdmissionDigests get() = admissionFactory.digests
+}
 
 /**
  * The trusted [TransitionService] (#1286 §A.1, §A.3): close, wait, complete. It runs only inside DP or a test fixture;
@@ -74,7 +77,14 @@ internal class TransitionCoordinator(
             }
         val commandId = parts.digests.commandId(command, verifiedContext)
         val request =
-            BeginRequest(command, verifiedContext, keys, commandId, parts.digests.commandDigest(commandId, command, verifiedContext, keys), pinsJson)
+            BeginRequest(
+                command,
+                verifiedContext,
+                keys,
+                commandId,
+                parts.digests.commandDigest(commandId, command, verifiedContext, keys),
+                pinsJson,
+            )
         val begun = guarded { parts.transactions.run { status -> beginLocked(status, request) } } ?: return unavailable()
         return when (begun) {
             is Begun.Replayed -> progress(begun.row, proof = null)
@@ -99,19 +109,24 @@ internal class TransitionCoordinator(
     override fun complete(
         transitionId: UUID,
         proof: TransitionProof,
-    ): TransitionOutcome {
-        var row =
-            when (val read = read(transitionId)) {
-                is RowRead.Found -> read.row
-                is RowRead.Refused -> return read.outcome
-            }
-        proofRefusal(row, proof)?.let { return it }
-        if (proof.kind != TransitionProofKind.BROWSER) return rejected(TransitionError.NOT_ALLOWED, REASON_ADMIN_CANNOT_EXCHANGE)
-        if (row.state == TransitionLifecycle.PENDING) {
-            row = finalizedRow(row) ?: return unavailable()
+    ): TransitionOutcome =
+        when (val read = read(transitionId)) {
+            is RowRead.Refused -> read.outcome
+            is RowRead.Found -> completeVerified(read.row, proof)
         }
-        if (row.state != TransitionLifecycle.COMPLETED || !row.view.action.exchangesCredential) return progress(row, proof = null)
-        return guarded { exchange(row) } ?: unavailable()
+
+    private fun completeVerified(
+        initial: TransitionRow,
+        proof: TransitionProof,
+    ): TransitionOutcome {
+        proofRefusal(initial, proof)?.let { return it }
+        if (proof.kind != TransitionProofKind.BROWSER) return rejected(TransitionError.NOT_ALLOWED, REASON_ADMIN_CANNOT_EXCHANGE)
+        val row = if (initial.state == TransitionLifecycle.PENDING) finalizedRow(initial) ?: return unavailable() else initial
+        return if (row.state != TransitionLifecycle.COMPLETED || !row.view.action.exchangesCredential) {
+            progress(row, proof = null)
+        } else {
+            guarded { exchange(row) } ?: unavailable()
+        }
     }
 
     private fun afterRecord(begun: Begun.Recorded): TransitionOutcome {
@@ -136,20 +151,37 @@ internal class TransitionCoordinator(
         request: BeginRequest,
     ): Begun {
         repository.lockCommand(parts.digests.advisoryKey(request.commandId))
-        repository.findByCommandId(request.commandId)?.let { return replay(status, it, request) }
+        val existing = repository.findByCommandId(request.commandId)
         val context = request.context
         val command = request.command
-        if (command.expectedRevision != context.activeRevision) {
-            return refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
+        return when {
+            existing != null -> {
+                replay(status, existing, request)
+            }
+
+            command.expectedRevision != context.activeRevision -> {
+                refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
+            }
+
+            command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef -> {
+                Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
+            }
+
+            else -> {
+                closeAndRecord(status, request)
+            }
         }
-        if (command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef) {
-            return Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
-        }
+    }
+
+    private fun closeAndRecord(
+        status: TransactionStatus,
+        request: BeginRequest,
+    ): Begun {
         request.fenceKeys.forEach(parts.admissionRepository::insertFence)
         val locked = parts.admissionRepository.lockFencesForUpdate(request.fenceKeys)
         if (locked.size != request.fenceKeys.size) return refuse(status, TransitionError.UNAVAILABLE, REASON_FENCE_MISSING)
         val (joined, open) = locked.partition(WriteFence::closed)
-        if (joined.isNotEmpty() && command.action.proofKind == TransitionProofKind.BROWSER) {
+        if (joined.isNotEmpty() && request.command.action.proofKind == TransitionProofKind.BROWSER) {
             return refuse(status, TransitionError.CONFLICT, REASON_COMPETING_CLOSE)
         }
         val recording = Recording(request, UUID.randomUUID(), parts.digests.newSecret(), joined)
@@ -208,7 +240,11 @@ internal class TransitionCoordinator(
         request: BeginRequest,
     ): Begun {
         val sameCommand = TransitionDigests.same(row.commandDigest, request.commandDigest)
-        val sameBinding = TransitionDigests.same(row.originalProofDigest, parts.digests.originalProofDigest(request.context.verifiedProofDigest))
+        val sameBinding =
+            TransitionDigests.same(
+                row.originalProofDigest,
+                parts.digests.originalProofDigest(request.context.verifiedProofDigest),
+            )
         return when {
             !sameCommand -> refuse(status, TransitionError.CONFLICT, REASON_DIGEST_MISMATCH)
             !sameBinding -> refuse(status, TransitionError.CONFLICT, REASON_BINDING_MISMATCH)
@@ -229,17 +265,7 @@ internal class TransitionCoordinator(
         return parts.transactions.run { status ->
             val locked = requireNotNull(repository.findById(row.transitionId, forUpdate = true))
             val epochs = parts.admissionRepository.lockFencesForShare(repository.fencesOf(row.transitionId).map { it.fenceKey }.sorted())
-            val verdict =
-                if (evidence is EligibilityEvidence.Observed && evidence.eligible) {
-                    parts.eligibility.recheck(
-                        locked.view,
-                        evidence,
-                        epochs.associate { it.fenceKey to it.epoch },
-                        parts.admissionRepository.currentDatabaseTime(),
-                    )
-                } else {
-                    EligibilityVerdict.Changed(REASON_NOT_ELIGIBLE)
-                }
+            val verdict = exchangeVerdict(locked, evidence, epochs)
             when {
                 verdict is EligibilityVerdict.Unavailable -> {
                     status.setRollbackOnly()
@@ -257,11 +283,39 @@ internal class TransitionCoordinator(
                 }
 
                 else -> {
-                    TransitionOutcome.Completed(locked.transitionId, locked.activeRevision, issuance = parts.issuance.authorize(locked.view))
+                    TransitionOutcome.Completed(
+                        locked.transitionId,
+                        locked.activeRevision,
+                        issuance = parts.issuance.authorize(locked.view),
+                    )
                 }
             }
         }
     }
+
+    private fun exchangeVerdict(
+        locked: TransitionRow,
+        evidence: EligibilityEvidence,
+        epochs: List<WriteFence>,
+    ): EligibilityVerdict =
+        when (evidence) {
+            is EligibilityEvidence.Unavailable -> {
+                EligibilityVerdict.Unavailable(evidence.reason)
+            }
+
+            is EligibilityEvidence.Observed -> {
+                if (evidence.eligible) {
+                    parts.eligibility.recheck(
+                        locked.view,
+                        evidence,
+                        epochs.associate { it.fenceKey to it.epoch },
+                        parts.admissionRepository.currentDatabaseTime(),
+                    )
+                } else {
+                    EligibilityVerdict.Changed(REASON_NOT_ELIGIBLE)
+                }
+            }
+        }
 
     /** Returns only state and retry guidance for [row]; a failed transition is a typed context change. */
     private fun progress(
@@ -280,7 +334,11 @@ internal class TransitionCoordinator(
             }
 
             TransitionLifecycle.COMPLETED -> {
-                TransitionOutcome.Completed(row.transitionId, row.activeRevision, proof = proof?.takeIf { row.view.action.exchangesCredential })
+                TransitionOutcome.Completed(
+                    row.transitionId,
+                    row.activeRevision,
+                    proof = proof?.takeIf { row.view.action.exchangesCredential },
+                )
             }
 
             TransitionLifecycle.TERMINATED -> {
@@ -379,7 +437,8 @@ internal class TransitionCoordinator(
 
     /** An unknown id and a foreign proof look alike (opaque 404); a metadata failure is 503. */
     private fun read(transitionId: UUID): RowRead {
-        val found = guarded { parts.transactions.run { listOfNotNull(repository.findById(transitionId)) } } ?: return RowRead.Refused(unavailable())
+        val found =
+            guarded { parts.transactions.run { listOfNotNull(repository.findById(transitionId)) } } ?: return RowRead.Refused(unavailable())
         return found.firstOrNull()?.let(RowRead::Found) ?: RowRead.Refused(rejected(TransitionError.NOT_FOUND, REASON_NOT_FOUND))
     }
 

@@ -62,7 +62,8 @@ class WriteAdmissionSqlAppendOnlyTest {
             auditSources(
                 mapOf(
                     "Planted.kt" to
-                        """val sql = "UPDATE write_fences SET closed = FALSE, transition_id = NULL WHERE fence_key = :k AND epoch = :e AND closed = TRUE"""",
+                        "val sql = \"UPDATE write_fences SET closed = FALSE, transition_id = NULL " +
+                        "WHERE fence_key = :k AND epoch = :e AND closed = TRUE\"",
                 ),
             )
         foreignReopen.violations.shouldNotBeEmpty()

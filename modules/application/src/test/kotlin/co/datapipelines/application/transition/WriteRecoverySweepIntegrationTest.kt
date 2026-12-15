@@ -1,7 +1,7 @@
 package co.datapipelines.application.transition
 
-import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.MetadataLogins
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.ShippedMigrations
 import co.datapipelines.application.TestRepoFiles
 import co.datapipelines.authorization.TransitionAction
@@ -49,7 +49,11 @@ class WriteRecoverySweepIntegrationTest {
             f.writer.settles.get() shouldBe 0
             f.count("write_recovery_work", "next_attempt_at = '${decision.deadlineAt}'::timestamptz AND lease_id IS NULL") shouldBe 1
 
-            f.transitions.begin(f.sessionCommand(TransitionAction.LOGOUT, "logout-1"), f.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            f.transitions
+                .begin(
+                    f.sessionCommand(TransitionAction.LOGOUT, "logout-1"),
+                    f.browser(),
+                ).shouldBeInstanceOf<TransitionOutcome.Pending>()
             val tick = f.runtime.tick()
             tick.cancelled shouldBe 1
             tick.transitionsTerminated shouldBe 1
@@ -63,7 +67,13 @@ class WriteRecoverySweepIntegrationTest {
     fun `a decision past its deadline is settled, a refused receipt is recorded, and a late commit after closure is audited`() {
         val audits = CopyOnWriteArrayList<Pair<UUID, WriteAdmissionState>>()
         TransitionFixture(lateAuditor = { id, state, suppressed -> if (suppressed) audits += id to state }).use { f ->
-            val expired = f.admit("w-expired", deadline = Instant.now().plusMillis(DEADLINE_MS)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+            val expired =
+                f
+                    .admit(
+                        "w-expired",
+                        deadline = Instant.now().plusMillis(DEADLINE_MS),
+                    ).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                    .record
             val refused = f.admit("w-refused", grantId = "grant-2").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
             f.writer.receipts[refused.decisionId] = WriterSettlementOutcome.Refused(UUID.randomUUID())
             awaitDatabasePast(expired.deadlineAt)
@@ -120,7 +130,10 @@ class WriteRecoverySweepIntegrationTest {
             store.claim(TransitionFixture.DATASOURCE, 4, 30).size shouldBe 0
 
             val stolen = first.first()
-            SharedPostgres.ownerJdbc.update("UPDATE write_recovery_work SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE decision_id = ?", stolen.decisionId)
+            SharedPostgres.ownerJdbc.update(
+                "UPDATE write_recovery_work SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE decision_id = ?",
+                stolen.decisionId,
+            )
             val takeover = store.claim(TransitionFixture.DATASOURCE, 4, 30).single()
             takeover.decisionId shouldBe stolen.decisionId
             val digest = ids.first { it.decisionId == stolen.decisionId }.commandDigest
@@ -128,15 +141,24 @@ class WriteRecoverySweepIntegrationTest {
             store.defer(stolen, 1) shouldBe false
             store.release(stolen) shouldBe false
             f.store.findAdmission(stolen.decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
-            store.applyTerminal(takeover, digest, WriterSettlementOutcome.Cancelled) shouldBe TerminalApply.Settled(WriteAdmissionState.CANCELLED)
+            store.applyTerminal(takeover, digest, WriterSettlementOutcome.Cancelled) shouldBe
+                TerminalApply.Settled(WriteAdmissionState.CANCELLED)
             store.applyTerminal(takeover, digest, WriterSettlementOutcome.Cancelled) shouldBe TerminalApply.LeaseLost
 
             val other = second.first()
             val otherDigest = ids.first { it.decisionId == other.decisionId }.commandDigest
-            store.applyTerminal(other, f.digests.fenceKey(TransitionFixture.sessionFence()), WriterSettlementOutcome.Cancelled)
-                .shouldBeInstanceOf<TerminalApply.Conflict>().reason shouldBe WriteRecoveryStore.REASON_DIGEST_MISMATCH
+            store
+                .applyTerminal(other, f.digests.fenceKey(TransitionFixture.sessionFence()), WriterSettlementOutcome.Cancelled)
+                .shouldBeInstanceOf<TerminalApply.Conflict>()
+                .reason shouldBe WriteRecoveryStore.REASON_DIGEST_MISMATCH
             f.store.recordTerminalOutcome(other.decisionId, otherDigest, WriterSettlementOutcome.Committed(UUID.randomUUID()))
-            store.applyTerminal(other, otherDigest, WriterSettlementOutcome.Cancelled).shouldBeInstanceOf<TerminalApply.Conflict>().reason shouldBe
+            store
+                .applyTerminal(
+                    other,
+                    otherDigest,
+                    WriterSettlementOutcome.Cancelled,
+                ).shouldBeInstanceOf<TerminalApply.Conflict>()
+                .reason shouldBe
                 WriteRecoveryStore.REASON_TERMINAL_CONFLICT
         }
     }
@@ -157,7 +179,8 @@ class WriteRecoverySweepIntegrationTest {
             second.claimed shouldBe 8
             f.writer.maxInFlight.get() shouldBeLessThanOrEqual 4
             f.writer.maxInFlight.get() shouldBe 4
-            f.writer.perSourceMax.values.maxOf { it.get() } shouldBe 1
+            f.writer.perSourceMax.values
+                .maxOf { it.get() } shouldBe 1
             first.maxConcurrent shouldBeLessThanOrEqual 4
             f.writer.lookups.get() shouldBe SOURCES * PER_SOURCE
             f.count("write_recovery_work", "lease_id IS NULL") shouldBe (SOURCES * PER_SOURCE).toLong()
@@ -188,14 +211,18 @@ class WriteRecoverySweepIntegrationTest {
             f.count("write_recovery_work") shouldBe 3
             f.count("write_admissions", "state = 'admitted'") shouldBe 3
             f.count("write_recovery_work", "lease_id IS NULL AND attempts = 0") shouldBe 2
-            f.writer.release.get().countDown()
+            f.writer.release
+                .get()
+                .countDown()
         }
     }
 
     @Test
     fun `under a restore hold an absent receipt is never cancelled and reactivation needs paired, continuous evidence`() {
         val events = CopyOnWriteArrayList<String>()
-        val verify = java.util.concurrent.atomic.AtomicBoolean(false)
+        val verify =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
         val listener =
             object : RestoreHoldListener {
                 override fun onHold(datasourceId: String) {
@@ -217,9 +244,16 @@ class WriteRecoverySweepIntegrationTest {
             val pin = f.runtimeFactory.keyPinHex()
             val outstanding = setOf(decision.decisionId)
             val good = PairedCheckpointEvidence(now, now.plusSeconds(1), outstanding, outstanding, pin)
-            holds.reactivate("ds-other", good, outstanding).shouldBeInstanceOf<ReactivationOutcome.Refused>().reason shouldBe WriteRestoreHolds.REASON_NOT_HELD
-            holds.reactivate(TransitionFixture.DATASOURCE, good.copy(keyPinHex = "00"), outstanding).reason() shouldBe WriteRestoreHolds.REASON_KEY_DISCONTINUITY
-            holds.reactivate(TransitionFixture.DATASOURCE, good.copy(writerCheckpointAt = now.minusSeconds(1)), outstanding).reason() shouldBe
+            holds.reactivate("ds-other", good, outstanding).shouldBeInstanceOf<ReactivationOutcome.Refused>().reason shouldBe
+                WriteRestoreHolds.REASON_NOT_HELD
+            holds.reactivate(TransitionFixture.DATASOURCE, good.copy(keyPinHex = "00"), outstanding).reason() shouldBe
+                WriteRestoreHolds.REASON_KEY_DISCONTINUITY
+            holds
+                .reactivate(
+                    TransitionFixture.DATASOURCE,
+                    good.copy(writerCheckpointAt = now.minusSeconds(1)),
+                    outstanding,
+                ).reason() shouldBe
                 WriteRestoreHolds.REASON_WRITER_EARLIER
             holds.reactivate(TransitionFixture.DATASOURCE, good.copy(writerReceiptDecisionIds = emptySet()), outstanding).reason() shouldBe
                 WriteRestoreHolds.REASON_UNRECONCILED
@@ -228,10 +262,19 @@ class WriteRecoverySweepIntegrationTest {
             holds.reactivate(TransitionFixture.DATASOURCE, good, outstanding).reason() shouldBe WriteRestoreHolds.REASON_VERIFICATION_FAILED
             holds.isHeld(TransitionFixture.DATASOURCE) shouldBe true
             verify.set(true)
-            holds.reactivate(TransitionFixture.DATASOURCE, good.copy(writerReceiptDecisionIds = emptySet(), reconciledAbsent = outstanding), outstanding) shouldBe
+            holds.reactivate(
+                TransitionFixture.DATASOURCE,
+                good.copy(writerReceiptDecisionIds = emptySet(), reconciledAbsent = outstanding),
+                outstanding,
+            ) shouldBe
                 ReactivationOutcome.Reactivated
             holds.isHeld(TransitionFixture.DATASOURCE) shouldBe false
-            events shouldContainExactly listOf("hold:${TransitionFixture.DATASOURCE}", "verify:${TransitionFixture.DATASOURCE}", "verify:${TransitionFixture.DATASOURCE}")
+            events shouldContainExactly
+                listOf(
+                    "hold:${TransitionFixture.DATASOURCE}",
+                    "verify:${TransitionFixture.DATASOURCE}",
+                    "verify:${TransitionFixture.DATASOURCE}",
+                )
 
             f.expediteAll()
             f.runtime.tick().cancelled shouldBe 1
@@ -272,20 +315,35 @@ class WriteRecoverySweepIntegrationTest {
         val committed = UUID.randomUUID()
         listOf(admitted to "admitted", committed to "committed").forEach { (id, state) ->
             migrator.update(
-                "INSERT INTO write_admissions (decision_id, command_id, command_digest, deadline_at, state, receipt_ref, settled_at, caller_kind, " +
-                    "caller_id, client_id, subject_id, subject_kind, channel, audience, scope, resource_workspace_id, datasource_id, operation_id, " +
-                    "resource_id, policy_id, role_id, action, version, resource_version, policy_version, grant_revision) VALUES (?, ?, ?, " +
-                    "now() + INTERVAL '1 hour', ?, ?, ?, 'service', 's', 'c', 's', 'service', 'job', 'a', 'system', 'w', 'ds-seed', 'o', 'r', 'p', " +
-                    "'role', 'act', 1, 1, 1, 1)",
-                id, ByteArray(32) { id.hashCode().toByte() }, ByteArray(32), state,
-                if (state == "admitted") null else UUID.randomUUID(), if (state == "admitted") null else java.sql.Timestamp.from(Instant.now()),
+                "INSERT INTO write_admissions (decision_id, command_id, command_digest, deadline_at, state, " +
+                    "receipt_ref, settled_at, caller_kind, caller_id, client_id, subject_id, subject_kind, " +
+                    "channel, audience, scope, resource_workspace_id, datasource_id, operation_id, resource_id, " +
+                    "policy_id, role_id, action, version, resource_version, policy_version, grant_revision) " +
+                    "VALUES (?, ?, ?, now() + INTERVAL '1 hour', ?, ?, ?, 'service', 's', 'c', 's', 'service', " +
+                    "'job', 'a', 'system', 'w', 'ds-seed', 'o', 'r', 'p', 'role', 'act', 1, 1, 1, 1)",
+                id,
+                ByteArray(32) { id.hashCode().toByte() },
+                ByteArray(32),
+                state,
+                if (state ==
+                    "admitted"
+                ) {
+                    null
+                } else {
+                    UUID.randomUUID()
+                },
+                if (state == "admitted") null else java.sql.Timestamp.from(Instant.now()),
             )
         }
         v73.forEach { migrator.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
-        migrator.queryForList("SELECT decision_id::text FROM write_recovery_work WHERE datasource_id = 'ds-seed' AND attempts = 0", String::class.java) shouldBe
+        migrator.queryForList(
+            "SELECT decision_id::text FROM write_recovery_work WHERE datasource_id = 'ds-seed' AND attempts = 0",
+            String::class.java,
+        ) shouldBe
             listOf(admitted.toString())
         migrator.queryForObject(
-            "SELECT count(*) FROM write_recovery_work w JOIN write_admissions a USING (decision_id) WHERE w.next_attempt_at = a.deadline_at",
+            "SELECT count(*) FROM write_recovery_work w JOIN write_admissions a USING (decision_id) " +
+                "WHERE w.next_attempt_at = a.deadline_at",
             Long::class.java,
         ) shouldBe 1L
     }
@@ -301,7 +359,12 @@ class WriteRecoverySweepIntegrationTest {
     private fun awaitDatabasePast(instant: Instant) {
         val gate = CountDownLatch(1)
         while (gate.count > 0) {
-            val past = SharedPostgres.ownerJdbc.queryForObject("SELECT clock_timestamp() > ?::timestamptz", Boolean::class.java, instant.toString())
+            val past =
+                SharedPostgres.ownerJdbc.queryForObject(
+                    "SELECT clock_timestamp() > ?::timestamptz",
+                    Boolean::class.java,
+                    instant.toString(),
+                )
             if (past == true) gate.countDown() else Thread.onSpinWait()
         }
     }

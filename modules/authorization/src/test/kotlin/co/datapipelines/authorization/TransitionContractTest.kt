@@ -13,7 +13,8 @@ class TransitionContractTest {
     private val sid = UUID.fromString("00000000-0000-4000-8000-000000000005")
     private val transitionId = UUID.fromString("00000000-0000-4000-8000-000000000600")
     private val digest = Digest32.of(ByteArray(32) { 0x02 })
-    private val pins = TransitionPins(sourceId = "tenant-1", sourceRevision = 1, targetId = "tenant-2", targetRevision = 1, grantPins = listOf("g"))
+    private val pins =
+        TransitionPins(sourceId = "tenant-1", sourceRevision = 1, targetId = "tenant-2", targetRevision = 1, grantPins = listOf("g"))
 
     @Test
     fun `enums round-trip their wire values and refuse unknown ones`() {
@@ -86,10 +87,16 @@ class TransitionContractTest {
         allowed.forEach { (action, closure) -> TransitionCommand(action, "r", closure, 1, "t", pins) }
         assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.LOGOUT, "r", grant, 1, "t", pins) }
         assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.GRANT_REMOVAL, "r", client, 1, "t", pins) }
-        assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.AUTHORITY_INVALIDATION, "r", session, 1, "t", pins) }
-        assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.ACCESS_REDUCTION, "r", grant, 1, "t", pins) }
+        assertThrows(IllegalArgumentException::class.java) {
+            TransitionCommand(TransitionAction.AUTHORITY_INVALIDATION, "r", session, 1, "t", pins)
+        }
+        assertThrows(
+            IllegalArgumentException::class.java,
+        ) { TransitionCommand(TransitionAction.ACCESS_REDUCTION, "r", grant, 1, "t", pins) }
         assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.LOGOUT, " ", session, 1, "t", pins) }
-        assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.LOGOUT, "x".repeat(257), session, 1, "t", pins) }
+        assertThrows(
+            IllegalArgumentException::class.java,
+        ) { TransitionCommand(TransitionAction.LOGOUT, "x".repeat(257), session, 1, "t", pins) }
         assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.LOGOUT, "r", session, 0, "t", pins) }
         assertThrows(IllegalArgumentException::class.java) { TransitionCommand(TransitionAction.LOGOUT, "r", session, 1, " ", pins) }
     }
@@ -167,8 +174,23 @@ class TransitionContractTest {
     fun `ports are functional and evidence and verdicts are typed`() {
         val view =
             TransitionView(
-                transitionId, TransitionAction.LOGOUT, "ns", WriteCallerKind.HUMAN, "u", "c", "u", null, sid,
-                WriteScopeKind.TENANT, "t", null, "t", pins, 1, 2, Instant.EPOCH,
+                transitionId,
+                TransitionAction.LOGOUT,
+                "ns",
+                WriteCallerKind.HUMAN,
+                "u",
+                "c",
+                "u",
+                null,
+                sid,
+                WriteScopeKind.TENANT,
+                "t",
+                null,
+                "t",
+                pins,
+                1,
+                2,
+                Instant.EPOCH,
             )
         val applier = TransitionTargetApplier { _, _ -> TargetApplyOutcome.Applied() }
         val issuance = CredentialIssuance { IssuanceGrant(it.transitionId, it.pendingRevision, it.transitionId) }
@@ -195,7 +217,19 @@ class TransitionContractTest {
         workspaceId: String? = null,
         activeRevision: Long = 1,
     ) = VerifiedTransitionContext(
-        TransitionAudience.BUSINESS, callerKind, callerId, clientId, subjectId, actorId, sid, namespace, scope, tenantId, workspaceId,
-        "tenant-1", activeRevision, digest,
+        TransitionAudience.BUSINESS,
+        callerKind,
+        callerId,
+        clientId,
+        subjectId,
+        actorId,
+        sid,
+        namespace,
+        scope,
+        tenantId,
+        workspaceId,
+        "tenant-1",
+        activeRevision,
+        digest,
     )
 }

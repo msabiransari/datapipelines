@@ -56,21 +56,35 @@ internal class TransitionRevalidator(
         lockedEpochs: Map<Digest32, Long>,
     ): Revalidation {
         val view = transition.view
-        when (val evidence = transition.evidence) {
-            is EligibilityEvidence.Unavailable -> return Revalidation.Retry(evidence.reason)
-            is EligibilityEvidence.Observed -> if (!evidence.eligible) return Revalidation.Fail(evidence.reason)
+        val evidence = transition.evidence
+        return when {
+            evidence is EligibilityEvidence.Unavailable -> Revalidation.Retry(evidence.reason)
+            evidence is EligibilityEvidence.Observed && !evidence.eligible -> Revalidation.Fail(evidence.reason)
+            else -> recheckAndApply(transition, view, lockedEpochs)
         }
+    }
+
+    private fun recheckAndApply(
+        transition: FinalizingTransition,
+        view: TransitionView,
+        lockedEpochs: Map<Digest32, Long>,
+    ): Revalidation =
         when (val verdict = eligibility.recheck(view, transition.evidence, lockedEpochs, transition.databaseNow)) {
-            is EligibilityVerdict.Changed -> return Revalidation.Fail(verdict.reason)
-            is EligibilityVerdict.Unavailable -> return Revalidation.Retry(verdict.reason)
-            EligibilityVerdict.Eligible -> Unit
+            is EligibilityVerdict.Changed -> Revalidation.Fail(verdict.reason)
+            is EligibilityVerdict.Unavailable -> Revalidation.Retry(verdict.reason)
+            EligibilityVerdict.Eligible -> applyTarget(transition, view, lockedEpochs)
         }
-        return when (val applied = applier.apply(view, lockedEpochs)) {
+
+    private fun applyTarget(
+        transition: FinalizingTransition,
+        view: TransitionView,
+        lockedEpochs: Map<Digest32, Long>,
+    ): Revalidation =
+        when (val applied = applier.apply(view, lockedEpochs)) {
             is TargetApplyOutcome.Changed -> Revalidation.Fail(applied.reason)
             is TargetApplyOutcome.Unavailable -> Revalidation.Retry(applied.reason)
             is TargetApplyOutcome.Applied -> admit(transition, applied)
         }
-    }
 
     private fun admit(
         transition: FinalizingTransition,

@@ -85,7 +85,8 @@ internal class TransitionFinalizer(
             return FinalizeResult.NotReady(row)
         }
         val own = fences.filter { locked[it.fenceKey]?.transitionId == id }
-        val intact = own.all { fence -> locked.getValue(fence.fenceKey).let { it.closed && it.epoch == fence.advancedEpoch } }
+        val allClosed = fences.all { fence -> locked[fence.fenceKey]?.let { it.closed && it.epoch >= fence.advancedEpoch } == true }
+        val intact = allClosed && own.all { fence -> locked.getValue(fence.fenceKey).epoch == fence.advancedEpoch }
         val refusal =
             when {
                 !intact -> REASON_FENCE_MISMATCH

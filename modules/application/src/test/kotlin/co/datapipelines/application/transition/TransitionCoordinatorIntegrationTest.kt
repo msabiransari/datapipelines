@@ -67,7 +67,13 @@ class TransitionCoordinatorIntegrationTest {
             f.admit("w-unrelated", sid = other, grantId = "grant-2").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
 
             repeat(1) { f.runtime.tick().deferred shouldBe 1 }
-            f.transitions.status(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Pending>().proof.shouldBeNull()
+            f.transitions
+                .status(
+                    pending.transitionId,
+                    f.proof(issued, context),
+                ).shouldBeInstanceOf<TransitionOutcome.Pending>()
+                .proof
+                .shouldBeNull()
             // No early credentials: completion while pending answers pending and authorizes nothing.
             f.transitions.complete(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Pending>()
             f.issuance.grants shouldHaveSize 0
@@ -81,27 +87,60 @@ class TransitionCoordinatorIntegrationTest {
             tick.transitionsCompleted shouldBe 1
             f.store.findAdmission(admitted.decisionId)?.receiptRef shouldBe receipt
             f.count("write_recovery_work", "decision_id = '${admitted.decisionId}'") shouldBe 0
+            verifyCompletedSwitch(f, pending.transitionId, f.proof(issued, context))
+        }
+    }
 
-            val completed = f.transitions.status(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Completed>()
-            completed.activeRevision shouldBe 2
-            completed.credentialExchange shouldBe false
+    private fun verifyCompletedSwitch(
+        f: TransitionFixture,
+        transitionId: UUID,
+        proof: TransitionProof,
+    ) {
+        val completed = f.transitions.status(transitionId, proof).shouldBeInstanceOf<TransitionOutcome.Completed>()
+        completed.activeRevision shouldBe 2
+        completed.credentialExchange shouldBe false
+        f.issuance.grants shouldHaveSize 0
+        val sessionFence = f.fence(TransitionFixture.sessionFence())
+        sessionFence["closed"] shouldBe false
+        sessionFence["epoch"] shouldBe 2L
+        sessionFence["transition_id"].shouldBeNull()
+
+        f.authority.sessionRevisions[TransitionFixture.SID] = 2
+        val fresh = f.admit("w-new", contextRevision = 2).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+        fresh.fenceEpochs[f.digests.fenceKey(TransitionFixture.sessionFence())] shouldBe 2L
+        f.admit("w-old", contextRevision = 1).shouldBeInstanceOf<WriteAdmissionOutcome.Conflict>().code shouldBe
+            "application.context_changed"
+
+        val exchanged = f.transitions.complete(transitionId, proof).shouldBeInstanceOf<TransitionOutcome.Completed>()
+        exchanged.credentialExchange shouldBe true
+        exchanged.issuance.shouldNotBeNull().activeRevision shouldBe 2
+        f.transitions
+            .complete(transitionId, proof)
+            .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+            .error shouldBe
+            TransitionError.CONFLICT
+        f.issuance.grants shouldHaveSize 1
+    }
+
+    @Test
+    fun `transient eligibility outage at exchange returns 503 without consuming the one-time exchange`() {
+        TransitionFixture().use { f ->
+            val context = f.browser()
+            val done = f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Completed>()
+            val proof = f.proof(done.proof!!, context)
+            f.eligibility.gatherUnavailable = true
+            f.transitions.complete(done.transitionId, proof).shouldBeInstanceOf<TransitionOutcome.Rejected>().let {
+                it.error shouldBe TransitionError.UNAVAILABLE
+                it.httpStatus shouldBe 503
+            }
             f.issuance.grants shouldHaveSize 0
-            val sessionFence = f.fence(TransitionFixture.sessionFence())
-            sessionFence["closed"] shouldBe false
-            sessionFence["epoch"] shouldBe 2L
-            sessionFence["transition_id"].shouldBeNull()
-
-            // A new write at the advanced epoch and new revision admits; the old revision is refused.
-            f.authority.sessionRevisions[TransitionFixture.SID] = 2
-            val fresh = f.admit("w-new", contextRevision = 2).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
-            fresh.fenceEpochs[f.digests.fenceKey(TransitionFixture.sessionFence())] shouldBe 2L
-            f.admit("w-old", contextRevision = 1).shouldBeInstanceOf<WriteAdmissionOutcome.Conflict>().code shouldBe "application.context_changed"
-
-            val exchanged = f.transitions.complete(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Completed>()
-            exchanged.credentialExchange shouldBe true
-            exchanged.issuance.shouldNotBeNull().activeRevision shouldBe 2
-            f.transitions.complete(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
-                TransitionError.CONFLICT
+            f.count("write_transitions", "exchanged_at IS NOT NULL") shouldBe 0
+            f.eligibility.gatherUnavailable = false
+            f.transitions
+                .complete(done.transitionId, proof)
+                .shouldBeInstanceOf<TransitionOutcome.Completed>()
+                .credentialExchange shouldBe
+                true
             f.issuance.grants shouldHaveSize 1
         }
     }
@@ -111,7 +150,12 @@ class TransitionCoordinatorIntegrationTest {
         TransitionFixture().use { f ->
             val context = f.browser()
             f.transitions.begin(f.switchCommand(target = "tenant-1"), context) shouldBe TransitionOutcome.Unchanged(1)
-            f.transitions.begin(f.switchCommand(retryId = "stale", expected = 2), context).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .begin(
+                    f.switchCommand(retryId = "stale", expected = 2),
+                    context,
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.CONTEXT_CHANGED
             f.count("write_transitions") shouldBe 0
             f.count("write_fences") shouldBe 0
@@ -138,21 +182,43 @@ class TransitionCoordinatorIntegrationTest {
             retry.transitionId shouldBe first.transitionId
             retry.proof.shouldBeNull()
             f.count("write_transitions") shouldBe 1
-            f.transitions.begin(f.switchCommand(target = "tenant-3"), context).shouldBeInstanceOf<TransitionOutcome.Rejected>().reason shouldBe
+            f.transitions
+                .begin(
+                    f.switchCommand(target = "tenant-3"),
+                    context,
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .reason shouldBe
                 TransitionCoordinator.REASON_DIGEST_MISMATCH
-            val rebound = f.browser(proof = co.datapipelines.authorization.Digest32.of(ByteArray(32) { 0x11 }))
-            f.transitions.begin(f.switchCommand(), rebound).shouldBeInstanceOf<TransitionOutcome.Rejected>().reason shouldBe
+            val rebound =
+                f.browser(
+                    proof =
+                        co.datapipelines.authorization.Digest32
+                            .of(ByteArray(32) { 0x11 }),
+                )
+            f.transitions
+                .begin(f.switchCommand(), rebound)
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .reason shouldBe
                 TransitionCoordinator.REASON_BINDING_MISMATCH
             // Another command on the closed session is a competing close.
-            f.transitions.begin(f.sessionCommand(TransitionAction.LOGOUT, "logout-1"), context).shouldBeInstanceOf<TransitionOutcome.Rejected>().let {
-                it.error shouldBe TransitionError.CONFLICT
-                it.reason shouldBe TransitionCoordinator.REASON_COMPETING_CLOSE
-            }
+            f.transitions
+                .begin(
+                    f.sessionCommand(TransitionAction.LOGOUT, "logout-1"),
+                    context,
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .let {
+                    it.error shouldBe TransitionError.CONFLICT
+                    it.reason shouldBe TransitionCoordinator.REASON_COMPETING_CLOSE
+                }
             // After completion the identical retry still reports progress, even though the revision moved on.
             f.writer.commit(f.lastDecision("w-1"))
             f.expediteAll()
             f.runtime.tick().transitionsCompleted shouldBe 1
-            f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Completed>().proof.shouldBeNull()
+            f.transitions
+                .begin(f.switchCommand(), context)
+                .shouldBeInstanceOf<TransitionOutcome.Completed>()
+                .proof
+                .shouldBeNull()
         }
     }
 
@@ -165,16 +231,31 @@ class TransitionCoordinatorIntegrationTest {
             f.applier.reopenByAction[TransitionAction.ACCESS_REDUCTION] = setOf(bindingFence)
             val reduction =
                 TransitionCommand(
-                    TransitionAction.ACCESS_REDUCTION, "reduce-1", ClosureScope.Reduction(setOf(binding)), 1, "graph:7",
-                    TransitionPins("graph:6", 1, targetRevision = 7, grantPins = listOf("grant-1"), policyPins = listOf("p1"), approvalId = "ap-1"),
+                    TransitionAction.ACCESS_REDUCTION,
+                    "reduce-1",
+                    ClosureScope.Reduction(setOf(binding)),
+                    1,
+                    "graph:7",
+                    TransitionPins(
+                        "graph:6",
+                        1,
+                        targetRevision = 7,
+                        grantPins = listOf("grant-1"),
+                        policyPins = listOf("p1"),
+                        approvalId = "ap-1",
+                    ),
                 )
             val admin = f.admin()
             val pending = f.transitions.begin(reduction, admin).shouldBeInstanceOf<TransitionOutcome.Pending>()
             pending.proof.shouldNotBeNull().kind shouldBe TransitionProofKind.ADMIN
             val revocation =
                 TransitionCommand(
-                    TransitionAction.AUTHORITY_INVALIDATION, "revoke-1", ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.BINDING, "role:r1"),
-                    1, "binding:role:r1", TransitionPins("binding:role:r1", 1, targetId = "role:r1"),
+                    TransitionAction.AUTHORITY_INVALIDATION,
+                    "revoke-1",
+                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.BINDING, "role:r1"),
+                    1,
+                    "binding:role:r1",
+                    TransitionPins("binding:role:r1", 1, targetId = "role:r1"),
                 )
             val joined = f.transitions.begin(revocation, admin).shouldBeInstanceOf<TransitionOutcome.Pending>()
             f.count("write_transition_decisions", "decision_id = '${decision.decisionId}'") shouldBe 2
@@ -184,7 +265,8 @@ class TransitionCoordinatorIntegrationTest {
             val tick = f.runtime.tick()
             tick.transitionsFailed shouldBe 1
             tick.transitionsCompleted shouldBe 1
-            f.count("write_transitions", "transition_id = '${pending.transitionId}' AND state = 'failed' AND active_revision = 1") shouldBe 1
+            f.count("write_transitions", "transition_id = '${pending.transitionId}' AND state = 'failed' AND active_revision = 1") shouldBe
+                1
             f.count("write_transitions", "transition_id = '${joined.transitionId}' AND state = 'completed'") shouldBe 1
             f.fence(bindingFence)["closed"] shouldBe true
             f.admit("w-after", extraFences = setOf(bindingFence)).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
@@ -207,29 +289,52 @@ class TransitionCoordinatorIntegrationTest {
             val operator = f.browser(sid = operatorSid, subjectId = "operator-1")
             val start =
                 TransitionCommand(
-                    TransitionAction.ACTING_START, "act-1", ClosureScope.Session(operatorSid), 1, "principal:user-9",
+                    TransitionAction.ACTING_START,
+                    "act-1",
+                    ClosureScope.Session(operatorSid),
+                    1,
+                    "principal:user-9",
                     TransitionPins(
-                        "operator-1", 1, targetId = "user-9", targetRevision = 1, grantPins = listOf("impersonate"), delegationId = "d-1",
+                        "operator-1",
+                        1,
+                        targetId = "user-9",
+                        targetRevision = 1,
+                        grantPins = listOf("impersonate"),
+                        delegationId = "d-1",
                         expiresAt = Instant.parse("2026-12-15T12:00:00Z"),
                     ),
                 )
             val started = f.transitions.begin(start, operator).shouldBeInstanceOf<TransitionOutcome.Completed>()
-            f.fence(FenceTarget(TransitionFixture.NAMESPACE, FenceDimension.SESSION, listOf(operatorSid.toString())))["closed"] shouldBe true
+            f.fence(FenceTarget(TransitionFixture.NAMESPACE, FenceDimension.SESSION, listOf(operatorSid.toString())))["closed"] shouldBe
+                true
             f.fence(acting)["closed"] shouldBe false
             f.fence(acting)["epoch"] shouldBe 1L
             // The replaced operator session refuses new writes; the acting session admits at its own fence.
-            f.admit("replaced", sid = operatorSid, subjectId = "operator-1", grantId = "grant-op").shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
-            f.transitions.complete(started.transitionId, f.proof(started.proof!!, operator)).shouldBeInstanceOf<TransitionOutcome.Completed>()
+            f
+                .admit(
+                    "replaced",
+                    sid = operatorSid,
+                    subjectId = "operator-1",
+                    grantId = "grant-op",
+                ).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+            f.transitions
+                .complete(
+                    started.transitionId,
+                    f.proof(started.proof!!, operator),
+                ).shouldBeInstanceOf<TransitionOutcome.Completed>()
                 .credentialExchange shouldBe true
 
             f.applier.provision.set(emptySet())
             val actor = f.browser(sid = actingSid, subjectId = "user-9", actorId = "operator-1")
-            f.transitions.begin(f.sessionCommand(TransitionAction.ACTING_END, "end-1", sid = actingSid), actor)
+            f.transitions
+                .begin(f.sessionCommand(TransitionAction.ACTING_END, "end-1", sid = actingSid), actor)
                 .shouldBeInstanceOf<TransitionOutcome.Terminated>()
             f.fence(acting)["closed"] shouldBe true
             // Termination never exchanges, and an acting session cannot start another acting session.
-            f.transitions.begin(start.copy(retryId = "nested", closure = ClosureScope.Session(actingSid)), actor)
-                .shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe TransitionError.NOT_ALLOWED
+            f.transitions
+                .begin(start.copy(retryId = "nested", closure = ClosureScope.Session(actingSid)), actor)
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe TransitionError.NOT_ALLOWED
         }
     }
 
@@ -242,38 +347,73 @@ class TransitionCoordinatorIntegrationTest {
             val pending = f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Pending>()
             val secret = pending.proof!!.secret()
             val id = pending.transitionId
-            val refusals =
-                listOf(
-                    f.browserProof(secret, f.browser(client = "other-client")),
-                    f.browserProof(secret, f.browser(sid = UUID.randomUUID())),
-                    f.browserProof(secret, f.browser(subjectId = "user-1", actorId = "actor-x")),
-                    TransitionProof(TransitionProofKind.ADMIN, secret, f.presenter(context)),
-                    f.browserProof("x$secret".take(43), context),
-                    TransitionProof(TransitionProofKind.BROWSER, secret, f.presenter(context, co.datapipelines.authorization.Digest32.of(ByteArray(32)))),
-                )
-            refusals.forEach { proof ->
-                f.transitions.status(id, proof).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe TransitionError.NOT_FOUND
+            mismatchedProofs(f, secret, context).forEach { proof ->
+                f.transitions
+                    .status(id, proof)
+                    .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                    .error shouldBe TransitionError.NOT_FOUND
             }
-            f.transitions.status(UUID.randomUUID(), f.browserProof(secret, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .status(
+                    UUID.randomUUID(),
+                    f.browserProof(secret, context),
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.NOT_FOUND
 
             val reduction =
                 TransitionCommand(
-                    TransitionAction.GRANT_REMOVAL, "remove-1", ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.GRANT, "grant-9"),
-                    1, "grant:grant-9", TransitionPins("grant-9", 1, grantPins = listOf("grant-9")),
+                    TransitionAction.GRANT_REMOVAL,
+                    "remove-1",
+                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.GRANT, "grant-9"),
+                    1,
+                    "grant:grant-9",
+                    TransitionPins("grant-9", 1, grantPins = listOf("grant-9")),
                 )
             val admin = f.admin()
             val removed = f.transitions.begin(reduction, admin).shouldBeInstanceOf<TransitionOutcome.Completed>()
             removed.proof.shouldBeNull()
-            f.transitions.begin(reduction, admin).shouldBeInstanceOf<TransitionOutcome.Completed>().transitionId shouldBe removed.transitionId
+            f.transitions
+                .begin(reduction, admin)
+                .shouldBeInstanceOf<TransitionOutcome.Completed>()
+                .transitionId shouldBe
+                removed.transitionId
 
             clock.shift(Duration.ofMinutes(6))
-            f.transitions.status(id, f.browserProof(secret, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .status(id, f.browserProof(secret, context))
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.INVALID_TOKEN
-            f.transitions.complete(id, f.browserProof(secret, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .complete(id, f.browserProof(secret, context))
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.INVALID_TOKEN
         }
     }
+
+    private fun mismatchedProofs(
+        f: TransitionFixture,
+        secret: String,
+        context: co.datapipelines.authorization.VerifiedTransitionContext,
+    ): List<TransitionProof> =
+        listOf(
+            f.browserProof(secret, f.browser(client = "other-client")),
+            f.browserProof(secret, f.browser(sid = UUID.randomUUID())),
+            f.browserProof(secret, f.browser(subjectId = "user-1", actorId = "actor-x")),
+            TransitionProof(TransitionProofKind.ADMIN, secret, f.presenter(context)),
+            f.browserProof("x$secret".take(43), context),
+            TransitionProof(
+                TransitionProofKind.BROWSER,
+                secret,
+                f.presenter(
+                    context,
+                    co.datapipelines.authorization.Digest32
+                        .of(ByteArray(32)),
+                ),
+            ),
+        )
 
     @Test
     fun `an admin launch receipt reads status but cannot redeem a browser exchange, and services hold no implicit authority`() {
@@ -282,29 +422,58 @@ class TransitionCoordinatorIntegrationTest {
             val admin = f.admin()
             val removal =
                 TransitionCommand(
-                    TransitionAction.GRANT_REMOVAL, "remove-1", ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.GRANT, "grant-1"),
-                    1, "grant:grant-1", TransitionPins("grant-1", 1, grantPins = listOf("grant-1")),
+                    TransitionAction.GRANT_REMOVAL,
+                    "remove-1",
+                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.GRANT, "grant-1"),
+                    1,
+                    "grant:grant-1",
+                    TransitionPins("grant-1", 1, grantPins = listOf("grant-1")),
                 )
             val pending = f.transitions.begin(removal, admin).shouldBeInstanceOf<TransitionOutcome.Pending>()
             val receipt = f.proof(pending.proof!!, admin)
             f.transitions.status(pending.transitionId, receipt).shouldBeInstanceOf<TransitionOutcome.Pending>()
-            f.transitions.complete(pending.transitionId, receipt).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .complete(pending.transitionId, receipt)
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.NOT_ALLOWED
             val service =
                 co.datapipelines.authorization.VerifiedTransitionContext(
-                    co.datapipelines.authorization.TransitionAudience.BUSINESS, WriteCallerKind.SERVICE, "svc-1", TransitionFixture.CLIENT, "svc-1",
-                    null, null, TransitionFixture.NAMESPACE, co.datapipelines.authorization.WriteScopeKind.BUSINESS, null, null, "business", 1,
+                    co.datapipelines.authorization.TransitionAudience.BUSINESS,
+                    WriteCallerKind.SERVICE,
+                    "svc-1",
+                    TransitionFixture.CLIENT,
+                    "svc-1",
+                    null,
+                    null,
+                    TransitionFixture.NAMESPACE,
+                    co.datapipelines.authorization.WriteScopeKind.BUSINESS,
+                    null,
+                    null,
+                    "business",
+                    1,
                     TransitionFixture.ORIGINAL_PROOF,
                 )
-            f.transitions.begin(removal.copy(retryId = "svc"), service).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .begin(removal.copy(retryId = "svc"), service)
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.NOT_ALLOWED
             // A browser cannot close another device's session, and a System audience must use the System namespace.
-            f.transitions.begin(f.sessionCommand(TransitionAction.LOGOUT, "foreign", sid = UUID.randomUUID()), f.browser())
-                .shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe TransitionError.NOT_ALLOWED
-            f.transitions.begin(f.sessionCommand(TransitionAction.LOGOUT, "sys"), f.browser().copy(audience = co.datapipelines.authorization.TransitionAudience.SYSTEM))
-                .shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe TransitionError.NOT_ALLOWED
-            f.transitions.begin(f.switchCommand().copy(pins = TransitionPins("tenant-1", 1)), f.browser())
-                .shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe TransitionError.INVALID_INPUT
+            f.transitions
+                .begin(f.sessionCommand(TransitionAction.LOGOUT, "foreign", sid = UUID.randomUUID()), f.browser())
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe TransitionError.NOT_ALLOWED
+            f.transitions
+                .begin(
+                    f.sessionCommand(TransitionAction.LOGOUT, "sys"),
+                    f.browser().copy(audience = co.datapipelines.authorization.TransitionAudience.SYSTEM),
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe TransitionError.NOT_ALLOWED
+            f.transitions
+                .begin(f.switchCommand().copy(pins = TransitionPins("tenant-1", 1)), f.browser())
+                .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe TransitionError.INVALID_INPUT
         }
     }
 
@@ -335,7 +504,12 @@ class TransitionCoordinatorIntegrationTest {
             f.runtime.tick().transitionsFailed shouldBe 1
             f.count("write_transitions", "state = 'failed' AND active_revision = 1 AND completed_at IS NOT NULL") shouldBe 1
             f.fence(TransitionFixture.sessionFence())["closed"] shouldBe true
-            f.transitions.status(pending.transitionId, f.proof(pending.proof!!, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .status(
+                    pending.transitionId,
+                    f.proof(pending.proof!!, context),
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.CONTEXT_CHANGED
             f.transitions.complete(pending.transitionId, f.proof(pending.proof!!, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>()
             f.issuance.grants shouldHaveSize 0
@@ -375,15 +549,24 @@ class TransitionCoordinatorIntegrationTest {
             f.admit("w-3", sid = UUID.randomUUID(), subjectId = "user-2", grantId = "grant-2")
             val invalidation =
                 TransitionCommand(
-                    TransitionAction.AUTHORITY_INVALIDATION, "disable-1",
-                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.PRINCIPAL, "user-1"), 1, "principal:user-1",
+                    TransitionAction.AUTHORITY_INVALIDATION,
+                    "disable-1",
+                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.PRINCIPAL, "user-1"),
+                    1,
+                    "principal:user-1",
                     TransitionPins("user-1", 1, targetId = "user-1"),
                 )
             val pending = f.transitions.begin(invalidation, f.admin()).shouldBeInstanceOf<TransitionOutcome.Pending>()
             f.count("write_transition_decisions", "transition_id = '${pending.transitionId}'") shouldBe 2
             f.count("write_transition_fences", "transition_id = '${pending.transitionId}'") shouldBe 3
             f.admit("w-4", sid = UUID.randomUUID()).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
-            f.admit("w-5", sid = UUID.randomUUID(), subjectId = "user-2", grantId = "grant-2").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            f
+                .admit(
+                    "w-5",
+                    sid = UUID.randomUUID(),
+                    subjectId = "user-2",
+                    grantId = "grant-2",
+                ).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
         }
     }
 
@@ -397,8 +580,19 @@ class TransitionCoordinatorIntegrationTest {
             f.applier.reopenByAction[TransitionAction.ACCESS_REDUCTION] = setOf(keep)
             val command =
                 TransitionCommand(
-                    TransitionAction.ACCESS_REDUCTION, "reduce-2", ClosureScope.Reduction(setOf(surviving, retired)), 1, "graph:8",
-                    TransitionPins("graph:7", 1, targetRevision = 8, grantPins = listOf("grant-1"), operationPins = listOf("op-gone"), approvalId = "ap-2"),
+                    TransitionAction.ACCESS_REDUCTION,
+                    "reduce-2",
+                    ClosureScope.Reduction(setOf(surviving, retired)),
+                    1,
+                    "graph:8",
+                    TransitionPins(
+                        "graph:7",
+                        1,
+                        targetRevision = 8,
+                        grantPins = listOf("grant-1"),
+                        operationPins = listOf("op-gone"),
+                        approvalId = "ap-2",
+                    ),
                 )
             f.transitions.begin(command, f.admin()).shouldBeInstanceOf<TransitionOutcome.Completed>()
             f.fence(keep).let {
@@ -406,7 +600,10 @@ class TransitionCoordinatorIntegrationTest {
                 it["epoch"] shouldBe 2L
             }
             f.fence(gone)["closed"] shouldBe true
-            f.admit("w-keep", extraFences = setOf(keep)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+            f
+                .admit("w-keep", extraFences = setOf(keep))
+                .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                .record
                 .fenceEpochs[f.digests.fenceKey(keep)] shouldBe 2L
             f.admit("w-gone", extraFences = setOf(gone)).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
         }
@@ -422,7 +619,12 @@ class TransitionCoordinatorIntegrationTest {
             f.expediteAll()
             f.eligibility.eligible = false
             f.runtime.tick().transitionsFailed shouldBe 1
-            f.transitions.complete(pending.transitionId, f.proof(pending.proof!!, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+            f.transitions
+                .complete(
+                    pending.transitionId,
+                    f.proof(pending.proof!!, context),
+                ).shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                .error shouldBe
                 TransitionError.CONTEXT_CHANGED
             f.fence(TransitionFixture.sessionFence())["closed"] shouldBe true
             f.issuance.grants shouldHaveSize 0

@@ -46,53 +46,77 @@ class TransitionUnitsTest {
                 TransitionAction.LOGOUT to TransitionPins("s", 1),
                 TransitionAction.GRANT_REMOVAL to TransitionPins("g", 1, grantPins = listOf("g")),
                 TransitionAction.AUTHORITY_INVALIDATION to TransitionPins("p", 1, targetId = "p"),
-                TransitionAction.ACCESS_REDUCTION to TransitionPins("graph", 1, targetRevision = 2, operationPins = listOf("op"), approvalId = "a"),
+                TransitionAction.ACCESS_REDUCTION to
+                    TransitionPins("graph", 1, targetRevision = 2, operationPins = listOf("op"), approvalId = "a"),
             )
         samples.forEach { (action, pins) ->
             val json = TransitionPinsCodec.encode(action, "client", pins)
             val decoded = TransitionPinsCodec.decode(action, "client", json)
             decoded shouldBe pins.copy(grantPins = pins.grantPins.sorted())
         }
-        val refusals =
-            listOf(
-                { TransitionPinsCodec.encode(TransitionAction.LOGOUT, "c", switchPins) },
-                { TransitionPinsCodec.encode(TransitionAction.CONTEXT_SWITCH, "c", TransitionPins("s", 1, targetId = "t", targetRevision = 1)) },
-                { TransitionPinsCodec.encode(TransitionAction.CONTEXT_SWITCH, "c", TransitionPins("s", 1, grantPins = listOf("g"))) },
-                { TransitionPinsCodec.encode(TransitionAction.ACCESS_REDUCTION, "c", TransitionPins("s", 1, targetRevision = 2, approvalId = "a")) },
-                { TransitionPinsCodec.decode(TransitionAction.LOGOUT, "c", "[]") },
-                { TransitionPinsCodec.decode(TransitionAction.LOGOUT, "c", """{"v":1,"action":"session.logout","client_id":"c","source_id":"s"}""") },
-                {
-                    TransitionPinsCodec.decode(
-                        TransitionAction.LOGOUT, "c",
-                        """{"v":2,"action":"session.logout","client_id":"c","source_id":"s","source_revision":1}""",
-                    )
-                },
-                {
-                    TransitionPinsCodec.decode(
-                        TransitionAction.LOGOUT, "other",
-                        """{"v":1,"action":"session.logout","client_id":"c","source_id":"s","source_revision":1}""",
-                    )
-                },
-                {
-                    TransitionPinsCodec.decode(
-                        TransitionAction.GRANT_REMOVAL, "c",
-                        """{"v":1,"action":"grant.remove","client_id":"c","source_id":"s","source_revision":1,"grant_pins":[1]}""",
-                    )
-                },
-                {
-                    val json = TransitionPinsCodec.encode(TransitionAction.ACTING_START, "c", samples.getValue(TransitionAction.ACTING_START))
-                    TransitionPinsCodec.decode(TransitionAction.ACTING_START, "c", json.replace("2026-12-15T12:00:00Z", "noon"))
-                },
-                {
-                    TransitionPinsCodec.decode(
-                        TransitionAction.LOGOUT, "c",
-                        """{"v":1,"action":"session.logout","client_id":"c","source_id":1,"source_revision":1}""",
-                    )
-                },
-            )
-        refusals.forEach { shouldThrow<IllegalArgumentException> { it() } }
+        invalidPinCodecCases(samples).forEach { shouldThrow<IllegalArgumentException> { it() } }
         TransitionPinsCodec.encode(TransitionAction.LOGOUT, "SENTINEL-CLIENT", TransitionPins("s", 1)) shouldNotContain "secret"
     }
+
+    private fun invalidPinCodecCases(samples: Map<TransitionAction, TransitionPins>): List<() -> Any> =
+        listOf(
+            { TransitionPinsCodec.encode(TransitionAction.LOGOUT, "c", switchPins) },
+            {
+                TransitionPinsCodec.encode(
+                    TransitionAction.CONTEXT_SWITCH,
+                    "c",
+                    TransitionPins("s", 1, targetId = "t", targetRevision = 1),
+                )
+            },
+            { TransitionPinsCodec.encode(TransitionAction.CONTEXT_SWITCH, "c", TransitionPins("s", 1, grantPins = listOf("g"))) },
+            {
+                TransitionPinsCodec.encode(
+                    TransitionAction.ACCESS_REDUCTION,
+                    "c",
+                    TransitionPins("s", 1, targetRevision = 2, approvalId = "a"),
+                )
+            },
+            { TransitionPinsCodec.decode(TransitionAction.LOGOUT, "c", "[]") },
+            {
+                TransitionPinsCodec.decode(
+                    TransitionAction.LOGOUT,
+                    "c",
+                    """{"v":1,"action":"session.logout","client_id":"c","source_id":"s"}""",
+                )
+            },
+            {
+                TransitionPinsCodec.decode(
+                    TransitionAction.LOGOUT,
+                    "c",
+                    """{"v":2,"action":"session.logout","client_id":"c","source_id":"s","source_revision":1}""",
+                )
+            },
+            {
+                TransitionPinsCodec.decode(
+                    TransitionAction.LOGOUT,
+                    "other",
+                    """{"v":1,"action":"session.logout","client_id":"c","source_id":"s","source_revision":1}""",
+                )
+            },
+            {
+                TransitionPinsCodec.decode(
+                    TransitionAction.GRANT_REMOVAL,
+                    "c",
+                    """{"v":1,"action":"grant.remove","client_id":"c","source_id":"s","source_revision":1,"grant_pins":[1]}""",
+                )
+            },
+            {
+                val json = TransitionPinsCodec.encode(TransitionAction.ACTING_START, "c", samples.getValue(TransitionAction.ACTING_START))
+                TransitionPinsCodec.decode(TransitionAction.ACTING_START, "c", json.replace("2026-12-15T12:00:00Z", "noon"))
+            },
+            {
+                TransitionPinsCodec.decode(
+                    TransitionAction.LOGOUT,
+                    "c",
+                    """{"v":1,"action":"session.logout","client_id":"c","source_id":1,"source_revision":1}""",
+                )
+            },
+        )
 
     @Test
     fun `transition digests separate commands, bind every presenter field and never reuse admission domains`() {
@@ -119,7 +143,13 @@ class TransitionUnitsTest {
                 digests.proofDigest(TransitionProofKind.BROWSER, UUID(0, 1), "ns", presenter.copy(clientId = "c2"), "secret"),
                 digests.proofDigest(TransitionProofKind.BROWSER, UUID(0, 1), "ns", presenter.copy(actorId = "a"), "secret"),
                 digests.proofDigest(TransitionProofKind.BROWSER, UUID(0, 1), "ns", presenter.copy(sid = UUID.randomUUID()), "secret"),
-                digests.proofDigest(TransitionProofKind.BROWSER, UUID(0, 1), "ns", presenter.copy(originalProofDigest = Digest32.of(ByteArray(32))), "secret"),
+                digests.proofDigest(
+                    TransitionProofKind.BROWSER,
+                    UUID(0, 1),
+                    "ns",
+                    presenter.copy(originalProofDigest = Digest32.of(ByteArray(32))),
+                    "secret",
+                ),
                 digests.proofDigest(TransitionProofKind.BROWSER, UUID(0, 1), "ns", presenter, "secret2"),
             )
         variants.forEach { it shouldNotBe proof }
@@ -129,7 +159,10 @@ class TransitionUnitsTest {
         secrets.size shouldBe 64
         secrets.forEach { it.length shouldBe 43 }
         shouldThrow<IllegalArgumentException> { adm.namespacedDigest("write-command-id-v1", listOf("x")) }
-        digests.advisoryKey(id) shouldBe java.nio.ByteBuffer.wrap(id.bytes()).int
+        digests.advisoryKey(id) shouldBe
+            java.nio.ByteBuffer
+                .wrap(id.bytes())
+                .int
     }
 
     @Test
@@ -137,6 +170,7 @@ class TransitionUnitsTest {
         val session = FenceTarget("ns", FenceDimension.SESSION, listOf(sid.toString()))
         val binding = FenceTarget("ns", FenceDimension.OPERATION_BINDING, listOf("role:r1"))
         val own = listOf(TransitionFence(adm.fenceKey(session), 2), TransitionFence(adm.fenceKey(binding), 2))
+
         fun decide(
             action: TransitionAction,
             applied: TargetApplyOutcome,
@@ -147,25 +181,41 @@ class TransitionUnitsTest {
                 .checkAndApply(FinalizingTransition(view(action), evidence, own, Instant.EPOCH), emptyMap())
 
         decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(reopen = setOf(session)))
-            .shouldBeInstanceOf<Revalidation.Apply>().reopen shouldContainExactly listOf(own[0])
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(reopen = setOf(binding))) shouldBe Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
-        decide(TransitionAction.ACCESS_REDUCTION, TargetApplyOutcome.Applied(reopen = setOf(binding))).shouldBeInstanceOf<Revalidation.Apply>()
-        decide(TransitionAction.ACCESS_REDUCTION, TargetApplyOutcome.Applied(reopen = setOf(session))) shouldBe Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
-        decide(TransitionAction.LOGOUT, TargetApplyOutcome.Applied(reopen = setOf(session))) shouldBe Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
+            .shouldBeInstanceOf<Revalidation.Apply>()
+            .reopen shouldContainExactly listOf(own[0])
+        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(reopen = setOf(binding))) shouldBe
+            Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
+        decide(
+            TransitionAction.ACCESS_REDUCTION,
+            TargetApplyOutcome.Applied(reopen = setOf(binding)),
+        ).shouldBeInstanceOf<Revalidation.Apply>()
+        decide(TransitionAction.ACCESS_REDUCTION, TargetApplyOutcome.Applied(reopen = setOf(session))) shouldBe
+            Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
+        decide(TransitionAction.LOGOUT, TargetApplyOutcome.Applied(reopen = setOf(session))) shouldBe
+            Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
         val foreign = FenceTarget("ns", FenceDimension.SESSION, listOf(UUID.randomUUID().toString()))
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(reopen = setOf(foreign))) shouldBe Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
+        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(reopen = setOf(foreign))) shouldBe
+            Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
         decide(TransitionAction.ACTING_START, TargetApplyOutcome.Applied(provision = setOf(foreign)))
-            .shouldBeInstanceOf<Revalidation.Apply>().provision shouldContainExactly listOf(adm.fenceKey(foreign))
+            .shouldBeInstanceOf<Revalidation.Apply>()
+            .provision shouldContainExactly listOf(adm.fenceKey(foreign))
         decide(TransitionAction.ACTING_START, TargetApplyOutcome.Applied(provision = setOf(session))) shouldBe
             Revalidation.Fail(TransitionRevalidator.REASON_PROVISION_REFUSED)
         decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(provision = setOf(foreign))) shouldBe
             Revalidation.Fail(TransitionRevalidator.REASON_PROVISION_REFUSED)
         decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Changed("c")) shouldBe Revalidation.Fail("c")
         decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Unavailable("u")) shouldBe Revalidation.Retry("u")
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), verdict = EligibilityVerdict.Changed("x")) shouldBe Revalidation.Fail("x")
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), verdict = EligibilityVerdict.Unavailable("y")) shouldBe Revalidation.Retry("y")
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), evidence = EligibilityEvidence.Unavailable("z")) shouldBe Revalidation.Retry("z")
-        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), evidence = EligibilityEvidence.Observed(Instant.EPOCH, false, "gone")) shouldBe
+        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), verdict = EligibilityVerdict.Changed("x")) shouldBe
+            Revalidation.Fail("x")
+        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), verdict = EligibilityVerdict.Unavailable("y")) shouldBe
+            Revalidation.Retry("y")
+        decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(), evidence = EligibilityEvidence.Unavailable("z")) shouldBe
+            Revalidation.Retry("z")
+        decide(
+            TransitionAction.CONTEXT_SWITCH,
+            TargetApplyOutcome.Applied(),
+            evidence = EligibilityEvidence.Observed(Instant.EPOCH, false, "gone"),
+        ) shouldBe
             Revalidation.Fail("gone")
     }
 
@@ -183,13 +233,23 @@ class TransitionUnitsTest {
         shouldThrow<IllegalArgumentException> { WriteRecoveryLimits(maxRepairs = 0) }
         WriteRecoveryStore.outcomeOf(
             co.datapipelines.authorization.WriteAdmissionRecord(
-                UUID.randomUUID(), Digest32.of(ByteArray(32)), Digest32.of(ByteArray(32)), Instant.EPOCH, Instant.EPOCH.plusSeconds(1),
-                co.datapipelines.authorization.WriteAdmissionState.CANCELLED, null, Instant.EPOCH,
-                authority(), emptyMap(),
+                UUID.randomUUID(),
+                Digest32.of(ByteArray(32)),
+                Digest32.of(ByteArray(32)),
+                Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(1),
+                co.datapipelines.authorization.WriteAdmissionState.CANCELLED,
+                null,
+                Instant.EPOCH,
+                authority(),
+                emptyMap(),
             ),
         ) shouldBe co.datapipelines.authorization.WriterSettlementOutcome.Cancelled
         shouldThrow<IllegalArgumentException> {
-            WriteRecoveryStore.terminalOf(co.datapipelines.authorization.WriterSettlementOutcome.WriterUnavailable("x"))
+            WriteRecoveryStore.terminalOf(
+                co.datapipelines.authorization.WriterSettlementOutcome
+                    .WriterUnavailable("x"),
+            )
         }
     }
 
@@ -211,20 +271,70 @@ class TransitionUnitsTest {
 
     private fun view(action: TransitionAction) =
         TransitionView(
-            UUID(0, 9), action, "ns", WriteCallerKind.HUMAN, "user-1", "client-1", "user-1", null, sid, WriteScopeKind.TENANT, "t", null,
-            "target", switchPins, 1, 2, Instant.EPOCH,
+            UUID(0, 9),
+            action,
+            "ns",
+            WriteCallerKind.HUMAN,
+            "user-1",
+            "client-1",
+            "user-1",
+            null,
+            sid,
+            WriteScopeKind.TENANT,
+            "t",
+            null,
+            "target",
+            switchPins,
+            1,
+            2,
+            Instant.EPOCH,
         )
 
     private fun context(sid: UUID = this.sid) =
         VerifiedTransitionContext(
-            TransitionAudience.BUSINESS, WriteCallerKind.HUMAN, "user-1", "client-1", "user-1", null, sid, "ns", WriteScopeKind.TENANT,
-            "tenant-1", null, "tenant-1", 1, Digest32.of(ByteArray(32) { 1 }),
+            TransitionAudience.BUSINESS,
+            WriteCallerKind.HUMAN,
+            "user-1",
+            "client-1",
+            "user-1",
+            null,
+            sid,
+            "ns",
+            WriteScopeKind.TENANT,
+            "tenant-1",
+            null,
+            "tenant-1",
+            1,
+            Digest32.of(ByteArray(32) { 1 }),
         )
 
     private fun authority() =
         co.datapipelines.authorization.WriteAuthorityContext(
-            co.datapipelines.authorization.WriteCallerKind.SERVICE, "s", "c", "s", co.datapipelines.authorization.WriteSubjectKind.SERVICE, false, null,
-            co.datapipelines.authorization.WriteChannel.JOB, "a", WriteScopeKind.SYSTEM, null, null, "w", "ds", "o", 1, "r", 1, "p", 1, "role",
-            "act", 1, null, null, null,
+            co.datapipelines.authorization.WriteCallerKind.SERVICE,
+            "s",
+            "c",
+            "s",
+            co.datapipelines.authorization.WriteSubjectKind.SERVICE,
+            false,
+            null,
+            co.datapipelines.authorization.WriteChannel.JOB,
+            "a",
+            WriteScopeKind.SYSTEM,
+            null,
+            null,
+            "w",
+            "ds",
+            "o",
+            1,
+            "r",
+            1,
+            "p",
+            1,
+            "role",
+            "act",
+            1,
+            null,
+            null,
+            null,
         )
 }

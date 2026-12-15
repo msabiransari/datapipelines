@@ -66,16 +66,26 @@ class WriteTransitionSqlAppendOnlyTest {
     private fun audit(sources: Map<String, String>): Audit {
         val violations = mutableListOf<String>()
         val sites = sortedMapOf<String, Int>()
-        for ((file, raw) in sources) {
-            for (literal in literals(raw)) {
-                val sql = literal.replace(WHITESPACE, " ").trim()
-                FORBIDDEN.findAll(sql).forEach { violations += "$file: forbidden '${it.value}'" }
-                classify(sql)?.let { kind ->
-                    if (kind.startsWith("!")) violations += "$file: ${kind.drop(1)} '${sql.take(SNIPPET)}'" else sites.merge(kind, 1, Int::plus)
-                }
+        sources.forEach { (file, raw) -> auditFile(file, raw, violations, sites) }
+        return Audit(violations, sites)
+    }
+
+    private fun auditFile(
+        file: String,
+        raw: String,
+        violations: MutableList<String>,
+        sites: MutableMap<String, Int>,
+    ) {
+        for (literal in literals(raw)) {
+            val sql = literal.replace(WHITESPACE, " ").trim()
+            FORBIDDEN.findAll(sql).forEach { violations += "$file: forbidden '${it.value}'" }
+            val kind = classify(sql) ?: continue
+            if (kind.startsWith("!")) {
+                violations += "$file: ${kind.drop(1)} '${sql.take(SNIPPET)}'"
+            } else {
+                sites.merge(kind, 1, Int::plus)
             }
         }
-        return Audit(violations, sites)
     }
 
     /** The guarded-write kind of one SQL literal, `!reason` for a violation, or null when it writes none of these tables. */
@@ -92,7 +102,13 @@ class WriteTransitionSqlAppendOnlyTest {
     }
 
     private fun classifyTransition(stmt: String): String {
-        val set = stmt.substringAfter("SET ").substringBefore(" WHERE ").split(", ").map { it.substringBefore(" =").trim() }.toSet()
+        val set =
+            stmt
+                .substringAfter("SET ")
+                .substringBefore(" WHERE ")
+                .split(", ")
+                .map { it.substringBefore(" =").trim() }
+                .toSet()
         val where = stmt.substringAfter(" WHERE ", "")
         return when {
             set == FINISH_SET && where.contains("transition_id = :id") && where.contains("state = 'pending'") -> "transition_finish"
@@ -103,8 +119,10 @@ class WriteTransitionSqlAppendOnlyTest {
 
     private fun workUpdateGuarded(sql: String): Boolean =
         sql.contains("lease_id = :lease") ||
-            sql.contains("(lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())") &&
-            (sql.contains("FOR UPDATE SKIP LOCKED") || sql.contains("decision_id IN (:ids)"))
+            (
+                sql.contains("(lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())") &&
+                    (sql.contains("FOR UPDATE SKIP LOCKED") || sql.contains("decision_id IN (:ids)"))
+            )
 
     private fun literals(source: String): List<String> =
         TRIPLE.findAll(source).map { it.groupValues[1] }.toList() +

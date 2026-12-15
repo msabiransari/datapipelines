@@ -31,7 +31,8 @@ class WriteRecoverySchedulingConfiguration {
     fun writeRecoveryScheduler(
         runtime: ObjectProvider<WriteRecoveryRuntime>,
         meterRegistry: MeterRegistry,
-    ): WriteRecoveryScheduler = WriteRecoveryScheduler(runtime.getIfAvailable(WriteRecoveryRuntime::inactive), WriteRecoveryMetrics(meterRegistry))
+    ): WriteRecoveryScheduler =
+        WriteRecoveryScheduler(runtime.getIfAvailable(WriteRecoveryRuntime::inactive), WriteRecoveryMetrics(meterRegistry))
 }
 
 /** The `@Scheduled` adapter over [WriteRecoveryRuntime] — see [WriteRecoverySchedulingConfiguration]. */
