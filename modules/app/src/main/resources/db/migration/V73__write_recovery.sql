@@ -13,6 +13,9 @@
 --                               decisions the recovery worker must settle
 --   write_restore_holds         one row per writer datasource ever held after
 --                               a restore; active until paired evidence
+--   write_hold_permits          decision-linked commit-window permits held
+--                               across irreversible writer COMMITs; never
+--                               auto-expired by clock time
 --
 -- Existing admitted rows are seeded into the work queue here; the worker's
 -- bounded repair pass adds any row missed later. Only a proven terminal
@@ -134,15 +137,17 @@ CREATE TABLE public.write_transitions (
             AND ((state = 'completed' AND action = 'acting.start' AND provisioned_fence_key IS NOT NULL)
                 OR ((state <> 'completed' OR action <> 'acting.start') AND provisioned_fence_key IS NULL))
         ),
-    -- An authority is closed in the caller's own namespace; only an instance-scoped System caller reaches 'shared'.
+    -- An authority is closed in the caller's own namespace; only an instance-scoped System caller reaches 'shared' (upstream only).
     CONSTRAINT chk_write_transitions_authority
         CHECK (
             (action IN ('grant.remove', 'authority.invalidate')
                 AND authority_namespace IS NOT NULL AND authority_kind IS NOT NULL AND authority_id IS NOT NULL
                 AND btrim(authority_namespace) <> '' AND octet_length(authority_namespace) <= 256
-                AND btrim(authority_kind) <> '' AND octet_length(authority_kind) <= 64
+                AND authority_kind IN ('principal', 'grant', 'client', 'binding', 'upstream')
                 AND btrim(authority_id) <> '' AND octet_length(authority_id) <= 512
                 AND (action <> 'grant.remove' OR authority_kind = 'grant')
+                AND (authority_namespace <> 'shared' OR authority_kind = 'upstream')
+                AND (scope NOT IN ('tenant', 'workspace') OR authority_kind <> 'upstream')
                 AND ((namespace <> 'system' AND namespace <> 'shared' AND authority_namespace = namespace)
                     OR (namespace = 'system'
                         AND (authority_namespace = 'system' OR (scope = 'system' AND authority_namespace = 'shared')))))
@@ -212,10 +217,11 @@ CREATE TABLE public.write_recovery_work (
 CREATE INDEX idx_write_recovery_work_due
     ON public.write_recovery_work (datasource_id, next_attempt_at, decision_id);
 
--- A held writer datasource is only looked up, never settled by cancellation, on every replica and after a restart.
+-- A held writer datasource blocks activation, writes, replays and cancellations on every replica and after a restart.
 CREATE TABLE public.write_restore_holds (
     datasource_id          TEXT        PRIMARY KEY,
     active                 BOOLEAN     NOT NULL DEFAULT TRUE,
+    hold_epoch             BIGINT      NOT NULL DEFAULT 1,
     reason                 TEXT        NOT NULL,
     held_at                TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     reactivated_at         TIMESTAMPTZ NULL,
@@ -225,6 +231,8 @@ CREATE TABLE public.write_restore_holds (
 
     CONSTRAINT chk_write_restore_holds_datasource
         CHECK (btrim(datasource_id) <> '' AND octet_length(datasource_id) <= 256),
+    CONSTRAINT chk_write_restore_holds_epoch
+        CHECK (hold_epoch >= 1),
     CONSTRAINT chk_write_restore_holds_reason
         CHECK (btrim(reason) <> '' AND octet_length(reason) <= 256),
     CONSTRAINT chk_write_restore_holds_state
@@ -237,6 +245,37 @@ CREATE TABLE public.write_restore_holds (
                 AND key_pin_sha256 IS NOT NULL AND octet_length(key_pin_sha256) = 64)
         )
 );
+
+-- Decision-linked commit-window permits acquired immediately before irreversible writer COMMITs (#1286 D1).
+-- Never auto-expired by clock time; deleted only on confirmed completion/rollback, verified terminal writer receipt,
+-- or explicit paired-checkpoint reconciliation during hold release.
+CREATE TABLE public.write_hold_permits (
+    permit_id      UUID        PRIMARY KEY,
+    datasource_id  TEXT        NOT NULL,
+    decision_id    UUID        NOT NULL,
+    command_digest BYTEA       NOT NULL,
+    operation_kind TEXT        NOT NULL,
+    hold_epoch     BIGINT      NOT NULL,
+    state          TEXT        NOT NULL DEFAULT 'in_flight',
+    acquired_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    deadline_at    TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT chk_write_hold_permits_datasource
+        CHECK (btrim(datasource_id) <> '' AND octet_length(datasource_id) <= 256),
+    CONSTRAINT chk_write_hold_permits_digest_len
+        CHECK (octet_length(command_digest) = 32),
+    CONSTRAINT chk_write_hold_permits_kind
+        CHECK (operation_kind IN ('write', 'cancel')),
+    CONSTRAINT chk_write_hold_permits_epoch
+        CHECK (hold_epoch >= 0),
+    CONSTRAINT chk_write_hold_permits_state
+        CHECK (state IN ('in_flight', 'uncertain')),
+    CONSTRAINT chk_write_hold_permits_window
+        CHECK (deadline_at > acquired_at AND deadline_at <= acquired_at + INTERVAL '30 seconds')
+);
+
+CREATE INDEX idx_write_hold_permits_datasource
+    ON public.write_hold_permits (datasource_id, acquired_at, permit_id);
 
 -- Every decision admitted before this migration becomes recoverable work, due at its deadline.
 INSERT INTO public.write_recovery_work (decision_id, datasource_id, next_attempt_at, attempts)
@@ -252,7 +291,8 @@ REVOKE ALL ON TABLE
     public.write_transition_fences,
     public.write_transition_decisions,
     public.write_recovery_work,
-    public.write_restore_holds
+    public.write_restore_holds,
+    public.write_hold_permits
 FROM PUBLIC, "${runtimeRole}";
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
@@ -260,5 +300,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.write_transition_fences,
     public.write_transition_decisions,
     public.write_recovery_work,
-    public.write_restore_holds
+    public.write_restore_holds,
+    public.write_hold_permits
 TO "${runtimeRole}";

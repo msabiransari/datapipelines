@@ -104,6 +104,7 @@ write_admissions ──1:N── write_transition_decisions (transitions waiting
 write_fences ──1:N── write_transitions (provisioned_fence_key: the acting session's own fence a completed acting start created, nullable, ON DELETE RESTRICT — §4.65, §4.68)
 write_admissions ──1:0..1── write_recovery_work (a decision the recovery worker still owes an outcome, ON DELETE RESTRICT — §4.66, §4.71)
 write_restore_holds (one row per writer datasource ever held after a restore; datasource_id is not a foreign key — §4.72)
+write_hold_permits (decision-linked commit-window permits held across irreversible writer COMMITs; datasource_id and decision_id are not foreign keys — §4.73)
 ```
 
 Not shown, because they are not foreign keys: `execution_capture_sessions.endpoint_id` (a window belongs to one route ENTITY; a route unpublished and published again is a new entity and inherits nothing — §4.62), `published_mutation_reservations.endpoint_id` and `.execution_id` (the origin outlives the route, and the reservation precedes the execution row — §4.61); `audit_log.key_id` names an `api_keys` row without referencing it (the audit trail outlives the key), and `template_versions.imports_json` references other template versions inside a JSONB array (validated at save time, D2 — a JSONB array cannot carry an FK). The `{id, version}` entries in that array — and the `template` refs inside `pipeline_versions.body_json` — name a template by its human id (`templates.name` since V4), never by the surrogate `templates.id`.
@@ -2702,7 +2703,7 @@ CREATE INDEX idx_write_transitions_pending
 - **State machine.** A row is inserted `pending` in the same transaction that closes its fences (#1285's joining close), and moves once: to `completed` (active revision advances to the pending revision), `terminated` (acting end, logout) or `failed` (changed eligibility or approval, a concurrent revocation, a fence that is no longer its own). `exchanged_at` moves once from NULL, on a completed switch or acting start only.
 - **`target_pins_json`** is the closed v1 object `{v, action, client_id, source_id, source_revision, …}` with the action's exact extra keys (`target_id`, `target_revision`, `grant_pins`, `policy_pins`, `operation_pins`, `delegation_id`, `approval_id`, `expires_at`); `TransitionPinsCodec` validates the key set on write and on every read. Identifiers and revisions only.
 - **A credential is exchanged only for a session that is still open.** The exchange locks the command, then the recorded and provisioned fences in byte order (`FOR SHARE`), then this row (`FOR UPDATE`). A switch's session fence must be open at its recorded `advanced_epoch`; an acting start's `provisioned_fence_key` must be open at epoch `1`. `chk_write_transitions_provisioned_fence` requires that key on a completed `acting.start` and refuses it everywhere else. A session closed or moved on since answers `409`, and `exchanged_at` stays NULL.
-- **The closed authority is persisted and confined to its namespace.** `chk_write_transitions_authority` requires `authority_*` exactly on `grant.remove` and `authority.invalidate`. A Business or Tenant caller closes authority only in its own namespace; a `system` caller closes `system`, and `shared` only when its scope is `system`. No caller reaches another Business namespace; the coordinator refuses it with `403` before any lookup, and the CHECK refuses the row.
+- **The closed authority is persisted and confined to its namespace and owning scope.** `chk_write_transitions_authority` requires `authority_*` exactly on `grant.remove` and `authority.invalidate`, constrains `authority_kind` to `('principal', 'grant', 'client', 'binding', 'upstream')`, restricts `'shared'` solely to `scope = 'system'` with `authority_kind = 'upstream'`, and forbids `authority_kind = 'upstream'` on `tenant` and `workspace` scopes. Before any `write_fences` row is inserted or locked (and again under fence locks), `TransitionCoordinator` resolves the target's owning scope(s) via `TransitionTargetResolver` and refuses wider, sibling-tenant, sibling-workspace, multi-scope, or unverified targets with `403` and zero database changes.
 - **Time is the primary's.** `proof_expires_at`, the pinned `expires_at` and the age and validity of the eligibility evidence are compared with `clock_timestamp()` read inside the final transaction; the update that sets `exchanged_at` rechecks the proof's expiry itself.
 - **One finalization transaction.** The final eligibility recheck, the target change, the fence reopen or provision and this row's completion commit together on the worker's isolated pool. An adapter that fails rolls its part back: the row stays `pending` and the proof stays valid.
 - `idx_write_transitions_pending` serves the worker's rotating completion batch and the oldest-pending age.
@@ -2778,21 +2779,50 @@ CREATE INDEX idx_write_recovery_work_due
 CREATE TABLE public.write_restore_holds (
     datasource_id          TEXT        PRIMARY KEY,
     active                 BOOLEAN     NOT NULL DEFAULT TRUE,
+    hold_epoch             BIGINT      NOT NULL DEFAULT 1, -- incremented on every hold placement; matched on release
     reason                 TEXT        NOT NULL,
     held_at                TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    reactivated_at         TIMESTAMPTZ NULL,      -- these four are set together, when paired evidence releases the hold
+    reactivated_at         TIMESTAMPTZ NULL,               -- these four are set together, when paired evidence releases the hold
     metadata_checkpoint_at TIMESTAMPTZ NULL,
     writer_checkpoint_at   TIMESTAMPTZ NULL,
-    key_pin_sha256         TEXT        NULL       -- 64 hex characters
-    -- chk_write_restore_holds_datasource and _reason (nonblank, <= 256 bytes), _state (active without evidence, or released with
-    -- all of it and a writer checkpoint not earlier than the metadata one)
+    key_pin_sha256         TEXT        NULL                -- 64 hex characters
+    -- chk_write_restore_holds_datasource and _reason (nonblank, <= 256 bytes), _epoch (hold_epoch >= 1),
+    -- _state (active without evidence, or released with all of it and a writer checkpoint not earlier than the metadata one)
 );
 ```
 
 **Notes:**
-- While a datasource is held the worker only looks receipts up. An absent receipt is never turned into a cancellation: a missing or earlier snapshot may hide a commit. Each process closes its own writer registration when it places the hold or first reads it, at the latest on its next recovery tick.
-- Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, and every outstanding decision — the caller's list and the primary's own `admitted` rows of the datasource — covered by a writer receipt or attested absent. The writer is verified between two short transactions, never inside one; a hold placed again meanwhile wins. The release verifies the writer of the process that ran it; every other process keeps its registration closed until it verifies the writer itself, as a restart does.
-- Rows are never deleted. Holding a released datasource again updates its row to `active` and clears the four release columns.
+- **Enforced at the writer boundary on every replica (`WriterHoldGate`).** `PostgresWriterSettlement`, `SettledLocalWriteExecutor`, and `WriteRecoverySweep` check `write_restore_holds` in short bounded metadata transactions (under shared advisory locks, never spanning writer I/O) before protected activation, fresh write execution, request-side replay, or worker settlement — even before an observing replica runs its recovery tick.
+- **Drained vs. draining quiescence.** Placing a hold immediately sets `active = TRUE` and increments `hold_epoch` under an exclusive per-datasource advisory lock so all replicas refuse new protected work immediately, and returns `RestoreHoldOutcome.Drained` only when zero unresolved `write_hold_permits` rows remain for that datasource; otherwise it returns `RestoreHoldOutcome.Draining` and keeps `reactivate` refused (`drain_pending`) until those permits settle on the pinned writer or are explicitly reconciled in `PairedCheckpointEvidence.reconciledPermits`.
+- **Closed-until-released reactivation.** Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit drained or explicitly reconciled. Read-only writer verification runs outside any metadata transaction while keeping the writer registration closed until `store.release` verifies `active = TRUE AND hold_epoch = :expectedEpoch` and commits `active = FALSE`; a hold placed again meanwhile advances `hold_epoch` and wins (`hold_changed`).
+- Rows are never deleted. Holding a datasource again advances `hold_epoch`, sets `active = TRUE`, and clears the four release columns without deleting unresolved permits.
+
+### 4.73 `write_hold_permits`
+
+**Decision-linked commit-window permits acquired immediately before irreversible writer `COMMIT`s** (V73; #1286 D1). Environment-local, in `public` under V70's DML grants; no triggers and no foreign key on `decision_id` (so direct `PostgresWriterSettlement.settle` probes work without pre-seeding `write_admissions`). Only `RestoreHoldRepository` writes it (guarded rules pinned by `WriteTransitionSqlAppendOnlyTest`).
+
+```sql
+CREATE TABLE public.write_hold_permits (
+    permit_id      UUID        PRIMARY KEY,
+    datasource_id  TEXT        NOT NULL,
+    decision_id    UUID        NOT NULL,
+    command_digest BYTEA       NOT NULL,       -- 32-byte command digest for read-only pinned-writer receipt probes
+    operation_kind TEXT        NOT NULL,       -- 'write' | 'cancel'
+    hold_epoch     BIGINT      NOT NULL,       -- 0 before any hold row exists, else last released write_restore_holds.hold_epoch
+    state          TEXT        NOT NULL DEFAULT 'in_flight', -- 'in_flight' | 'uncertain'
+    acquired_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    deadline_at    TIMESTAMPTZ NOT NULL        -- acquired_at < deadline_at <= acquired_at + 30 seconds
+    -- chk_write_hold_permits_datasource, _digest_len, _kind, _epoch, _state, _window
+);
+
+CREATE INDEX idx_write_hold_permits_datasource
+    ON public.write_hold_permits (datasource_id, acquired_at, permit_id);
+```
+
+**Notes:**
+- **Never expired or deleted by clock time.** `deadline_at` is diagnostic/reconciliation metadata only; a timer alone never proves an in-flight writer commit drained. `WriteTransitionSqlAppendOnlyTest` forbids `TRUNCATE`, forbids timer-based deletes (`deadline_at <= clock_timestamp()`), and allows `UPDATE` only to set `state = 'uncertain'` under `(permit_id, datasource_id, hold_epoch)`.
+- **Deletion only on proven resolution.** A permit is deleted only when (1) the driver confirms `COMMIT` or rollback before commit entry, (2) a strictly read-only `lookupForPermitDrain` on the exact pinned writer observes an immutable terminal receipt (`Found`), or (3) `WriteRestoreHolds.reactivate` atomically deletes permits explicitly reconciled in `PairedCheckpointEvidence.reconciledPermits` at `writerCheckpointAt >= acquired_at` when no longer live in-process.
+- On an unknown commit outcome (`commitAttempted && !commitConfirmed` or cancellation timeout/exception after `commitEntered`), the permit is retained with `state = 'uncertain'` so holds report `Draining` until proven terminal on the writer or reconciled at release.
 
 ## 5. Index Strategy Summary
 
@@ -2993,7 +3023,9 @@ CREATE TABLE public.write_restore_holds (
 | `write_transition_decisions` | `idx_write_transition_decisions_decision` | explicit | V73 (#1286): transitions waiting for one decision ([§4.70](#470-write_transition_decisions)) |
 | `write_recovery_work` | `write_recovery_work_pkey` | via PK | V73 (#1286): the terminal comparison and lease-guarded updates by `decision_id` ([§4.71](#471-write_recovery_work)) |
 | `write_recovery_work` | `idx_write_recovery_work_due` | explicit | V73 (#1286): the rotating source keyset and a source's oldest due rows `(datasource_id, next_attempt_at, decision_id)` ([§4.71](#471-write_recovery_work)) |
-| `write_restore_holds` | `write_restore_holds_pkey` | via PK | V73 (#1286): the hold lookup before an absent receipt may be settled, and the `FOR UPDATE` row lock of a release ([§4.72](#472-write_restore_holds)) |
+| `write_restore_holds` | `write_restore_holds_pkey` | via PK | V73 (#1286): the hold lookup and `hold_epoch` check at the writer boundary, and the `FOR UPDATE` row lock of a release ([§4.72](#472-write_restore_holds)) |
+| `write_hold_permits` | `write_hold_permits_pkey` | via PK | V73 (#1286): single-permit uncertain update and confirmed-completion delete by `permit_id` ([§4.73](#473-write_hold_permits)) |
+| `write_hold_permits` | `idx_write_hold_permits_datasource` | explicit | V73 (#1286): per-datasource unresolved permit drain scan `(datasource_id, acquired_at, permit_id)` ([§4.73](#473-write_hold_permits)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3097,7 +3129,8 @@ table and the test's expected-table list in the same commit.
 | `write_transition_fences` | environment-local | WriteRecovery | — | — | Per-deployment fences a transition closed or joined and their epochs (#1286); follows `write_transitions` and `write_fences` |
 | `write_transition_decisions` | environment-local | WriteRecovery | — | — | Per-deployment exact unsettled decisions each transition waits for (#1286); follows `write_transitions` and `write_admissions` |
 | `write_recovery_work` | environment-local | WriteRecovery | — | — | Per-deployment recovery queue and leases for admitted decisions (#1286); runtime state, never promoted |
-| `write_restore_holds` | environment-local | WriteRecovery | — | — | Per-deployment holds on restored writer datasources (#1286); a fact about this deployment's own databases, never promoted |
+| `write_restore_holds` | environment-local | WriteRecovery | — | — | Per-deployment holds and `hold_epoch` on restored writer datasources (#1286); a fact about this deployment's own databases, never promoted |
+| `write_hold_permits` | environment-local | WriteRecovery | — | — | Per-deployment decision-linked commit-window permits across irreversible writer commits (#1286); runtime quiescence state, never promoted |
 
 ---
 
@@ -3452,7 +3485,7 @@ There is no destructive down migration shipped for V73, and none may run while a
 
 1. **Close the affected path.** No new transition starts (the routes are #1294's; this release registers none) and every affected fence stays closed — a pending transition's fences are already closed.
 2. **Settle admitted work.** Let the worker run, or run the #1285 reconciliation of §7.10, until `SELECT count(*) FROM public.write_recovery_work` and `SELECT count(*) FROM public.write_transitions WHERE state = 'pending'` both return `0`. A writer that is unavailable keeps its decisions pending; a quarantined one needs an operator.
-3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision reconciled — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
+3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) and reports `Draining` while any pre-hold `write_hold_permits` row ([§4.73](#473-write_hold_permits)) remains unresolved until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit resolved on the writer or explicitly reconciled in `reconciledPermits` — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
 4. **Keep closed rights closed.** Terminal transitions, fences, decisions and restore holds are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
 
 ---
@@ -3633,7 +3666,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`** and **§4.72 `write_restore_holds`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority, pins and restore-hold CHECKs, partial `idx_write_transitions_pending`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 eleven index rows, §5A (`environment-local` for all five) and **§7.11** rollback added. |
+| 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`**, **§4.72 `write_restore_holds`** (with `hold_epoch`), and **§4.73 `write_hold_permits`** (non-expiring decision-linked commit-window permits) in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority (constraining `authority_kind` and `'shared'`/`'upstream'` rules), pins, restore-hold, and hold-permit CHECKs, partial `idx_write_transitions_pending`, `idx_write_hold_permits_datasource`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 thirteen index rows, §5A (`environment-local` for all six) and **§7.11** rollback added. |
 | 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |
 | 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
 | 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |

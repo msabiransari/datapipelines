@@ -76,6 +76,56 @@ class TransitionContractTest {
         assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", " ") }
         assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", 0) }
         assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", roleId = " ") }
+        // Optional scope pins on ReductionBinding (#1286 D2, #1298).
+        ReductionBinding("g", "op", "r", scope = WriteScopeKind.TENANT, tenantId = "tenant-1")
+        ReductionBinding("g", "op", "r", scope = WriteScopeKind.WORKSPACE, workspaceId = "ws-1")
+        ReductionBinding("g", "op", "r", scope = WriteScopeKind.BUSINESS)
+        ReductionBinding("g", "op", "r", scope = WriteScopeKind.SYSTEM)
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", tenantId = "tenant-1") }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", workspaceId = "ws-1") }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", scope = WriteScopeKind.TENANT) }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReductionBinding("g", "op", "r", scope = WriteScopeKind.TENANT, tenantId = " ")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReductionBinding("g", "op", "r", scope = WriteScopeKind.TENANT, tenantId = "t", workspaceId = "w")
+        }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", scope = WriteScopeKind.WORKSPACE) }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReductionBinding("g", "op", "r", scope = WriteScopeKind.BUSINESS, tenantId = "t")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReductionBinding("g", "op", "r", scope = WriteScopeKind.SYSTEM, workspaceId = "w")
+        }
+    }
+
+    @Test
+    fun `target scope contract validates scopes and FAIL_CLOSED refuses authority and reduction targets`() {
+        assertEquals("idp-1", ResolvedTargetScope.SharedUpstream("idp-1").providerId)
+        assertEquals("ws-1", ResolvedTargetScope.Workspace("ws-1").workspaceId)
+        assertEquals("business:1", ResolvedTargetScope.BusinessWide("business:1").namespace)
+        assertEquals("tenant-1", ResolvedTargetScope.Tenant("business:1", "tenant-1").tenantId)
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.SharedUpstream(" ") }
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.Workspace(" ") }
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.BusinessWide("system") }
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.BusinessWide("shared") }
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.Tenant("system", "t") }
+        assertThrows(IllegalArgumentException::class.java) { ResolvedTargetScope.Tenant("business:1", " ") }
+        assertThrows(IllegalArgumentException::class.java) { AuthorityScopeResolution.Resolved(emptySet()) }
+        assertThrows(IllegalArgumentException::class.java) { ReductionScopeResolution.Resolved(emptyMap()) }
+
+        val auth = ClosureScope.Authority("business:1", AuthorityKind.GRANT, "g-1")
+        val red = ClosureScope.Reduction(setOf(ReductionBinding("g-1", "op", "r-1")))
+        assertTrue(
+            TransitionTargetResolver.FAIL_CLOSED.resolveAuthority(auth, context(), false) is AuthorityScopeResolution.Unverified,
+        )
+        assertTrue(
+            TransitionTargetResolver.FAIL_CLOSED.resolveReduction(red, context(), true) is ReductionScopeResolution.Unverified,
+        )
+        assertEquals(
+            setOf(ResolvedTargetScope.SystemInstance),
+            AuthorityScopeResolution.Resolved(ResolvedTargetScope.SystemInstance).scopes,
+        )
     }
 
     @Test

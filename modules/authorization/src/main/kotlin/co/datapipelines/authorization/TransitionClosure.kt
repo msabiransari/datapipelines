@@ -23,8 +23,9 @@ enum class AuthorityKind(
 }
 
 /**
- * One exact affected binding of a reduction: a grant's use of an operation on a resource, at the pinned revision. The
- * role, policy and scope that led to it are descriptive; the fence is the binding admission links.
+ * One exact affected binding of a reduction: a grant's use of an operation on a resource, at the pinned revision.
+ * The optional [scope], [tenantId] and [workspaceId] pins (#1286 D2, #1298) bind the declared owning scope into the
+ * command digest and structural pre-check before [TransitionTargetResolver.resolveReduction] verifies it on primary.
  */
 data class ReductionBinding(
     val grantId: String,
@@ -34,12 +35,22 @@ data class ReductionBinding(
     val roleId: String? = null,
     val policyId: String? = null,
     val scope: WriteScopeKind? = null,
+    val tenantId: String? = null,
+    val workspaceId: String? = null,
 ) {
     init {
         require(grantId.isNotBlank() && operationId.isNotBlank() && resourceId.isNotBlank()) { "Reduction binding ids must not be blank" }
         require(listOfNotNull(roleId, policyId).all { it.isNotBlank() }) { "Reduction binding pins must not be blank" }
         require(revision >= 1L) { "Reduction binding revision must be positive" }
+        require(scopeTargetsValid()) { "Invalid reduction binding scope targets" }
     }
+
+    private fun scopeTargetsValid(): Boolean =
+        when (scope) {
+            null, WriteScopeKind.BUSINESS, WriteScopeKind.SYSTEM -> tenantId == null && workspaceId == null
+            WriteScopeKind.TENANT -> !tenantId.isNullOrBlank() && workspaceId == null
+            WriteScopeKind.WORKSPACE -> !workspaceId.isNullOrBlank() && tenantId == null
+        }
 
     fun fenceTarget(namespace: String): FenceTarget = WriteFenceTargets.operationBinding(namespace, grantId, operationId, resourceId)
 }
