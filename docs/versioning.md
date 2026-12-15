@@ -917,7 +917,10 @@ Preconditions, evaluated server-side before the statement runs:
    one cumulative budget for all of a write's lock waits, not a fresh wait per lock.
 
 3. Full [pipeline-contract §12](pipeline-contract.md) validation re-runs on the draft body. Release is the final save-time
-   gate; nothing is released that the validator would refuse.
+   gate; nothing is released that the validator would refuse. When the pipeline declares `settings.result`, local deployment
+   result retention policy ([configuration.md §3.5](configuration.md#35-results)) is also enforced on release, restore,
+   and manual switch-current (`400 pipeline.validation.result_policy_invalid`, #1287); drafts validate the portable pipeline
+   contract alone.
 4. **Every release check the body carries passes (140).** When the draft body declares
    [`checks[]`](pipeline-contract.md#33-release-checks-checks), the server runs them NOW — a
    fresh run, `via = release`, one `pipeline_check_runs` row per check — BEFORE the flip,
@@ -1255,7 +1258,13 @@ expected and harmless.
 
 **Hash recompute guard:** the target recomputes the body hash from the payload body and
 refuses with `pipeline.import.hash_mismatch` if it differs from the declared hash — this
-catches transfer corruption and canonicalization drift between app versions in one place.
+catches transfer corruption and canonicalization drift between app versions in one place. Canonicalization omits absent/default
+`settings.result` (keeping legacy `body_hash` unchanged) and distinguishes `{"cache": true}` from explicit `SHORT` (#1287).
+
+**Local result retention policy on import and promotion (#1287):** before persisting any pipeline or version row, the target
+evaluates `settings.result` against its own local retention configuration ([configuration.md §3.5](configuration.md#35-results)).
+An unapproved profile, disabled `EXTENDED`, mismatched `body-hash` pin, expired binding, or invalid workspace budget cap is
+refused with `409 pipeline.import.result_policy_conflict` and writes nothing.
 
 **Wire spelling (v1.3):** a payload carrying `version` must also carry `body_hash`
 (absent ⇒ `hash_mismatch` with `details.reason = "body_hash_missing"`); `released_at` is

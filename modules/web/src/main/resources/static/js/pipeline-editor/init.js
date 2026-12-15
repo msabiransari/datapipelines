@@ -2157,6 +2157,29 @@
       get overviewNoTemplates() {
         return this.overviewTemplatePins.length === 0;
       },
+      /** #1287 — read-only display of the selected version's result reuse declaration (inactive in R01). */
+      get overviewResultReuseText() {
+        var result = this.pipeline && this.pipeline.settings ? this.pipeline.settings.result : null;
+        if (result && result.cache === true) {
+          return "Declared (reuse inactive in R01)";
+        }
+        return "Disabled (independent execution)";
+      },
+      /** #1287 — read-only display of the selected version's result retention, distinguishing omitted, cached-default SHORT, and explicit profiles. */
+      get overviewResultRetentionText() {
+        var result = this.pipeline && this.pipeline.settings ? this.pipeline.settings.result : null;
+        var retention =
+          result && typeof result.retention === "string" && result.retention.length > 0
+            ? result.retention
+            : null;
+        if (retention) {
+          return retention + " (explicit)";
+        }
+        if (result && result.cache === true) {
+          return "SHORT (default for reuse)";
+        }
+        return "Caller-controlled (omitted)";
+      },
       /** The datasource names THIS body touches (the registry decides what counts). */
       overviewDatasourceNames: function () {
         var self = this;

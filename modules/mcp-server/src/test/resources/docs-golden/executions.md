@@ -40,6 +40,13 @@ afterwards the result is gone (`result.expired`); what paging is for and what a 
 result does to a reply is the pipelines guide's step 6. Zero-caller pipelines return stats
 with no rows — a valid design, not a failure.
 
+When the pipeline declares `settings.result`, the deployment's local retention profile controls
+the stored lifetime (anchored at first write, never extended by reads or retries) and both
+initial responses and idempotent replays report the stored `ttl_seconds` and `expires_at`. In
+R01, `cache: true` still executes independently on every call. If the deployment's local policy
+or workspace result budget refuses the declared profile, the call fails before any work runs
+with `result.policy_unavailable`.
+
 ## When a write's outcome is unknown
 
 A run whose writes share one database transaction publishes nothing — no result, no

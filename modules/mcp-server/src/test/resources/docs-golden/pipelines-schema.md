@@ -76,6 +76,24 @@ and must not exceed that same node's own `timeout_seconds`, or the save is refus
 numbers. Illegal on `PIPELINE`/`CALCULATOR` nodes, which run no statement. The three budgets
 and which one to reach for: `pipelines-dag` § Timeouts.
 
+**Result reuse and retention** — optional `settings.result` declares `cache` (JSON boolean,
+default `false`) and `retention` (`"SHORT"`, `"STANDARD"`, `"LONG"`, or `"EXTENDED"`):
+- Omitting `settings.result` (or `{"cache": false}`) keeps caller-controlled result TTL and
+  omits `settings.result` from the canonical stored body.
+- `{"cache": true}` defaults to `SHORT` retention while storing `{"cache": true}` (distinct
+  from explicit `SHORT`). In R01, declared reuse is inactive: every call computes independently
+  under its own execution result key with zero cross-call sharing.
+- Allowed only on pipelines with a caller node (`pipeline.validation.result_output_invalid`,
+  reason `no_caller_output`, checked first) and without local `DML`, `DDL`, datasource
+  write-back (`output.target = "datasource"`), or managed `delivery` (`ineligible_graph`).
+  Unknown nested keys, nulls, string booleans, and wrong-case profile names are refused
+  (`pipeline.validation.result_settings_invalid`).
+- Draft saves check the pipeline contract only. Local deployment policy approves `SHORT` and
+  `STANDARD` by default; `LONG` and `EXTENDED` require explicit local operator bindings (and
+  `EXTENDED` requires deployment opt-in). Unapproved declarations are refused at release or
+  activation (`pipeline.validation.result_policy_invalid`), import or promotion
+  (`pipeline.import.result_policy_conflict`), and root execution (`result.policy_unavailable`).
+
 **Checks** — optional top-level `checks[]`: server-run cross-checks that gate a human's
 release. You write the query and the expectation; only the server's own run produces
 `observed`. One check:

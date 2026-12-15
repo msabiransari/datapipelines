@@ -398,7 +398,21 @@ Create a new pipeline.
       "display_name": {"type": "string"},
       "description": {"type": "string"},
       "parameters": {"type": "object", "description": "Declared pipeline parameters (name -> {type, required, default, description}). This is the ONLY parameter declaration point: the full parameter map, defaults applied, is the render context for every template the pipeline references."},
-      "settings": {"type": "object", "description": "Pipeline-level execution settings (e.g., tempdb engine)."},
+      "settings": {
+        "type": "object",
+        "description": "Pipeline-level execution settings (tempdb, query_timeout_seconds, result). Optional settings.result declares result reuse (cache: boolean, false by default; declared reuse is inactive in R01 and runs independently) and a named retention profile (retention: SHORT, STANDARD, LONG, or EXTENDED; cache=true with omitted retention defaults to SHORT; omitted result preserves caller-controlled TTL).",
+        "properties": {
+          "result": {
+            "type": "object",
+            "description": "Optional result reuse and retention declaration (pipeline-contract §5.4). Allowed only on pipelines with a caller node and no local DML, DDL, datasource write-back, or managed delivery. Unknown nested keys and nulls are refused.",
+            "properties": {
+              "cache": {"type": "boolean", "description": "Declare intent to reuse results (default false). In R01 each call still executes independently without sharing."},
+              "retention": {"type": "string", "enum": ["SHORT", "STANDARD", "LONG", "EXTENDED"], "description": "Named result retention profile (uppercase). SHORT and STANDARD are allowed by default; LONG and EXTENDED require explicit local deployment policy approval."}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
       "nodes": {
         "type": "array",
         "description": "Pipeline nodes. Each node has type (DQL/DML/DDL/PIPELINE), source, template ref, depends_on array, and — for DQL only — an optional output block. Omitting output on a DQL node means output.target='caller'; at most one node per pipeline may resolve to 'caller'. A node whose data downstream nodes query must declare output.target='tempdb' with a table name explicitly. A PIPELINE node instead carries a pipeline ref {name, version} pinning an existing pipeline version to execute as a child execution, an optional parameters map (typed literals, or '${parent_param}' to pass a parent parameter through), and an optional output block allowed only when the pinned child has a caller node; it declares neither source nor template."
@@ -425,6 +439,8 @@ Create a new pipeline.
 Returns: created pipeline — `id`, `version: 1`, **`status: "DRAFT"`**, `body_hash` (carry it into your next `pipelines_update`), `current_version: null` (nothing released yet) and the `draft` pointer.
 
 **A structured request body is declared here (#1100).** `request_body` is the pipeline-contract [§3.4](pipeline-contract.md#34-structured-request-body) declaration — what the pipeline ACCEPTS, not a value: the JSON an execution supplies is a separate input (`pipelines_execute` `request_body`, §6.2.3). Only a SCRIPT node whose `inputs` bind `"@request_body"` reads it, and such a node is refused without the declaration (`pipeline.validation.script_input_contract`, [Pipeline Contract §12.13](pipeline-contract.md#1213-script-validation-rules)). `required` is a JSON boolean, `false` by default; `{}` and a declaration with only unknown inner keys are stored as `{"required": false}`, and an absent declaration is omitted from the stored body. The input schema refuses a scalar, array or `null` declaration and a non-boolean `required` before the tool runs; every other check is the same save-time validation REST runs. A declaration with zero readers is valid (the shared contract) — a POST pinned to it reports its mode with an empty `readers` array (§6.2.25).
+
+**Result reuse and retention are declared under `settings.result` (#1287).** `settings.result` accepts optional `cache` (boolean, default `false`; declared reuse is inactive in R01 and still executes independently) and `retention` (`SHORT`, `STANDARD`, `LONG`, or `EXTENDED`). Omitting `settings.result` (or `{"cache": false}`) keeps caller-controlled TTL; `{"cache": true}` with omitted `retention` defaults to `SHORT` and is stored as `{"cache": true}` distinct from explicit `SHORT`. Draft saves validate contract rules only (caller node required, no local DML/DDL/datasource write-back/managed delivery); local deployment policy approval for `LONG`/`EXTENDED` is enforced at release, restore, switch-current (`400 pipeline.validation.result_policy_invalid`), import/promotion (`409 pipeline.import.result_policy_conflict`), and root execution (`503 result.policy_unavailable`).
 
 **Creation lands a DRAFT (D55, 099).** `POST /pipelines` used to land version 1 RELEASED so that an MCP-authored pipeline was immediately executable; drafts have been executable since 039, so that justification bought nothing and cost a review — an agent following the old rule produced a released pipeline no human had looked at. The golden path for an agent is therefore: create → execute (no `version`, which runs your draft) → read the result → **stop and tell the person it is ready to review**. Releasing is a human action in the UI; there is no release tool and there will not be one (versioning D4).
 

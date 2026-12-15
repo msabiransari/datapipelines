@@ -1143,9 +1143,11 @@ POST /pipelines/{id}/execute
 DP-Result-TTL-Seconds: 900
 ```
 
-Effective TTL = `clamp(requested, datapipelines.result.ttl-min-seconds, datapipelines.result.ttl-max-seconds)`; if the header is absent, `datapipelines.result.ttl-default-seconds` (300). The clamp is non-negotiable — an unbounded client-controlled TTL would let one caller pin gigabytes in Redis.
+Effective TTL = `clamp(requested, datapipelines.result.ttl-min-seconds, datapipelines.result.ttl-max-seconds)`; if the header is absent, malformed, or supplied with conflicting values, `datapipelines.result.ttl-default-seconds` (300). The clamp is non-negotiable — an unbounded client-controlled TTL would let one caller pin gigabytes in Redis.
 
-The expiry is **fixed at result-write time** — page reads do NOT extend it (predictable memory; a result can never be kept alive indefinitely by polling). The effective `expires_at` is reported in `data_ready` and every cursor response. After expiry: `410 result.expired` — re-run the pipeline.
+**Pipeline retention policy precedence (#1287):** When the executed pipeline declares `settings.result` (either `cache: true` or an explicit `retention` profile), the deployment's local retention policy (`datapipelines.result.retention.*`, bounded by any local retention binding `expires-at`) controls the lifetime and overrides `DP-Result-TTL-Seconds` completely (`cache: true` with omitted `retention` defaults to `SHORT`; `SHORT` and `STANDARD` are allowed by default, while `LONG` and `EXTENDED` require local binding approval and `EXTENDED` also requires `datapipelines.result.extended-enabled=true`). When `settings.result` is omitted (or `{"cache": false}`), the legacy header clamp above is preserved unchanged. In R01, `cache: true` executes independently under its own execution result key with no cross-call sharing.
+
+The expiry is **anchored once at first write** (never reset on slow multi-batch writes, finalization, reads, or retries) and clamped by any local binding deadline. The effective `expires_at` and `ttl_seconds` are reported in `data_ready` and every cursor response. Rechecks on write completion, read, startup, and scheduled cleanup tighten expiries or remove results that become ineligible under stricter local configuration and never extend an existing expiry. After expiry: `410 result.expired` — re-run the pipeline.
 
 ### 7.5 Other formats
 
@@ -1171,6 +1173,7 @@ Registry of record: [Pipeline Contract §13.10](pipeline-contract.md#1310-result
 | `result.format_unsupported` | 400 | Unknown `format` parameter |
 | `result.too_large` | 500 | (During execution) result exceeded the size cap; execution failed |
 | `result.storage_unavailable` | 503 | Also (#1035): the execution is `SUCCESS` — its commit is confirmed — but the caller result was never delivered (`details.reason: result_delivery_failed`); the status is not changed by a delivery failure and the business SQL is never re-run. Redis unavailable: during execution the execution fails; on a read the request is refused (§10.3's replay, `details.reason: event_log_unavailable`) and may be retried. 500 until v2.91 (#487) |
+| `result.policy_unavailable` | 503 | (#1287) Local result retention policy or workspace result capacity refused a policy-controlled root execution before work started (`details.reason` in `missing_profile`, `disabled`, `data_class`, `budget`, `deadline`), or a policy deadline elapsed during materialization |
 
 ---
 
@@ -2749,7 +2752,7 @@ value or a key.
 
 `200` — the body is the `data_ready` payload of [§6.4.7](#647-data_ready), verbatim:
 `execution_id`, `schema`, `rows`, `row_count`, `total_rows`, `has_more`, `result_url`,
-`expires_at`, `ttl_seconds`. Headers: `DP-Correlation-Id`, `DP-Execution-Id`, and
+`expires_at`, `ttl_seconds`. When the pinned pipeline declares `settings.result`, both `200` (`ttl_seconds` and `expires_at`) and `202` (`expires_at`) reflect the deployment's resolved retention profile and local binding deadline rather than `DP-Result-TTL-Seconds` (#1287); unapproved local policy or exhausted workspace result capacity refuses with `503 result.policy_unavailable` before work starts. Headers: `DP-Correlation-Id`, `DP-Execution-Id`, and
 `Cache-Control: no-store` — a result is per-execution, so a shared cache holding one would hand a
 second caller another caller's rows.
 
