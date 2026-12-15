@@ -1,12 +1,10 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.admission.SettledWriteExecutionOutcome
-import co.datapipelines.application.admission.SettledWriteTestFixture
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriterFixtureControls
 import co.datapipelines.application.transition.PairedCheckpointEvidence
 import co.datapipelines.application.transition.ReactivationOutcome
-import co.datapipelines.application.transition.RestoreHoldListener
 import co.datapipelines.application.transition.WriteRecoveryRuntime
 import co.datapipelines.authorization.ProofPresenter
 import co.datapipelines.authorization.TransitionOutcome
@@ -407,14 +405,7 @@ class WriteRecoveryContractTest {
     @Test
     fun `a restore hold closes the registration, never cancels from an absent receipt and reopens only with paired evidence`() {
         harness.seedDefaultGrant()
-        val holdListener = { writer: SettledWriteTestFixture ->
-            object : RestoreHoldListener {
-                override fun onHold(datasourceId: String) = writer.settlement.closeActivation(datasourceId, "restore_hold")
-
-                override fun onReactivate(datasourceId: String): Boolean = writer.settlement.verifyForActivation(datasourceId).isCompatible
-            }
-        }
-        harness.instance(holdListener = holdListener).use { instance ->
+        harness.instance(holdListener = WriteRecoveryLiveScenarios::registrationOf).use { instance ->
             val decision = admit(instance, "held")
             instance.transitions.begin(harness.logout("logout-1"), harness.browser()).shouldBeInstanceOf<TransitionOutcome.Pending>()
             val ds = WriteAdmissionContractHarness.DEFAULT_DATASOURCE_ID
@@ -446,6 +437,17 @@ class WriteRecoveryContractTest {
             harness.expediteAll()
             instance.runtime.tick().cancelled shouldBe 1
         }
+    }
+
+    @Test
+    fun `a restore hold outlives the process that placed it, and the next replica releases it only with paired evidence`() {
+        WriteRecoveryLiveScenarios.restoreHoldSurvivesARestart(harness)
+    }
+
+    @Test
+    fun `a reduction of the exact binding waits for the write admitted on it and leaves another grant working`() {
+        WriteRecoveryLiveScenarios.admissionFencesComeFromTheProductionDefinition(harness)
+        WriteRecoveryLiveScenarios.reductionMeetsTheAdmittedWrite(harness)
     }
 
     @Test
@@ -504,6 +506,7 @@ class WriteRecoveryContractTest {
             co.datapipelines.logcapture.capturingLogs {
                 harness.instance().use { instance ->
                     admit(instance, "sentinel")
+                    instance.assembly.holds.hold("ds-unrelated", "restore")
                     val pending =
                         instance.transitions
                             .begin(
@@ -530,6 +533,7 @@ class WriteRecoveryContractTest {
                 "write_transition_decisions",
                 "write_recovery_work",
                 "write_admissions",
+                "write_restore_holds",
             ).forEach { table ->
                 conn.createStatement().executeQuery("SELECT count(*) FROM $table t WHERE t::text LIKE '%' || '$secret' || '%'").use { rs ->
                     rs.next()

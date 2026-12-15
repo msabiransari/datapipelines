@@ -654,7 +654,9 @@ So `PipelineService` lives in `pipeline-contract` (it needs only the pipeline ag
 `TransitionService` implementation (close, wait, complete over #1285's joining close), the final
 `TransitionRevalidator`, the bounded `WriteRecoverySweep` and their JDBC stores over V73's tables. It
 implements `authorization`'s pure ports and reuses `application/admission`'s store, repository and
-digests; it adds no module edge. `web` sees only the façade `WriteRecoveryRuntime` (application and
+digests; it adds no module edge. Admission and closure take their fence targets from one definition,
+`authorization`'s `WriteFenceTargets`. Restore holds are rows on the metadata primary
+(`WriteRestoreHolds` over `write_restore_holds`), not a fact of one process. `web` sees only the façade `WriteRecoveryRuntime` (application and
 JDK types) through `WriteRecoverySchedulingConfiguration`, and without a verified runtime adapter the
 façade is inactive: no route, token or request handler is registered here (#1294 and #1239 own them).
 
