@@ -16,8 +16,10 @@ import java.util.function.Supplier
 
 /** What a domain adapter writes when it activates a graph: through Spring's own transaction manager or not at all. */
 internal open class ProbeGraphStore(
-    private val jdbc: NamedParameterJdbcTemplate,
+    jdbc: NamedParameterJdbcTemplate,
 ) {
+    private val jdbc: NamedParameterJdbcTemplate = jdbc
+
     @Transactional("metadataTransactionManager")
     open fun activate() {
         write(jdbc)

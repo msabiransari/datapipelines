@@ -21,6 +21,7 @@ import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteFence
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
@@ -288,17 +289,17 @@ class TransitionUnitsTest {
     @Test
     fun `only a reduction takes over a closed fence, and only when its holder and every later claim failed`() {
         val holder = UUID(0, 1)
-        val fence = WriteFence(adm.fenceKey(TransitionFixture.binding().fenceTarget("ns")), 4, true, holder)
+        val fence = WriteFence(adm.fenceKey(WriteFenceTargets.operationBinding("ns", "g", "op", "r")), 4, true, holder)
 
         fun classify(
             vararg states: Pair<UUID, TransitionLifecycle>,
             action: TransitionAction = TransitionAction.ACCESS_REDUCTION,
         ) = ClosedFences.classify(action, listOf(fence), states.map { (id, state) -> FenceClaim(fence.fenceKey, id, state) })
         val failed = holder to TransitionLifecycle.FAILED
-        val taken = ClosedFences(emptyList(), mapOf(fence.fenceKey to (4L to holder)), contested = false)
+        val abandoned = ClosedFences(emptyList(), mapOf(fence.fenceKey to (4L to holder)), contested = false)
         val joined = ClosedFences(listOf(fence), emptyMap(), contested = false)
-        classify(failed) shouldBe taken
-        classify(failed, UUID(0, 2) to TransitionLifecycle.FAILED) shouldBe taken
+        classify(failed) shouldBe abandoned
+        classify(failed, UUID(0, 2) to TransitionLifecycle.FAILED) shouldBe abandoned
         classify(failed, UUID(0, 2) to TransitionLifecycle.COMPLETED) shouldBe joined
         classify(failed, UUID(0, 2) to TransitionLifecycle.TERMINATED) shouldBe joined
         classify(holder to TransitionLifecycle.COMPLETED) shouldBe joined
