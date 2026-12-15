@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.102 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.103 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-15
 
 ---
 
@@ -599,6 +599,16 @@ Runtime capture of published mutations ([REST API §26](rest-api.md#26-runtime-c
 | INFO | `execution.capture_purged` | A retention tick's `capture_detail` step deleted at least one expired capture row (value rows and summaries together; nothing is logged for an empty step) | `rows` |
 | WARN | `execution.capture_retention_failed` | A batch of the `capture_detail` step threw, or was cancelled at the retention tick's 25 s statement bound (`sql_state=57014`); rows deleted by earlier batches stay deleted, reads keep refusing expired detail, and the next tick continues from the same predicate. Counted as `datapipelines.scheduled_jobs.tick_failed{job=capture_retention}` (§4.1) | `error`, `sql_state` |
 
+#### 3.4AB The write recovery worker's events (#1286)
+
+The internal write recovery worker ([Metadata DB §4.71](metadata-db.md#471-write_recovery_work), `WriteRecoveryScheduler#sweep` on `dp-scheduled`, [Auth §8.6.1](auth.md)) settles admitted writes from proven writer outcomes and finalizes pending access transitions. Its lines are **identifier-free by construction**: counts, ages and a failure's class and SQLState — never a decision id, digest, proof, credential, datasource address or driver message. No installation runs it yet: without a verified runtime adapter its tick is inactive and logs nothing.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| WARN | `write.recovery.overrun` | A tick ran more than 5 s past its 10 s work budget — a writer that ignored its attempt bound was abandoned as pending, or the metadata database answered slowly. Also the `datapipelines.write_recovery.ticks{outcome=overrun}` count and the `overrun` gauge (§4.1) | `overrun_ms`, `elapsed_ms` |
+| WARN | `write.recovery.backlog` | The oldest decision recovery owes an answer for (past its deadline, or after a failed attempt), or the oldest pending transition, is older than 60 s | `oldest_pending_ms` |
+| WARN | `write.recovery.tick_failed` | The tick itself threw outside the worker's own per-step handling; recovery is deferred to the next tick. Counted as `datapipelines.write_recovery.ticks{outcome=failed}` | `cause`, `sql_state` |
+
 ### 3.5 Log destination
 
 - **Stdout** by default — collected by container runtime (Docker / k8s) and shipped to the operator's log aggregator (CloudWatch, Stackdriver, Loki, ELK, etc.).
@@ -696,6 +706,16 @@ Tag sets below are the complete, normative set for each metric — adding a tag 
 | `datapipelines.persistence.fallbacks` | counter | `store`, `reason` (`timeout`/`saturated`/`stopped`) | Items a CALLER wrote itself: its batch took longer than `record-max-wait-ms`, the queue stayed full, or the writer had stopped |
 | `datapipelines.persistence.batches.retried` | counter | `store` | Batches that threw and were retried one item at a time |
 | `datapipelines.persistence.dropped` | counter | `store` | `submit` calls refused (queue full or stopped) — the only items ever dropped without a caller waiting; no production caller yet |
+
+**Write recovery** (#1286, §3.4AB) — bound by `WriteRecoveryMetrics` in `modules/web` when the scheduler bean is created; counts and ages only:
+
+| Metric | Type | Tags | Description |
+|---|---|---|---|
+| `datapipelines.write_recovery.ticks` | counter | `outcome` (`inactive`/`completed`/`overrun`/`failed`) | Ticks of `WriteRecoveryScheduler#sweep`. `inactive`: no verified runtime adapter, so no statement and no writer lease — every installation today. `overrun`: more than 5 s past the 10 s budget |
+| `datapipelines.write_recovery.decisions` | counter | `outcome` (`committed`/`refused`/`cancelled`/`already_settled`/`deferred`/`quarantined`/`lease_lost`/`released`/`abandoned`) | Claimed decisions by what the attempt proved. Only the first four settle; `deferred` backs off 1–30 s; `quarantined` (wrong writer identity, version or digest) waits 30 s for an operator; `abandoned` is a writer that never answered |
+| `datapipelines.write_recovery.transitions` | counter | `outcome` (`completed`/`terminated`/`failed`/`waiting`) | Pending transitions the completion phase finalized, or left waiting on transient uncertainty |
+| `datapipelines.write_recovery.backlog_age` | gauge | (none) | Seconds: the older of the oldest owed decision and the oldest pending transition, as of the last tick. Above 60 logs `write.recovery.backlog` |
+| `datapipelines.write_recovery.overrun` | gauge | (none) | Seconds the last tick ran past its 10 s budget |
 
 ### 4.2 Exposure
 
@@ -907,6 +927,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.103 | 1286 (#1286) | **§3.4AB** catalogues the write recovery worker's three WARNs (`write.recovery.overrun`, `write.recovery.backlog`, `write.recovery.tick_failed`); **§4.1** gains its three counters with closed `outcome` tags and two gauges. The worker is inactive on every installation until a verified runtime adapter is registered. |
 | 2026-12-13 | v1.102 | 1265 (#1265) — renumbered at merge after #1236's v1.101 | **§3.4S** gains the append writer database's two WARNs: `lake.append.writer_deadline` (a writer step past the admitted deadline; the writer is discarded) and `lake.delivery.writer_cleanup_deferred` (the writer's close failed; the parent's close and the sweep remove its files). |
 | 2026-12-11 | v1.101 | 1236 (#1236) — renumbered at sync after #1229's v1.100 | **§3.4** gains `datasource.metadata_target_conflict` (one WARN per refused row, escaped and bounded name) and `datasource.metadata_target_conflicts` (`total`), the start-up report of saved datasources that reach the metadata database. |
 | 2026-12-10 | v1.100 | 1229 (#1229) | **§3.4Z is removed** with #994's guard: `staging.guard.unguarded_read` and `staging.guard.drop_failed` are no longer logged. §3.4's namespace sentence: thirteen catalogued, all enforced. |

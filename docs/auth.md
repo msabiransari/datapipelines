@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.108 (revised — see Change Log)
+**Status:** v3.109 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-15
 
 ---
 
@@ -1960,6 +1960,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v3.109 | 1286 (#1286, write recovery) | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `WriteRecoveryScheduler#sweep` row (`fixedDelay`, every PT5S, not reachable from a request), inactive until a verified runtime adapter is registered; F01's `system-baseline.json` carries the same row. |
 | 2026-12-13 | v3.108 | 1237 (#1237, management member MFA, round 10) | **§5B, §6.3, §8.6:** clarify sign-in after recovery and the stale-form GET behavior, describe the live session filter, and record the capture retention tables, batch sizes and per-statement timeout. |
 | 2026-12-12 | v3.107 | 1237 (#1237, management member MFA, round 9) | **§§1–4.2, §5A.6, §5B, §§6.1–6.3, §8.3, §8.6.1, §9, §15:** reconcile introductory flow, diagram, provisioning/success steps, local login flow, JWT format/validation, filter inventory row (`JwtAuthenticationFilter` uncached primary read), and future-work list with shipped management MFA (§5B) and open-stream live MFA authority rechecks; document strict `Origin` parsing and `/auth/mfa/` CSRF exclusion from `ApiKeyCredentialMatcher` (§8.3), read-only `GET /auth/mfa/enroll`, CSRF-protected replacement cancel (`stage=cancel`), single-hop mid-sign-in restart, single-transaction forced password change, replacement proof selection and callback-freshness semantics, what bare pre-sessions prove vs what recovery closes, `TransactionException` 503 mapping (§9), and accurate eight-step retention scheduler row (MFA before keys and audit, application clock, at most 20 batches of 500 per table, `FOR UPDATE SKIP LOCKED` on challenge purge). |
 | 2026-12-12 | v3.106 | 1237 (#1237, management member MFA, round 8) | **§5B item 3:** a successful enrollment start renews the browser's `dp_mfa_tx` cookie for the five minutes the server grants from that moment, with the same token and attributes; a refused start extends neither. |

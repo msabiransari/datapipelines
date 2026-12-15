@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.84 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.85 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-15
@@ -97,6 +97,11 @@ published_mutation_reservations ──1:N── execution_capture_values (a capt
 published_mutation_reservations ──1:0..1── execution_capture_runs (a captured run's closing summary, ON DELETE CASCADE — §4.64)
 write_admissions ──1:N── write_admission_fences (decision's locked authority fences at admission, ON DELETE RESTRICT — §4.66, §4.67)
 write_fences ──1:N── write_admission_fences (authority fence's linked admissions, ON DELETE RESTRICT — §4.65, §4.67)
+write_transitions ──1:N── write_transition_fences (fences a transition closed or joined, ON DELETE RESTRICT — §4.68, §4.69)
+write_fences ──1:N── write_transition_fences (transitions that hold a fence, ON DELETE RESTRICT — §4.65, §4.69)
+write_transitions ──1:N── write_transition_decisions (the exact unsettled decisions a transition waits for, ON DELETE RESTRICT — §4.68, §4.70)
+write_admissions ──1:N── write_transition_decisions (transitions waiting for a decision, ON DELETE RESTRICT — §4.66, §4.70)
+write_admissions ──1:0..1── write_recovery_work (a decision the recovery worker still owes an outcome, ON DELETE RESTRICT — §4.66, §4.71)
 ```
 
 Not shown, because they are not foreign keys: `execution_capture_sessions.endpoint_id` (a window belongs to one route ENTITY; a route unpublished and published again is a new entity and inherits nothing — §4.62), `published_mutation_reservations.endpoint_id` and `.execution_id` (the origin outlives the route, and the reservation precedes the execution row — §4.61); `audit_log.key_id` names an `api_keys` row without referencing it (the audit trail outlives the key), and `template_versions.imports_json` references other template versions inside a JSONB array (validated at save time, D2 — a JSONB array cannot carry an FK). The `{id, version}` entries in that array — and the `template` refs inside `pipeline_versions.body_json` — name a template by its human id (`templates.name` since V4), never by the surrogate `templates.id`.
@@ -2642,6 +2647,117 @@ CREATE INDEX idx_write_admission_fences_fence
 - `ON DELETE RESTRICT` on both foreign keys prevents cascading removal of linked admissions or fences.
 - `idx_write_admission_fences_fence` lets a fence closure enumerate every linked `admitted` decision ID under lock without scanning `write_admissions`.
 
+### 4.68 `write_transitions`
+
+**One closed access transition — switch, acting start or end, logout, grant or authority removal, access reduction — and its progress to a single terminal state** (V73; #1286, F02b). Environment-local, in `public` under V70's DML grants; no triggers. Only `TransitionCoordinator` and `TransitionFinalizer` write it, through `TransitionRepository` (append-only rules pinned by `WriteTransitionSqlAppendOnlyTest`).
+
+```sql
+CREATE TABLE public.write_transitions (
+    transition_id         UUID        PRIMARY KEY,
+    command_id            BYTEA       NOT NULL,   -- keyed digest: caller, client, subject, actor, initiating session, retry id
+    command_digest        BYTEA       NOT NULL,   -- keyed digest: action, source/target scope, expected revision, target, sorted fences and pins
+    caller_kind           TEXT        NOT NULL,
+    caller_id             TEXT        NOT NULL,
+    client_id             TEXT        NOT NULL,
+    subject_id            TEXT        NOT NULL,
+    action                TEXT        NOT NULL,   -- context.select | acting.start | acting.end | session.logout | grant.remove | authority.invalidate | access.reduce
+    namespace             TEXT        NOT NULL,
+    scope                 TEXT        NOT NULL,
+    target_ref            TEXT        NOT NULL,
+    actor_id              TEXT        NULL,
+    tenant_id             TEXT        NULL,
+    workspace_id          TEXT        NULL,
+    sid                   UUID        NULL,
+    target_pins_json      JSONB       NOT NULL,   -- closed v1 revalidation descriptor, exact keys per action
+    original_proof_digest BYTEA       NOT NULL,   -- keyed digest of the verified credential that began it
+    proof_kind            TEXT        NOT NULL,   -- browser (continuation) | admin (launch receipt)
+    proof_digest          BYTEA       NOT NULL,   -- keyed digest of the issued proof and everything it is bound to
+    proof_expires_at      TIMESTAMPTZ NOT NULL,   -- five minutes after created_at
+    expected_revision     BIGINT      NOT NULL,
+    pending_revision      BIGINT      NOT NULL,   -- expected_revision + 1
+    active_revision       BIGINT      NOT NULL,   -- expected_revision until completed, then pending_revision
+    state                 TEXT        NOT NULL DEFAULT 'pending',   -- pending | completed | terminated | failed
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    completed_at          TIMESTAMPTZ NULL,       -- set iff terminal
+    exchanged_at          TIMESTAMPTZ NULL        -- the single credential exchange of a completed switch or acting start
+    -- CONSTRAINTs: uq_write_transitions_command_id, uq_write_transitions_proof_digest, chk_write_transitions_digest_len,
+    -- _caller_kind, _action, _scope, _scope_targets, _caller_subject, _actor, _proof_kind, _proof_expiry, _pins,
+    -- _revisions, _state, _terminal_time, _exchange, _nonblank (V73 holds their exact expressions)
+);
+
+CREATE INDEX idx_write_transitions_pending
+    ON public.write_transitions (created_at, transition_id)
+    WHERE state = 'pending';
+```
+
+**Notes:**
+- **No raw value is stored.** The retry id, the issued proof (256 random bits, returned once) and the verified credential are kept only as keyed HMAC-SHA256 digests under #1285's admission subkey and its length-prefixed encoding, in separate `transition-` domains. A proof digest binds the transition, the proof kind and purpose, the namespace, the presenting client, caller, subject, actor and session, and the original credential; comparison is constant-time.
+- **Identity rules** follow `write_admissions` (§4.66): a human caller is the actor when acting and the subject otherwise; a delegated caller is neither; a service-kind caller is its own subject and never acts. A browser proof requires a session and a human or delegated caller; an administrator's launch receipt requires a human operator; each action takes exactly one proof kind.
+- **State machine.** A row is inserted `pending` in the same transaction that closes its fences (#1285's joining close), and moves once: to `completed` (active revision advances to the pending revision), `terminated` (acting end, logout) or `failed` (changed eligibility or approval, a concurrent revocation, a fence that is no longer its own). `exchanged_at` moves once from NULL, on a completed switch or acting start only.
+- **`target_pins_json`** is the closed v1 object `{v, action, client_id, source_id, source_revision, …}` with the action's exact extra keys (`target_id`, `target_revision`, `grant_pins`, `policy_pins`, `operation_pins`, `delegation_id`, `approval_id`, `expires_at`); `TransitionPinsCodec` validates the key set on write and on every read. Identifiers and revisions only.
+- `idx_write_transitions_pending` serves the worker's rotating completion batch and the oldest-pending age.
+
+### 4.69 `write_transition_fences`
+
+**The fences a transition closed, at the epoch the close advanced them to, or joined while another transition held them closed** (V73; #1286). Insert-only.
+
+```sql
+CREATE TABLE public.write_transition_fences (
+    transition_id  UUID   NOT NULL REFERENCES public.write_transitions(transition_id) ON DELETE RESTRICT,
+    fence_key      BYTEA  NOT NULL REFERENCES public.write_fences(fence_key) ON DELETE RESTRICT,
+    advanced_epoch BIGINT NOT NULL,
+    PRIMARY KEY (transition_id, fence_key)
+    -- chk_write_transition_fences_key_len (32 bytes), chk_write_transition_fences_epoch (>= 2)
+);
+
+CREATE INDEX idx_write_transition_fences_fence
+    ON public.write_transition_fences (fence_key, transition_id);
+```
+
+**Notes:**
+- A browser transition whose fence is already closed is a competing close (409). An administrator's revocation instead **joins** a fence a pending transition holds closed: the row records the fence at its current epoch, and the pending transition, finding a later claim on its fence through `idx_write_transition_fences_fence`, fails rather than reopen it — a concurrent revocation is never cleared.
+- On success the finalizer reopens only the continuing session of a switch and the surviving bindings of a reduction, keeping the advanced epoch (`closed = FALSE, transition_id = NULL` where the fence is still closed by this transition at `advanced_epoch` — the one guarded reopen `WriteAdmissionSqlAppendOnlyTest` admits). Replaced, terminated, revoked, retired and failed fences stay closed.
+
+### 4.70 `write_transition_decisions`
+
+**The exact distinct unsettled decisions a transition waits for, captured under its fence locks** (V73; #1286). Insert-only; a decision shared by several transitions appears once per transition.
+
+```sql
+CREATE TABLE public.write_transition_decisions (
+    transition_id UUID NOT NULL REFERENCES public.write_transitions(transition_id) ON DELETE RESTRICT,
+    decision_id   UUID NOT NULL REFERENCES public.write_admissions(decision_id) ON DELETE RESTRICT,
+    PRIMARY KEY (transition_id, decision_id)
+);
+
+CREATE INDEX idx_write_transition_decisions_decision
+    ON public.write_transition_decisions (decision_id, transition_id);
+```
+
+**Notes:** the set is never recomputed from a changing grant query after the close: completion requires every recorded decision terminal, re-read under the same ordered locks.
+
+### 4.71 `write_recovery_work`
+
+**The persistent primary queue of admitted decisions the recovery worker must settle** (V73; #1286). Enqueued inside #1285's admission transaction (`RecoveryWorkEnqueueHook`), due at the decision's `deadline_at`; a close makes the work of every captured unleased or expired decision due now, in the close transaction. V73 seeds every row `admitted` at migration; the worker's bounded repair pass re-enqueues any admitted row that lacks work.
+
+```sql
+CREATE TABLE public.write_recovery_work (
+    decision_id     UUID        PRIMARY KEY REFERENCES public.write_admissions(decision_id) ON DELETE RESTRICT,
+    datasource_id   TEXT        NOT NULL,
+    next_attempt_at TIMESTAMPTZ NOT NULL,
+    attempts        INTEGER     NOT NULL DEFAULT 0,
+    lease_id        UUID        NULL,
+    lease_until     TIMESTAMPTZ NULL
+    -- chk_write_recovery_work_datasource (nonblank, <= 256 bytes), _attempts (0..1000000), _lease (both or neither)
+);
+
+CREATE INDEX idx_write_recovery_work_due
+    ON public.write_recovery_work (datasource_id, next_attempt_at, decision_id);
+```
+
+**Notes:**
+- A claim takes `FOR UPDATE SKIP LOCKED` rows that are due and unleased or expired, sets a fresh 30-second lease and commits before any writer I/O. Every later update and the delete carry the claim's lease token, so a worker whose lease was taken over can never move the row again. An expired lease permits takeover only.
+- The row is deleted only by the terminal comparison: the admission locked first, then the work row, the lease and digest verified, #1285's single compare-and-set applied — in one transaction. Nothing else removes it; transitions, fences and decisions are never deleted.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -2831,6 +2947,16 @@ CREATE INDEX idx_write_admission_fences_fence
 | `write_admissions` | `idx_write_admissions_admitted` | explicit (partial) | V72 (#1285): unsettled backlog walk `(admitted_at, decision_id) WHERE state = 'admitted'` ([§4.66](#466-write_admissions)) |
 | `write_admission_fences` | `write_admission_fences_pkey` | via PK | V72 (#1285): `(decision_id, fence_key)` lookup of a decision's bound fence epochs ([§4.67](#467-write_admission_fences)) |
 | `write_admission_fences` | `idx_write_admission_fences_fence` | explicit | V72 (#1285): reverse lookup `(fence_key, decision_id)` finding linked unsettled decisions during fence closure ([§4.67](#467-write_admission_fences)) |
+| `write_transitions` | `write_transitions_pkey` | via PK | V73 (#1286): transition lookup and the finalizer's `FOR UPDATE` row lock ([§4.68](#468-write_transitions)) |
+| `write_transitions` | `uq_write_transitions_command_id` | via UNIQUE | V73 (#1286): one transition per caller, client, subject, actor, session and retry id ([§4.68](#468-write_transitions)) |
+| `write_transitions` | `uq_write_transitions_proof_digest` | via UNIQUE | V73 (#1286): one issued proof per transition ([§4.68](#468-write_transitions)) |
+| `write_transitions` | `idx_write_transitions_pending` | explicit (partial) | V73 (#1286): the worker's rotating completion batch `(created_at, transition_id) WHERE state = 'pending'` ([§4.68](#468-write_transitions)) |
+| `write_transition_fences` | `write_transition_fences_pkey` | via PK | V73 (#1286): a transition's fences in byte order ([§4.69](#469-write_transition_fences)) |
+| `write_transition_fences` | `idx_write_transition_fences_fence` | explicit | V73 (#1286): later claims on a fence, so a joined revocation fails the pending transition ([§4.69](#469-write_transition_fences)) |
+| `write_transition_decisions` | `write_transition_decisions_pkey` | via PK | V73 (#1286): a transition's recorded decisions in id order ([§4.70](#470-write_transition_decisions)) |
+| `write_transition_decisions` | `idx_write_transition_decisions_decision` | explicit | V73 (#1286): transitions waiting for one decision ([§4.70](#470-write_transition_decisions)) |
+| `write_recovery_work` | `write_recovery_work_pkey` | via PK | V73 (#1286): the terminal comparison and lease-guarded updates by `decision_id` ([§4.71](#471-write_recovery_work)) |
+| `write_recovery_work` | `idx_write_recovery_work_due` | explicit | V73 (#1286): the rotating source keyset and a source's oldest due rows `(datasource_id, next_attempt_at, decision_id)` ([§4.71](#471-write_recovery_work)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -2930,6 +3056,10 @@ table and the test's expected-table list in the same commit.
 | `write_fences` | environment-local | WriteAdmission | — | — | Per-deployment keyed authority fence epochs (`WriteAdmissionDigests` subkey) ordering admission and revocation (#1285); never promoted |
 | `write_admissions` | environment-local | WriteAdmission | — | — | Per-deployment durable write admission identities, keyed digests, and settlement states (#1285); bound to local datasource revisions and never promoted |
 | `write_admission_fences` | environment-local | WriteAdmission | — | — | Per-deployment immutable links between admitted writes and their locked fence epochs (#1285); follows `write_admissions` and `write_fences` |
+| `write_transitions` | environment-local | WriteRecovery | — | — | Per-deployment access transitions, keyed command and proof digests and revisions (#1286); bound to local sessions and fences, never promoted |
+| `write_transition_fences` | environment-local | WriteRecovery | — | — | Per-deployment fences a transition closed or joined and their epochs (#1286); follows `write_transitions` and `write_fences` |
+| `write_transition_decisions` | environment-local | WriteRecovery | — | — | Per-deployment exact unsettled decisions each transition waits for (#1286); follows `write_transitions` and `write_admissions` |
+| `write_recovery_work` | environment-local | WriteRecovery | — | — | Per-deployment recovery queue and leases for admitted decisions (#1286); runtime state, never promoted |
 
 ---
 
@@ -3278,6 +3408,15 @@ There is no destructive down migration shipped for V72. Never drop `write_fences
 3. **Take matched checkpoints** of the metadata database and each registered writer database together.
 4. **Preserve all terminal records and fences intact**, keep revoked/closed rights closed, and disable incompatible binaries rather than deleting history. Reassess live access before reactivating prior definitions.
 
+### 7.11 Rolling back V73 (write recovery and access transitions, #1286)
+
+There is no destructive down migration shipped for V73, and none may run while a transition is `pending` or a work row exists. The rehearsal, on an isolated copy with synthetic state (`WriteRecoveryContractTest`):
+
+1. **Close the affected path.** No new transition starts (the routes are #1294's; this release registers none) and every affected fence stays closed — a pending transition's fences are already closed.
+2. **Settle admitted work.** Let the worker run, or run the #1285 reconciliation of §7.10, until `SELECT count(*) FROM public.write_recovery_work` and `SELECT count(*) FROM public.write_transitions WHERE state = 'pending'` both return `0`. A writer that is unavailable keeps its decisions pending; a quarantined one needs an operator.
+3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held (`WriteRestoreHolds`) until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision reconciled — reactivates it.
+4. **Keep closed rights closed.** Terminal transitions, fences and decisions are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
+
 ---
 
 ## 8. Operational Jobs
@@ -3456,6 +3595,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`** and **§4.71 `write_recovery_work`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange and pins CHECKs, partial `idx_write_transitions_pending`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 ten index rows, §5A (`environment-local` for all four) and **§7.11** rollback added. |
 | 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |
 | 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
 | 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
