@@ -12,8 +12,10 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 
 /** The verified writer is the one written to, whatever is repointed or swapped, and whenever (#1285 §A.3). */
 internal class WriterPinScenarios(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     private val altUrl: String get() = harness.altWriterContainer.jdbcUrl
 
     /** An endpoint swapped after an activation with no explicit identity pin closes the writer, and it stays closed. */

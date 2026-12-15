@@ -18,8 +18,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** What happens around the one dispatch: retries, authority at the claim and at disclosure, and failures after the commit. */
 internal class WriteRecoveryScenarios(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     /** A retry that finds no receipt waits while the first attempt may run, and cancels once its fence is closed. */
     fun verifyRetryWaitsThenCancelsOnClose() {
         harness.withScenario {

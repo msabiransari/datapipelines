@@ -15,8 +15,10 @@ import java.sql.SQLException
 
 /** Every way the installed v1 contract or the runtime login's rights can drift is refused by every check. */
 internal class WriterDriftScenarios(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     private class Drift(
         val name: String,
         val apply: String,

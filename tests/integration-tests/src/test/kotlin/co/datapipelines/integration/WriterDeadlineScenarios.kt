@@ -19,8 +19,10 @@ import java.util.concurrent.CountDownLatch
 
 /** Real waits against real PostgreSQL locks and slow connections, each ended by the one remaining deadline. */
 internal class WriterDeadlineScenarios(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     /** A pool that does not hand out a connection in time; the late connection writes nothing. */
     fun verifyDelayedLease() {
         val controls = WriterFixtureControls()

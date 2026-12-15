@@ -42,8 +42,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Scenario helpers and benchmark runners supporting [WriteAdmissionContractTest]. */
 internal class WriteAdmissionContractHelpers(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     data class FenceCase(
         val name: String,
         val dimension: FenceDimension,

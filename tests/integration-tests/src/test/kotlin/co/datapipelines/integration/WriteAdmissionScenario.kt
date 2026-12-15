@@ -26,12 +26,15 @@ private const val DATASOURCE_ID = WriteAdmissionContractHarness.DEFAULT_DATASOUR
 
 /** One seeded grant, provisioned fences and an activated writer, with the assertions every round-2 scenario shares. */
 internal class WriteAdmissionScenario(
-    val harness: WriteAdmissionContractHarness,
-    val spring: WriteAdmissionContractHarness.SpringHarness,
+    contractHarness: WriteAdmissionContractHarness,
+    springHarness: WriteAdmissionContractHarness.SpringHarness,
     val writer: SettledWriteTestFixture,
     val controls: WriterFixtureControls,
     val lateAudits: List<UUID>,
 ) {
+    val harness = contractHarness
+    val spring = springHarness
+
     /** How many times a domain operation ran, across every [write]. */
     val callbacks = AtomicInteger(0)
 

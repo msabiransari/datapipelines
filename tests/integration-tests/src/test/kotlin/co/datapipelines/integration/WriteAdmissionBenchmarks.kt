@@ -12,8 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Single-client, 16-client, and impaired-recovery benchmark runner for [WriteAdmissionContractTest]. */
 internal class WriteAdmissionBenchmarks(
-    private val harness: WriteAdmissionContractHarness,
+    contractHarness: WriteAdmissionContractHarness,
 ) {
+    private val harness = contractHarness
+
     data class BenchmarkStats(
         val label: String,
         val requests: Int,
