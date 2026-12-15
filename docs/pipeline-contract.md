@@ -1,6 +1,6 @@
 # Pipeline Contract Specification
 
-**Status:** v1.129 (revised — see Change Log)
+**Status:** v1.130 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
 **Last updated:** 2026-12-12
@@ -1162,8 +1162,16 @@ is the same hole as an interpolated one, one directive earlier.
 | `pipeline.validation.pipeline_query_timeout_invalid` | `settings.query_timeout_seconds` (the pipeline-wide SQL statement timeout) is a positive integer no greater than `datapipelines.executor.node-query-timeout-max-seconds` (default 900). `details` carries the requested value and the ceiling (§5.3) |
 | `pipeline.validation.node_query_timeout_invalid` | A node's `settings.query_timeout_seconds` (this node's own SQL statement timeout) is a positive integer no greater than `datapipelines.executor.node-query-timeout-max-seconds` (default 900); is not declared on a node type that runs no SQL statement (`PIPELINE`, `CALCULATOR`); and does not exceed that node's own effective wall-clock deadline (`settings.timeout_seconds`, else `datapipelines.executor.node-timeout-seconds`) — a statement budget the node's own lifecycle could never reach is never what an author meant. `details` names which check failed, the node id, the requested value, and the number it was compared against (§4.11) |
 | `pipeline.validation.result_settings_invalid` | `settings.result` is malformed (§5.4, #1287): explicit `null`, wrong JSON type (including non-object `result` or string boolean), unknown nested property, or unknown/wrong-case profile name. `details.reason` is `null`, `type`, `unknown_property`, or `unsupported_profile`; no raw value is echoed |
-| `pipeline.validation.result_output_invalid` | `settings.result` declares `cache: true` or explicit `retention` on a pipeline that cannot satisfy it (§5.4, #1287): `details.reason` is `no_caller_output` (takes precedence when no node resolves to `output.target: "caller"`) or `ineligible_graph` (`cache: true` with any local `DML`/`DDL` node, `output.target: "datasource"`, or non-null `delivery`) |
+| `pipeline.validation.result_output_invalid` | `settings.result` declares `cache: true` or explicit `retention` on a pipeline that cannot satisfy it (§5.4, #1287): `details.reason` is `no_caller_output` (takes precedence when no node resolves to `output.target: "caller"`) or `ineligible_graph` (`cache: true` with any local `DML`/`DDL` node, `output.target: "datasource"`, or non-null `delivery`; since #1288 also over the whole pinned graph, with `details.cause`, `pipeline`, `node` and `names` — see below) |
 | `pipeline.validation.result_policy_invalid` | Local result retention policy refuses release or activation of the pipeline's declared profile (§5.4, #1287; [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
+
+**What makes a graph ineligible for reuse (#1288).** `cache: true` is judged on every save, at release, when a transferred pipeline is received, and again when the pipeline is invoked. The judgement covers the pipeline, every pinned child and every template they pin, with imports. `details.cause` is one of:
+
+- `writes` — any node anywhere in the graph writes: `DML`, `DDL`, a datasource write-back or a managed delivery;
+- `child_without_output` — a `PIPELINE` node calls a child that has no caller output, so it runs only for its side effects;
+- `volatile_input` — a value the pinned versions do not fix is read: the platform keys `execution_id`, `current_timestamp` and `current_date`, a database clock or random function in SQL, or a clock or random call in a script. `details.names` lists them.
+
+A name is resolved before it is judged: a declared parameter, or another node's `context_key`, with the spelling of a platform key shadows it and is an ordinary input. A child that does not resolve is §12.9's own failure. The check is a refusal list and not a proof of determinism, so passing it lets a pipeline declare reuse and shares nothing by itself. A pipeline released before this rule whose graph is ineligible keeps running; each call computes its own result.
 
 ### 12.9 Composition validations
 
@@ -1470,7 +1478,7 @@ Defined and described in [REST API §7](rest-api.md#7-result-delivery).
 | `result.expired` | 410 | Result TTL elapsed; re-run the pipeline |
 | `result.format_unsupported` | 400 | Unknown `format` parameter |
 | `result.too_large` | 500 | Caller result exceeded `datapipelines.result.max-size-bytes`; execution failed |
-| `result.storage_unavailable` | 503 | Redis unavailable. At result-write time the execution fails (the code in its `pipeline_failed`); on a read — [REST API §10.3](rest-api.md#103-replay-sse-stream)'s replay log, `details.reason: event_log_unavailable` — the request is refused and may be retried. Was 500 until v1.56 (#487) |
+| `result.storage_unavailable` | 503 | Redis unavailable, or (#1288) a live result whose stored content is missing, short or unreadable (`details.reason: content_unreadable`) and a run that could not be recorded and was not started (`execution_unrecorded`). At result-write time the execution fails (the code in its `pipeline_failed`); on a read — [REST API §10.3](rest-api.md#103-replay-sse-stream)'s replay log, `details.reason: event_log_unavailable` — the request is refused and may be retried. Was 500 until v1.56 (#487) |
 | `result.policy_unavailable` | 503 | Local result retention binding is unavailable or workspace result storage budget is exhausted before starting policy-controlled work (#1287, [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
 
 ### 13.11 Rate limiting / idempotency
@@ -2260,6 +2268,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.130 | 1288 (#1288, R02a result references) | **§12.8:** `ineligible_graph` covers the whole pinned graph — children, templates with imports, and volatile inputs — with `details.cause`. **§13.10:** two more reasons of `result.storage_unavailable`. |
 | 2026-12-11 | v1.129 | 1236 (#1236) — renumbered at sync after #1245's v1.128 | §13.8 gains `datasource.validation.metadata_target_forbidden` (400, `details.reason` `target` or `login`): a datasource that reaches the application's own metadata database, or signs in as one of its logins, is refused at save, at the connection test and before a run connects. A run carries this code rather than `pipeline.execution.datasource_unreachable`. |
 | 2026-12-10 | v1.128 | 1245 (#1245) | **The deployment's own values, on every reader.** §7.2 states the one order a save and a run resolve a key in, and what a node resolved outside a run reads. §12.9: a composition argument names its tier in that order. §12.10 `calculator_input_unordered` also covers a composition argument and a bind inside a pinned import; a parameter, platform or org value of the same name does not satisfy the reader. §13.2 `pipeline.import.context_key_missing` also covers a composition argument, a directive and a bind inside a pinned import, on the import and on each release a promotion step lands; a key a SCRIPT node writes counts as provided. No code added. |
 | 2026-12-10 | v1.127 | 1229 (#1229) | §13.5 loses the temporary `pipeline.staging.result_incomplete` (#994): the pinned DuckDB driver (2.0.1.0) raises a mid-stream engine error itself, which fails the node as any other query failure does. |

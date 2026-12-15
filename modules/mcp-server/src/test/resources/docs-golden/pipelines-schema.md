@@ -87,8 +87,11 @@ default `false`) and `retention` (`"SHORT"`, `"STANDARD"`, `"LONG"`, or `"EXTEND
   (`pipeline.validation.result_output_invalid`, reason `no_caller_output`, checked first).
 - `cache: true` is also refused (reason `ineligible_graph`) when the pipeline itself has a
   `DML` or `DDL` node, a datasource write-back (`output.target = "datasource"`), or a managed
-  `delivery`. With `cache` omitted or `false`, such a pipeline may still declare `retention`
-  for its caller output.
+  `delivery`. The same refusal covers the whole pinned graph: a child that writes or has no
+  caller output, and any read of `execution_id`, `current_timestamp`, `current_date`, a SQL clock
+  or random function, or a script's clock or random call. `details.cause`, `pipeline`, `node` and
+  `names` say where. Pass such a value in as a parameter instead. With `cache` omitted or
+  `false`, such a pipeline may still declare `retention` for its caller output.
 - Unknown nested keys, nulls, string booleans, and wrong-case profile names are refused
   (`pipeline.validation.result_settings_invalid`).
 - Draft saves check the pipeline contract only. Local deployment policy approves `SHORT` and
