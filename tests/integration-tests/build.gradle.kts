@@ -6,6 +6,8 @@ dependencies {
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
     testImplementation(project(":modules:authorization"))
+    // #1285 (F02a) — isolated write admission and settlement contract tests over application types.
+    testImplementation(project(":modules:application"))
 
     // The tracer-bullet E2E seeds API keys via SQL, and the stored hash must be a real
     // Argon2id of the full key (auth.md §7.2). The P7 brief asked for auth's

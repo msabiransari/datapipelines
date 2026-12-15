@@ -124,8 +124,8 @@ layer 0 — no internal deps
 │  typesystem  │ │  graph  │ │  persistence  │ │ dependency-contract │
 └──────────────┘ └─────────┘ └───────────────┘ └─────────────────────┘
 ┌───────────────┐
-│ authorization │  ← tests/integration-tests (test resources only)
-└───────────────┘
+│ authorization │  ← application (pure write admission/settlement values and ports, #1285),
+└───────────────┘    tests/integration-tests (contracts and System inventory)
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
 └───────────────┘               lake, web, app, tests/integration-tests — never a runtime edge (§5.23)
@@ -169,8 +169,7 @@ layer 6
 ┌──────────────┐
 │ application  │  ← typesystem, scripting, pipeline-contract, templates,
 │ (use cases)  │    datasources, dag, auth, parameters, visualization,
-│              │    dependency-contract, js-rendered
-│              │    (allowed ahead: scheduler)
+│              │    dependency-contract, scheduler, js-rendered, authorization
 └──────────────┘
 
 layer 7
@@ -194,8 +193,8 @@ layer 9
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
-│ tests/integration-tests │ │ tests/browser-tests │  ← app (integration-tests: + log-capture, authorization;
-│                         │ │                     │         browser-tests: + web, js-rendered)
+│ tests/integration-tests │ │ tests/browser-tests │  ← app (integration-tests: + log-capture, authorization,
+│                         │ │                     │         application; browser-tests: + web, js-rendered)
 └─────────────────────────┘ └─────────────────────┘
 ```
 
@@ -227,11 +226,11 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `parameters` | `typesystem`, `graph`, `pipeline-contract`, `templates`, `datasources`, `log-capture` |
 | `visualization` | `typesystem`, `pipeline-contract`, `templates`, `parameters` |
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
-| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered` |
+| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `log-capture`, `authorization` |
+| `tests/integration-tests` | `app`, `log-capture`, `authorization`, `application` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered` |
 
 Notes on the shape (explanatory, not additional rules):
