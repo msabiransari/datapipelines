@@ -192,6 +192,10 @@ data class NodeExecutionContext(
     val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
     /** Registers a physical worker for an authoring test. */
     val physicalWorker: (() -> AutoCloseable)? = null,
+    /** #1288: the reusable fill the caller node writes instead of this execution's own content; null on ordinary runs. */
+    val resultFill: ReusableFillWrite? = null,
+    /** #1288: a reusable computation and its children read no clock: a script that asks for one is refused. */
+    val withoutClock: Boolean = false,
 )
 
 /**
@@ -1198,8 +1202,9 @@ class NodeRunner(
         dialect: Dialect,
     ): NodeResult {
         val stored =
-            resultStore.materialize(
+            resultStore.materializeCaller(
                 ctx.executionId,
+                ctx.resultFill,
                 rs,
                 dialect,
                 ctx.resultTtlSeconds,
@@ -1211,7 +1216,7 @@ class NodeRunner(
             nodeId = node.id,
             rowsOut = stored.totalRows,
             startedAt = startedAt,
-            callerResultRef = stored.key,
+            callerResultRef = stored.reference,
             bytesOutEstimate = stored.bytes,
         )
     }

@@ -3,7 +3,6 @@ package co.datapipelines.executor
 import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
-import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
@@ -167,6 +166,12 @@ data class ExecutionRecord(
      * result could not be delivered. Separate from the status: a delivery failure never changes it.
      */
     val resultUnavailable: Boolean = false,
+    /**
+     * #1288 (V74) — this run stores a caller result, so it needs an `execution_result_references` row before it can
+     * succeed and is never read through its own UUID locator without one. Written by [ExecutionRepository.create] only;
+     * a reader asks [ResultBindings.locate], which is why the read mapper does not carry it.
+     */
+    val resultReferenceRequired: Boolean = false,
 ) {
     /**
      * D11 — is this run [userId]'s OWN, as the own-runs filter defines it.
@@ -231,8 +236,6 @@ class ExecutionRepository(
      */
     sweepStatementTimeoutSeconds: Int = 0,
 ) {
-    private val log = LoggerFactory.getLogger(ExecutionRepository::class.java)
-
     private val lifecycleJdbc: NamedParameterJdbcTemplate =
         BoundedJdbc.bounded(jdbc, lifecycleWriteTimeoutSeconds, "lifecycleWriteTimeoutSeconds")
 
@@ -250,11 +253,11 @@ class ExecutionRepository(
                 INSERT INTO pipeline_executions (
                     execution_id, pipeline_id, pipeline_version, status, parameters_json,
                     executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
-                    parent_execution_id, parent_node_id, root_execution_id
+                    parent_execution_id, parent_node_id, root_execution_id, result_reference_required
                 ) VALUES (
                     :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
                     :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
-                    :parentExecutionId, :parentNodeId, :rootExecutionId
+                    :parentExecutionId, :parentNodeId, :rootExecutionId, :resultReferenceRequired
                 )
                 """.trimIndent(),
                 mapOf(
@@ -272,6 +275,7 @@ class ExecutionRepository(
                     "parentNodeId" to record.parentNodeId,
                     // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
                     "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
+                    "resultReferenceRequired" to record.resultReferenceRequired,
                 ),
             )
             record
@@ -493,41 +497,9 @@ class ExecutionRepository(
                 "executionId" to executionId,
                 "resultRowCount" to resultRowCount,
                 "resultSizeBytes" to resultSizeBytes,
-                "resultSchemaJson" to resultSchema?.let(::recordedSchemaJson),
+                "resultSchemaJson" to resultSchema?.let(RecordedResultSchema::jsonOrNull),
             ),
         ) == 1
-
-    /**
-     * #328 — the D2 record for [schema], or null past the bounds. The bounds are the ONE
-     * spelling every writer shares: this serialization, the promotion receiver's validation
-     * (`PipelineImportService`, web) and the docs all read them from here. Past a bound the
-     * record is NULL and the caller is told why — never an exception, never a truncated array
-     * (a partial schema would read as the truth).
-     */
-    private fun recordedSchemaJson(schema: List<ColumnSchema>): String? {
-        if (schema.size > MAX_RECORDED_SCHEMA_COLUMNS) {
-            log.warn(
-                "Result schema of {} columns exceeds the record bound ({}); recording nothing.",
-                schema.size,
-                MAX_RECORDED_SCHEMA_COLUMNS,
-            )
-            return null
-        }
-        if (schema.any { it.name.length > MAX_RECORDED_COLUMN_NAME_LENGTH }) {
-            log.warn(
-                "Result schema has a column name longer than {} characters; recording nothing.",
-                MAX_RECORDED_COLUMN_NAME_LENGTH,
-            )
-            return null
-        }
-        // The importer and the reader refuse a blank name (pipeline-contract §3.3.1), so a
-        // whitespace-only one (`SELECT 1 AS " "`) would store a record no read could parse.
-        if (schema.any { it.name.isBlank() }) {
-            log.warn("Result schema has a blank column name; recording nothing.")
-            return null
-        }
-        return ExecutorJson.write(schema)
-    }
 
     /**
      * Writes the LIVE per-node progress of a still-running execution (108 §D, metadata-db §8.3).

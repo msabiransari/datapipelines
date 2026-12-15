@@ -24,13 +24,16 @@ import java.util.UUID
  *
  * ## Layout
  *
- * Two keys per execution, both carrying the same first-write absolute expiry:
- *  - `dp:result:{execution_id}:rows` — a Redis LIST, one JSON array per row, appended in batches
+ * Two keys per stored result, both carrying the same first-write absolute expiry, under the base its
+ * [ResultReference.locator] names — `dp:result:<execution id>` for an execution's own content, or
+ * `dp:cache:{<digest>}:<fill id>` for a reusable fill, whose braces are the Redis hash tag (#1288):
+ *  - `<base>:rows` — a Redis LIST, one JSON array per row, appended in batches
  *    as the cursor is drained. Paging is `LRANGE offset..offset+limit-1`, which is why row order
  *    is stable across pages (REST §7.1).
- *  - `dp:result:{execution_id}:meta` — the schema, totals, warnings, expiry, and (for policy-controlled
+ *  - `<base>:meta` — the schema, totals, warnings, expiry, and (for policy-controlled
  *    results) retention metadata (`writtenAt`, `originalExpiresAt`, `profile`, `workspaceId`,
- *    `pipelineName`, `bodyHash`).
+ *    `pipelineName`, `bodyHash`). A reusable fill's header also carries its `attemptId`, `fillId`, `generations` and
+ *    `formatVersion`, and never an execution id, caller or URL.
  *
  * ## First-write absolute expiry (R3, #1287)
  *
@@ -70,12 +73,10 @@ class RedisResultStore(
         val schema = ResultRowReader.schemaOf(resultSet.metaData, sourceDialect)
         val effectiveTtl = retention?.ttlSeconds ?: ttlSeconds
         return storeRows(
-            executionId,
+            WriteTarget.own(executionId, effectiveTtl, retention),
             schema,
             resultSetRows(resultSet, schema.columns),
-            Duration.ofSeconds(effectiveTtl),
             observer,
-            retention,
         )
     }
 
@@ -95,49 +96,89 @@ class RedisResultStore(
         observer: OperationObserver,
         retention: ResolvedResultRetention?,
     ): StoredResult {
-        val pulled = rows.iterator()
-        val counted =
-            iterator {
-                while (true) {
-                    observer.phase(OperationPhase.FETCHING)
-                    if (!pulled.hasNext()) break
-                    val row = pulled.next()
-                    observer.fetched(1)
-                    yield(row)
-                }
-            }
         val effectiveTtl = retention?.ttlSeconds ?: ttlSeconds
         return storeRows(
-            executionId,
+            WriteTarget.own(executionId, effectiveTtl, retention),
             ResultSchema(schema, warnings = emptyList()),
-            counted,
-            Duration.ofSeconds(effectiveTtl),
+            observedRows(rows, observer),
             observer,
-            retention,
         )
     }
 
+    override suspend fun materializeFill(
+        fill: ReusableFillWrite,
+        resultSet: ResultSet,
+        sourceDialect: Dialect,
+        observer: OperationObserver,
+    ): StoredResult {
+        val schema = ResultRowReader.schemaOf(resultSet.metaData, sourceDialect)
+        return storeRows(WriteTarget.fill(fill), schema, resultSetRows(resultSet, schema.columns), observer)
+    }
+
+    override suspend fun materializeFillRows(
+        fill: ReusableFillWrite,
+        schema: List<ColumnSchema>,
+        rows: Sequence<List<Any?>>,
+        observer: OperationObserver,
+    ): StoredResult =
+        storeRows(WriteTarget.fill(fill), ResultSchema(schema, warnings = emptyList()), observedRows(rows, observer), observer)
+
+    private fun observedRows(
+        rows: Sequence<List<Any?>>,
+        observer: OperationObserver,
+    ): Iterator<List<Any?>> {
+        val pulled = rows.iterator()
+        return iterator {
+            while (true) {
+                observer.phase(OperationPhase.FETCHING)
+                if (!pulled.hasNext()) break
+                val row = pulled.next()
+                observer.fetched(1)
+                yield(row)
+            }
+        }
+    }
+
+    /** One write: what it is, how long it lives, and — for a fill — the generations its header records. */
+    private data class WriteTarget(
+        val reference: ResultReference,
+        val ttl: Duration,
+        val retention: ResolvedResultRetention?,
+        val generations: Map<String, Long>? = null,
+    ) {
+        val key: String get() = reference.locator
+
+        companion object {
+            fun own(
+                executionId: UUID,
+                ttlSeconds: Long,
+                retention: ResolvedResultRetention?,
+            ) = WriteTarget(ResultReference.ExecutionSpecific(executionId), Duration.ofSeconds(ttlSeconds), retention)
+
+            fun fill(write: ReusableFillWrite) =
+                WriteTarget(write.reference, Duration.ofSeconds(write.retention.ttlSeconds), write.retention, write.generations)
+        }
+    }
+
     private fun storeRows(
-        executionId: UUID,
+        target: WriteTarget,
         schema: ResultSchema,
         rows: Iterator<List<Any?>>,
-        ttl: Duration,
         observer: OperationObserver,
-        retention: ResolvedResultRetention?,
     ): StoredResult {
-        val key = baseKey(executionId)
+        val key = target.key
         deleteRedisKeys(key)
         return try {
-            val written = writePages(key, executionId, schema, rows, ttl, observer, retention)
+            val written = writePages(target, schema, rows, observer)
             observer.phase(OperationPhase.FINALIZING)
-            val committed = finalizeMeta(key, executionId, schema, written, retention)
+            val committed = finalizeMeta(target, schema, written)
             observer.committed()
             metrics.resultWritten(ExecutorMetrics.OUTCOME_STORED, committed.bytes)
             committed
         } catch (e: DataAccessException) {
             discardPartial(key)
             metrics.resultWritten(ExecutorMetrics.OUTCOME_STORAGE_UNAVAILABLE, 0)
-            throw storageUnavailable(executionId, e)
+            throw storageUnavailable(target, e)
         } catch (e: DatapipelinesException) {
             discardPartial(key)
             val outcome =
@@ -152,47 +193,44 @@ class RedisResultStore(
         }
     }
 
-    override fun keyFor(executionId: UUID): String = baseKey(executionId)
-
     @Suppress("ReturnCount")
     override fun describe(
-        key: String,
+        reference: ResultReference,
         firstPageRows: Int?,
     ): StoredResultView? {
-        requireResultKey(key)
-        val meta = readAndRecheckMeta(key) ?: return null
+        val key = reference.locator
+        val meta = readAndRecheckMeta(reference) ?: return null
         if (rowsLost(key, meta)) return null
         val inlineRows = firstPageRows?.let { config.effectiveLimit(it) } ?: config.pageSizeRows
         val firstPage = readRows(key, 0, inlineRows.toLong())
         if (rowsShort(meta, 0, inlineRows.toLong(), firstPage)) return null
         return StoredResultView(
-            key = key,
-            executionId = meta.executionId,
+            reference = reference,
             schema = meta.schema,
             firstPage = firstPage,
             totalRows = meta.totalRows,
             bytes = meta.bytes,
             expiresAt = meta.expiresAt,
             warnings = meta.warnings,
-            ttlSeconds = storedTtlSeconds(meta),
+            ttlSeconds = reportedTtlSeconds(reference, meta),
+            writtenAt = meta.writtenAt,
         )
     }
 
     @Suppress("ReturnCount")
     override fun page(
-        key: String,
+        reference: ResultReference,
         offset: Long,
         limit: Int,
     ): ResultPage? {
-        requireResultKey(key)
-        val meta = readAndRecheckMeta(key) ?: return null
+        val key = reference.locator
+        val meta = readAndRecheckMeta(reference) ?: return null
         if (rowsLost(key, meta)) return null
         val effectiveLimit = config.effectiveLimit(limit)
         val effectiveOffset = offset.coerceAtLeast(0)
         val rows = readRows(key, effectiveOffset, effectiveLimit.toLong())
         if (rowsShort(meta, effectiveOffset, effectiveLimit.toLong(), rows)) return null
         return ResultPage(
-            executionId = meta.executionId,
             schema = meta.schema,
             rows = rows,
             offset = effectiveOffset,
@@ -202,19 +240,16 @@ class RedisResultStore(
         )
     }
 
-    override fun discard(key: String) {
-        requireResultKey(key)
+    override fun discard(reference: ResultReference) {
+        val key = reference.locator
         val existingMeta = runCatching { readMeta(key) }.getOrNull()
         deleteRedisKeys(key)
         if (existingMeta?.workspaceId != null) {
-            runCatching { budgetTracker.release(existingMeta.workspaceId, existingMeta.executionId) }
+            runCatching { budgetTracker.release(existingMeta.workspaceId, reference.contentId) }
         }
     }
 
-    override fun recheckPolicy(key: String): Boolean {
-        requireResultKey(key)
-        return readAndRecheckMeta(key) != null
-    }
+    override fun recheckPolicy(reference: ResultReference): Boolean = readAndRecheckMeta(reference) != null
 
     private fun deleteRedisKeys(key: String) {
         redis.delete(listOf(rowsKey(key), metaKey(key)))
@@ -227,20 +262,12 @@ class RedisResultStore(
 
     /** Deletes a result that must not be served, then releases its charge; only once the delete succeeded. */
     private fun removeStored(
-        key: String,
+        reference: ResultReference,
         workspaceId: UUID,
-        executionId: UUID,
     ): ResultMeta? {
-        deleteRedisKeys(key)
-        runCatching { budgetTracker.release(workspaceId, executionId) }
+        deleteRedisKeys(reference.locator)
+        runCatching { budgetTracker.release(workspaceId, reference.contentId) }
         return null
-    }
-
-    private fun requireResultKey(key: String) {
-        val suffix = key.removePrefix(KEY_PREFIX)
-        require(suffix.length != key.length && runCatching { UUID.fromString(suffix) }.isSuccess) {
-            "not a result key: expected '$KEY_PREFIX{uuid}'"
-        }
     }
 
     private data class WrittenPages(
@@ -252,16 +279,13 @@ class RedisResultStore(
         val warnings: List<TypeMappingWarning>,
     )
 
-    @Suppress("LongParameterList")
     private fun writePages(
-        key: String,
-        executionId: UUID,
+        target: WriteTarget,
         schema: ResultSchema,
         rows: Iterator<List<Any?>>,
-        ttl: Duration,
         observer: OperationObserver,
-        retention: ResolvedResultRetention?,
     ): WrittenPages {
+        val key = target.key
         val batch = ArrayList<String>(PUSH_BATCH_ROWS)
         var rowCount = 0L
         var bytes = 0L
@@ -273,8 +297,8 @@ class RedisResultStore(
             val encoded = ResultBytes.encodeRow(rows.next(), schema.columns)
             if (writtenAt == null) {
                 writtenAt = clock.instant()
-                expiresAt = computeExpiry(writtenAt, ttl, retention)
-                ensureBeforeDeadline(executionId, expiresAt, retention)
+                expiresAt = computeExpiry(writtenAt, target)
+                ensureBeforeDeadline(target, expiresAt)
             }
             if (bytes + encoded.length > config.maxSizeBytes) {
                 throw tooLarge(bytes + encoded.length)
@@ -287,7 +311,7 @@ class RedisResultStore(
             rowCount++
             if (batch.size >= PUSH_BATCH_ROWS) {
                 val fixedExpiry = requireNotNull(expiresAt)
-                ensureBeforeDeadline(executionId, fixedExpiry, retention)
+                ensureBeforeDeadline(target, fixedExpiry)
                 observer.phase(OperationPhase.WRITING)
                 redis.opsForList().rightPushAll(rowsKey(key), batch)
                 if (!ttlApplied) {
@@ -299,8 +323,8 @@ class RedisResultStore(
             }
         }
         val finalWrittenAt = writtenAt ?: clock.instant()
-        val finalExpiry = expiresAt ?: computeExpiry(finalWrittenAt, ttl, retention)
-        ensureBeforeDeadline(executionId, finalExpiry, retention)
+        val finalExpiry = expiresAt ?: computeExpiry(finalWrittenAt, target)
+        ensureBeforeDeadline(target, finalExpiry)
         if (batch.isNotEmpty()) {
             observer.phase(OperationPhase.WRITING)
             redis.opsForList().rightPushAll(rowsKey(key), batch)
@@ -311,28 +335,28 @@ class RedisResultStore(
     }
 
     private fun finalizeMeta(
-        key: String,
-        executionId: UUID,
+        target: WriteTarget,
         schema: ResultSchema,
         written: WrittenPages,
-        retention: ResolvedResultRetention?,
     ): StoredResult {
-        val effectiveExpiry = resolveEffectiveExpiry(key, executionId, written, retention)
+        val key = target.key
+        val retention = target.retention
+        val effectiveExpiry = resolveEffectiveExpiry(target, written)
         val remaining = Duration.between(clock.instant(), effectiveExpiry)
         if (remaining.isZero || remaining.isNegative) {
-            throw deadlineCrossed(executionId, retention)
+            throw deadlineCrossed(target)
         }
         val storedLifetimeSeconds = Duration.between(written.writtenAt, effectiveExpiry).seconds.coerceAtLeast(1L)
-        val meta = buildResultMeta(executionId, schema, written, effectiveExpiry, storedLifetimeSeconds, retention)
+        val meta = buildResultMeta(target, schema, written, effectiveExpiry, storedLifetimeSeconds)
         redis.opsForValue().set(metaKey(key), ExecutorJson.write(meta), remaining)
         if (written.totalRows > 0) {
             redis.expire(rowsKey(key), remaining)
         }
         if (retention?.isPolicyControlled == true && retention.workspaceId != null) {
-            budgetTracker.commit(retention.workspaceId, executionId, written.bytes, effectiveExpiry)
+            budgetTracker.commit(retention.workspaceId, target.reference.contentId, written.bytes, effectiveExpiry)
         }
         return StoredResult(
-            key = key,
+            reference = target.reference,
             totalRows = written.totalRows,
             bytes = written.bytes,
             expiresAt = effectiveExpiry,
@@ -342,13 +366,12 @@ class RedisResultStore(
     }
 
     private fun resolveEffectiveExpiry(
-        key: String,
-        executionId: UUID,
+        target: WriteTarget,
         written: WrittenPages,
-        retention: ResolvedResultRetention?,
     ): Instant {
+        val retention = target.retention
         if (retention == null || !retention.isPolicyControlled) {
-            ensureBeforeDeadline(executionId, written.expiresAt, retention)
+            ensureBeforeDeadline(target, written.expiresAt)
             return written.expiresAt
         }
         val profile = requireNotNull(retention.profile)
@@ -370,7 +393,7 @@ class RedisResultStore(
             }
 
             is StoredRetentionRecheck.Tighten -> {
-                if (written.totalRows > 0) redis.expire(rowsKey(key), remainingDuration(recheck.newExpiresAt))
+                if (written.totalRows > 0) redis.expire(rowsKey(target.key), remainingDuration(recheck.newExpiresAt))
                 recheck.newExpiresAt
             }
 
@@ -386,15 +409,17 @@ class RedisResultStore(
     }
 
     private fun buildResultMeta(
-        executionId: UUID,
+        target: WriteTarget,
         schema: ResultSchema,
         written: WrittenPages,
         effectiveExpiry: Instant,
         storedLifetimeSeconds: Long,
-        retention: ResolvedResultRetention?,
-    ): ResultMeta =
-        ResultMeta(
-            executionId = executionId,
+    ): ResultMeta {
+        val retention = target.retention
+        val fill = target.reference as? ResultReference.Reusable
+        return ResultMeta(
+            // Null on a fill: several executions may read it, and none of them may learn which one wrote it.
+            executionId = (target.reference as? ResultReference.ExecutionSpecific)?.executionId,
             schema = schema.columns,
             totalRows = written.totalRows,
             bytes = written.bytes,
@@ -407,35 +432,36 @@ class RedisResultStore(
             workspaceId = retention?.workspaceId,
             pipelineName = retention?.pipelineName,
             bodyHash = retention?.bodyHash,
+            formatVersion = fill?.let { FILL_FORMAT_VERSION },
+            attemptId = fill?.let { UUID.randomUUID() },
+            fillId = fill?.fillId,
+            generations = target.generations,
         )
+    }
 
     private fun computeExpiry(
         writtenAt: Instant,
-        ttl: Duration,
-        retention: ResolvedResultRetention?,
+        target: WriteTarget,
     ): Instant {
-        val candidate = writtenAt.plus(ttl)
-        val deadline = retention?.deadline
+        val candidate = writtenAt.plus(target.ttl)
+        val deadline = target.retention?.deadline
         return if (deadline != null && deadline.isBefore(candidate)) deadline else candidate
     }
 
     private fun ensureBeforeDeadline(
-        executionId: UUID,
+        target: WriteTarget,
         expiresAt: Instant,
-        retention: ResolvedResultRetention?,
     ) {
         if (!expiresAt.isAfter(clock.instant())) {
-            throw deadlineCrossed(executionId, retention)
+            throw deadlineCrossed(target)
         }
     }
 
     private fun remainingDuration(expiresAt: Instant): Duration =
         Duration.between(clock.instant(), expiresAt).takeIf { !it.isZero && !it.isNegative } ?: Duration.ofMillis(1)
 
-    private fun deadlineCrossed(
-        executionId: UUID,
-        retention: ResolvedResultRetention?,
-    ): DatapipelinesException {
+    private fun deadlineCrossed(target: WriteTarget): DatapipelinesException {
+        val retention = target.retention
         val bindingDeadline = retention?.deadline
         return if (bindingDeadline != null && !bindingDeadline.isAfter(clock.instant())) {
             metrics.resultPolicyRefused(ResultPolicyReasons.DEADLINE)
@@ -447,18 +473,19 @@ class RedisResultStore(
         } else {
             DatapipelinesException(
                 code = PipelineErrorCodes.Result.EXPIRED,
-                message = "The result expiry deadline elapsed during materialization for execution $executionId.",
-                details = mapOf("execution_id" to executionId.toString(), "reason" to "deadline"),
+                message = "The result expiry deadline elapsed during materialization${target.forExecution()}.",
+                details = target.executionDetails() + ("reason" to "deadline"),
             )
         }
     }
 
     @Suppress("ReturnCount")
-    private fun readAndRecheckMeta(key: String): ResultMeta? {
+    private fun readAndRecheckMeta(reference: ResultReference): ResultMeta? {
+        val key = reference.locator
         val meta = readMeta(key) ?: return null
         val now = clock.instant()
-        if (!meta.expiresAt.isAfter(now) || isPendingDiscard(meta)) {
-            discard(key)
+        if (!meta.expiresAt.isAfter(now) || isPendingDiscard(reference, meta)) {
+            discard(reference)
             return null
         }
         val profile = meta.profile ?: return meta
@@ -486,25 +513,36 @@ class RedisResultStore(
                 val updated = meta.copy(expiresAt = recheck.newExpiresAt, ttlSeconds = narrowedLifetime)
                 val remaining = Duration.between(now, recheck.newExpiresAt)
                 if (remaining.isZero || remaining.isNegative) {
-                    return removeStored(key, workspaceId, meta.executionId)
+                    return removeStored(reference, workspaceId)
                 }
                 redis.opsForValue().set(metaKey(key), ExecutorJson.write(updated), remaining)
                 if (meta.totalRows > 0) {
                     redis.expire(rowsKey(key), remaining)
                 }
-                budgetTracker.updateExpiry(workspaceId, meta.executionId, recheck.newExpiresAt)
+                budgetTracker.updateExpiry(workspaceId, reference.contentId, recheck.newExpiresAt)
                 updated
             }
 
             is StoredRetentionRecheck.Remove -> {
-                removeStored(key, workspaceId, meta.executionId)
+                removeStored(reference, workspaceId)
             }
         }
     }
 
     /** An undelivered result whose delete failed earlier: never served, and deleted once the store answers. */
-    private fun isPendingDiscard(meta: ResultMeta): Boolean =
-        meta.workspaceId != null && budgetTracker.isPendingDiscard(meta.workspaceId, meta.executionId)
+    private fun isPendingDiscard(
+        reference: ResultReference,
+        meta: ResultMeta,
+    ): Boolean = meta.workspaceId != null && budgetTracker.isPendingDiscard(meta.workspaceId, reference.contentId)
+
+    private fun reportedTtlSeconds(
+        reference: ResultReference,
+        meta: ResultMeta,
+    ): Long =
+        when (reference) {
+            is ResultReference.ExecutionSpecific -> storedTtlSeconds(meta)
+            is ResultReference.Reusable -> meta.expiresAt.wholeSecondsFrom(clock.instant())
+        }
 
     private fun storedTtlSeconds(meta: ResultMeta): Long {
         meta.ttlSeconds?.let { return it }
@@ -559,12 +597,21 @@ class RedisResultStore(
         key: String,
         offset: Long,
         limit: Long,
-    ): List<List<Any?>> =
-        redis
-            .opsForList()
-            .range(rowsKey(key), offset, offset + limit - 1)
-            .orEmpty()
-            .map { ExecutorJson.mapper.readValue<List<Any?>>(it) }
+    ): List<List<Any?>> {
+        val encoded = redis.opsForList().range(rowsKey(key), offset, offset + limit - 1).orEmpty()
+        return try {
+            encoded.map { ExecutorJson.mapper.readValue<List<Any?>>(it) }
+        } catch (e: JacksonException) {
+            throw corruptRows(e)
+        }
+    }
+
+    private fun corruptRows(cause: Throwable) =
+        DatapipelinesException(
+            code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+            message = "A stored result row could not be read; treat the result as unavailable.",
+            cause = cause,
+        )
 
     private fun tooLarge(bytes: Long) =
         DatapipelinesException(
@@ -576,16 +623,20 @@ class RedisResultStore(
         )
 
     private fun storageUnavailable(
-        executionId: UUID,
+        target: WriteTarget,
         cause: DataAccessException,
     ) = DatapipelinesException(
         code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-        message = "The result store rejected the caller result for execution $executionId: ${cause.message}",
-        details = mapOf("execution_id" to executionId.toString()),
+        message = "The result store rejected the caller result${target.forExecution()}: ${cause.message}",
+        details = target.executionDetails(),
         cause = cause,
     )
 
-    private fun baseKey(executionId: UUID) = "$KEY_PREFIX$executionId"
+    private fun WriteTarget.forExecution(): String =
+        (reference as? ResultReference.ExecutionSpecific)?.let { " for execution ${it.executionId}" }.orEmpty()
+
+    private fun WriteTarget.executionDetails(): Map<String, Any?> =
+        (reference as? ResultReference.ExecutionSpecific)?.let { mapOf("execution_id" to it.executionId.toString()) }.orEmpty()
 
     private fun rowsKey(key: String) = "$key:rows"
 
@@ -596,7 +647,8 @@ class RedisResultStore(
      * Policy metadata fields default to null so legacy stored results deserialize unchanged.
      */
     internal data class ResultMeta(
-        val executionId: UUID,
+        /** The owning execution of execution-specific content; null on a reusable fill. */
+        val executionId: UUID?,
         val schema: List<ColumnSchema>,
         val totalRows: Long,
         val bytes: Long,
@@ -609,10 +661,15 @@ class RedisResultStore(
         val workspaceId: UUID? = null,
         val pipelineName: String? = null,
         val bodyHash: String? = null,
+        val formatVersion: Int? = null,
+        val attemptId: UUID? = null,
+        val fillId: UUID? = null,
+        val generations: Map<String, Long>? = null,
     )
 
     internal companion object {
-        const val KEY_PREFIX = "dp:result:"
+        /** The stored representation of a fill; part of its identity, so a reader never meets bytes it cannot read. */
+        const val FILL_FORMAT_VERSION = 1
         internal const val PUSH_BATCH_ROWS = 500
     }
 }

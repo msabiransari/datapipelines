@@ -71,6 +71,11 @@ data class ExecutionStarted(
     val parameters: Map<String, Any?>,
     val correlationId: UUID? = null,
     val startedAt: Instant = Instant.now(),
+    /**
+     * #1288: this run will store a caller result, so its `RUNNING` row has to be confirmed before any node runs, and is
+     * marked as needing a result binding. Not part of the wire payload.
+     */
+    val storesCallerResult: Boolean = false,
 ) : ExecutionEvent() {
     override val timestamp: Instant get() = startedAt
     override val type: SseEventType get() = SseEventType.EXECUTION_STARTED
@@ -267,15 +272,16 @@ data class DataReady(
     override val type: SseEventType get() = SseEventType.DATA_READY
 
     companion object {
-        /** Builds the payload from a stored result (§6.4.2). */
+        /** Builds [executionId]'s payload from a stored result (§6.4.2), which itself names no execution (#1288). */
         fun from(
+            executionId: UUID,
             pipelineId: UUID,
             view: StoredResultView,
             resultUrl: String,
             ttlSeconds: Long,
         ): DataReady =
             DataReady(
-                executionId = view.executionId,
+                executionId = executionId,
                 pipelineId = pipelineId,
                 schema = view.schema,
                 rows = view.firstPage,

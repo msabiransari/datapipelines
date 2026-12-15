@@ -18,6 +18,12 @@ import java.util.UUID
  * The single, deliberate exception is internal: a child execution spawned by a PIPELINE node can
  * carry a [DirectResultSink] (design §4.2's `direct` mode), in which case its caller result
  * streams to the parent executor and never passes through this store at all.
+ *
+ * ## Addressed by reference, never by execution (#1288)
+ *
+ * Everything already stored is read, rechecked and discarded by a [ResultReference]. The write methods that take an
+ * execution id can only mean that execution's own content; a fill other executions may read is written by
+ * [materializeFill] and found again only through the execution's binding ([ResultBindings]).
  */
 interface ResultStore {
     /**
@@ -93,6 +99,26 @@ interface ResultStore {
     ): StoredResult = materializeRows(executionId, schema, rows, retention?.ttlSeconds ?: ttlSeconds, observer)
 
     /**
+     * Writes one unpublished reusable fill (#1288) through the same ordered writer, size cap, reservation commit and
+     * fixed first-write expiry as [materialize]. Its stored header names no execution, caller or URL. Nothing can find
+     * the fill until [ReusableResultIndex.publish] makes it current, so a partial write is never visible.
+     */
+    suspend fun materializeFill(
+        fill: ReusableFillWrite,
+        resultSet: ResultSet,
+        sourceDialect: Dialect,
+        observer: OperationObserver = OperationObserver.NONE,
+    ): StoredResult = throw UnsupportedOperationException("this result store holds no reusable fills")
+
+    /** [materializeFill] for rows that are already decoded, as [materializeRows] is to [materialize]. */
+    suspend fun materializeFillRows(
+        fill: ReusableFillWrite,
+        schema: List<ColumnSchema>,
+        rows: Sequence<List<Any?>>,
+        observer: OperationObserver = OperationObserver.NONE,
+    ): StoredResult = throw UnsupportedOperationException("this result store holds no reusable fills")
+
+    /**
      * Everything `data_ready` needs, read back **from the stored result** rather than from the
      * ResultSet (§6.4.2): schema, the inline first page, totals, and the expiry.
      *
@@ -101,62 +127,46 @@ interface ResultStore {
      * `DP-Result-Page-Rows` request header (ruling R-EP4) is what supplies a value, clamped by
      * the surface before it gets here.
      *
-     * @return null when the key is unknown or its TTL has elapsed, or when the header survives but
+     * @return null when the content is unknown or its TTL has elapsed, or when the header survives but
      *   the rows it counts are gone — including rows that disappear during this read, so the first
      *   page actually read must hold every row the header counts for it (a result with lost rows is
      *   not a readable result).
      */
     fun describe(
-        key: String,
+        reference: ResultReference,
         firstPageRows: Int? = null,
     ): StoredResultView?
 
     /**
-     * The store key for [executionId] — the same string [materialize] returns in
-     * [StoredResult.key], and the one [describe] and [page] take.
-     *
-     * A surface that holds only an execution id (the REST cursor
-     * `GET /api/v1/executions/{id}/result`, rest-api §7.2; the MCP result tool) needs that key to
-     * read a result it did not materialize itself. Publishing the mapping here is what keeps it
-     * from being re-spelled — a hardcoded literal at each surface is a second definition of the
-     * key layout, and the layout is the store's to own.
-     *
-     * The mapping is per-implementation on purpose: it is a store's own keyspace, not a shared
-     * constant. It is total and side-effect free — it says nothing about whether a result for
-     * [executionId] exists or has expired; [describe] answers that.
-     */
-    fun keyFor(executionId: UUID): String
-
-    /**
-     * One page of the stored result, or null when the key is unknown or expired, or when its rows are
+     * One page of the stored result, or null when the content is unknown or expired, or when its rows are
      * gone while the header survives — judged by the rows this read returned, so a range the header
      * counts rows in never comes back empty or short (REST §7.2). A page at or beyond the end is a
      * valid empty page.
      */
     fun page(
-        key: String,
+        reference: ResultReference,
         offset: Long,
         limit: Int,
     ): ResultPage?
 
     /** Drops a stored result — used to discard a partial result after an aborted drain. */
-    fun discard(key: String)
+    fun discard(reference: ResultReference)
 
     /**
      * Rechecks a stored result against current local retention policy (#1287).
      * Tightens expiry in place when limits narrowed; deletes and returns false when ineligible or absent.
      */
-    fun recheckPolicy(key: String): Boolean = true
+    fun recheckPolicy(reference: ResultReference): Boolean = true
 }
 
 /**
  * What [ResultStore.materialize] returns (§6.4.2 step 5).
  *
- * Only [key] travels onward, in `NodeResult.callerResultRef`; the rest is stats and the
+ * Only [reference] travels onward, in `NodeResult.callerResultRef`; the rest is stats and the
  * `data_ready` payload's raw material.
  */
 data class StoredResult(
-    val key: String,
+    val reference: ResultReference,
     val totalRows: Long,
     val bytes: Long,
     val expiresAt: Instant,
@@ -166,26 +176,37 @@ data class StoredResult(
     val ttlSeconds: Long? = null,
 )
 
-/** The stored result's header plus its inline first page — the source of `data_ready`. */
+/**
+ * The stored result's header plus its inline first page — the source of `data_ready`.
+ *
+ * It names no execution (#1288): the content may serve several, so the id, the URL and the correlation on the wire are
+ * always the REQUESTING execution's, supplied by the caller.
+ */
 data class StoredResultView(
-    val key: String,
-    val executionId: UUID,
+    val reference: ResultReference,
     val schema: List<ColumnSchema>,
     val firstPage: List<List<Any?>>,
     val totalRows: Long,
     val bytes: Long,
     val expiresAt: Instant,
     val warnings: List<TypeMappingWarning> = emptyList(),
-    /** Stored lifetime in seconds (#1287), or null for legacy/mocked views. */
+    /**
+     * Stored lifetime in seconds (#1287), or null for legacy/mocked views. For a reusable fill, the whole seconds it
+     * still has: each execution bound to it is told its own remainder of the one fixed expiry.
+     */
     val ttlSeconds: Long? = null,
+    /** When the first row was written, the instant the lifetime is counted from; null for legacy/mocked views. */
+    val writtenAt: Instant? = null,
 ) {
     /** True when the stored result holds more rows than the inline first page carries. */
     val hasMore: Boolean get() = totalRows > firstPage.size
 }
 
-/** One cursor page (REST API §7.3). Row order is stable because the result is fully materialized. */
+/**
+ * One cursor page (REST API §7.3). Row order is stable because the result is fully materialized. Like
+ * [StoredResultView] it names no execution; the surface stamps the one it was asked for.
+ */
 data class ResultPage(
-    val executionId: UUID,
     val schema: List<ColumnSchema>,
     val rows: List<List<Any?>>,
     val offset: Long,
@@ -195,3 +216,47 @@ data class ResultPage(
 ) {
     val hasMore: Boolean get() = offset + rows.size < totalRows
 }
+
+/** Where and how one reusable fill is written: its own reference, its retention, and the generations it is valid for. */
+data class ReusableFillWrite(
+    val reference: ResultReference.Reusable,
+    val retention: ResolvedResultRetention,
+    val generations: Map<String, Long>,
+)
+
+/**
+ * Writes a caller node's cursor to wherever its run's result belongs: [fill] when the run computes a reusable one,
+ * otherwise [executionId]'s own content.
+ */
+@Suppress("LongParameterList") // the two writes' own parameters, chosen between in one place
+suspend fun ResultStore.materializeCaller(
+    executionId: UUID,
+    fill: ReusableFillWrite?,
+    resultSet: ResultSet,
+    sourceDialect: Dialect,
+    ttlSeconds: Long,
+    observer: OperationObserver,
+    retention: ResolvedResultRetention?,
+): StoredResult =
+    if (fill != null) {
+        materializeFill(fill, resultSet, sourceDialect, observer)
+    } else {
+        materialize(executionId, resultSet, sourceDialect, ttlSeconds, observer, retention)
+    }
+
+/** [materializeCaller] for rows that are already decoded (a composed child's, a script's). */
+@Suppress("LongParameterList")
+suspend fun ResultStore.materializeCallerRows(
+    executionId: UUID,
+    fill: ReusableFillWrite?,
+    schema: List<ColumnSchema>,
+    rows: Sequence<List<Any?>>,
+    ttlSeconds: Long,
+    observer: OperationObserver,
+    retention: ResolvedResultRetention?,
+): StoredResult =
+    if (fill != null) {
+        materializeFillRows(fill, schema, rows, observer)
+    } else {
+        materializeRows(executionId, schema, rows, ttlSeconds, observer, retention)
+    }

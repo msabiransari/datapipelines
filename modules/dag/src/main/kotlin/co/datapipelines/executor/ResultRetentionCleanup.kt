@@ -138,9 +138,9 @@ class ResultRetentionCleanup(
         failed: MutableSet<UUID>,
     ): Int {
         val pruned = guarded { budgetTracker.pruneExpired(workspaceId, maxEntriesPerWorkspace) }.orEmpty()
-        pruned.forEach { executionId -> guarded { resultStore.discard(resultStore.keyFor(executionId)) } }
+        pruned.forEach { contentId -> guarded { discardContent(workspaceId, contentId) } }
         val discards = guarded { budgetTracker.pendingDiscards(workspaceId, maxEntriesPerWorkspace) }.orEmpty()
-        discards.forEach { executionId -> guarded { discardThenRelease(workspaceId, executionId) } }
+        discards.forEach { contentId -> guarded { discardThenRelease(workspaceId, contentId) } }
         val batch = guarded { budgetTracker.retainedExecutionsAfter(workspaceId, entryCursors[workspaceId], maxEntriesPerWorkspace) }
         // Removed and put back either way, so the map's order is the order of last visit.
         val position = entryCursors.remove(workspaceId)
@@ -151,7 +151,7 @@ class ResultRetentionCleanup(
             return pruned.size + discards.size
         }
         batch.nextCursor?.let { entryCursors[workspaceId] = it }
-        batch.executionIds.forEach { executionId -> guarded { recheck(workspaceId, executionId) } }
+        batch.executionIds.forEach { contentId -> guarded { recheck(workspaceId, contentId) } }
         return pruned.size + discards.size + batch.executionIds.size
     }
 
@@ -162,26 +162,36 @@ class ResultRetentionCleanup(
      */
     private fun recheck(
         workspaceId: UUID,
-        executionId: UUID,
+        contentId: UUID,
     ) {
-        val key = resultStore.keyFor(executionId)
+        val reference = budgetTracker.referenceOf(workspaceId, contentId)
         val kept =
             try {
-                !budgetTracker.isPendingDiscard(workspaceId, executionId) && resultStore.recheckPolicy(key)
+                !budgetTracker.isPendingDiscard(workspaceId, contentId) && resultStore.recheckPolicy(reference)
             } catch (e: DatapipelinesException) {
                 recordFailure(e)
                 false
             }
-        if (!kept) discardThenRelease(workspaceId, executionId)
+        if (!kept) discardThenRelease(workspaceId, contentId)
     }
 
     /** The bytes first; the charge only once they are gone, so a failed delete keeps it for the next pass. */
     private fun discardThenRelease(
         workspaceId: UUID,
-        executionId: UUID,
+        contentId: UUID,
     ) {
-        resultStore.discard(resultStore.keyFor(executionId))
-        budgetTracker.release(workspaceId, executionId)
+        discardContent(workspaceId, contentId)
+        budgetTracker.release(workspaceId, contentId)
+    }
+
+    /** Deletes whatever [contentId] is charged for: an execution's own content, or the fill recorded under that id (#1288). */
+    private fun discardContent(
+        workspaceId: UUID,
+        contentId: UUID,
+    ) {
+        val reference = budgetTracker.referenceOf(workspaceId, contentId)
+        resultStore.discard(reference)
+        if (reference is ResultReference.Reusable) budgetTracker.forgetFill(workspaceId, contentId)
     }
 
     /** Runs one step; a failure is counted and answered with null, so the caller continues. */

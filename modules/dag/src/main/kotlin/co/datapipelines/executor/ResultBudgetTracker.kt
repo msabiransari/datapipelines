@@ -33,6 +33,9 @@ data class RetainedBatch(
  * Counts in-flight reservations against all three limits (`max_bytes` reserved at the configured
  * single-result byte cap, `max_concurrent_fills`, and `max_results`), then charges actual retained
  * bytes on completion and releases on failure, discard, or expiry.
+ *
+ * Every id below is a [ResultReference.contentId]: the execution for its own content, the fill for a reusable one
+ * (#1288). One fill is one charge, however many executions are bound to it.
  */
 @Suppress("TooManyFunctions") // One contract the store, the executor and the cleanup share; every addition has a default.
 interface ResultBudgetTracker {
@@ -118,6 +121,28 @@ interface ResultBudgetTracker {
         workspaceId: UUID,
         executionId: UUID,
     ): Boolean = false
+
+    /**
+     * Records that the charge filed under [fill]'s id belongs to a reusable fill of [workspaceId] (#1288): the other
+     * methods name content by id alone, which is enough for an execution's own content and not for a fill. Forgotten
+     * when the charge is released.
+     */
+    fun recordFill(
+        workspaceId: UUID,
+        fill: ResultReference.Reusable,
+    ) = Unit
+
+    /** The content charged under [contentId]: a recorded fill, otherwise the execution of that id's own content. */
+    fun referenceOf(
+        workspaceId: UUID,
+        contentId: UUID,
+    ): ResultReference = ResultReference.ExecutionSpecific(contentId)
+
+    /** Drops the record [recordFill] made once the fill's bytes are gone. */
+    fun forgetFill(
+        workspaceId: UUID,
+        contentId: UUID,
+    ) = Unit
 
     /**
      * Keeps [executionId]'s whole reservation while a caller node abandoned at its deadline can still write:

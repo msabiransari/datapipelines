@@ -328,7 +328,7 @@ internal object DmlNodeRuns {
             nodeId = node.id,
             rowsOut = result.written,
             startedAt = startedAt,
-            callerResultRef = stored.key,
+            callerResultRef = stored.reference,
             bytesOutEstimate = stored.bytes,
         )
     }

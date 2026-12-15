@@ -283,7 +283,7 @@ internal object ScriptNodeRuns {
         return EvaluationLimits(
             wallClock = Duration.ofSeconds(wallClock),
             maxDepth = support.maxDepth,
-            now = ctx.values[ContextKeys.CURRENT_TIMESTAMP] as? Instant,
+            now = (ctx.values[ContextKeys.CURRENT_TIMESTAMP] as? Instant).takeUnless { ctx.withoutClock },
             maxHeapBytes = support.maxHeapBytes,
             maxStatements = support.maxStatements,
             maxResultBytes = support.maxResultBytes,
@@ -1107,8 +1107,9 @@ internal class ScriptRun(
             NodeResult.of(nodeId = node.id, rowsOut = rowsOut, startedAt = startedAt, callerResultRef = null)
         } else {
             val stored =
-                resultStore.materializeRows(
+                resultStore.materializeCallerRows(
                     ctx.executionId,
+                    ctx.resultFill,
                     columns,
                     rows,
                     ctx.resultTtlSeconds,
@@ -1119,7 +1120,7 @@ internal class ScriptRun(
                 nodeId = node.id,
                 rowsOut = stored.totalRows,
                 startedAt = startedAt,
-                callerResultRef = stored.key,
+                callerResultRef = stored.reference,
                 bytesOutEstimate = stored.bytes,
             )
         }

@@ -174,6 +174,31 @@ class RedisResultBudgetTracker(
         registerWorkspace(workspaceId, epoch)
     }
 
+    override fun recordFill(
+        workspaceId: UUID,
+        fill: ResultReference.Reusable,
+    ) {
+        redis.opsForHash<String, String>().put(fillsKey(workspaceId), fill.fillId.toString(), fill.locator)
+    }
+
+    /** A record that cannot be read back is a failure, never "an execution's own content": that would free the wrong charge. */
+    override fun referenceOf(
+        workspaceId: UUID,
+        contentId: UUID,
+    ): ResultReference =
+        redis
+            .opsForHash<String, String>()
+            .get(fillsKey(workspaceId), contentId.toString())
+            ?.let(ResultReference::parse)
+            ?: ResultReference.ExecutionSpecific(contentId)
+
+    override fun forgetFill(
+        workspaceId: UUID,
+        contentId: UUID,
+    ) {
+        redis.opsForHash<String, String>().delete(fillsKey(workspaceId), contentId.toString())
+    }
+
     override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> = directory().take(maxWorkspaces)
 
     override fun trackedWorkspacesAfter(
@@ -314,6 +339,9 @@ class RedisResultBudgetTracker(
         fun abandonedKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:abandoned"
 
         fun epochKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:epoch"
+
+        /** Fill id to locator, for the charges that are fills (#1288); the cleanup removes each with its bytes. */
+        fun fillsKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:fills"
 
         private fun keyTtlMs(
             untilMs: Long,
