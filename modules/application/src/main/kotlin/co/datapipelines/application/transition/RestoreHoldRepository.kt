@@ -23,6 +23,9 @@ internal interface RestoreHoldStore {
 
     fun isHeld(datasourceId: String): Boolean
 
+    /** Every datasource with an active hold. */
+    fun heldDatasources(): List<String>
+
     /** The active hold and the decisions of [datasourceId] metadata still holds as admitted, or null when not held. */
     fun <T> inspect(
         datasourceId: String,
@@ -82,6 +85,13 @@ internal class RestoreHoldRepository(
                     Boolean::class.java,
                 ),
             )
+        }
+
+    override fun heldDatasources(): List<String> =
+        transactions.run {
+            jdbc.query("SELECT datasource_id FROM write_restore_holds WHERE active ORDER BY datasource_id") { rs, _ ->
+                rs.getString("datasource_id")
+            }
         }
 
     override fun <T> inspect(
@@ -158,6 +168,8 @@ internal class InMemoryRestoreHoldStore : RestoreHoldStore {
     }
 
     override fun isHeld(datasourceId: String): Boolean = held.containsKey(datasourceId)
+
+    override fun heldDatasources(): List<String> = held.keys.sorted()
 
     override fun <T> inspect(
         datasourceId: String,

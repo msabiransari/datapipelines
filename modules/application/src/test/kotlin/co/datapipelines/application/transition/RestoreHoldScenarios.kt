@@ -54,6 +54,17 @@ internal object RestoreHoldScenarios {
         }
     }
 
+    /** A replica that owes this datasource nothing still closes its registration, so it cannot write to a held writer. */
+    fun anIdleReplicaClosesItsRegistration() {
+        TransitionFixture.truncateAll()
+        TransitionFixture(holdListener = Registration()).use { it.assembly.holds.hold(DS, "restore") }
+        val registration = Registration()
+        TransitionFixture(holdListener = registration).use { f ->
+            f.runtime.tick().claimed shouldBe 0
+            registration.closed.toList() shouldBe listOf(DS)
+        }
+    }
+
     /** The writer is verified outside any transaction, so a hold that arrives meanwhile must win. */
     fun aHoldPlacedDuringVerificationWins() {
         TransitionFixture.truncateAll()

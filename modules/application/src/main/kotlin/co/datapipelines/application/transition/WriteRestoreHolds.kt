@@ -45,7 +45,8 @@ interface RestoreHoldListener {
  * earlier than the metadata one.
  *
  * A hold is a row on the metadata primary, so it binds every replica and survives a restart. Each process closes its
- * own writer registration when it places the hold or first reads it.
+ * own writer registration when it places the hold or first reads it, at the latest on its next recovery tick. A release
+ * verifies the writer of the process that ran it; any other process keeps its registration closed until it verifies.
  */
 class WriteRestoreHolds internal constructor(
     private val keyPinHex: String,
@@ -66,6 +67,9 @@ class WriteRestoreHolds internal constructor(
 
     /** Reads the primary; a hold another replica placed closes this process's registration too. */
     fun isHeld(datasourceId: String): Boolean = store.isHeld(datasourceId).also { if (it) listener.onHold(datasourceId) }
+
+    /** Closes this process's registration of every held datasource, whether or not it owes that datasource anything. */
+    fun observe() = store.heldDatasources().forEach(listener::onHold)
 
     /**
      * Releases a hold only with reconciled evidence. [outstanding] is every decision of [datasourceId] the caller knows

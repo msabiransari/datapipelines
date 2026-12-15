@@ -269,8 +269,9 @@ class WriteRecoverySweepIntegrationTest {
             ) shouldBe
                 ReactivationOutcome.Reactivated
             holds.isHeld(TransitionFixture.DATASOURCE) shouldBe false
-            // Placed; seen by the worker; verification refused, so closed again; read as held; verified and released.
-            events.map { it.substringBefore(':') } shouldContainExactly listOf("hold", "hold", "verify", "hold", "hold", "verify")
+            // Placed; seen by the tick and again before settling; verification refused, so closed again; read as held; released.
+            events.map { it.substringBefore(':') } shouldContainExactly
+                listOf("hold", "hold", "hold", "verify", "hold", "hold", "verify")
             f.count(
                 "write_restore_holds",
                 "NOT active AND reactivated_at >= held_at AND writer_checkpoint_at > metadata_checkpoint_at AND key_pin_sha256 = '$pin'",
@@ -285,6 +286,7 @@ class WriteRecoverySweepIntegrationTest {
     fun `a restore hold binds every replica and survives a restart, and reactivation rechecks the primary's own decisions`() {
         RestoreHoldScenarios.secondReplicaHonoursTheHold()
         RestoreHoldScenarios.aHoldPlacedDuringVerificationWins()
+        RestoreHoldScenarios.anIdleReplicaClosesItsRegistration()
     }
 
     @Test

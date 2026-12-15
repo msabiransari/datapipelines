@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * The bounded recovery worker (#1286 §A.2). One [runOnce] per tick:
+ * The bounded recovery worker (#1286 §A.2). One [runOnce] per tick first closes this process's writer registration of
+ * every datasource under a restore hold, then:
  *
  * 1. repairs at most [WriteRecoveryLimits.maxRepairs] admitted rows that lack work, within its reserve;
  * 2. claims at most [WriteRecoveryLimits.maxDecisions] due decisions, oldest first, from a rotating keyset of at most
@@ -61,6 +62,7 @@ class WriteRecoverySweep internal constructor(
         val tally = Tally()
         val tickEnd = startedNanos + limits.tickBudget.toNanos()
         val reserve = limits.phaseReserve.toNanos()
+        guard(tally) { holds.observe() }
         guard(tally) { repair(tally) }
         guard(tally) { dispatch(tally, tickEnd - reserve) }
         guard(tally) { complete(tally, tickEnd) }
