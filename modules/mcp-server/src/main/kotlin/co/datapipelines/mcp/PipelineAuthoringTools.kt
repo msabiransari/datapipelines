@@ -169,9 +169,10 @@ internal object PipelineToolPayloads {
             "cache=true with omitted retention defaults to SHORT; omitted result preserves caller-controlled TTL)."
 
     const val SETTINGS_RESULT_DESCRIPTION: String =
-        "Optional result reuse and retention declaration (pipeline-contract §5.4). Allowed only on pipelines with " +
-            "a caller node and no local DML, DDL, datasource write-back, or managed delivery. Unknown nested keys " +
-            "and nulls are refused."
+        "Optional result reuse and retention declaration (pipeline-contract §5.4). Both cache: true and an explicit " +
+            "retention require a caller output node. Only cache: true is refused with a local DML, DDL, datasource " +
+            "write-back, or managed delivery; a pipeline without it may declare retention there. Unknown nested keys and " +
+            "nulls are refused."
 
     const val SETTINGS_RESULT_CACHE_DESCRIPTION: String =
         "Declare intent to reuse results (default false). In R01 each call still executes independently without sharing."

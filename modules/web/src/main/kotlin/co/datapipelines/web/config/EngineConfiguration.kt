@@ -37,6 +37,8 @@ import co.datapipelines.templates.WorkspaceTemplateEngines
 import io.micrometer.core.instrument.MeterRegistry
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -167,12 +169,23 @@ class EngineConfiguration {
         meterRegistry: MeterRegistry,
     ): ResultRetentionCleanup = ResultRetentionCleanup(resultStore, budgetTracker, meterRegistry)
 
-    /** #1287 — rechecks retained policy-controlled Redis results against current local config at startup. */
+    /**
+     * #1287 — rechecks retained policy-controlled Redis results against current local config at startup. An
+     * exception leaving an `ApplicationReadyEvent` listener fails the start, and cleanup is never worth that.
+     */
     @Bean
     fun resultRetentionStartupCleanup(
         cleanup: ResultRetentionCleanup,
     ): org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent> =
-        org.springframework.context.ApplicationListener { cleanup.sweepOnce() }
+        org.springframework.context.ApplicationListener {
+            try {
+                cleanup.sweepOnce()
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                log.warn("event=result.retention_cleanup_failed error={}", e.javaClass.simpleName)
+            }
+        }
 
     @Bean
     fun cancellationFlags(redis: StringRedisTemplate): CancellationFlags = RedisCancellationFlags(redis)
@@ -357,6 +370,8 @@ class EngineConfiguration {
     ): CoroutineDispatcher = executor.asCoroutineDispatcher()
 
     private companion object {
+        val log: Logger = LoggerFactory.getLogger(EngineConfiguration::class.java)
+
         const val RESULT_PATH_PREFIX = "/api/v1/executions/"
 
         /**

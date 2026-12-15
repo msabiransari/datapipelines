@@ -450,10 +450,7 @@ class ExecutionStreamLauncher(
         }.onFailure { log.warn("Result columns for execution {} not recorded.", result.executionId, it) }
     }
 
-    /**
-     * One executor per run — see the class KDoc. The engine is the workspace's own (T24):
-     * template resolution and the render caches are scoped to it.
-     */
+    /** #1287 — the run's trusted retention outcome, resolved once before its executor exists. */
     private fun resolveRetention(
         request: ExecuteLaunch,
         workspaceId: UUID,
@@ -484,6 +481,10 @@ class ExecutionStreamLauncher(
         }
     }
 
+    /**
+     * One executor per run — see the class KDoc. The engine is the workspace's own (T24):
+     * template resolution and the render caches are scoped to it.
+     */
     private fun newExecutor(
         emitter: WebEventEmitter,
         workspaceId: UUID,

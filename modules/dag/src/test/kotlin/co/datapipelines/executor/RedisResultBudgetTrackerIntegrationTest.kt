@@ -101,6 +101,58 @@ class RedisResultBudgetTrackerIntegrationTest {
     }
 
     @Test
+    fun `callers racing for the last result slots are admitted exactly up to max-results`() {
+        val outcomes = race(WorkspaceResultBudget(maxBytes = 100_000L, maxConcurrentFills = 8, maxResults = 3), bytesEach = 200L)
+
+        outcomes.count { it == BudgetReservationOutcome.Admitted } shouldBe 2
+        outcomes.count { it == BudgetReservationOutcome.Exhausted("max_results") } shouldBe 4
+    }
+
+    @Test
+    fun `callers racing for the last bytes are admitted exactly up to max-bytes`() {
+        // 100 retained + 2 x 200 fills the budget to its last byte.
+        val outcomes = race(WorkspaceResultBudget(maxBytes = 500L, maxConcurrentFills = 8, maxResults = 20), bytesEach = 200L)
+
+        outcomes.count { it == BudgetReservationOutcome.Admitted } shouldBe 2
+        outcomes.count { it == BudgetReservationOutcome.Exhausted("max_bytes") } shouldBe 4
+    }
+
+    /** One retained result of 100 bytes, then six callers reserving [bytesEach] at the same instant under [budget]. */
+    private fun race(
+        budget: WorkspaceResultBudget,
+        bytesEach: Long,
+    ): List<BudgetReservationOutcome> {
+        val now = Instant.now()
+        val tracker = RedisResultBudgetTracker(redis, Clock.fixed(now, ZoneOffset.UTC))
+        val workspaceId = UUID.randomUUID()
+        val retained = UUID.randomUUID()
+        tracker.reserve(workspaceId, retained, reservedBytes = 100L, budget = budget, leaseExpiresAt = now.plusSeconds(120)) shouldBe
+            BudgetReservationOutcome.Admitted
+        tracker.commit(workspaceId, retained, actualBytes = 100L, expiresAt = now.plusSeconds(300))
+
+        val pool = Executors.newFixedThreadPool(RACERS)
+        val ready = CountDownLatch(RACERS)
+        val start = CountDownLatch(1)
+        return try {
+            val futures =
+                List(RACERS) {
+                    pool.submit(
+                        Callable {
+                            ready.countDown()
+                            start.await()
+                            tracker.reserve(workspaceId, UUID.randomUUID(), bytesEach, budget, leaseExpiresAt = now.plusSeconds(120))
+                        },
+                    )
+                }
+            ready.await()
+            start.countDown()
+            futures.map { it.get() }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun `first-write expiry consumes slow write time, covers empty outputs, and fails if deadline crosses during write`() =
         runBlocking<Unit> {
             val baseTime = Instant.now()
@@ -253,5 +305,9 @@ class RedisResultBudgetTrackerIntegrationTest {
         override fun withZone(zone: java.time.ZoneId?) = this
 
         override fun instant(): Instant = current.get()
+    }
+
+    private companion object {
+        const val RACERS = 6
     }
 }

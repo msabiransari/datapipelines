@@ -21,6 +21,8 @@ import co.datapipelines.executor.LimitScope
 import co.datapipelines.executor.PipelineConcurrencyLimitException
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.endpoints.PublishedEndpointServeService.Outcome
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
@@ -41,6 +43,7 @@ import kotlinx.coroutines.cancel
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.http.HttpStatus
 import java.time.Instant
 import java.util.UUID
 
@@ -140,6 +143,19 @@ class PublishedMutationLauncherTest {
         verify(exactly = 0) { executions.findById(any(), any()) }
         audit.outcomes() shouldBe listOf(PublishedMutationLauncher.OUTCOME_STARTED, PublishedMutationLauncher.OUTCOME_NOT_STARTED)
         counted(PublishedMutationLauncher.OUTCOME_NOT_STARTED) shouldBe 1.0
+    }
+
+    @Test
+    fun `a budget store outage is the catalogued 503 and releases the reservation for the same key (#1287)`() {
+        val outage = DatapipelinesException(PipelineErrorCodes.Result.STORAGE_UNAVAILABLE, "Result storage is unavailable.")
+        coEvery { runner.run(request, workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } throws outage
+        every { reservations.releaseUnstarted(reservation.executionId, reservation.ownerToken) } returns true
+
+        shouldThrow<DatapipelinesException> { start() } shouldBeSameInstanceAs outage
+
+        ApiErrorCatalog.statusFor(outage.code) shouldBe HttpStatus.SERVICE_UNAVAILABLE
+        verify(exactly = 1) { reservations.releaseUnstarted(reservation.executionId, reservation.ownerToken) }
+        audit.outcomes() shouldBe listOf(PublishedMutationLauncher.OUTCOME_STARTED, PublishedMutationLauncher.OUTCOME_NOT_STARTED)
     }
 
     @Test

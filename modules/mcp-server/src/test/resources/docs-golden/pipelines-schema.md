@@ -83,10 +83,13 @@ default `false`) and `retention` (`"SHORT"`, `"STANDARD"`, `"LONG"`, or `"EXTEND
 - `{"cache": true}` defaults to `SHORT` retention while storing `{"cache": true}` (distinct
   from explicit `SHORT`). In R01, declared reuse is inactive: every call computes independently
   under its own execution result key with zero cross-call sharing.
-- Allowed only on pipelines with a caller node (`pipeline.validation.result_output_invalid`,
-  reason `no_caller_output`, checked first) and without local `DML`, `DDL`, datasource
-  write-back (`output.target = "datasource"`), or managed `delivery` (`ineligible_graph`).
-  Unknown nested keys, nulls, string booleans, and wrong-case profile names are refused
+- Both `cache: true` and an explicit `retention` need a caller output node
+  (`pipeline.validation.result_output_invalid`, reason `no_caller_output`, checked first).
+- `cache: true` is also refused (reason `ineligible_graph`) when the pipeline itself has a
+  `DML` or `DDL` node, a datasource write-back (`output.target = "datasource"`), or a managed
+  `delivery`. With `cache` omitted or `false`, such a pipeline may still declare `retention`
+  for its caller output.
+- Unknown nested keys, nulls, string booleans, and wrong-case profile names are refused
   (`pipeline.validation.result_settings_invalid`).
 - Draft saves check the pipeline contract only. Local deployment policy approves `SHORT` and
   `STANDARD` by default; `LONG` and `EXTENDED` require explicit local operator bindings (and

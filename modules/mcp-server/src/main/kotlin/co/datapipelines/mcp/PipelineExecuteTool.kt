@@ -202,7 +202,6 @@ class PipelineExecuteTool(
 
         val parameters = parameters(args)
         val requestBody = requestBody(args)
-        val resolvedRetention = resolveRetention(workspace.id, record.name, executable)
         val request =
             ExecuteRequest(
                 pipelineId = id,
@@ -228,7 +227,6 @@ class PipelineExecuteTool(
                 // D11: an MCP run is the key owner's own — `/mcp` authenticates with a user key only.
                 executedByKeyKind = ExecutedByKeyKind.USER,
                 requestBody = requestBody,
-                resolvedResultRetention = resolvedRetention,
             )
         return when (val decision = decide(request, parameters, ctx)) {
             is LaunchDecision.Attach -> {
@@ -236,9 +234,10 @@ class PipelineExecuteTool(
             }
 
             is LaunchDecision.Start -> {
-                val started = request.copy(executionId = decision.executionId)
+                val retention = releasingOnRefusal(ctx, decision.executionId) { resolveRetention(workspace.id, record.name, executable) }
+                val started = request.copy(executionId = decision.executionId, resolvedResultRetention = retention)
                 auditLaunch(ctx, id, decision.executionId)
-                payload(started, execute(started, workspace))
+                payload(started, launch(started, workspace, ctx))
             }
         }
     }
@@ -264,6 +263,39 @@ class PipelineExecuteTool(
                 requestBody = request.requestBody,
             ),
         ) ?: LaunchDecision.Start(null)
+
+    /**
+     * Runs [step] for a fresh start; when it throws, the key reserved for an execution that never started is
+     * released before the refusal leaves, so the same key can be retried (#1287).
+     */
+    private inline fun <T> releasingOnRefusal(
+        ctx: McpToolContext,
+        executionId: UUID?,
+        step: () -> T,
+    ): T =
+        try {
+            step()
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            launcher?.releaseNeverStarted(ctx.principal.userId, ctx.idempotencyKey, executionId)
+            throw e
+        }
+
+    /**
+     * Executes a started request. The recording runner releases the key of a run that emitted nothing itself;
+     * without one nothing is ever recorded, so a failed run's key could only attach to a missing execution.
+     */
+    private fun launch(
+        request: ExecuteRequest,
+        workspace: WorkspaceContext,
+        ctx: McpToolContext,
+    ): ExecutionResult =
+        if (executionRunner != null) {
+            execute(request, workspace)
+        } else {
+            releasingOnRefusal(ctx, request.executionId) { execute(request, workspace) }
+        }
 
     /**
      * A retry that resolved to an existing reservation (§3.5): the ORIGINAL execution's payload,

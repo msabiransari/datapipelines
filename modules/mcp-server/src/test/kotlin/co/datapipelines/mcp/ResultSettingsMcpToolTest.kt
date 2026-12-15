@@ -2,6 +2,7 @@ package co.datapipelines.mcp
 
 import co.datapipelines.application.ExecutionLauncher
 import co.datapipelines.application.LaunchDecision
+import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
@@ -28,8 +29,13 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.mockk.Runs
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.confirmVerified
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
@@ -77,38 +83,85 @@ class ResultSettingsMcpToolTest {
     }
 
     @Test
-    fun `pipelines_execute refuses unapproved LONG before launch and reports stored ttl_seconds on initial call and replay`() {
-        val fixture = longExecuteFixture()
-        val ctx = McpFixtures.ctx(idempotencyKey = "idem-1")
-        val args = McpArguments(mapOf("id" to pipelineId.toString(), "parameters" to emptyMap<String, Any?>()))
-
-        // Without local binding -> 503 result.policy_unavailable BEFORE launcher.decide or executor.execute!
-        val unapprovedTool = buildExecuteTool(fixture, ResultConfig())
-        val refused = shouldThrow<DatapipelinesException> { unapprovedTool.call(args, ctx) }
-        refused.code shouldBe PipelineErrorCodes.Result.POLICY_UNAVAILABLE
-        verify(exactly = 0) { fixture.launcher.decide(any()) }
-
-        // With local binding -> initial call AND idempotent replay both report stored ttl_seconds = 86400 (NOT 300)!
-        val approvedConfig =
-            ResultConfig(
-                retentionBindings =
-                    mapOf(workspaceId to mapOf(fixture.pipelineName to RetentionBinding("approved", setOf(ResultRetentionProfile.LONG)))),
-            )
-        val approvedTool = buildExecuteTool(fixture, approvedConfig)
-
-        @Suppress("UNCHECKED_CAST")
-        val initial = approvedTool.call(args, ctx) as Map<String, Any?>
-        initial["ttl_seconds"] shouldBe 86_400L
-        initial["expires_at"] shouldBe fixture.expiresAt
-
-        @Suppress("UNCHECKED_CAST")
-        val replay = approvedTool.call(args, ctx) as Map<String, Any?>
-        replay["ttl_seconds"] shouldBe 86_400L
-        replay["expires_at"] shouldBe fixture.expiresAt
+    fun `the settings result description separates the cache refusals from explicit retention`() {
+        listOf(PipelinesCreateTool(mockk(), mockk()).definition, PipelinesUpdateTool(mockk()).definition).forEach { def ->
+            val description =
+                mapper
+                    .readTree(mapper.writeValueAsString(def.inputSchema()))
+                    .at("/properties/settings/properties/result/description")
+                    .asText()
+            description shouldContain "Both cache: true and an explicit retention require a caller output node."
+            description shouldContain
+                "Only cache: true is refused with a local DML, DDL, datasource write-back, or managed delivery; " +
+                "a pipeline without it may declare retention there."
+        }
     }
+
+    @Test
+    fun `a replay after the policy was withdrawn returns the original execution and its stored ttl`() {
+        val fixture = longExecuteFixture()
+        every { fixture.launcher.decide(any()) } returnsMany
+            listOf(LaunchDecision.Start(fixture.executionId), LaunchDecision.Attach(fixture.executionId))
+        val ctx = McpFixtures.ctx(idempotencyKey = "k1")
+
+        val initial = buildExecuteTool(fixture, approved(fixture)).callForMap(ctx)
+        val replay = buildExecuteTool(fixture, ResultConfig()).callForMap(ctx)
+
+        listOf(initial, replay).forEach { payload ->
+            payload["execution_id"] shouldBe fixture.executionId.toString()
+            payload["status"] shouldBe "SUCCESS"
+            payload["ttl_seconds"] shouldBe 86_400L
+            payload["expires_at"] shouldBe fixture.expiresAt
+        }
+        coVerify(exactly = 1) { fixture.executor.execute(any<ExecuteRequest>()) }
+        verify(exactly = 0) { fixture.launcher.releaseNeverStarted(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a fresh start under a withdrawn policy is refused and its key released before any run or launch audit`() {
+        val fixture = longExecuteFixture()
+        every { fixture.launcher.decide(any()) } returns LaunchDecision.Start(fixture.executionId)
+        val launchAudit = mockk<AuditEventSink>()
+
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                buildExecuteTool(fixture, ResultConfig(), launchAudit).call(arguments, McpFixtures.ctx(idempotencyKey = "k2"))
+            }
+
+        refused.code shouldBe PipelineErrorCodes.Result.POLICY_UNAVAILABLE
+        verify(exactly = 1) { fixture.launcher.releaseNeverStarted(userId, "k2", fixture.executionId) }
+        coVerify(exactly = 0) { fixture.executor.execute(any<ExecuteRequest>()) }
+        confirmVerified(launchAudit)
+    }
+
+    @Test
+    fun `a budget store outage keeps its catalogued code and releases the key`() {
+        val fixture = longExecuteFixture()
+        every { fixture.launcher.decide(any()) } returns LaunchDecision.Start(fixture.executionId)
+        val outage = DatapipelinesException(PipelineErrorCodes.Result.STORAGE_UNAVAILABLE, "Result storage is unavailable.")
+        coEvery { fixture.executor.execute(any<ExecuteRequest>()) } throws outage
+
+        shouldThrow<DatapipelinesException> {
+            buildExecuteTool(fixture, approved(fixture)).call(arguments, McpFixtures.ctx(idempotencyKey = "k3"))
+        } shouldBe outage
+
+        verify(exactly = 1) { fixture.launcher.releaseNeverStarted(userId, "k3", fixture.executionId) }
+    }
+
+    private val arguments = McpArguments(mapOf("id" to pipelineId.toString(), "parameters" to emptyMap<String, Any?>()))
+
+    @Suppress("UNCHECKED_CAST")
+    private fun PipelineExecuteTool.callForMap(ctx: McpToolContext): Map<String, Any?> = call(arguments, ctx) as Map<String, Any?>
+
+    private fun approved(fixture: ExecuteFixture) =
+        ResultConfig(
+            retentionBindings =
+                mapOf(workspaceId to mapOf(fixture.pipelineName to RetentionBinding("approved", setOf(ResultRetentionProfile.LONG)))),
+        )
 
     private data class ExecuteFixture(
         val pipelineName: String,
+        val executionId: UUID,
         val expiresAt: Instant,
         val pipelineService: PipelineService,
         val executor: PipelineExecutor,
@@ -120,6 +173,7 @@ class ResultSettingsMcpToolTest {
     private fun buildExecuteTool(
         fixture: ExecuteFixture,
         config: ResultConfig,
+        launchAudit: AuditEventSink? = null,
     ): PipelineExecuteTool =
         PipelineExecuteTool(
             pipelines = fixture.pipelineService,
@@ -130,6 +184,7 @@ class ResultSettingsMcpToolTest {
             launcher = fixture.launcher,
             resultConfig = config,
             resultRetentionPolicy = ResultRetentionPolicy(config),
+            launchAudit = launchAudit,
         )
 
     private fun longExecuteFixture(): ExecuteFixture {
@@ -165,11 +220,11 @@ class ResultSettingsMcpToolTest {
         val view = storedView(execId, expiresAt)
         every { resultStore.keyFor(execId) } returns "dp:result:$execId"
         every { resultStore.describe("dp:result:$execId") } returns view
-        every { launcher.decide(any()) } returnsMany listOf(LaunchDecision.Start(execId), LaunchDecision.Attach(execId))
+        every { launcher.releaseNeverStarted(any(), any(), any()) } just Runs
         coEvery { executor.execute(any<ExecuteRequest>()) } returns
             ExecutionResult(execId, ExecutionStatus.SUCCESS, emptyList(), "dp:result:$execId", Instant.EPOCH, Instant.EPOCH, 5L)
         every { executions.findById(workspaceId, execId) } returns executionRecord(execId)
-        return ExecuteFixture(parsed.name, expiresAt, pipelineService, executor, executions, resultStore, launcher)
+        return ExecuteFixture(parsed.name, execId, expiresAt, pipelineService, executor, executions, resultStore, launcher)
     }
 
     private fun storedView(

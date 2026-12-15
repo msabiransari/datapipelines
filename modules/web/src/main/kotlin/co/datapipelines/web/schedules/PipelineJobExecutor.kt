@@ -558,8 +558,10 @@ class PipelineJobExecutor(
                 e,
             )
             val code = (e as? DatapipelinesException)?.code
-            if (code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
-                return notStarted(PipelineErrorCodes.Result.POLICY_UNAVAILABLE, block = false, e.message ?: code)
+            // #1287: a local retention policy or a budget store that does not answer is this deployment's state, not
+            // the schedule's fault — the next occurrence may start, so neither blocks it.
+            if (code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE || code == PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) {
+                return notStarted(code, block = false, e.message ?: code)
             }
             notStarted(START_REFUSED, block = true, code ?: LAUNCH_REFUSED_WITHOUT_CODE)
         }

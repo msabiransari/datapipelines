@@ -1,5 +1,12 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.auth.ApiKeyKind
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.KeyRole
+import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.RetentionBinding
@@ -7,6 +14,7 @@ import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineReleaseService
 import co.datapipelines.pipeline.PipelineRepository
@@ -26,13 +34,17 @@ import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.api.ApiErrorCatalog
+import co.datapipelines.web.requestlimits.StrictRequestBodies
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.mockk.confirmVerified
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpStatus
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
 
@@ -217,6 +229,72 @@ class ResultPolicyAdmissionTest {
         verify(exactly = 1) { pipelines.create(any(), any(), any(), any(), any(), any()) }
     }
 
+    @Test
+    fun `a promotion step with unapproved LONG is refused 409 before any save or audit row`() {
+        // Strict: a write the test did not expect has no answer and fails the call.
+        val pipelines = mockk<PipelineRepository>()
+        every { pipelines.computeBodyHash(any()) } returns STEP_HASH
+        every { pipelines.findVersionDetail(workspaceId, pipelineId, 3) } returns null
+        val audit = mockk<AuditLogger>()
+        val imports =
+            PipelineImportService(
+                pipelines = pipelines,
+                validator = mockk(),
+                templates = stubTemplates(),
+                resultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
+            )
+        val families = listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT)
+        val ports = families.map { key -> mockk<PromotionStepPort> { every { family } returns key } }
+        val transactions = mockk<TransactionTemplate>()
+        val inventory = mockk<PromotionInventoryService> { every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme") }
+        val receiver =
+            PromotionReceiveService(
+                inventory,
+                PromotionStepFamilies(listOf(PipelineStepPort(imports, pipelines, mockk())) + ports),
+                audit,
+                transactions,
+                authoringEnabled = false,
+            )
+
+        val refused = shouldThrow<DatapipelinesException> { receiver.apply(longStep(), promotionPeer()) }
+
+        refused.code shouldBe PipelineErrorCodes.Import.RESULT_POLICY_CONFLICT
+        ApiErrorCatalog.statusFor(refused.code) shouldBe HttpStatus.CONFLICT
+        // The step never opened its transaction, and nothing but the two reads above reached the repository.
+        confirmVerified(audit, transactions)
+        verify { pipelines.computeBodyHash(any()) }
+        verify { pipelines.findVersionDetail(workspaceId, pipelineId, 3) }
+        confirmVerified(pipelines)
+    }
+
+    private fun longStep(): PromotionWire.Batch {
+        val mapper = PipelineJson.objectMapper()
+        val entry = mapper.readTree(longPipelineJson()) as ObjectNode
+        entry.put("id", pipelineId.toString()).put("version", 3).put("body_hash", STEP_HASH)
+        entry.putArray("pins").addObject().apply {
+            put("family", "template").put("key", "t/q.sql").put("version", 1).put("id", "t/q.sql").put("body_hash", "ht")
+        }
+        val batch = mapper.createObjectNode()
+        batch
+            .put("source_env", "dev")
+            .put("key_fingerprint", "fp")
+            .put("workspace", "acme")
+            .put("run_id", UUID.randomUUID().toString())
+        batch.putArray("pipelines").add(entry)
+        return StrictRequestBodies.bind(batch, PromotionWire.Batch::class.java)
+    }
+
+    private fun promotionPeer() =
+        AuthenticatedPrincipal(
+            userId = actorId,
+            email = "peer@keys.invalid",
+            displayName = "peer",
+            authMethod = AuthMethod.PROMOTION,
+            keyId = "PEER00000001",
+            keyKind = ApiKeyKind.SERVER,
+            keyRole = KeyRole.PROMOTION_RECEIVER,
+        )
+
     private fun stubTemplates(): TemplateDryRenderer =
         object : TemplateDryRenderer {
             override fun lookup(
@@ -242,4 +320,8 @@ class ResultPolicyAdmissionTest {
                 ref: TemplateRef,
             ): List<String> = emptyList()
         }
+
+    private companion object {
+        const val STEP_HASH = "sha256:step"
+    }
 }
