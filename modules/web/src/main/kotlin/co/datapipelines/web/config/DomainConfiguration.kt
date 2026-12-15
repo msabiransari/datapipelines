@@ -4,6 +4,8 @@ import co.datapipelines.application.datasources.DatasourceCreateService
 import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
+import co.datapipelines.application.results.ReleasedResultDependencies
+import co.datapipelines.application.results.VolatileTemplateScan
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContentCheck
@@ -29,15 +31,19 @@ import co.datapipelines.datasources.crypto.KeyProviderConfig
 import co.datapipelines.datasources.crypto.KeyProviders
 import co.datapipelines.datasources.pooling.PoolLifecycleMetrics
 import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.executor.ResultDependencyResolver
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.DatasourceFacts
+import co.datapipelines.pipeline.DatasourceRegistry as ContractDatasourceRegistry
 import co.datapipelines.pipeline.PipelineNames
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineValidator
+import co.datapipelines.pipeline.ResultReuseGraph
 import co.datapipelines.pipeline.TemplateDryRenderer
+import co.datapipelines.pipeline.VolatileTemplateReads
 import co.datapipelines.staging.DuckDbStagingFactory
 import co.datapipelines.staging.DuckDbStagingProperties
 import co.datapipelines.staging.EngineDispatchingStagingFactory
@@ -46,6 +52,7 @@ import co.datapipelines.staging.H2StagingProperties
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateValidator
+import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.pipelines.PipelineBodies
 import co.datapipelines.web.pipelines.PipelineImportService
@@ -60,7 +67,6 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.nio.file.Path
-import co.datapipelines.pipeline.DatasourceRegistry as ContractDatasourceRegistry
 
 /**
  * The domain collaborators the surface assembles (module-structure §5.9 — `web` is the aggregation
@@ -602,6 +608,7 @@ class DomainConfiguration {
         properties: PipelineProperties,
         orgContext: co.datapipelines.pipeline.OrgContext,
         executor: ExecutorProperties,
+        volatileReads: VolatileTemplateReads,
     ): PipelineValidator =
         PipelineValidator(
             datasources,
@@ -625,6 +632,33 @@ class DomainConfiguration {
             executor.nodeTimeoutSeconds.toInt(),
             // 156, #2: the ceiling on `settings.query_timeout_seconds` (pipeline- and node-level).
             executor.nodeQueryTimeoutMaxSeconds,
+            volatileReads,
+        )
+
+    /** #1288 — the clock, random and sequence reads of a template's pinned closure, for the reuse rule. */
+    @Bean
+    fun volatileTemplateReads(engines: WorkspaceTemplateEngines): VolatileTemplateReads = VolatileTemplateScan(engines::registryFor)
+
+    /**
+     * #1288 — what a result was computed from, for the reuse decision; null whenever the graph is not a released,
+     * resolvable and deterministic one.
+     */
+    @Bean
+    fun resultDependencyResolver(
+        resolver: PipelineResolver,
+        repository: PipelineRepository,
+        dryRenderer: TemplateDryRenderer,
+        volatileReads: VolatileTemplateReads,
+        engines: WorkspaceTemplateEngines,
+        datasources: DatasourceRepository,
+        properties: PipelineProperties,
+    ): ResultDependencyResolver =
+        ReleasedResultDependencies(
+            ResultReuseGraph(resolver, dryRenderer, volatileReads, properties.maxCompositionDepth),
+            resolver,
+            repository,
+            engines::registryFor,
+            datasources,
         )
 
     /**

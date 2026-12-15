@@ -17,6 +17,8 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.SettledChild
 import co.datapipelines.persistence.FailureShape
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
@@ -174,6 +176,10 @@ class WebEventEmitter(
      * the executor, which unwinds before staging is even created. That is what lets the scheduler
      * treat "no execution row" as "no node ran". False (every interactive surface): the insert
      * failure is logged and the run goes on, exactly as §10's never-throw policy says.
+     *
+     * #1288 — a run that stores a caller result follows this rule on EVERY surface: its success is a binding to the
+     * stored content, committed on this very row, so without the row it could compute and never deliver. What is left
+     * of log-and-continue is the run with no caller result.
      */
     private val failClosedOnRecord: Boolean = false,
     /**
@@ -249,7 +255,11 @@ class WebEventEmitter(
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 val recorded = createExecutionRow(event)
-                if (!recorded && failClosedOnRecord) throw ExecutionRecordUnwritableException(event.executionId)
+                if (!recorded && (failClosedOnRecord || event.storesCallerResult)) {
+                    // Nothing was sent and nothing ran: the surface answers this as a run that never started.
+                    emitted.set(false)
+                    throw ExecutionRecordUnwritableException(event.executionId)
+                }
                 if (recorded) {
                     runCatching { onRecorded(event.executionId) }
                         .onFailure { log.warn("onRecorded hook failed for execution {}.", event.executionId, it) }
@@ -348,6 +358,7 @@ class WebEventEmitter(
             parentExecutionId = context.parentExecutionId,
             parentNodeId = context.parentNodeId,
             rootExecutionId = context.rootExecutionId,
+            resultReferenceRequired = event.storesCallerResult,
         )
 
     /**
@@ -835,13 +846,19 @@ class WebEventEmitter(
 }
 
 /**
- * #9 A14: a scheduled execution's RUNNING row could not be written, so it stops before its first
- * node (the scheduler then records the run `not_started` / `record_unwritable` — no row, no node).
- * Thrown only by an emitter built with `failClosedOnRecord = true`.
+ * An execution's RUNNING row could not be written, so it stops before its first node (the scheduler records such a run
+ * `not_started` / `record_unwritable` — no row, no node). Thrown by an emitter built with `failClosedOnRecord = true`
+ * (#9 A14), and by every emitter for a run that stores a caller result (#1288).
+ *
+ * A client sees `503 result.storage_unavailable` with `reason: execution_unrecorded`: nothing ran, so it may retry.
  */
 class ExecutionRecordUnwritableException(
     val executionId: UUID,
-) : IllegalStateException("The execution record of $executionId could not be written; the scheduled run stops before its first node.")
+) : DatapipelinesException(
+        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+        message = "The execution could not be recorded, so it was not started. Nothing ran.",
+        details = mapOf("execution_id" to executionId.toString(), "reason" to "execution_unrecorded"),
+    )
 
 /**
  * #311: a lifecycle write (the RUNNING insert, the terminal UPDATE) did not return within the

@@ -3,11 +3,12 @@ package co.datapipelines.web.executions
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
-import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultReader
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
@@ -20,20 +21,26 @@ import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
+/** A run whose result may be read, with the reader that was judged for it: the pages are read for that same reader. */
+data class ReadableResult(
+    val record: ExecutionRecord,
+    val reader: ResultReader,
+)
+
 /**
  * The uniform result cursor (rest-api.md §7) — `GET /executions/{id}/result`.
  *
  * One storage model, one retrieval path: every caller result was fully materialized in Redis
- * before `data_ready` existed, so paging here is a read against [ResultStore] keyed by
- * [ResultStore.keyFor] — never a live query, never a re-derivation of the key layout
- * (carry-forward #7).
+ * before `data_ready` existed, so paging here is a read through [ExecutionResults] by execution id —
+ * never a live query, never a key built from the id (#1288: the run's binding names its content).
  *
  * ## Rule order (§7.6)
  * Unknown **or non-owned** execution → `404 result.execution_not_found` (ownership failures are
  * indistinguishable from absence — carry-forward #2). Still running → `409
  * result.execution_incomplete`. Failed, aborted or `OUTCOME_UNKNOWN` → `410 result.execution_failed`; a confirmed
  * SUCCESS whose result was never delivered → `503 result.storage_unavailable` (#1035). TTL elapsed →
- * `410 result.expired`. Unknown format → `400 result.format_unsupported`.
+ * `410 result.expired`; a result that should still be alive and cannot be read whole → `503
+ * result.storage_unavailable` (#1288). Unknown format → `400 result.format_unsupported`.
  *
  * ## Formats (§7.5)
  * `json` pages (`offset`/`limit`, clamped by [ResultConfig]). `csv` is the full result with a
@@ -45,18 +52,23 @@ import java.util.UUID
  */
 class ResultCursor(
     private val executions: ExecutionRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultConfig: ResultConfig,
     private val metrics: WebMetrics,
     /** §7.2/§7.7 visibility — shared with the metadata read so the two cannot disagree. */
     private val visibility: ExecutionVisibility = ExecutionVisibility(),
 ) {
-    /** The visibility + status gate every format passes through first (§7.6's row order). */
+    /**
+     * The visibility + status gate every format passes through first (§7.6's row order). [reader] is who the result is
+     * read for: the run's own access pins are judged here, before its status says anything and before the store is
+     * asked, and again on every page read through the returned [ReadableResult].
+     */
     @Suppress("ThrowsCount") // each §7.6 row is its own throw; collapsing them would obscure the table
     fun readable(
         executionId: UUID,
         principal: AuthenticatedPrincipal,
-    ): ExecutionRecord {
+        reader: ResultReader = ResultReaders.rest(principal),
+    ): ReadableResult {
         val record = executions.findById(principal.requireWorkspace().id, executionId)
         // #10 L2: a DASHBOARD run streams its rows into the refresh's collector and stores NO result — its cursor would
         // answer an empty page that reads as a successful zero-row result. It is the family's not-found instead.
@@ -64,13 +76,14 @@ class ResultCursor(
             metrics.cursorRead(FORMAT_NONE, WebMetrics.OUTCOME_NOT_FOUND)
             throw ApiErrors.executionNotFound(executionId.toString())
         }
+        results.requireAuthorized(executionId, reader)
         when (record.status) {
             ExecutionStatus.RUNNING -> throw ApiErrors.executionIncomplete(executionId.toString())
             ExecutionStatus.FAILED, ExecutionStatus.ABORTED -> throw ApiErrors.executionFailed(executionId.toString())
             ExecutionStatus.OUTCOME_UNKNOWN -> throw ApiErrors.executionOutcomeUnknown(executionId.toString())
             ExecutionStatus.SUCCESS -> if (record.resultUnavailable) throw ApiErrors.resultDeliveryFailed(executionId.toString())
         }
-        return record
+        return ReadableResult(record, reader)
     }
 
     /** Parses the `format` parameter (§7.5/§7.6). See the class KDoc for `arrow`. */
@@ -92,21 +105,21 @@ class ResultCursor(
      * not an error" reading `mcp-server` documented for §6.2.15 — rest-api §7 has no row for it).
      */
     fun jsonPage(
-        record: ExecutionRecord,
+        readable: ReadableResult,
         offset: Long,
         limit: Int?,
     ): Map<String, Any?> {
-        val executionId = record.executionId
-        if (record.resultRowCount == null) return emptyPage(executionId, offset, limit)
+        val executionId = readable.record.executionId
+        if (readable.record.resultRowCount == null) return emptyPage(executionId, offset, limit)
         val effectiveOffset = offset.coerceAtLeast(0)
         val page =
-            resultStore.page(resultStore.keyFor(executionId), effectiveOffset, resultConfig.effectiveLimit(limit))
+            results.page(executionId, readable.reader, effectiveOffset, resultConfig.effectiveLimit(limit))
                 ?: run {
                     metrics.cursorRead(FORMAT_JSON, WebMetrics.OUTCOME_EXPIRED)
                     throw ApiErrors.resultExpired(executionId.toString())
                 }
         metrics.cursorRead(FORMAT_JSON, WebMetrics.OUTCOME_HIT)
-        return pagePayload(page)
+        return pagePayload(executionId, page)
     }
 
     /**
@@ -118,19 +131,22 @@ class ResultCursor(
      * result whose TTL elapses **mid-download** (fixed expiry, §7.4 — reads never extend it)
      * surfaces as a truncated stream, not a retroactive 410. Clients near the boundary see the
      * honest `expires_at` on every JSON page and in `data_ready`.
+     *
+     * Every chunk is authorized again (#1288) and the rows written must add up to the result's total: a chunk that
+     * cannot be read whole ends the download in an error, so a short file never ends like a complete one.
      */
     fun writeCsv(
-        record: ExecutionRecord,
+        readable: ReadableResult,
         out: OutputStream,
     ) {
-        val executionId = record.executionId
-        if (record.resultRowCount == null) return // zero-caller: an empty 200 body
+        val executionId = readable.record.executionId
+        if (readable.record.resultRowCount == null) return // zero-caller: an empty 200 body
         val writer = OutputStreamWriter(out, StandardCharsets.UTF_8)
         var offset = 0L
         var headerWritten = false
         while (true) {
             val page =
-                resultStore.page(resultStore.keyFor(executionId), offset, resultConfig.pageMaxRows)
+                results.page(executionId, readable.reader, offset, resultConfig.pageMaxRows)
                     ?: run {
                         metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_EXPIRED)
                         throw ApiErrors.resultExpired(executionId.toString())
@@ -145,14 +161,30 @@ class ResultCursor(
             }
             writer.flush()
             offset += page.rows.size
-            if (!page.hasMore || page.rows.isEmpty()) break
+            if (!page.hasMore) break
+            if (page.rows.isEmpty()) throw ApiErrors.resultUnreadable(executionId.toString())
         }
         metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_HIT)
     }
 
-    private fun pagePayload(page: ResultPage): Map<String, Any?> =
+    /**
+     * Refuses a download before its first byte: an expired or unreadable result answers with its own status instead of
+     * an empty `200` (#1288). The stream still checks every chunk it writes.
+     */
+    fun requireStored(readable: ReadableResult) {
+        if (readable.record.resultRowCount == null) return
+        val executionId = readable.record.executionId
+        if (results.page(executionId, readable.reader, 0L, 1) != null) return
+        metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_EXPIRED)
+        throw ApiErrors.resultExpired(executionId.toString())
+    }
+
+    private fun pagePayload(
+        executionId: UUID,
+        page: ResultPage,
+    ): Map<String, Any?> =
         mapOf(
-            "execution_id" to page.executionId.toString(),
+            "execution_id" to executionId.toString(),
             "schema" to page.schema,
             "rows" to page.rows,
             "row_count" to page.rows.size,

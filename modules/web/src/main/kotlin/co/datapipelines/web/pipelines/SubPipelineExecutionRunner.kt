@@ -21,8 +21,11 @@ import co.datapipelines.executor.NodeResult
 import co.datapipelines.executor.OperationPhase
 import co.datapipelines.executor.PipelineExecutionFailed
 import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.materializeCallerRows
 import co.datapipelines.executor.StagingObserverBridge
 import co.datapipelines.executor.SubPipelineRunner
 import co.datapipelines.executor.WritebackRunner
@@ -147,6 +150,8 @@ class SubPipelineExecutionRunner(
      * null in module-slice wiring and unit tests, where the emitter's direct default applies.
      */
     private val eventRecorder: co.datapipelines.web.sse.ExecutionEventRecorder? = null,
+    /** #1288 — binds a child that stores its own caller result; the application passes the metadata repository. */
+    private val resultBindings: ResultBindings = ResultBindings.EXECUTION_OWNED,
 ) : SubPipelineRunner {
     private val log = LoggerFactory.getLogger(SubPipelineExecutionRunner::class.java)
 
@@ -323,6 +328,8 @@ class SubPipelineExecutionRunner(
         // logical time, never on the child's own start instant.
         reference = ctx.reference,
         lakeAppendGrant = ctx.lakeAppendGrant,
+        // #1288: a child of a run whose result may be shared reads no clock either.
+        withoutClock = ctx.withoutClock,
         // #463: a read-only parent's children read only too; a writable parent's stay writable.
         readOnly = ctx.readOnly,
         pipelineAdmission = ctx.pipelineAdmission,
@@ -642,14 +649,18 @@ class SubPipelineExecutionRunner(
                     DirectResultSink { schema, rows ->
                         val op = ctx.operations.observerFor(node.id)
                         val stored =
-                            if (ctx.resultRetention != null) {
-                                resultStore.materializeRows(ctx.executionId, schema, rows, ctx.resultTtlSeconds, op, ctx.resultRetention)
-                            } else {
-                                resultStore.materializeRows(ctx.executionId, schema, rows, ctx.resultTtlSeconds, op)
-                            }
+                            resultStore.materializeCallerRows(
+                                ctx.executionId,
+                                ctx.resultFill,
+                                schema,
+                                rows,
+                                ctx.resultTtlSeconds,
+                                op,
+                                ctx.resultRetention,
+                            )
                         ctx.warnings.addAll(stored.warnings)
                         outcome.rowsOut = stored.totalRows
-                        outcome.callerResultRef = stored.key
+                        outcome.callerResultRef = stored.reference
                         outcome.bytesOutEstimate = stored.bytes
                         outcome.delivered = true
                     }
@@ -769,12 +780,13 @@ class SubPipelineExecutionRunner(
             subPipelineRunner = this,
             scripts = scriptSupport,
             lakeAppendPort = lakeAppendPort,
+            resultBindings = resultBindings,
         )
 
     /** What the sink delivered — written by the child's caller node, read after `execute` returns. */
     private class SinkOutcome {
         var rowsOut: Long = 0
-        var callerResultRef: String? = null
+        var callerResultRef: ResultReference? = null
         var bytesOutEstimate: Long = NodeResult.NOT_MEASURED
 
         /**

@@ -129,12 +129,24 @@ class ExecutionStreamRegistry(
 
     /** Closes and deregisters the stream for [executionId]. Idempotent. */
     fun close(executionId: UUID) {
-        val stream = streams.remove(executionId) ?: return
+        deregister(executionId)?.close()
+    }
+
+    /**
+     * Deregisters the stream of a run that never started WITHOUT completing its response (#1288): nothing was sent, so
+     * the caller can still answer with an error status. Idempotent.
+     */
+    fun withdraw(executionId: UUID) {
+        deregister(executionId)
+    }
+
+    private fun deregister(executionId: UUID): ExecutionStream? {
+        val stream = streams.remove(executionId) ?: return null
         disconnectedSince.remove(executionId)
         perUser[stream.userId]?.decrementAndGet()
         runCatching { onStreamClosed(stream) }
             .onFailure { log.warn("stream-close metrics hook failed for {}", executionId, it) }
-        stream.close()
+        return stream
     }
 
     /**

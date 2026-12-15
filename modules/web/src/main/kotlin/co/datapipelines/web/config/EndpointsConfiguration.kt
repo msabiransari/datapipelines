@@ -34,8 +34,8 @@ import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ResultConfig
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.EndpointVersionConsumers
@@ -312,9 +312,9 @@ class EndpointsConfiguration {
     @Bean
     fun executionMetadataProjection(
         pipelines: PipelineRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
-    ): ExecutionMetadataProjection = ExecutionMetadataProjection(pipelines, resultStore, resultUrls)
+    ): ExecutionMetadataProjection = ExecutionMetadataProjection(pipelines, results, resultUrls)
 
     /**
      * Keys v2 A16/B3 — the business-path paging read, reached THROUGH the serve catch-all; see
@@ -354,9 +354,9 @@ class EndpointsConfiguration {
     /** #1039 — the published-mutation terminal table, one shaping for first answers and retries. */
     @Bean
     fun publishedMutationAnswers(
-        resultStore: ResultStore,
+        results: ExecutionResults,
         urls: PublishedMutationUrls,
-    ): PublishedMutationAnswers = PublishedMutationAnswers(resultStore, urls)
+    ): PublishedMutationAnswers = PublishedMutationAnswers(results, urls)
 
     /** #1039 — the polling rule of a mutation-started run: only through its initiating grant. */
     @Bean
@@ -465,7 +465,7 @@ class EndpointsConfiguration {
         readOnlyRule: ReadOnlyPipelineRule,
         pipelines: PipelineService,
         runner: RecordingExecutionRunner,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         resultConfig: ResultConfig,
         endpointsProperties: EndpointsProperties,
@@ -479,6 +479,7 @@ class EndpointsConfiguration {
         grants: EndpointGrants,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         executorMetrics: co.datapipelines.executor.ExecutorMetrics,
+        executorConfig: co.datapipelines.executor.ExecutorConfig,
     ): PublishedEndpointServeService =
         PublishedEndpointServeService(
             registry = registry,
@@ -489,7 +490,7 @@ class EndpointsConfiguration {
             readOnlyRule = readOnlyRule,
             pipelines = pipelines,
             runner = runner,
-            resultStore = resultStore,
+            results = results,
             resultUrls = resultUrls,
             resultConfig = resultConfig,
             endpointsProperties = endpointsProperties,
@@ -501,6 +502,11 @@ class EndpointsConfiguration {
             grants = grants,
             resultRetentionPolicy = resultRetentionPolicy,
             executorMetrics = executorMetrics,
+            recordConfirmation =
+                executorConfig.lifecycleWriteTimeoutSeconds
+                    .takeIf { it > 0 }
+                    ?.let { Duration.ofSeconds(it.toLong()) }
+                    ?: PublishedEndpointServeService.DEFAULT_RECORD_CONFIRMATION,
         )
 
     private fun timeoutBounds(properties: EndpointsProperties) =

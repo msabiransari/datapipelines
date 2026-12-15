@@ -128,6 +128,10 @@ class RecordingExecutionRunner(
     private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy? = null,
     private val resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker =
         co.datapipelines.executor.ResultBudgetTracker.NONE,
+    /** #1288 — commits a run's success with the binding to its stored result; the application passes the metadata repository. */
+    private val resultBindings: co.datapipelines.executor.ResultBindings = co.datapipelines.executor.ResultBindings.EXECUTION_OWNED,
+    /** #1288 — the server-owned reuse policy; nothing a request carries reaches it, and the application's grants nothing. */
+    private val resultSharing: co.datapipelines.executor.ResultSharing = co.datapipelines.executor.ResultSharing.NONE,
 ) {
     private val log = LoggerFactory.getLogger(RecordingExecutionRunner::class.java)
 
@@ -234,5 +238,7 @@ class RecordingExecutionRunner(
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result),
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 }

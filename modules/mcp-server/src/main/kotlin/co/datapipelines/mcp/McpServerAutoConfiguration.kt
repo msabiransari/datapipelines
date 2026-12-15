@@ -15,9 +15,9 @@ import co.datapipelines.datasources.SqlProbe
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
@@ -89,7 +89,7 @@ class McpServerAutoConfiguration {
         introspector: SchemaIntrospector,
         executions: ExecutionRepository,
         executor: PipelineExecutor,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         templateValidator: TemplateValidator,
@@ -203,7 +203,7 @@ class McpServerAutoConfiguration {
                 pipelineService,
                 executor,
                 executions,
-                resultStore,
+                results,
                 resultUrls,
                 executorConfig,
                 executionRunner,
@@ -238,7 +238,7 @@ class McpServerAutoConfiguration {
                 factEnrichment,
                 lens,
                 executions,
-                resultStore,
+                results,
                 resultUrls,
                 executorConfig,
                 cancellationService,
@@ -284,7 +284,7 @@ class McpServerAutoConfiguration {
         factEnrichment: FactEnrichment,
         lens: PromoterLens,
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         cancellationService: ExecutionCancellationService,
@@ -310,7 +310,7 @@ class McpServerAutoConfiguration {
             ),
             ExecutionsListTool(executions),
             ExecutionsGetTool(executions),
-            ExecutionsGetResultTool(executions, resultStore, resultUrls, executorConfig.result),
+            ExecutionsGetResultTool(executions, results, resultUrls, executorConfig.result),
             ExecutionsCancelTool(executions, cancellationService, mcpCallAudit),
             // 072: the catalog is a compile-time constant, which is exactly why these two need no
             // workspace, no repository and no registry; the list also names the deployment's org keys.
@@ -324,7 +324,7 @@ class McpServerAutoConfiguration {
         pipelineService: PipelineService,
         executor: PipelineExecutor,
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         executionRunner: ObjectProvider<McpExecutionRunner>,
@@ -345,7 +345,7 @@ class McpServerAutoConfiguration {
                 pipelines = pipelineService,
                 executor = executor,
                 executions = executions,
-                resultStore = resultStore,
+                results = results,
                 resultUrls = resultUrls,
                 launcher = launcher.getIfAvailable(),
                 resultConfig = executorConfig.result,

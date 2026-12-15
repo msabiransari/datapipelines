@@ -1,13 +1,16 @@
 package co.datapipelines.web.endpoints
 
 import co.datapipelines.application.endpoints.PublishedMutationReservation
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.executor.ExecutionRecord
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.executor.NodeStats
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.endpoints.PublishedEndpointServeService.Outcome
+import co.datapipelines.web.executions.ResultReaders
 import org.springframework.dao.DataAccessException
 
 /**
@@ -30,18 +33,19 @@ import org.springframework.dao.DataAccessException
  * a copy of an answer: a retry re-reads the execution and the result store, so an expired result reads as expired.
  */
 class PublishedMutationAnswers(
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val urls: PublishedMutationUrls,
 ) {
     /** The answer for [reservation] from its persisted execution [record] (null = not recorded yet: running). */
     fun fromRecord(
         reservation: PublishedMutationReservation,
+        caller: AuthenticatedPrincipal,
         record: ExecutionRecord?,
         pageRows: Int,
     ): Outcome =
         when (record?.status) {
             null, ExecutionStatus.RUNNING -> running(reservation)
-            ExecutionStatus.SUCCESS -> success(reservation, record.resultUnavailable, pageRows) { nodeSummary(record.nodeStatsJson) }
+            ExecutionStatus.SUCCESS -> success(reservation, caller, record.resultUnavailable, pageRows) { nodeSummary(record.nodeStatsJson) }
             ExecutionStatus.FAILED, ExecutionStatus.OUTCOME_UNKNOWN -> failed(reservation, record.status, codeOf(record.errorJson))
             ExecutionStatus.ABORTED -> failed(reservation, ExecutionStatus.ABORTED, PipelineErrorCodes.Execution.ABORTED)
         }
@@ -49,10 +53,11 @@ class PublishedMutationAnswers(
     /** The first answer of a SUCCESS run, from the executor's own result (the record's result columns are write-behind). */
     fun fromSuccess(
         reservation: PublishedMutationReservation,
+        caller: AuthenticatedPrincipal,
         resultUnavailable: Boolean,
         nodeStats: List<NodeStats>,
         pageRows: Int,
-    ): Outcome = success(reservation, resultUnavailable, pageRows) { nodeStats.map { summary(it.nodeId, it.status.name, it.rowsOut) } }
+    ): Outcome = success(reservation, caller, resultUnavailable, pageRows) { nodeStats.map { summary(it.nodeId, it.status.name, it.rowsOut) } }
 
     /** `202`: the execution is admitted and not finished; come back on the status URL. */
     fun running(reservation: PublishedMutationReservation): Outcome =
@@ -70,6 +75,7 @@ class PublishedMutationAnswers(
     @Suppress("ReturnCount") // each missing piece of a stored result answers on its own terms
     private fun success(
         reservation: PublishedMutationReservation,
+        caller: AuthenticatedPrincipal,
         resultUnavailable: Boolean,
         pageRows: Int,
         nodeStats: () -> List<Map<String, Any?>>,
@@ -89,9 +95,9 @@ class PublishedMutationAnswers(
             )
         }
         return try {
-            val key = resultStore.keyFor(id)
-            val view = resultStore.describe(key) ?: return expired(reservation)
-            val page = resultStore.page(key, 0, pageRows) ?: return expired(reservation)
+            val reader = ResultReaders.endpoint(caller, reservation.businessPath)
+            val view = results.describe(id, reader) ?: return expired(reservation)
+            val page = results.page(id, reader, 0, pageRows) ?: return expired(reservation)
             Outcome.Served(
                 executionId = id,
                 payload =
@@ -111,6 +117,10 @@ class PublishedMutationAnswers(
             )
         } catch (_: DataAccessException) {
             // The store did not answer: neither an expiry nor an absence. The commit stays confirmed.
+            storageUnavailable(reservation)
+        } catch (e: DatapipelinesException) {
+            // #1288: the rows should still be there and cannot be read whole. The same answer, for the same reason.
+            if (e.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) throw e
             storageUnavailable(reservation)
         }
     }

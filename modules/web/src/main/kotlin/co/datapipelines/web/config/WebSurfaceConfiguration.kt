@@ -11,13 +11,16 @@ import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionProgress
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionSlots
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ExecutorDispatcher
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.IdempotencyStore
+import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultSharing
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.SubPipelineRunner
@@ -223,11 +226,11 @@ class WebSurfaceConfiguration {
     @Bean
     fun resultCursor(
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultConfig: ResultConfig,
         metrics: WebMetrics,
         visibility: ExecutionVisibility,
-    ): ResultCursor = ResultCursor(executions, resultStore, resultConfig, metrics, visibility)
+    ): ResultCursor = ResultCursor(executions, results, resultConfig, metrics, visibility)
 
     /**
      * The scope execute coroutines launch into. `SupervisorJob`: one execution's failure must not
@@ -284,6 +287,7 @@ class WebSurfaceConfiguration {
         eventRepository: ExecutionEventRepository,
         executionRepository: ExecutionRepository,
         eventRecorder: ExecutionEventRecorder,
+        resultBindings: ResultBindings,
     ): SubPipelineRunner =
         SubPipelineExecutionRunner(
             lakeAppendPort = lakeAppendPort,
@@ -308,6 +312,7 @@ class WebSurfaceConfiguration {
             executionRepository = executionRepository,
             scriptSupport = scriptSupport,
             eventRecorder = eventRecorder,
+            resultBindings = resultBindings,
         )
 
     /**
@@ -362,6 +367,9 @@ class WebSurfaceConfiguration {
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
+        resultBindings: ResultBindings,
+        resultSharing: ResultSharing,
+        results: ExecutionResults,
     ): ExecutionStreamLauncher =
         ExecutionStreamLauncher(
             lakeAppendPort = lakeAppendPort,
@@ -394,7 +402,9 @@ class WebSurfaceConfiguration {
             eventRecorder = eventRecorder,
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
-            resultBudgetTracker = resultBudgetTracker,
+            resultBudgetTracker = resultBudgetTracker,            resultBindings = resultBindings,
+            resultSharing = resultSharing,
+            results = results,
         )
 
     /**
@@ -432,6 +442,8 @@ class WebSurfaceConfiguration {
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
+        resultBindings: ResultBindings,
+        resultSharing: ResultSharing,
     ): RecordingExecutionRunner =
         RecordingExecutionRunner(
             lakeAppendPort = lakeAppendPort,
@@ -461,7 +473,8 @@ class WebSurfaceConfiguration {
             // endpoints and the scheduler — same planner, same run-admission gate.
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
-            resultBudgetTracker = resultBudgetTracker,
+            resultBudgetTracker = resultBudgetTracker,            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 
     /**

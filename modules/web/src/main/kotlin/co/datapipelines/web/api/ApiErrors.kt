@@ -376,6 +376,17 @@ object ApiErrors {
             mapOf("execution_id" to id),
         )
 
+    /** `details.reason` of a result that has not expired and cannot be read whole (#1288); `ExecutionResults` says the same. */
+    const val CONTENT_UNREADABLE = "content_unreadable"
+
+    /** (#1288) A live result is missing, short or unreadable: never an expiry, and never a shorter answer. */
+    fun resultUnreadable(id: String): ApiException =
+        ApiException(
+            PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+            "The stored result of execution '$id' could not be read completely.",
+            mapOf("execution_id" to id, REASON to CONTENT_UNREADABLE),
+        )
+
     /** `details.reason` of [eventLogUnavailable] — the store failed, which is not an expiry (#487). */
     const val EVENT_LOG_UNAVAILABLE = "event_log_unavailable"
 

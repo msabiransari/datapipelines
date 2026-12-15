@@ -2,12 +2,12 @@ package co.datapipelines.mcp
 
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
@@ -46,7 +46,7 @@ import java.util.UUID
  */
 class ExecutionsGetResultTool(
     private val executions: ExecutionRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrls: ResultUrlFactory,
     private val resultConfig: ResultConfig = ResultConfig(),
 ) : McpTool {
@@ -99,11 +99,11 @@ class ExecutionsGetResultTool(
         // metadata already says is over the cap, are answered from a one-row probe instead of
         // pulling up to `result.max-size-bytes` (100 MB) out of Redis to throw it away.
         if (format != FORMAT_JSON || exceedsCapByStoredSize(record, args)) {
-            val probe = probe(record) ?: throw expired(executionId)
+            val probe = probe(record, ctx) ?: throw expired(executionId)
             return cursorReference(executionId, format, probe.totalRows, probe.expiresAt)
         }
 
-        val page = page(record, args) ?: throw expired(executionId)
+        val page = page(record, args, ctx) ?: throw expired(executionId)
         val payload = jsonPayload(executionId, page)
         val encoded = ExecutorJson.write(payload)
         return if (encoded.toByteArray(Charsets.UTF_8).size > INLINE_CAP_BYTES) {
@@ -138,11 +138,14 @@ class ExecutionsGetResultTool(
     /**
      * A one-row read, purely for `total_rows` / `expires_at` / "does the result still exist".
      *
-     * The cursor-reference shape has to carry a real expiry, and `ResultStore` exposes no
-     * header-only read ([ResultStore.describe] drags the whole inline first page with it), so the
+     * The cursor-reference shape has to carry a real expiry, and [ExecutionResults] exposes no
+     * header-only read ([ExecutionResults.describe] drags the whole inline first page with it), so the
      * smallest honest read is a single row.
      */
-    private fun probe(record: ExecutionRecord): ResultPage? = resultStore.page(resultStore.keyFor(record.executionId), 0, 1)
+    private fun probe(
+        record: ExecutionRecord,
+        ctx: McpToolContext,
+    ): ResultPage? = results.page(record.executionId, ctx.resultReader(), 0, 1)
 
     /**
      * §6.2.15's error rows, in the order the cursor applies them: unknown or non-owned execution →
@@ -160,6 +163,8 @@ class ExecutionsGetResultTool(
                 // #10 L2: a DASHBOARD run stores no result — not-found, not an empty page that reads as zero rows.
                 ?.takeIf { it.visibleTo(ctx, readRow) && it.triggeredVia != ExecutionTrigger.DASHBOARD }
                 ?: throw McpNotFound.execution(executionId)
+        // #1288: the run's own access pins, before its status is told: a denial is the not-found above.
+        results.requireAuthorized(executionId, ctx.resultReader())
         notReadable(record)?.let { throw it }
         return record
     }
@@ -209,7 +214,8 @@ class ExecutionsGetResultTool(
     private fun page(
         record: ExecutionRecord,
         args: McpArguments,
-    ): ResultPage? = resultStore.page(resultStore.keyFor(record.executionId), offsetOf(args), limitOf(args))
+        ctx: McpToolContext,
+    ): ResultPage? = results.page(record.executionId, ctx.resultReader(), offsetOf(args), limitOf(args))
 
     /** `offset` — clamped at 0; a page past the end is an empty page, not an error (REST §7.3). */
     private fun offsetOf(args: McpArguments): Long = args.int("offset", default = 0, min = 0, max = Int.MAX_VALUE).toLong()

@@ -14,6 +14,7 @@ import co.datapipelines.web.api.ApiResponse
 import co.datapipelines.web.executions.ExecutionMetadataProjection
 import co.datapipelines.web.executions.ExecutionVisibility
 import co.datapipelines.web.executions.ResultCursor
+import co.datapipelines.web.executions.ResultReaders
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody
@@ -47,6 +48,8 @@ import java.util.UUID
  *    STARTED ([ExecutionVisibility]: since V34 the run's `executed_by` is the key's identity).
  *    Anyone else's run — another key's, a person's — is the plain
  *    `404 result.execution_not_found`: the URL is not a capability.
+ *    The run's route pin has to cover the path too (#1288): a key bound to two endpoints reads a run under the path
+ *    that started it, and under another one it is the same not-found answer, before the store is asked anything.
  * 3. Then the identical semantics the framework route serves: the §10.2 metadata projection
  *    (shared, never re-derived), and the §7 result cursor's format/status/TTL table.
  *
@@ -81,12 +84,14 @@ class PublishedExecutionPagingService(
             origins.requireInitiatingGrant(origin, businessPath, principal)
             val workspaceId = principal.requireWorkspace().id
             val record = executions.findById(workspaceId, executionId)
-            val projection = record?.let { metadata.project(it, workspaceId, includeResult = false) }
+            val reader = ResultReaders.endpoint(principal, businessPath)
+            val projection = record?.let { metadata.project(it, workspaceId, reader, includeResult = false) }
             return ResponseEntity.ok(ApiResponse.of(origins.statusOf(origin, record, projection)))
         }
         requireBound(businessPath, principal)
         val record = ownExecution(executionId, principal)
-        val projection = metadata.project(record, principal.requireWorkspace().id, includeResult = true)
+        val reader = ResultReaders.endpoint(principal, businessPath)
+        val projection = metadata.project(record, principal.requireWorkspace().id, reader, includeResult = true)
         return ResponseEntity.ok(ApiResponse.of(projection))
     }
 
@@ -110,14 +115,15 @@ class PublishedExecutionPagingService(
             requireBound(businessPath, principal)
         }
         val chosen = cursor.formatOf(format)
-        val record = cursor.readable(executionId, principal)
+        val readable = cursor.readable(executionId, principal, ResultReaders.endpoint(principal, businessPath))
         // A zero-caller mutation succeeded and produced no rows by design: nothing to page (published-mutation-apis §4).
         if (origin != null && !origin.hasCaller) return ResponseEntity.noContent().build()
         return if (chosen == ResultCursor.FORMAT_CSV) {
-            val body = StreamingResponseBody { out -> cursor.writeCsv(record, out) }
+            cursor.requireStored(readable)
+            val body = StreamingResponseBody { out -> cursor.writeCsv(readable, out) }
             ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv")).body<Any>(body)
         } else {
-            val page = cursor.jsonPage(record, offset ?: 0L, limit)
+            val page = cursor.jsonPage(readable, offset ?: 0L, limit)
             ResponseEntity.ok(ApiResponse.of(page))
         }
     }

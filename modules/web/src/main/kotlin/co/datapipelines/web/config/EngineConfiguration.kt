@@ -9,6 +9,8 @@ import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionProgress
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResultReferenceRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionSlots
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ExecutorDispatcher
@@ -22,10 +24,15 @@ import co.datapipelines.executor.RedisCancellationFlags
 import co.datapipelines.executor.RedisIdempotencyStore
 import co.datapipelines.executor.RedisResultBudgetTracker
 import co.datapipelines.executor.RedisResultStore
+import co.datapipelines.executor.RedisReusableResultIndex
+import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultDependencyResolver
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharing
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.SubPipelineRunner
@@ -161,6 +168,38 @@ class EngineConfiguration {
         policy: ResultRetentionPolicy,
         budgetTracker: ResultBudgetTracker,
     ): ResultStore = RedisResultStore(redis, config, metrics, policy = policy, budgetTracker = budgetTracker)
+
+    /** #1288 — which stored content an execution's result is; its writes take the lifecycle writes' statement bound. */
+    @Bean
+    fun resultBindings(
+        jdbc: NamedParameterJdbcTemplate,
+        executor: ExecutorProperties,
+    ): ResultBindings = ExecutionResultReferenceRepository(jdbc, executor.lifecycleWriteTimeoutSeconds)
+
+    /**
+     * #1288 — the server-owned decision that one run may be served another's result. This build ships NONE: every run
+     * computes its own. There is no key, header or route that changes it; enabling sharing is a change of this bean.
+     */
+    @Bean
+    fun resultSharingProvider(): ResultSharingProvider = ResultSharingProvider.NONE
+
+    /** #1288 — the reuse mechanism behind [resultSharingProvider]: the resolved graph and the per-digest pointer. */
+    @Bean
+    fun resultSharing(
+        provider: ResultSharingProvider,
+        dependencies: ResultDependencyResolver,
+        redis: StringRedisTemplate,
+    ): ResultSharing = ResultSharing(provider, dependencies, RedisReusableResultIndex(redis))
+
+    /** #1288 — the one reader of stored results: binding, access, expiry, then the bytes. */
+    @Bean
+    fun executionResults(
+        resultStore: ResultStore,
+        bindings: ResultBindings,
+        policy: ResultRetentionPolicy,
+        provider: ResultSharingProvider,
+        metrics: ExecutorMetrics,
+    ): ExecutionResults = ExecutionResults(resultStore, bindings, policy, provider, metrics)
 
     @Bean
     fun resultRetentionCleanup(
@@ -306,6 +345,8 @@ class EngineConfiguration {
         localWritePlanner: LocalWritePlanner,
         resultRetentionPolicy: ResultRetentionPolicy,
         resultBudgetTracker: ResultBudgetTracker,
+        resultBindings: ResultBindings,
+        resultSharing: ResultSharing,
     ): PipelineExecutor =
         pipelineExecutor(
             // The shared bean is a bean-of-record (mcp-server's @ConditionalOnBean); no
@@ -340,6 +381,8 @@ class EngineConfiguration {
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 
     /**

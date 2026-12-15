@@ -6,9 +6,9 @@ import co.datapipelines.executor.AbortReason
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutorJson
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiErrors
@@ -54,7 +54,7 @@ class ExecutionsController(
     private val executions: ExecutionRepository,
     private val cancellation: ExecutionCancellationService,
     private val cursor: ResultCursor,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrls: ResultUrlFactory,
     private val streamer: SseLogStreamer,
     private val pipelines: co.datapipelines.pipeline.PipelineRepository,
@@ -62,7 +62,7 @@ class ExecutionsController(
     private val visibility: ExecutionVisibility = ExecutionVisibility(),
     /** §10.2 — the ONE metadata projection, shared with the business-path paging read (A16). */
     private val metadata: ExecutionMetadataProjection =
-        ExecutionMetadataProjection(pipelines, resultStore, resultUrls),
+        ExecutionMetadataProjection(pipelines, results, resultUrls),
     /** §10.3A (#9) — the durable event record's paged read; null only in module-slice wiring. */
     private val eventRecords: co.datapipelines.executor.ExecutionEventRepository? = null,
 ) {
@@ -114,7 +114,7 @@ class ExecutionsController(
         // or no `released_at` at all (still DRAFT, or DISCARDED). Informational only — never
         // execution behaviour, never promotion eligibility.
         val releasedAt = pipelines.releasedAtFor(workspaceId, pageItems.map { it.pipelineId to it.pipelineVersion })
-        val items = pageItems.map { metadata.project(it, metadata.draftRun(it, releasedAt), includeResult = false) }
+        val items = pageItems.map { metadata.project(it, metadata.draftRun(it, releasedAt)) }
         return ApiResponse.of(PagedData(items, Pagination.unknownTotal(page, size, items.size, raw.size > size)))
     }
 
@@ -137,7 +137,7 @@ class ExecutionsController(
         val record =
             executions.findById(workspaceId, id)?.takeIf { visibility.visible(it, principal, id) }
                 ?: throw ApiErrors.executionNotFound(id.toString())
-        return ApiResponse.of(metadata.project(record, workspaceId, includeResult = true))
+        return ApiResponse.of(metadata.project(record, workspaceId, ResultReaders.rest(principal), includeResult = true))
     }
 
     /**
@@ -183,6 +183,8 @@ class ExecutionsController(
         val record =
             executions.findById(workspaceId, id)?.takeIf { it.visibleTo(principal) }
                 ?: throw ApiErrors.executionNotFound(id.toString())
+        // #1288: the log carries the result's first page, so it is answered to whoever may have the result.
+        results.requireAuthorized(id, ResultReaders.rest(principal))
         // #487: ONE read of the log decides the answer and feeds the stream.
         val events = replayableOrRefused(streamer.load(record.executionId), id)
         // #230 (P4): the replay carries its subscriber — every chunk it serves is re-judged
@@ -229,6 +231,7 @@ class ExecutionsController(
         val record =
             executions.findById(workspaceId, id)?.takeIf { visibility.visible(it, principal, id) }
                 ?: throw ApiErrors.executionNotFound(id.toString())
+        results.requireAuthorized(id, ResultReaders.rest(principal))
         val size = (limit ?: DEFAULT_EVENTS_PAGE).coerceIn(1, MAX_EVENTS_PAGE)
         val from = (after ?: 0).coerceAtLeast(0)
         val page = eventRecords?.findPage(record.executionId, from, size + 1).orEmpty()
@@ -271,12 +274,13 @@ class ExecutionsController(
         // Keys v2 A16/B3 — the session-only second line, as on `get`.
         requireSession(principal)
         val chosen = cursor.formatOf(format)
-        val record = cursor.readable(id, principal)
+        val readable = cursor.readable(id, principal)
         if (chosen == ResultCursor.FORMAT_CSV) {
-            val body = StreamingResponseBody { out -> cursor.writeCsv(record, out) }
+            cursor.requireStored(readable)
+            val body = StreamingResponseBody { out -> cursor.writeCsv(readable, out) }
             return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv")).body(body)
         }
-        val page = cursor.jsonPage(record, offset ?: 0L, limit)
+        val page = cursor.jsonPage(readable, offset ?: 0L, limit)
         return ResponseEntity.ok(ApiResponse.of(page))
     }
 
