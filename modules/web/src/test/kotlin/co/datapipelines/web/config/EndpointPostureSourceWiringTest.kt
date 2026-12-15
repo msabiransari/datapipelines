@@ -3,9 +3,11 @@ package co.datapipelines.web.config
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.MailProperties
 import co.datapipelines.auth.WorkspaceLiveness
+import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.web.ownedResults
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
@@ -64,7 +66,7 @@ class EndpointPostureSourceWiringTest {
                 readOnlyRule = mockk(),
                 pipelines = mockk(),
                 runner = mockk(),
-                resultStore = mockk(),
+                results = ownedResults(mockk()),
                 resultUrls = mockk(),
                 resultConfig = ResultConfig(),
                 endpointsProperties = EndpointsProperties(),
@@ -76,6 +78,7 @@ class EndpointPostureSourceWiringTest {
                 grants = mockk(),
                 resultRetentionPolicy = mockk(),
                 executorMetrics = mockk(),
+                executorConfig = ExecutorConfig(),
             )
         withClue("authoring off: a DRAFT API version or pin is not served, whatever mail's posture says") {
             serve.servable(PipelineVersionStatus.DRAFT) shouldBe false

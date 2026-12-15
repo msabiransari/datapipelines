@@ -7,7 +7,6 @@ import co.datapipelines.auth.RolePermissionsResolver
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionTrigger
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
@@ -54,7 +53,7 @@ class ExecutionReadRowTest {
     @Test
     fun `get_result asks execution result read - a grant without it finds a scheduled run not found`() {
         every { executions.findById(any(), McpFixtures.EXECUTION_ID) } returns scheduled
-        val tool = ExecutionsGetResultTool(executions, mockk<ResultStore>(), mockk<ResultUrlFactory>())
+        val tool = ExecutionsGetResultTool(executions, ownedResults(mockk()), mockk<ResultUrlFactory>())
 
         PermissionResolverInstallation(AuthorWithoutResultRead()).use {
             // Pre-fix: the branch asked execution.read, so this returned the (empty) result.
@@ -75,7 +74,7 @@ class ExecutionReadRowTest {
     @Test
     fun `with the production resolver the result is readable - the witness changes nothing for real roles`() {
         every { executions.findById(any(), McpFixtures.EXECUTION_ID) } returns scheduled
-        val tool = ExecutionsGetResultTool(executions, mockk<ResultStore>(), mockk<ResultUrlFactory>())
+        val tool = ExecutionsGetResultTool(executions, ownedResults(mockk()), mockk<ResultUrlFactory>())
         (tool.call(args, ctx) as Map<*, *>)["total_rows"] shouldBe 0
     }
 }

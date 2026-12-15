@@ -114,7 +114,7 @@ class StagingPoolExecutorTest {
             ).use { h ->
                 val result = h.executor.execute(Fixtures.request(Fixtures.pipeline(nodes)))
                 result.status shouldBe ExecutionStatus.SUCCESS
-                val view = requireNotNull(store.describe(store.keyFor(result.executionId), null)) { "no stored result" }
+                val view = requireNotNull(store.describe(ResultReference.ExecutionSpecific(result.executionId), null)) { "no stored result" }
                 view.totalRows shouldBe 1L
                 // n = 2 is the only row in both branches; its DECIMAL null and its label ride through.
                 view.firstPage.single().map { it?.toString() } shouldContainExactly listOf("2", null, "b")

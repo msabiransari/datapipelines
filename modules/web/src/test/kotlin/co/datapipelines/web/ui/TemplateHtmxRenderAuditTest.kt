@@ -4,6 +4,7 @@ import co.datapipelines.datasources.Datasource
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -464,8 +465,7 @@ class TemplateHtmxRenderAuditTest {
         setVariable(
             "resultView",
             StoredResultView(
-                key = "result:$executionId",
-                executionId = executionId,
+                reference = ResultReference.ExecutionSpecific(executionId),
                 schema = listOf(ColumnSchema("n", LogicalType.INTEGER)),
                 firstPage = emptyList(),
                 totalRows = 2500,

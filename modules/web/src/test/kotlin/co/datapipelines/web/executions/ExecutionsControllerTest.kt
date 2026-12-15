@@ -15,6 +15,7 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.web.CapturingSseEmitter
 import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.sse.LoggedSseEvent
 import co.datapipelines.web.sse.ReplayRead
 import co.datapipelines.web.sse.SseEventLog
@@ -56,7 +57,7 @@ class ExecutionsControllerTest {
             executions = executions,
             cancellation = cancellation,
             cursor = mockk(),
-            resultStore = mockk(),
+            results = ownedResults(mockk()),
             resultUrls = mockk(),
             streamer = mockk(),
             pipelines = pipelines,
@@ -366,7 +367,7 @@ class ExecutionsControllerTest {
             executions = executions,
             cancellation = cancellation,
             cursor = mockk(),
-            resultStore = mockk(),
+            results = ownedResults(mockk()),
             resultUrls = mockk(),
             streamer =
                 SseLogStreamer(eventLog, JsonMapper.builder().build(), replayScheduler) {

@@ -15,6 +15,7 @@ import co.datapipelines.executor.IdempotencyOutcome
 import co.datapipelines.executor.IdempotencyStore
 import co.datapipelines.executor.PipelineConcurrencyLimitException
 import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.Parameter
 import co.datapipelines.pipeline.Pipeline
@@ -497,7 +498,7 @@ class ExecutionStreamLauncherTest {
     @Test
     fun `a result write that matches no row is one WARN from the run's emitter`() {
         val executionId = UUID.randomUUID()
-        val ref = "dp:result:$executionId"
+        val ref = ResultReference.ExecutionSpecific(executionId)
         val executor = mockk<PipelineExecutor>()
         coEvery { executor.execute(any()) } returns
             co.datapipelines.executor.ExecutionResult(
@@ -512,8 +513,7 @@ class ExecutionStreamLauncherTest {
         val store = mockk<ResultStore>()
         every { store.describe(ref) } returns
             co.datapipelines.executor.StoredResultView(
-                key = ref,
-                executionId = executionId,
+                reference = ref,
                 schema = emptyList(),
                 firstPage = emptyList(),
                 totalRows = 42,

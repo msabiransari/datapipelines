@@ -229,7 +229,7 @@ class InMemoryResultStore(
      * a resize race can spin a thread indefinitely, which is how this first showed up: not as a
      * failed assertion but as a suite that stopped making progress.
      */
-    private val stored = java.util.concurrent.ConcurrentHashMap<String, StoredResultView>()
+    private val stored = java.util.concurrent.ConcurrentHashMap<ResultReference, StoredResultView>()
 
     override suspend fun materialize(
         executionId: UUID,
@@ -258,11 +258,10 @@ class InMemoryResultStore(
         observer.written(rows.size.toLong())
         observer.phase(OperationPhase.FINALIZING)
         observer.committed()
-        val key = keyFor(executionId)
-        stored[key] =
+        val reference = ResultReference.ExecutionSpecific(executionId)
+        stored[reference] =
             StoredResultView(
-                key = key,
-                executionId = executionId,
+                reference = reference,
                 schema = schema.columns,
                 firstPage = rows.take(config.pageSizeRows),
                 totalRows = rows.size.toLong(),
@@ -270,7 +269,7 @@ class InMemoryResultStore(
                 expiresAt = Instant.now().plusSeconds(ttlSeconds),
                 warnings = schema.warnings,
             )
-        return StoredResult(key, rows.size.toLong(), bytes, stored.getValue(key).expiresAt, schema.warnings)
+        return StoredResult(reference, rows.size.toLong(), bytes, stored.getValue(reference).expiresAt, schema.warnings)
     }
 
     override suspend fun materializeRows(
@@ -288,36 +287,32 @@ class InMemoryResultStore(
         observer.written(collected.size.toLong())
         observer.committed()
         val bytes = collected.sumOf { row -> row.sumOf { (it?.toString() ?: "null").length.toLong() } }
-        val key = keyFor(executionId)
-        stored[key] =
+        val reference = ResultReference.ExecutionSpecific(executionId)
+        stored[reference] =
             StoredResultView(
-                key = key,
-                executionId = executionId,
+                reference = reference,
                 schema = schema,
                 firstPage = collected.take(config.pageSizeRows),
                 totalRows = collected.size.toLong(),
                 bytes = bytes,
                 expiresAt = Instant.now().plusSeconds(ttlSeconds),
             )
-        return StoredResult(key, collected.size.toLong(), bytes, stored.getValue(key).expiresAt)
+        return StoredResult(reference, collected.size.toLong(), bytes, stored.getValue(reference).expiresAt)
     }
 
-    /** This fake owns its own keyspace — deliberately NOT Redis's, so the two never get confused. */
-    override fun keyFor(executionId: UUID): String = "mem:result:$executionId"
-
     override fun describe(
-        key: String,
+        reference: ResultReference,
         firstPageRows: Int?,
-    ): StoredResultView? = stored[key]
+    ): StoredResultView? = stored[reference]
 
     override fun page(
-        key: String,
+        reference: ResultReference,
         offset: Long,
         limit: Int,
     ): ResultPage? = null
 
-    override fun discard(key: String) {
-        stored.remove(key)
+    override fun discard(reference: ResultReference) {
+        stored.remove(reference)
     }
 }
 
@@ -906,20 +901,18 @@ class LatchedResultStore(
         )
     }
 
-    override fun keyFor(executionId: UUID): String = "latched:result:$executionId"
-
     override fun describe(
-        key: String,
+        reference: ResultReference,
         firstPageRows: Int?,
     ): StoredResultView? = null
 
     override fun page(
-        key: String,
+        reference: ResultReference,
         offset: Long,
         limit: Int,
     ): ResultPage? = null
 
-    override fun discard(key: String) = Unit
+    override fun discard(reference: ResultReference) = Unit
 }
 
 /**

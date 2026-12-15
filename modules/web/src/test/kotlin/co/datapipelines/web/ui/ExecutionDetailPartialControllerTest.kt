@@ -10,11 +10,15 @@ import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReader
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.executions.ReadableResult
 import co.datapipelines.web.executions.ResultCursor
+import co.datapipelines.web.ownedResults
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
@@ -44,7 +48,7 @@ class ExecutionDetailPartialControllerTest {
     private val resultStore = mockk<ResultStore>()
     private val cursor = mockk<ResultCursor>()
     private val cancellation = mockk<ExecutionCancellationService>(relaxed = true)
-    private val controller = ExecutionDetailPartialController(executions, resultStore, cursor, cancellation)
+    private val controller = ExecutionDetailPartialController(executions, ownedResults(resultStore), cursor, cancellation)
 
     private val userId = UUID.randomUUID()
     private val workspaceId = UUID.randomUUID()
@@ -82,11 +86,13 @@ class ExecutionDetailPartialControllerTest {
             errorJson = """{"code":"node.failed","message":"boom"}""",
         )
 
+    private fun readable() =
+        ReadableResult(record(ExecutionStatus.SUCCESS), ResultReader(userId, workspaceId, ResultReader.SCREEN))
+
     private fun page(
         rows: Int,
         total: Long,
     ) = ResultPage(
-        executionId = executionId,
         schema = listOf(ColumnSchema("id", co.datapipelines.typesystem.LogicalType.INTEGER)),
         rows = List(rows) { listOf<Any?>(it) },
         offset = 0,
@@ -100,9 +106,8 @@ class ExecutionDetailPartialControllerTest {
     @Test
     fun `a readable execution pages the stored result with next and prev offsets`() {
         authenticate()
-        every { cursor.readable(executionId, any()) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns "key"
-        every { resultStore.page("key", 0, 20) } returns page(20, 45)
+        every { cursor.readable(executionId, any(), any()) } returns readable()
+        every { resultStore.page(ResultReference.ExecutionSpecific(executionId), 0, 20) } returns page(20, 45)
 
         controller.result(executionId, 0, model)
 
@@ -116,9 +121,8 @@ class ExecutionDetailPartialControllerTest {
     @Test
     fun `an expired result renders the expired card, not an error page`() {
         authenticate()
-        every { cursor.readable(executionId, any()) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns "key"
-        every { resultStore.page("key", any(), any()) } returns null
+        every { cursor.readable(executionId, any(), any()) } returns readable()
+        every { resultStore.page(ResultReference.ExecutionSpecific(executionId), any(), any()) } returns null
 
         controller.result(executionId, 0, model) shouldBe "partials/execution-result-error"
         model["error"] shouldBe "result.expired"
@@ -127,7 +131,7 @@ class ExecutionDetailPartialControllerTest {
     @Test
     fun `a FAILED execution renders its structured failure record - not a bare code`() {
         authenticate()
-        every { cursor.readable(executionId, any()) } throws
+        every { cursor.readable(executionId, any(), any()) } throws
             ApiException(PipelineErrorCodes.Result.EXECUTION_FAILED, "failed", mapOf("execution_id" to executionId))
         every { executions.findById(workspaceId, executionId) } returns record(ExecutionStatus.FAILED)
 
@@ -139,7 +143,7 @@ class ExecutionDetailPartialControllerTest {
     @Test
     fun `a non-FAILED refusal keeps the bare code card`() {
         authenticate()
-        every { cursor.readable(executionId, any()) } throws
+        every { cursor.readable(executionId, any(), any()) } throws
             ApiException(PipelineErrorCodes.Result.EXECUTION_NOT_FOUND, "nope")
 
         controller.result(executionId, 0, model) shouldBe "partials/execution-result-error"

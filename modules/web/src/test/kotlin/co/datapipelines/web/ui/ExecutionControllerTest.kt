@@ -11,11 +11,13 @@ import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorJson
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.web.executions.ResultCursor
+import co.datapipelines.web.ownedResults
 import com.fasterxml.jackson.databind.JsonNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -67,11 +69,11 @@ class ExecutionControllerTest {
         ExecutionDetailController(
             executions,
             pipelines,
-            resultStore,
+            ownedResults(resultStore),
             resultUrls,
             mockk<co.datapipelines.executor.ExecutionEventRepository>().also { every { it.findByExecution(any()) } returns emptyList() },
         )
-    private val detailPartialController = ExecutionDetailPartialController(executions, resultStore, cursor, cancellation)
+    private val detailPartialController = ExecutionDetailPartialController(executions, ownedResults(resultStore), cursor, cancellation)
 
     private val owner = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
@@ -181,8 +183,7 @@ class ExecutionControllerTest {
         every { executions.findById(any(), executionId) } returns record().copy(resultRowCount = 100)
         every { executions.findByRoot(any(), executionId) } returns listOf(record())
         every { pipelines.findById(any(), pipelineId) } returns pipelineRecord()
-        every { resultStore.keyFor(executionId) } returns "result:key"
-        every { resultStore.describe("result:key") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { resultUrls.urlFor(executionId) } returns "/api/v1/executions/$executionId/result"
 
         val model = ExtendedModelMap()
@@ -221,8 +222,7 @@ class ExecutionControllerTest {
         every { executions.findById(any(), executionId) } returns record()
         every { executions.findByRoot(any(), executionId) } returns listOf(record())
         every { pipelines.findById(any(), pipelineId) } returns pipelineRecord()
-        every { resultStore.keyFor(executionId) } returns "result:key"
-        every { resultStore.describe("result:key") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { resultUrls.urlFor(executionId) } returns "/api/v1/executions/$executionId/result"
 
         val model = ExtendedModelMap()
@@ -247,8 +247,7 @@ class ExecutionControllerTest {
         every { executions.findById(any(), executionId) } returns record()
         every { executions.findByRoot(any(), executionId) } returns listOf(child, record())
         every { pipelines.findById(any(), pipelineId) } returns pipelineRecord()
-        every { resultStore.keyFor(executionId) } returns "result:key"
-        every { resultStore.describe("result:key") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { resultUrls.urlFor(executionId) } returns "/api/v1/executions/$executionId/result"
 
         val model = ExtendedModelMap()
@@ -264,8 +263,7 @@ class ExecutionControllerTest {
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.RUNNING)
         every { executions.findByRoot(any(), executionId) } returns listOf(record(ExecutionStatus.RUNNING))
         every { pipelines.findById(any(), pipelineId) } returns pipelineRecord()
-        every { resultStore.keyFor(executionId) } returns "result:key"
-        every { resultStore.describe("result:key") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { resultUrls.urlFor(executionId) } returns "/api/v1/executions/$executionId/result"
 
         val model = ExtendedModelMap()
@@ -284,8 +282,7 @@ class ExecutionControllerTest {
             )
         every { executions.findByRoot(any(), executionId) } returns listOf(record(ExecutionStatus.FAILED))
         every { pipelines.findById(any(), pipelineId) } returns pipelineRecord()
-        every { resultStore.keyFor(executionId) } returns "result:key"
-        every { resultStore.describe("result:key") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { resultUrls.urlFor(executionId) } returns "/api/v1/executions/$executionId/result"
 
         val model = ExtendedModelMap()
@@ -305,7 +302,7 @@ class ExecutionControllerTest {
     @Test
     fun `the result partial on a failed execution carries the record, not one code string`() {
         authenticate(owner)
-        every { cursor.readable(executionId, any()) } throws
+        every { cursor.readable(executionId, any(), any()) } throws
             co.datapipelines.web.api.ApiException(
                 co.datapipelines.pipeline.PipelineErrorCodes.Result.EXECUTION_FAILED,
                 "failed",

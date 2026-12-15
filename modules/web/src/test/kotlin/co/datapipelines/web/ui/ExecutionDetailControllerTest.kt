@@ -8,11 +8,13 @@ import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.web.ownedResults
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -44,7 +46,7 @@ class ExecutionDetailControllerTest {
     private val resultUrlFactory = mockk<ResultUrlFactory>(relaxed = true)
     private val events =
         mockk<ExecutionEventRepository>().also { every { it.findByExecution(any()) } returns emptyList() }
-    private val controller = ExecutionDetailController(executions, pipelines, resultStore, resultUrlFactory, events)
+    private val controller = ExecutionDetailController(executions, pipelines, ownedResults(resultStore), resultUrlFactory, events)
 
     private val userId = UUID.randomUUID()
     private val workspaceId = UUID.randomUUID()
@@ -78,8 +80,7 @@ class ExecutionDetailControllerTest {
 
     private fun view() =
         StoredResultView(
-            key = "k",
-            executionId = executionId,
+            reference = ResultReference.ExecutionSpecific(executionId),
             schema = emptyList(),
             firstPage = emptyList(),
             totalRows = 10,
@@ -91,8 +92,7 @@ class ExecutionDetailControllerTest {
         record: ExecutionRecord,
         view: StoredResultView?,
     ) {
-        every { resultStore.keyFor(executionId) } returns "k"
-        every { resultStore.describe("k") } returns view
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns view
         every { pipelines.findById(workspaceId, record.pipelineId) } returns mockk()
         every { executions.findByRoot(workspaceId, executionId) } returns listOf(record)
     }
@@ -241,8 +241,7 @@ class ExecutionDetailControllerTest {
         authenticate()
         val record = record(ExecutionStatus.SUCCESS, rowCount = null)
         every { executions.findById(workspaceId, executionId) } returns record
-        every { resultStore.keyFor(executionId) } returns "k"
-        every { resultStore.describe("k") } returns null
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns null
         every { pipelines.findById(workspaceId, record.pipelineId) } returns mockk()
         every { executions.findByRoot(workspaceId, executionId) } returns listOf(record, record(ExecutionStatus.SUCCESS))
 

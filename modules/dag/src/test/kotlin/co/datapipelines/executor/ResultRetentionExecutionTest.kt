@@ -134,9 +134,9 @@ class ResultRetentionExecutionTest {
                 val second = harness.executor.execute(ExecuteRequest(pipelineId, 1, pipeline, userId, workspaceId))
 
                 renders.get() shouldBe 2
-                first.executionId shouldBe UUID.fromString(first.resultRef!!.removePrefix("dp:result:"))
+                first.resultRef shouldBe ResultReference.ExecutionSpecific(first.executionId)
                 (first.executionId != second.executionId) shouldBe true
-                store.describe(first.resultRef)!!.firstPage shouldBe listOf(listOf(1))
+                store.describe(first.resultRef!!)!!.firstPage shouldBe listOf(listOf(1))
                 store.describe(second.resultRef!!)!!.firstPage shouldBe listOf(listOf(2))
             }
         }

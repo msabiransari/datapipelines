@@ -76,7 +76,7 @@ class McpExecuteIdempotencyTest {
             pipelines = service,
             executor = executor,
             executions = executions,
-            resultStore = resultStore,
+            results = ownedResults(resultStore),
             resultUrls = resultUrls,
             launcher = launcher,
         )

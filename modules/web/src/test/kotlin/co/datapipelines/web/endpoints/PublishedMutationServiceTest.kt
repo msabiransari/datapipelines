@@ -17,7 +17,6 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ResultConfig
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRecord
@@ -27,6 +26,7 @@ import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.body.StructuredBodyLimits
 import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.endpoints.PublishedEndpointServeService.Outcome
+import co.datapipelines.web.ownedResults
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -123,7 +123,7 @@ class PublishedMutationServiceTest {
             digests = digests,
             executions = executions,
             codec = PublishedRequestBodyCodec(StructuredBodyDecoder(StructuredBodyLimits(maxBytes = 4096, maxDepth = 8))),
-            answers = PublishedMutationAnswers(mockk<ResultStore>(), urls),
+            answers = PublishedMutationAnswers(ownedResults(mockk()), urls),
             launcher = launcher,
             readOnlyRule = readOnlyRule,
             endpointsProperties = EndpointsProperties(mutationsEnabled = mutationsEnabled),

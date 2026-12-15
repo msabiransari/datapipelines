@@ -7,6 +7,7 @@ import co.datapipelines.executor.ExecutorHarness
 import co.datapipelines.executor.FakeDatasourceRegistry
 import co.datapipelines.executor.Fixtures
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.StoredResult
 import co.datapipelines.executor.StoredResultView
@@ -393,7 +394,7 @@ class StagingPoolMeasurement {
         private val sleepPerRows: Int = 0,
     ) : ResultStore {
         private val checksums = ConcurrentHashMap<UUID, String>()
-        private val views = ConcurrentHashMap<String, StoredResultView>()
+        private val views = ConcurrentHashMap<ResultReference, StoredResultView>()
 
         fun checksumOf(executionId: UUID): String = checksums[executionId] ?: "none"
 
@@ -417,10 +418,9 @@ class StagingPoolMeasurement {
             val expiresAt = Instant.now().plusSeconds(ttlSeconds)
             // The executor reads the stored result back before `data_ready` (§6.4.2), so a view
             // must exist; the rows themselves are not kept — only their checksum matters here.
-            views[keyFor(executionId)] =
+            views[ResultReference.ExecutionSpecific(executionId)] =
                 StoredResultView(
-                    key = keyFor(executionId),
-                    executionId = executionId,
+                    reference = ResultReference.ExecutionSpecific(executionId),
                     schema = schema.columns,
                     firstPage = emptyList(),
                     totalRows = rows,
@@ -428,7 +428,7 @@ class StagingPoolMeasurement {
                     expiresAt = expiresAt,
                     warnings = schema.warnings,
                 )
-            return StoredResult(keyFor(executionId), rows, 0, expiresAt, schema.warnings)
+            return StoredResult(ResultReference.ExecutionSpecific(executionId), rows, 0, expiresAt, schema.warnings)
         }
 
         override suspend fun materializeRows(
@@ -439,20 +439,18 @@ class StagingPoolMeasurement {
             observer: co.datapipelines.executor.OperationObserver,
         ): StoredResult = error("not used by these shapes")
 
-        override fun keyFor(executionId: UUID): String = "m:$executionId"
-
         override fun describe(
-            key: String,
+            reference: ResultReference,
             firstPageRows: Int?,
-        ): StoredResultView? = views[key]
+        ): StoredResultView? = views[reference]
 
         override fun page(
-            key: String,
+            reference: ResultReference,
             offset: Long,
             limit: Int,
         ): ResultPage? = null
 
-        override fun discard(key: String) = Unit
+        override fun discard(reference: ResultReference) = Unit
 
         private companion object {
             const val HASH_PRIME = 31L

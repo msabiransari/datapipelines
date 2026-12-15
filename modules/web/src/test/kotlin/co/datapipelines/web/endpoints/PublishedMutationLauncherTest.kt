@@ -19,12 +19,12 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.LimitScope
 import co.datapipelines.executor.PipelineConcurrencyLimitException
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.endpoints.PublishedEndpointServeService.Outcome
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.sse.ExecutionRecordUnwritableException
 import io.kotest.assertions.throwables.shouldThrow
@@ -117,7 +117,7 @@ class PublishedMutationLauncherTest {
             runner = runner,
             reservations = reservations,
             executions = executions,
-            answers = PublishedMutationAnswers(mockk<ResultStore>(), PublishedMutationUrls(null)),
+            answers = PublishedMutationAnswers(ownedResults(mockk()), PublishedMutationUrls(null)),
             endpointsProperties = EndpointsProperties(),
             audit = audit,
             scope = scope,

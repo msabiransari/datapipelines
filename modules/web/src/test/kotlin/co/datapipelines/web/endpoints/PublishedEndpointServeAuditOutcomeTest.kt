@@ -26,6 +26,7 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.AuthoringGuard
@@ -37,6 +38,7 @@ import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
@@ -154,7 +156,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             readOnlyRule = readOnlyRule,
             pipelines = pipelines,
             runner = runner,
-            resultStore = resultStore,
+            results = ownedResults(resultStore),
             resultUrls = { "https://dp.test/api/v1/executions/$it/result" },
             resultConfig = ResultConfig(),
             endpointsProperties = EndpointsProperties(),
@@ -220,7 +222,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             executionId = executionId,
             status = ExecutionStatus.SUCCESS,
             nodeStats = emptyList(),
-            resultRef = "exec:${UUID.randomUUID()}",
+            resultRef = ResultReference.ExecutionSpecific(executionId),
             startedAt = Instant.now(),
             completedAt = Instant.now(),
             durationMs = 5,
@@ -239,8 +241,7 @@ class PublishedEndpointServeAuditOutcomeTest {
 
     private fun view(): StoredResultView =
         StoredResultView(
-            key = "exec:x",
-            executionId = UUID.randomUUID(),
+            reference = ResultReference.ExecutionSpecific(UUID.randomUUID()),
             schema = emptyList(),
             firstPage = emptyList(),
             totalRows = 1,
@@ -250,7 +251,6 @@ class PublishedEndpointServeAuditOutcomeTest {
 
     private fun page(executionId: UUID): ResultPage =
         ResultPage(
-            executionId = executionId,
             schema = emptyList(),
             rows = listOf(listOf(1)),
             offset = 0,

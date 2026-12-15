@@ -2,12 +2,12 @@ package co.datapipelines.web.sse
 
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionRepository
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.web.api.ApiExceptionHandler
 import co.datapipelines.web.executions.ExecutionsController
 import co.datapipelines.web.executions.ResultCursor
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.ExecutionStreamLauncher
 import co.datapipelines.web.pipelines.PipelineExecuteController
 import io.mockk.every
@@ -52,7 +52,7 @@ class SseContentNegotiationTest {
                     executions = mockk<ExecutionRepository> { every { findById(any(), executionId) } returns null },
                     cancellation = mockk<ExecutionCancellationService>(),
                     cursor = mockk<ResultCursor>(),
-                    resultStore = mockk<ResultStore>(),
+                    results = ownedResults(mockk()),
                     resultUrls = mockk<ResultUrlFactory>(),
                     streamer = mockk<SseLogStreamer>(),
                     pipelines = mockk<co.datapipelines.pipeline.PipelineRepository>(),

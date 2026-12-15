@@ -53,14 +53,14 @@ class ResultRetentionCleanupIntegrationTest {
         val unreadable = put(ws, KEPT, secondsFromNow = 100)
         val ineligible = put(ws, REVOKED, secondsFromNow = 200)
         val valid = put(ws, KEPT, secondsFromNow = 300)
-        redis.opsForValue().set("${open.keyFor(unreadable)}:meta", "{not json")
+        redis.opsForValue().set("${ResultReference.ExecutionSpecific(unreadable).locator}:meta", "{not json")
 
         ResultRetentionCleanup(strict(ws), tracker, meters).sweepOnce()
 
         isStored(unreadable) shouldBe false
         isStored(ineligible) shouldBe false
         isStored(valid) shouldBe true
-        strict(ws).describe(open.keyFor(valid)).shouldNotBeNull()
+        strict(ws).describe(ResultReference.ExecutionSpecific(valid)).shouldNotBeNull()
         tracker.retainedExecutions(ws, 10) shouldContainExactly listOf(valid)
         redis.opsForHash<String, String>().keys(RedisResultBudgetTracker.bytesKey(ws)) shouldBe setOf(valid.toString())
         failures() shouldBe 1.0
@@ -75,9 +75,9 @@ class ResultRetentionCleanupIntegrationTest {
         val delegate = strict(first, second)
         val flaky =
             object : ResultStore by delegate {
-                override fun recheckPolicy(key: String): Boolean {
-                    if (key == delegate.keyFor(failing)) throw RedisConnectionFailureException("down")
-                    return delegate.recheckPolicy(key)
+                override fun recheckPolicy(reference: ResultReference): Boolean {
+                    if (reference == ResultReference.ExecutionSpecific(failing)) throw RedisConnectionFailureException("down")
+                    return delegate.recheckPolicy(reference)
                 }
             }
         ResultRetentionCleanup(flaky, tracker, meters).sweepOnce()
@@ -267,7 +267,7 @@ class ResultRetentionCleanupIntegrationTest {
             val a =
                 pool.submit {
                     when (emptiedBy) {
-                        Emptying.RELEASE -> storeA.discard(storeA.keyFor(old))
+                        Emptying.RELEASE -> storeA.discard(ResultReference.ExecutionSpecific(old))
                         Emptying.PRUNE -> trackerA.pruneExpired(ws, 10) shouldBe listOf(old)
                     }
                 }
@@ -352,7 +352,7 @@ class ResultRetentionCleanupIntegrationTest {
         return id
     }
 
-    private fun isStored(id: UUID): Boolean = redis.hasKey("${open.keyFor(id)}:meta") || redis.hasKey("${open.keyFor(id)}:rows")
+    private fun isStored(id: UUID): Boolean = redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:meta") || redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:rows")
 
     private companion object {
         const val KEPT = "keep"
@@ -448,12 +448,10 @@ private class Population(
     /** Judges by the entry's place alone: the last one of each workspace is the ineligible one. Deletes nothing real. */
     fun store(delegate: ResultStore): ResultStore =
         object : ResultStore by delegate {
-            override fun keyFor(executionId: UUID): String = "$PREFIX$executionId"
+            override fun recheckPolicy(reference: ResultReference): Boolean =
+                reference.contentId.leastSignificantBits != entriesEach.toLong()
 
-            override fun recheckPolicy(key: String): Boolean =
-                UUID.fromString(key.removePrefix(PREFIX)).leastSignificantBits != entriesEach.toLong()
-
-            override fun discard(key: String) = Unit
+            override fun discard(reference: ResultReference) = Unit
         }
 
     override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> = workspaces.take(maxWorkspaces)
@@ -518,8 +516,4 @@ private class Population(
         workspaceId: UUID,
         maxEntries: Int,
     ): List<UUID> = retainedExecutionsAfter(workspaceId, null, maxEntries).executionIds
-
-    private companion object {
-        const val PREFIX = "dp:result:"
-    }
 }

@@ -5,7 +5,6 @@ import co.datapipelines.datasources.SchemaIntrospector
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.mcp.McpExecutionRunner
 import co.datapipelines.mcp.McpServerAutoConfiguration
@@ -16,6 +15,7 @@ import co.datapipelines.templates.TemplateValidator
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.web.TestRepoFiles
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.ui.site.SiteFacts
 import co.datapipelines.web.ui.site.SitePages
 import io.kotest.matchers.collections.shouldContain
@@ -200,7 +200,7 @@ class WebsiteFactsGuardTest {
                 org = co.datapipelines.pipeline.OrgContext.DEFAULTS,
                 executions = mockk<ExecutionRepository>(),
                 executor = mockk<PipelineExecutor>(),
-                resultStore = mockk<ResultStore>(),
+                results = ownedResults(mockk()),
                 resultUrls = ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" },
                 executorConfig = ExecutorConfig(),
                 templateValidator = mockk<TemplateValidator>(),

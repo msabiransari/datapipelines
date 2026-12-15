@@ -12,6 +12,7 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.PipelineExecutionFailed
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.StoredResultView
@@ -47,7 +48,7 @@ class PipelineExecuteToolTest {
     private val executions = mockk<co.datapipelines.executor.ExecutionRepository>(relaxed = true)
     private val service = McpFixtures.pipelineService(pipelines)
 
-    private val tool = PipelineExecuteTool(service, executor, executions, resultStore, resultUrls)
+    private val tool = PipelineExecuteTool(service, executor, executions, ownedResults(resultStore), resultUrls)
 
     private val args =
         McpArguments(
@@ -69,7 +70,7 @@ class PipelineExecuteToolTest {
     private fun lakeTool(): PipelineExecuteTool {
         val validator = mockk<PipelineValidator>()
         every { validator.writesManagedLake(any(), any()) } returns true
-        return PipelineExecuteTool(McpFixtures.pipelineService(pipelines, validator), executor, executions, resultStore, resultUrls)
+        return PipelineExecuteTool(McpFixtures.pipelineService(pipelines, validator), executor, executions, ownedResults(resultStore), resultUrls)
     }
 
     @Test
@@ -109,7 +110,7 @@ class PipelineExecuteToolTest {
 
     private fun result(
         status: ExecutionStatus = ExecutionStatus.SUCCESS,
-        resultRef: String? = "dp:result:${McpFixtures.EXECUTION_ID}",
+        resultRef: ResultReference? = ResultReference.ExecutionSpecific(McpFixtures.EXECUTION_ID),
     ) = ExecutionResult(
         executionId = McpFixtures.EXECUTION_ID,
         status = status,
@@ -122,8 +123,7 @@ class PipelineExecuteToolTest {
 
     private fun view() =
         StoredResultView(
-            key = "dp:result:${McpFixtures.EXECUTION_ID}",
-            executionId = McpFixtures.EXECUTION_ID,
+            reference = ResultReference.ExecutionSpecific(McpFixtures.EXECUTION_ID),
             schema = listOf(ColumnSchema(name = "total", type = LogicalType.BIGDECIMAL, scale = 2, nullable = false)),
             firstPage = listOf(listOf("12345.67")),
             totalRows = 42,
@@ -135,7 +135,7 @@ class PipelineExecuteToolTest {
     fun `the result mirrors data_ready - schema, first page, totals, url and expiry`() {
         storedPipeline()
         coEvery { executor.execute(any()) } returns result()
-        every { resultStore.describe("dp:result:${McpFixtures.EXECUTION_ID}") } returns view()
+        every { resultStore.describe(ResultReference.ExecutionSpecific(McpFixtures.EXECUTION_ID)) } returns view()
 
         @Suppress("UNCHECKED_CAST")
         val payload = tool.call(args, ctx) as Map<String, Any?>
@@ -357,7 +357,7 @@ class PipelineExecuteToolTest {
                 service,
                 executor,
                 executions,
-                resultStore,
+                ownedResults(resultStore),
                 resultUrls,
                 resultConfig = ResultConfig(ttlDefaultSeconds = 900),
             ).call(args, ctx) as Map<String, Any?>
@@ -394,7 +394,7 @@ class PipelineExecuteToolTest {
         val request = slot<ExecuteRequest>()
         coEvery { runner.run(capture(request), any()) } returns result(resultRef = null)
         val withRunner =
-            PipelineExecuteTool(service, executor, executions, resultStore, resultUrls, executionRunner = runner)
+            PipelineExecuteTool(service, executor, executions, ownedResults(resultStore), resultUrls, executionRunner = runner)
 
         @Suppress("UNCHECKED_CAST")
         val payload = withRunner.call(args, ctx) as Map<String, Any?>
@@ -416,7 +416,7 @@ class PipelineExecuteToolTest {
         coEvery { executor.execute(any()) } returns result(resultRef = null)
         val sink = mockk<co.datapipelines.auth.AuditEventSink>(relaxed = true)
         val withAudit =
-            PipelineExecuteTool(service, executor, executions, resultStore, resultUrls, launchAudit = sink)
+            PipelineExecuteTool(service, executor, executions, ownedResults(resultStore), resultUrls, launchAudit = sink)
 
         withAudit.call(args, ctx)
 
@@ -439,7 +439,7 @@ class PipelineExecuteToolTest {
         val sink = mockk<co.datapipelines.auth.AuditEventSink>()
         every { sink.log(any(), any(), any(), any(), any(), any()) } throws RuntimeException("audit store down")
         val withAudit =
-            PipelineExecuteTool(service, executor, executions, resultStore, resultUrls, launchAudit = sink)
+            PipelineExecuteTool(service, executor, executions, ownedResults(resultStore), resultUrls, launchAudit = sink)
 
         @Suppress("UNCHECKED_CAST")
         val payload = withAudit.call(args, ctx) as Map<String, Any?>

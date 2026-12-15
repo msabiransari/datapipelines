@@ -16,6 +16,7 @@ import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.ownedResults
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
@@ -146,7 +147,7 @@ class PublishedEndpointRequestPathTest {
             readOnlyRule = mockk<ReadOnlyPipelineRule>(),
             pipelines = mockk(),
             runner = mockk(),
-            resultStore = mockk(),
+            results = ownedResults(mockk()),
             resultUrls = { "https://dp.test/api/v1/executions/$it/result" },
             resultConfig = ResultConfig(),
             endpointsProperties = EndpointsProperties(),

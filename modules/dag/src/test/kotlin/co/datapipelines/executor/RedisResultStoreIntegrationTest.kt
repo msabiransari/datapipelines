@@ -53,12 +53,12 @@ class RedisResultStoreIntegrationTest {
 
             val stored = store.materialize(executionId, rows(1, 3), Dialect.H2, TTL_SECONDS)
 
-            stored.key shouldBe "dp:result:$executionId"
+            stored.reference.locator shouldBe "dp:result:$executionId"
             stored.totalRows shouldBe 3
             (stored.bytes > 0).shouldBeTrue()
 
-            val view = store.describe(stored.key).shouldNotBeNull()
-            view.executionId shouldBe executionId
+            val view = store.describe(stored.reference).shouldNotBeNull()
+            view.reference shouldBe stored.reference
             view.totalRows shouldBe 3
             view.schema.map { it.name } shouldBe listOf("n", "label", "big")
             view.schema.map { it.type } shouldBe
@@ -71,24 +71,24 @@ class RedisResultStoreIntegrationTest {
         }
 
     @Test
-    fun `keyFor publishes the same key materialize returns, and describe and page accept it`() =
+    fun `an execution names its own content without the store, and describe and page accept it`() =
         runBlocking<Unit> {
             // What a surface holding only an execution id needs (rest-api §7.2): it never saw the
-            // StoredResult, so the key it reads with must come from the store, not from a literal.
+            // StoredResult, so the reference it reads with is built from the id alone.
             val executionId = UUID.randomUUID()
             val store = store()
 
             val stored = store.materialize(executionId, rows(1, 4), Dialect.H2, TTL_SECONDS)
 
-            val key = store.keyFor(executionId)
-            key shouldBe "dp:result:$executionId"
-            key shouldBe stored.key
+            val key = ResultReference.ExecutionSpecific(executionId)
+            key.locator shouldBe "dp:result:$executionId"
+            key shouldBe stored.reference
             store.describe(key).shouldNotBeNull().totalRows shouldBe 4
             val tail = store.page(key, offset = 2, limit = 2).shouldNotBeNull()
             tail.rows.map { it[0] } shouldBe listOf(3, 4)
             // Total and side-effect free: it answers for an execution that never stored anything,
             // and the absence shows up as a null read rather than as a bad key.
-            store.describe(store.keyFor(UUID.randomUUID())).shouldBeNull()
+            store.describe(ResultReference.ExecutionSpecific(UUID.randomUUID())).shouldBeNull()
         }
 
     @Test
@@ -97,9 +97,9 @@ class RedisResultStoreIntegrationTest {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 10), Dialect.H2, TTL_SECONDS)
 
-            val first = store.page(stored.key, offset = 0, limit = 4).shouldNotBeNull()
-            val second = store.page(stored.key, offset = 4, limit = 4).shouldNotBeNull()
-            val tail = store.page(stored.key, offset = 8, limit = 4).shouldNotBeNull()
+            val first = store.page(stored.reference, offset = 0, limit = 4).shouldNotBeNull()
+            val second = store.page(stored.reference, offset = 4, limit = 4).shouldNotBeNull()
+            val tail = store.page(stored.reference, offset = 8, limit = 4).shouldNotBeNull()
 
             first.rows.map { it[0] } shouldBe listOf(1, 2, 3, 4)
             second.rows.map { it[0] } shouldBe listOf(5, 6, 7, 8)
@@ -115,7 +115,7 @@ class RedisResultStoreIntegrationTest {
             val store = store(ResultConfig(pageSizeRows = 3))
             val stored = store.materialize(UUID.randomUUID(), rows(1, 10), Dialect.H2, TTL_SECONDS)
 
-            val view = store.describe(stored.key).shouldNotBeNull()
+            val view = store.describe(stored.reference).shouldNotBeNull()
             view.firstPage.size shouldBe 3
             view.totalRows shouldBe 10
             view.hasMore.shouldBeTrue()
@@ -133,7 +133,7 @@ class RedisResultStoreIntegrationTest {
 
             // §6.4.2 step 3: the partial result is discarded, so nothing is readable afterwards —
             // and neither key is left behind to occupy memory until its TTL.
-            store.describe("dp:result:$executionId").shouldBeNull()
+            store.describe(ResultReference.ExecutionSpecific(executionId)).shouldBeNull()
             redis.hasKey("dp:result:$executionId:rows") shouldBe false
             redis.hasKey("dp:result:$executionId:meta") shouldBe false
         }
@@ -144,8 +144,8 @@ class RedisResultStoreIntegrationTest {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 1_500), Dialect.H2, TTL_SECONDS)
 
-            val rowsTtl = redis.getExpire("${stored.key}:rows")
-            val metaTtl = redis.getExpire("${stored.key}:meta")
+            val rowsTtl = redis.getExpire("${stored.reference.locator}:rows")
+            val metaTtl = redis.getExpire("${stored.reference.locator}:meta")
 
             (rowsTtl in 1..TTL_SECONDS).shouldBeTrue()
             (metaTtl in 1..TTL_SECONDS).shouldBeTrue()
@@ -155,8 +155,8 @@ class RedisResultStoreIntegrationTest {
     fun `an unknown or expired key reads as absent rather than as an empty result`() {
         val store = store()
 
-        store.describe("dp:result:${UUID.randomUUID()}").shouldBeNull()
-        store.page("dp:result:${UUID.randomUUID()}", 0, 10).shouldBeNull()
+        store.describe(ResultReference.ExecutionSpecific(UUID.randomUUID())).shouldBeNull()
+        store.page(ResultReference.ExecutionSpecific(UUID.randomUUID()), 0, 10).shouldBeNull()
     }
 
     @Test
@@ -164,13 +164,13 @@ class RedisResultStoreIntegrationTest {
         runBlocking<Unit> {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 5), Dialect.H2, TTL_SECONDS)
-            store.describe(stored.key).shouldNotBeNull()
+            store.describe(stored.reference).shouldNotBeNull()
 
-            redis.delete("${stored.key}:rows") shouldBe true
+            redis.delete("${stored.reference.locator}:rows") shouldBe true
 
-            redis.hasKey("${stored.key}:meta") shouldBe true
-            store.describe(stored.key).shouldBeNull()
-            store.page(stored.key, 0, 10).shouldBeNull()
+            redis.hasKey("${stored.reference.locator}:meta") shouldBe true
+            store.describe(stored.reference).shouldBeNull()
+            store.page(stored.reference, 0, 10).shouldBeNull()
         }
 
     @Test
@@ -181,13 +181,13 @@ class RedisResultStoreIntegrationTest {
                 val store = RedisResultStore(probed, ResultConfig())
                 val stored = store.materialize(UUID.randomUUID(), rows(1, 5), Dialect.H2, TTL_SECONDS)
 
-                probed.arm("${stored.key}:rows")
-                withClue("describe, losing $lose") { store.describe(stored.key).shouldBeNull() }
+                probed.arm("${stored.reference.locator}:rows")
+                withClue("describe, losing $lose") { store.describe(stored.reference).shouldBeNull() }
                 probed.lost shouldBe lose.size.toLong()
 
                 val again = store.materialize(UUID.randomUUID(), rows(1, 5), Dialect.H2, TTL_SECONDS)
-                probed.arm("${again.key}:rows")
-                withClue("page, losing $lose") { store.page(again.key, 2, 10).shouldBeNull() }
+                probed.arm("${again.reference.locator}:rows")
+                withClue("page, losing $lose") { store.page(again.reference, 2, 10).shouldBeNull() }
                 probed.lost shouldBe lose.size.toLong()
             }
         }
@@ -198,14 +198,14 @@ class RedisResultStoreIntegrationTest {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 5), Dialect.H2, TTL_SECONDS)
 
-            val first = store.describe(stored.key, firstPageRows = 2).shouldNotBeNull()
+            val first = store.describe(stored.reference, firstPageRows = 2).shouldNotBeNull()
             first.firstPage.size shouldBe 2
-            val tail = store.page(stored.key, 3, 10).shouldNotBeNull()
+            val tail = store.page(stored.reference, 3, 10).shouldNotBeNull()
             tail.rows.size shouldBe 2
-            val beyond = store.page(stored.key, 5, 10).shouldNotBeNull()
+            val beyond = store.page(stored.reference, 5, 10).shouldNotBeNull()
             beyond.rows shouldBe emptyList()
             beyond.totalRows shouldBe 5L
-            val farBeyond = store.page(stored.key, 50, 10).shouldNotBeNull()
+            val farBeyond = store.page(stored.reference, 50, 10).shouldNotBeNull()
             farBeyond.rows shouldBe emptyList()
         }
 
@@ -215,11 +215,11 @@ class RedisResultStoreIntegrationTest {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 0), Dialect.H2, TTL_SECONDS)
 
-            redis.hasKey("${stored.key}:rows") shouldBe false
-            val view = store.describe(stored.key).shouldNotBeNull()
+            redis.hasKey("${stored.reference.locator}:rows") shouldBe false
+            val view = store.describe(stored.reference).shouldNotBeNull()
             view.totalRows shouldBe 0L
             view.firstPage shouldBe emptyList()
-            store.page(stored.key, 0, 10).shouldNotBeNull().rows shouldBe emptyList()
+            store.page(stored.reference, 0, 10).shouldNotBeNull().rows shouldBe emptyList()
         }
 
     @Test
@@ -228,10 +228,10 @@ class RedisResultStoreIntegrationTest {
             val store = store()
             val stored = store.materialize(UUID.randomUUID(), rows(1, 2), Dialect.H2, TTL_SECONDS)
 
-            store.discard(stored.key)
+            store.discard(stored.reference)
 
-            store.describe(stored.key).shouldBeNull()
-            redis.hasKey("${stored.key}:rows") shouldBe false
+            store.describe(stored.reference).shouldBeNull()
+            redis.hasKey("${stored.reference.locator}:rows") shouldBe false
         }
 
     @Test
@@ -247,7 +247,7 @@ class RedisResultStoreIntegrationTest {
 
             second.totalRows shouldBe 2
             store
-                .describe(second.key)
+                .describe(second.reference)
                 .shouldNotBeNull()
                 .firstPage.size shouldBe 2
         }
@@ -269,12 +269,12 @@ class RedisResultStoreIntegrationTest {
 
             val stored = store.materializeRows(executionId, schema, data.asSequence(), TTL_SECONDS)
 
-            stored.key shouldBe "dp:result:$executionId"
+            stored.reference.locator shouldBe "dp:result:$executionId"
             stored.totalRows shouldBe 5
             (stored.bytes > 0).shouldBeTrue()
 
-            val view = store.describe(stored.key).shouldNotBeNull()
-            view.executionId shouldBe executionId
+            val view = store.describe(stored.reference).shouldNotBeNull()
+            view.reference shouldBe stored.reference
             view.totalRows shouldBe 5
             view.schema.map { it.name } shouldBe listOf("n", "label", "big")
             // Same egress encoding as materialize: INTEGER a JSON number, BIGINTEGER a string.
@@ -287,7 +287,7 @@ class RedisResultStoreIntegrationTest {
                     listOf(5, "r5", "5"),
                 )
 
-            val tail = store.page(stored.key, offset = 3, limit = 5).shouldNotBeNull()
+            val tail = store.page(stored.reference, offset = 3, limit = 5).shouldNotBeNull()
             tail.rows shouldBe listOf(listOf(4, "r4", "4"), listOf(5, "r5", "5"))
             tail.totalRows shouldBe 5
             tail.hasMore shouldBe false
@@ -304,7 +304,7 @@ class RedisResultStoreIntegrationTest {
                 store.materializeRows(executionId, schema, (1..5_000).map { listOf(it) }.asSequence(), TTL_SECONDS)
             }.code shouldBe PipelineErrorCodes.Result.TOO_LARGE
 
-            store.describe("dp:result:$executionId").shouldBeNull()
+            store.describe(ResultReference.ExecutionSpecific(executionId)).shouldBeNull()
             redis.hasKey("dp:result:$executionId:rows") shouldBe false
             redis.hasKey("dp:result:$executionId:meta") shouldBe false
         }

@@ -10,11 +10,13 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.metrics.WebMetrics
+import co.datapipelines.web.ownedResults
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -32,12 +34,12 @@ class ResultCursorTest {
     private val executions = mockk<ExecutionRepository>()
     private val resultStore = mockk<ResultStore>()
     private val cursor =
-        ResultCursor(executions, resultStore, ResultConfig(pageSizeRows = 3, pageMaxRows = 10), WebMetrics(SimpleMeterRegistry()))
+        ResultCursor(executions, ownedResults(resultStore), ResultConfig(pageSizeRows = 3, pageMaxRows = 10), WebMetrics(SimpleMeterRegistry()))
 
     private val owner = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
     private val workspaceId = UUID.randomUUID()
-    private val key = "dp:result:$executionId"
+    private val key = ResultReference.ExecutionSpecific(executionId)
 
     private fun principal(
         userId: UUID = owner,
@@ -101,7 +103,7 @@ class ResultCursorTest {
     @Test
     fun `admin reads any execution`() {
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS, executedBy = UUID.randomUUID())
-        cursor.readable(executionId, principal(userId = UUID.randomUUID(), workspaceAdmin = true)).status shouldBe
+        cursor.readable(executionId, principal(userId = UUID.randomUUID(), workspaceAdmin = true)).record.status shouldBe
             ExecutionStatus.SUCCESS
     }
 
@@ -153,7 +155,6 @@ class ResultCursorTest {
     @Test
     fun `an expired result is 410 expired`() {
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns key
         every { resultStore.page(key, 0L, 3) } returns null
         shouldThrow<ApiException> { cursor.jsonPage(cursor.readable(executionId, principal()), 0L, null) }
             .code shouldBe "result.expired"
@@ -164,9 +165,8 @@ class ResultCursorTest {
         val expires = Instant.parse("2026-08-05T14:35:02Z")
         val schema = listOf(ColumnSchema("customer_id", LogicalType.INTEGER))
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns key
         every { resultStore.page(key, 0L, 3) } returns
-            ResultPage(executionId, schema, listOf(listOf(1), listOf(2)), 0L, 3, 5, expires)
+            ResultPage(schema, listOf(listOf(1), listOf(2)), 0L, 3, 5, expires)
 
         val page = cursor.jsonPage(cursor.readable(executionId, principal()), 0L, null)
         page["row_count"] shouldBe 2
@@ -185,11 +185,10 @@ class ResultCursorTest {
                 ColumnSchema("note", LogicalType.STRING),
             )
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns key
         every { resultStore.page(key, 0L, 10) } returns
-            ResultPage(executionId, schema, listOf(listOf(1, "12345.67", "a,b"), listOf(2, "9.10", null)), 0L, 10, 3, expires)
+            ResultPage(schema, listOf(listOf(1, "12345.67", "a,b"), listOf(2, "9.10", null)), 0L, 10, 3, expires)
         every { resultStore.page(key, 2L, 10) } returns
-            ResultPage(executionId, schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 10, 3, expires)
+            ResultPage(schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 10, 3, expires)
 
         val out = ByteArrayOutputStream()
         cursor.writeCsv(cursor.readable(executionId, principal()), out)
@@ -207,10 +206,8 @@ class ResultCursorTest {
                 ColumnSchema("amount", LogicalType.BIGDECIMAL, 18, 2),
             )
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.keyFor(executionId) } returns key
         every { resultStore.page(key, 0L, 10) } returns
             ResultPage(
-                executionId,
                 schema,
                 listOf(
                     listOf("=HYPERLINK(\"http://evil\")", "9.10"),

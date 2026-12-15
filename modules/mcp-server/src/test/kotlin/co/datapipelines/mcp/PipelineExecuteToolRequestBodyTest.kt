@@ -4,7 +4,6 @@ import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionResult
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineExecutionSnapshot
@@ -41,7 +40,7 @@ class PipelineExecuteToolRequestBodyTest {
             McpFixtures.pipelineService(pipelines),
             executor,
             mockk(relaxed = true),
-            mockk<ResultStore>(),
+            ownedResults(mockk()),
             ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" },
             bodyDecoder = StructuredBodyDecoder(StructuredBodyLimits(maxBytes = BOUND.toLong(), maxDepth = 4)),
         )
