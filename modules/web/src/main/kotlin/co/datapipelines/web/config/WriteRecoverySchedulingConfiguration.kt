@@ -3,6 +3,8 @@ package co.datapipelines.web.config
 import co.datapipelines.application.transition.WriteRecoveryRuntime
 import co.datapipelines.application.transition.WriteRecoveryTickReport
 import co.datapipelines.persistence.FailureShape
+import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
@@ -73,8 +75,14 @@ class WriteRecoveryMetrics(
     private val overrunMs = AtomicLong()
 
     init {
-        registry.gauge(BACKLOG_GAUGE, backlogMs) { it.get().toDouble() / MILLIS_PER_SECOND }
-        registry.gauge(OVERRUN_GAUGE, overrunMs) { it.get().toDouble() / MILLIS_PER_SECOND }
+        Gauge
+            .builder(BACKLOG_GAUGE, backlogMs) { it.get().toDouble() / MILLIS_PER_SECOND }
+            .description("Age in seconds of the oldest owed decision or pending access transition as of the last write recovery tick")
+            .register(registry)
+        Gauge
+            .builder(OVERRUN_GAUGE, overrunMs) { it.get().toDouble() / MILLIS_PER_SECOND }
+            .description("Seconds the last write recovery tick ran past its 10 s work budget")
+            .register(registry)
     }
 
     fun inactive() = tick(TICK_INACTIVE)
@@ -105,19 +113,37 @@ class WriteRecoveryMetrics(
     }
 
     private fun tick(outcome: String) {
-        registry.counter(TICK_COUNTER, OUTCOME_TAG, outcome).increment()
+        Counter
+            .builder(TICK_COUNTER)
+            .description("Write recovery scheduler ticks by outcome")
+            .tag(OUTCOME_TAG, outcome)
+            .register(registry)
+            .increment()
     }
 
-    private fun decisions(vararg counts: Pair<String, Int>) = count(DECISION_COUNTER, counts)
-
-    private fun transitions(vararg counts: Pair<String, Int>) = count(TRANSITION_COUNTER, counts)
-
-    private fun count(
-        name: String,
-        counts: Array<out Pair<String, Int>>,
-    ) {
+    private fun decisions(vararg counts: Pair<String, Int>) {
         for ((outcome, n) in counts) {
-            if (n > 0) registry.counter(name, OUTCOME_TAG, outcome).increment(n.toDouble())
+            if (n > 0) {
+                Counter
+                    .builder(DECISION_COUNTER)
+                    .description("Claimed write recovery decisions by outcome")
+                    .tag(OUTCOME_TAG, outcome)
+                    .register(registry)
+                    .increment(n.toDouble())
+            }
+        }
+    }
+
+    private fun transitions(vararg counts: Pair<String, Int>) {
+        for ((outcome, n) in counts) {
+            if (n > 0) {
+                Counter
+                    .builder(TRANSITION_COUNTER)
+                    .description("Pending access transitions handled by the write recovery completion phase")
+                    .tag(OUTCOME_TAG, outcome)
+                    .register(registry)
+                    .increment(n.toDouble())
+            }
         }
     }
 

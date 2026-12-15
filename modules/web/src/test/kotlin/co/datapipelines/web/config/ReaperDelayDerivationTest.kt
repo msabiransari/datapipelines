@@ -55,8 +55,9 @@ import java.util.concurrent.TimeUnit
  *
  * The pass bound itself is measured (the fifth case): the production pass over 1 000 live pools and 100 retiring
  * entries handed to the production closer, its slowest of several rounds printed for the handback and asserted an
- * order of magnitude inside the bound. The classpath case keeps the job count honest: seven `@Scheduled` methods,
- * including the reader keeper on its own scheduler, including conditional settlement; the lake-disabled application runs six jobs.
+ * order of magnitude inside the bound. The classpath case keeps the job count honest: eight `@Scheduled` methods,
+ * including the reader keeper on its own scheduler, conditional settlement, and internal write recovery (#1286);
+ * the lake-disabled application runs seven jobs.
  */
 class ReaperDelayDerivationTest {
     @Test
@@ -270,7 +271,7 @@ class ReaperDelayDerivationTest {
 
         /** Spring's registrar resolves an unnamed `@Scheduled` to the bean of this name (`ScheduledAnnotationBeanPostProcessor`). */
         const val DEFAULT_SCHEDULER_BEAN = "taskScheduler"
-        const val JOB_COUNT = 7
+        const val JOB_COUNT = 8
         const val EXPECTED_DELAY_SECONDS = 7L
         const val EXPECTED_DEADLINE_SECONDS = 65L
         const val HIKARI_DEFAULT_CONNECTION_TIMEOUT_SECONDS = 30L
