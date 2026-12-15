@@ -18,7 +18,7 @@ internal object SettingsRules {
     private val STATEMENT_NODE_TYPES = setOf(NodeType.DQL, NodeType.DML, NodeType.DDL)
 
     private const val RESULT_OUTPUT_REASON_NO_CALLER_OUTPUT = "no_caller_output"
-    private const val RESULT_OUTPUT_REASON_INELIGIBLE_GRAPH = "ineligible_graph"
+    internal const val RESULT_OUTPUT_REASON_INELIGIBLE_GRAPH = "ineligible_graph"
 
     fun check(
         pipeline: Pipeline,
@@ -39,7 +39,8 @@ internal object SettingsRules {
      * 1. Refuse `cache: true` or explicit `retention` when the pipeline has no caller output (`no_caller_output`,
      *    given precedence over `ineligible_graph`).
      * 2. Otherwise refuse `cache: true` (`ineligible_graph`) when any local node has type DML or DDL,
-     *    output of type [NodeOutput.Datasource], or non-null `delivery`. No other local predicate emits this reason.
+     *    output of type [NodeOutput.Datasource], or non-null `delivery`. No other local predicate emits this reason;
+     *    what the graph reads and what its children do is [ResultReuseRules]' verdict, with the same reason (#1288).
      */
     private fun checkResultSettings(
         pipeline: Pipeline,
@@ -63,7 +64,7 @@ internal object SettingsRules {
             )
             return
         }
-        if (result.cacheEnabled && hasLocalCacheExclusion(pipeline)) {
+        if (result.cacheEnabled && pipeline.nodes.any { it.writesOutsideTheResult() }) {
             into.add(
                 Validation.RESULT_OUTPUT_INVALID,
                 "settings.result.cache",
@@ -72,14 +73,6 @@ internal object SettingsRules {
             )
         }
     }
-
-    private fun hasLocalCacheExclusion(pipeline: Pipeline): Boolean =
-        pipeline.nodes.any { node ->
-            node.type == NodeType.DML ||
-                node.type == NodeType.DDL ||
-                node.output is NodeOutput.Datasource ||
-                node.delivery != null
-        }
 
     /**
      * §12.8 / §5.3 (156, #2) — `settings.query_timeout_seconds` (the pipeline-wide statement

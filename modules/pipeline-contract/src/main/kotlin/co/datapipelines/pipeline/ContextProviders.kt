@@ -168,18 +168,23 @@ fun Pipeline.sampleContext(
  * Every Context key the BODY names outside SQL: a `"$key"` in a CALCULATOR's or SCRIPT's `inputs` (list elements
  * included) and a whole `"${key}"` in a PIPELINE node's `parameters`.
  */
-fun Pipeline.referencedContextKeys(): Set<String> {
-    val inputs =
-        nodes
-            .flatMap { it.inputs.orEmpty().values }
+fun Pipeline.referencedContextKeys(): Set<String> = nodes.flatMapTo(LinkedHashSet()) { it.referencedContextKeys() }
+
+/** [Pipeline.referencedContextKeys] for one node. */
+internal fun Node.referencedContextKeys(): Set<String> {
+    val read =
+        inputs
+            .orEmpty()
+            .values
             .flatMap { value -> if (value.isArray) value.toList() else listOf(value) }
             .filter { it.isTextual }
             .map { it.asText() }
             .filter { it.startsWith("$") }
             .map { it.substring(1) }
     val arguments =
-        nodes
-            .flatMap { it.parameters.orEmpty().values }
+        parameters
+            .orEmpty()
+            .values
             .filter { it.isTextual }
             .mapNotNull {
                 CompositionRules.PARAMETER_REFERENCE
@@ -187,5 +192,5 @@ fun Pipeline.referencedContextKeys(): Set<String> {
                     ?.groupValues
                     ?.get(1)
             }
-    return LinkedHashSet(inputs + arguments)
+    return LinkedHashSet(read + arguments)
 }

@@ -78,6 +78,11 @@ class PipelineValidator(
      */
     private val nodeQueryTimeoutMaxSeconds: Int = DEFAULT_NODE_QUERY_TIMEOUT_MAX_SECONDS,
     /**
+     * #1288 — the template half of the reuse rule ([ResultReuseRules]). The default finds nothing, which is a test's
+     * shape; `web` passes the scan, and a wiring test asserts it.
+     */
+    volatileReads: VolatileTemplateReads = VolatileTemplateReads { _, _ -> emptyList() },
+    /**
      * The calculator-catalog lookup (121) — the registry is a deployment constant, so production
      * constructs this class unchanged; a test injects a fixture kind through the seam, exactly as
      * [orgContext] above established. Threaded to the two rule groups that resolve kinds:
@@ -85,6 +90,8 @@ class PipelineValidator(
      */
     private val calculatorKinds: (String) -> CalculatorKind? = CalculatorRegistry::find,
 ) {
+    private val reuseGraph = ResultReuseGraph(pipelines, templates, volatileReads, maxCompositionDepth)
+
     /**
      * Derived metadata outside the portable body. Execute admission rechecks it so an edited
      * pinned child draft cannot hide a managed write behind its parent's older stored flag.
@@ -133,6 +140,7 @@ class PipelineValidator(
         // rules establish — a value-mode SCRIPT's `context_key` is a writer of the same kind.
         ScriptRules.check(pipeline, providers, templates, workspaceId, collector)
         LakeDeliveryRules.check(pipeline, datasources, workspaceId, collector)
+        ResultReuseRules.check(pipeline, reuseGraph, workspaceId, collector)
         return collector.toResult()
     }
 
