@@ -110,6 +110,22 @@ class RedisResultBudgetTracker(
             .toList()
     }
 
+    override fun trackedWorkspacesAfter(
+        afterWorkspace: UUID?,
+        maxWorkspaces: Int,
+    ): List<UUID> {
+        val ordered =
+            redis
+                .opsForSet()
+                .members(WORKSPACES_KEY)
+                .orEmpty()
+                .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+                .sortedBy(UUID::toString)
+        // By value, not by position: the previous pass may have emptied and removed workspaces.
+        val (inspected, following) = ordered.partition { afterWorkspace != null && it.toString() <= afterWorkspace.toString() }
+        return (following + inspected).take(maxWorkspaces)
+    }
+
     override fun pruneExpired(
         workspaceId: UUID,
         maxEntries: Int,
@@ -138,6 +154,30 @@ class RedisResultBudgetTracker(
         if (maxEntries <= 0) return emptyList()
         val members = redis.opsForZSet().range(retainedKey(workspaceId), 0, (maxEntries - 1).toLong()).orEmpty()
         return members.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+    }
+
+    override fun retainedExecutionsAfter(
+        workspaceId: UUID,
+        cursor: RetainedCursor?,
+        maxEntries: Int,
+    ): RetainedBatch {
+        if (maxEntries <= 0) return RetainedBatch(emptyList(), cursor)
+        val reply =
+            redis
+                .execute(
+                    RETAINED_AFTER_SCRIPT,
+                    listOf(retainedKey(workspaceId)),
+                    maxEntries.toString(),
+                    (cursor?.expiresAtMs ?: 0L).toString(),
+                    cursor?.member.orEmpty(),
+                ).orEmpty()
+                .map { it.toString() }
+        val indexed = reply.firstOrNull()?.toLong() ?: 0L
+        val entries = reply.drop(1).chunked(2) { (member, score) -> RetainedCursor(score.toDouble().toLong(), member) }
+        return RetainedBatch(
+            executionIds = entries.mapNotNull { runCatching { UUID.fromString(it.member) }.getOrNull() },
+            nextCursor = if (indexed <= maxEntries) null else entries.lastOrNull(),
+        )
     }
 
     private fun workspaceKeys(workspaceId: UUID): List<String> =
@@ -274,6 +314,59 @@ class RedisResultBudgetTracker(
                 return count
                 """.trimIndent(),
                 Long::class.java,
+            )
+
+        /**
+         * Reads the index size, then up to `maxEntries` (member, score) pairs after the cursor, wrapping to the
+         * start. Entries often share one expiry, so the position is (score, member), never the score alone. When
+         * the cursor's entry is gone or moved, its place among the members of that score is found by bisection.
+         */
+        private val RETAINED_AFTER_SCRIPT =
+            DefaultRedisScript(
+                """
+                local retained = KEYS[1]
+                local maxEntries = tonumber(ARGV[1])
+                local score = ARGV[2]
+                local member = ARGV[3]
+                local card = redis.call('ZCARD', retained)
+                local out = {tostring(card)}
+                if card == 0 then
+                    return out
+                end
+
+                local start = 0
+                if member ~= '' then
+                    local current = redis.call('ZSCORE', retained, member)
+                    if current and tonumber(current) == tonumber(score) then
+                        start = redis.call('ZRANK', retained, member) + 1
+                    else
+                        local low = redis.call('ZCOUNT', retained, '-inf', '(' .. score)
+                        local high = low + redis.call('ZCOUNT', retained, score, score)
+                        while low < high do
+                            local mid = math.floor((low + high) / 2)
+                            if redis.call('ZRANGE', retained, mid, mid)[1] <= member then
+                                low = mid + 1
+                            else
+                                high = mid
+                            end
+                        end
+                        start = low
+                    end
+                end
+
+                local take = math.min(maxEntries, card)
+                for _, v in ipairs(redis.call('ZRANGE', retained, start, start + take - 1, 'WITHSCORES')) do
+                    table.insert(out, v)
+                end
+                local missing = take - (#out - 1) / 2
+                if missing > 0 then
+                    for _, v in ipairs(redis.call('ZRANGE', retained, 0, missing - 1, 'WITHSCORES')) do
+                        table.insert(out, v)
+                    end
+                end
+                return out
+                """.trimIndent(),
+                List::class.java,
             )
 
         private val PRUNE_SCRIPT =

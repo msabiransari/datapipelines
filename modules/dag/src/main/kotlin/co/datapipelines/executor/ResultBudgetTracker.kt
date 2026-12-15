@@ -14,6 +14,19 @@ sealed interface BudgetReservationOutcome {
     ) : BudgetReservationOutcome
 }
 
+/** A position in a workspace's expiry index, ordered by expiry and then by member (#1287). */
+data class RetainedCursor(
+    val expiresAtMs: Long,
+    val member: String,
+)
+
+/** One bounded read of a workspace's expiry index (#1287). */
+data class RetainedBatch(
+    val executionIds: List<UUID>,
+    /** Where the next read continues; null when this one held the whole index. */
+    val nextCursor: RetainedCursor?,
+)
+
 /**
  * Per-workspace atomic capacity accounting and bounded expiry index for policy-controlled results (#1287).
  *
@@ -51,6 +64,15 @@ interface ResultBudgetTracker {
     /** Lists up to [maxWorkspaces] workspace IDs currently holding tracked policy-controlled entries. */
     fun trackedWorkspaces(maxWorkspaces: Int): List<UUID>
 
+    /**
+     * Up to [maxWorkspaces] tracked workspaces following [afterWorkspace] in one fixed order, continuing from
+     * the start when the end is reached and never naming one twice. The default has no position to resume from.
+     */
+    fun trackedWorkspacesAfter(
+        afterWorkspace: UUID?,
+        maxWorkspaces: Int,
+    ): List<UUID> = trackedWorkspaces(maxWorkspaces)
+
     /** Prunes expired inflight/retained entries for [workspaceId] and returns expired execution IDs removed. */
     fun pruneExpired(
         workspaceId: UUID,
@@ -62,6 +84,17 @@ interface ResultBudgetTracker {
         workspaceId: UUID,
         maxEntries: Int,
     ): List<UUID>
+
+    /**
+     * Up to [maxEntries] retained executions of [workspaceId] following [cursor] in the expiry index, continuing
+     * from the start when the end is reached and never naming one twice. [cursor]'s own entry may be gone or
+     * moved meanwhile. The default has no position to resume from.
+     */
+    fun retainedExecutionsAfter(
+        workspaceId: UUID,
+        cursor: RetainedCursor?,
+        maxEntries: Int,
+    ): RetainedBatch = RetainedBatch(retainedExecutions(workspaceId, maxEntries), nextCursor = null)
 
     companion object {
         /** No-op implementation for unit tests that do not exercise Redis budget tracking. */
