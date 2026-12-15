@@ -57,14 +57,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
-/** How a [ScriptedWriter] answers for one datasource. */
+/** How a [ControlledWriter] answers for one datasource. */
 internal enum class WriterMode { NORMAL, UNAVAILABLE, QUARANTINE, HANG }
 
 /**
  * A controlled writer adapter: the receipts a writer database would hold, keyed by decision id, with the same
  * uniqueness rule (the first terminal outcome wins) and per-datasource impairment. Counts calls and concurrency.
  */
-internal class ScriptedWriter : WriterSettlement {
+internal class ControlledWriter : WriterSettlement {
     val receipts = ConcurrentHashMap<UUID, WriterSettlementOutcome>()
     val modes = ConcurrentHashMap<String, WriterMode>()
     val lookups = AtomicInteger()
@@ -278,7 +278,7 @@ internal class TransitionFixture(
     val digests = WriteAdmissionDigests(ByteArray(32) { (it + 41).toByte() })
     val runtimeFactory = WriteAdmissionRuntimeFactory(jdbc, digests, WriteAdmissionRepository(jdbc), WriterSettlementVerifier(), clock)
     val authority = ScriptedAuthority()
-    val writer = ScriptedWriter()
+    val writer = ControlledWriter()
     val eligibility = ScriptedEligibility()
     val applier = ScriptedApplier()
     val issuance = CountingIssuance()
