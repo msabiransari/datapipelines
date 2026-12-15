@@ -1,6 +1,7 @@
 package co.datapipelines.pipeline
 
 import co.datapipelines.typesystem.StagingEngine
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonInclude
@@ -8,19 +9,88 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.JsonNode
 
 /**
+ * Named result-retention profiles (pipeline-contract §5.4, #1287).
+ *
+ * Case-sensitive uppercase wire names. Operators bind durations and policies locally under
+ * `datapipelines.result.retention.*` — only the profile name travels with a pipeline definition.
+ */
+enum class ResultRetentionProfile(
+    val wire: String,
+) {
+    SHORT("SHORT"),
+    STANDARD("STANDARD"),
+    LONG("LONG"),
+    EXTENDED("EXTENDED"),
+    ;
+
+    companion object {
+        val WIRE_VALUES: List<String> = entries.map { it.wire }
+
+        /** Strict case-sensitive wire lookup; returns null for any unknown or wrong-case spelling. */
+        fun fromWireOrNull(raw: String?): ResultRetentionProfile? = entries.firstOrNull { it.wire == raw }
+    }
+}
+
+/**
+ * Pipeline-level result reuse and retention declaration (`settings.result`, pipeline-contract §5.4, #1287).
+ *
+ * Absence of [retention] is distinct from explicit [ResultRetentionProfile.SHORT] through parsing,
+ * canonical serialization, hashing, persistence, UI, MCP, import and promotion.
+ */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+data class ResultSettings(
+    @field:JsonProperty("cache") @get:JsonProperty("cache") @param:JsonProperty("cache")
+    val cache: Boolean? = null,
+    @field:JsonProperty("retention") @get:JsonProperty("retention") @param:JsonProperty("retention")
+    val retention: ResultRetentionProfile? = null,
+) {
+    /** True only when `cache: true` was declared. */
+    @get:JsonIgnore
+    val cacheEnabled: Boolean
+        get() = cache == true
+
+    /** True when the pipeline controls retention (either `cache: true` or an explicit `retention` profile). */
+    @get:JsonIgnore
+    val isPolicyControlled: Boolean
+        get() = cacheEnabled || retention != null
+
+    /** Effective retention profile when policy-controlled (`SHORT` when `cache: true` omits `retention`), else null. */
+    @get:JsonIgnore
+    val effectiveProfile: ResultRetentionProfile?
+        get() = retention ?: if (cacheEnabled) ResultRetentionProfile.SHORT else null
+
+    /**
+     * Canonical projection for storage and hashing:
+     * - `{}` / `{"cache":false}` → `null` (omitted)
+     * - `{"cache":false,"retention":"X"}` → `{"retention":"X"}`
+     * - `{"cache":true}` → `{"cache":true}` (absent retention stays absent)
+     * - `{"cache":true,"retention":"X"}` → unchanged
+     */
+    fun canonicalOrNull(): ResultSettings? =
+        when {
+            cache == true -> ResultSettings(cache = true, retention = retention)
+            retention != null -> ResultSettings(cache = null, retention = retention)
+            else -> null
+        }
+
+    companion object {
+        val ALLOWED_KEYS: List<String> = listOf("cache", "retention")
+    }
+}
+
+/**
  * Pipeline-level execution settings (pipeline-contract §5).
  *
  * Settings travel with the pipeline across environments (§5.2): the staging *engine choice*
  * is a property of the pipeline, while the connections it reaches are per-environment
- * config. Everything under §5.4 (parallelism, timeouts, cache sizes, default output format)
+ * config. Everything under §5.5 (parallelism, timeouts, cache sizes, default output format)
  * is deliberately out of scope for v1 and is not modelled here — an unknown settings key is
  * ignored on read (`ignoreUnknown`) so a v1.1 addition is not a breaking change.
  *
- * `NON_NULL` inclusion (156): [queryTimeoutSeconds] is genuinely absent on most pipelines, and
+ * `NON_NULL` inclusion (156): [queryTimeoutSeconds] and [result] are absent on most pipelines, and
  * the mapper carries no mapper-wide null-omission default ([PipelineJson] KDoc) — without this
- * annotation an absent setting would serialize as `"query_timeout_seconds": null`, moving every
- * existing pipeline's body hash the moment this field existed. [tempdb] is unaffected: it is
- * never null.
+ * annotation an absent setting would serialize as null, moving every existing pipeline's body hash
+ * the moment this field existed. [tempdb] is unaffected: it is never null.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -39,7 +109,36 @@ data class PipelineSettings(
      */
     @field:JsonProperty("query_timeout_seconds") @get:JsonProperty("query_timeout_seconds") @param:JsonProperty("query_timeout_seconds")
     val queryTimeoutSeconds: Int? = null,
-)
+    /**
+     * pipeline-contract §5.4 (#1287) — optional result reuse and retention declaration.
+     * Always canonicalized via [ResultSettings.canonicalOrNull] on deserialization and serialization.
+     */
+    @field:JsonIgnore @get:JsonIgnore
+    val result: ResultSettings? = null,
+) {
+    /** Canonical wire view of [result]: omitted when absent or `{}`/`{"cache":false}`. */
+    @get:JsonProperty("result")
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    internal val canonicalResult: ResultSettings?
+        get() = result?.canonicalOrNull()
+
+    fun canonicalized(): PipelineSettings = copy(result = result?.canonicalOrNull())
+
+    companion object {
+        @JvmStatic
+        @JsonCreator
+        fun fromJson(
+            @JsonProperty("tempdb") tempdb: TempdbSettings? = null,
+            @JsonProperty("query_timeout_seconds") queryTimeoutSeconds: Int? = null,
+            @JsonProperty("result") result: ResultSettings? = null,
+        ): PipelineSettings =
+            PipelineSettings(
+                tempdb = tempdb ?: TempdbSettings(),
+                queryTimeoutSeconds = queryTimeoutSeconds,
+                result = result?.canonicalOrNull(),
+            )
+    }
+}
 
 /**
  * Staging-engine configuration (§5.1).

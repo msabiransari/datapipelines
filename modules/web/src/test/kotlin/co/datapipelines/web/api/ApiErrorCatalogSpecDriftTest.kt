@@ -506,8 +506,11 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 555 → 558 with #1237: §13.7 gains `auth.mfa_required` (401),
          * `auth.authorization_unavailable` (503), and `auth.rate_limited` (429).
+         *
+         * 558 → 560 with #1287: §13.2 gains `pipeline.import.result_policy_conflict` (409) and
+         * §13.10 gains `result.policy_unavailable` (503).
          */
-        const val SECTION_13_ROW_COUNT = 558
+        const val SECTION_13_ROW_COUNT = 560
 
         /**
          * §12's distinct validation codes.
@@ -566,7 +569,10 @@ class ApiErrorCatalogSpecDriftTest {
          * 91 → 92 with #1124: §12.7's `end_user_parameter_shape` — a parameter named `end_user_id` that is
          * not a required, single STRING; 400 through the family default, landed in the SAME commit as its
          * constant.
+         *
+         * 92 → 95 with #1287: §12.8's `result_settings_invalid`, `result_output_invalid`, and
+         * `result_policy_invalid` — all 400 through the family default, landed in the SAME commit as their constants.
          */
-        const val SECTION_12_CODE_COUNT = 92
+        const val SECTION_12_CODE_COUNT = 95
     }
 }

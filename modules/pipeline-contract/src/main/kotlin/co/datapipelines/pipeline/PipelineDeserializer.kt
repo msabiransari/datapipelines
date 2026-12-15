@@ -62,7 +62,8 @@ class PipelineDeserializer(
         val failures = WireValueScan(tree).run()
         return if (failures.isEmpty()) {
             try {
-                DeserializationOutcome.Parsed(mapper.treeToValue(tree, Pipeline::class.java))
+                val parsed = mapper.treeToValue(tree, Pipeline::class.java)
+                DeserializationOutcome.Parsed(parsed.copy(settings = parsed.settings.canonicalized()))
             } catch (err: MismatchedInputException) {
                 WrongTypeRefusal.of(err)?.let { DeserializationOutcome.Rejected(ValidationResult(listOf(it))) } ?: throw err
             }
@@ -103,6 +104,7 @@ private class WireValueScan(
 
     fun run(): List<ValidationFailure> {
         scanEngine()
+        scanResultSettings()
         scanParameters()
         scanNodes()
         return failures.toList()
@@ -121,6 +123,94 @@ private class WireValueScan(
             )
         }
     }
+
+    /**
+     * §12.8 (#1287) — strict raw-tree scan of `settings.result` before Jackson binding.
+     * Rejects explicit nulls, wrong JSON types, string booleans, unknown nested properties,
+     * and unknown or wrong-case profile names without echoing any raw value.
+     */
+    private fun scanResultSettings() {
+        val settings = tree.path("settings")
+        if (!settings.isObject || !settings.has("result")) return
+        val result = settings.get("result")
+        when {
+            result.isNull -> {
+                resultSettingsInvalid("settings.result", "null", "settings.result must not be null; omit the block instead.")
+            }
+
+            !result.isObject -> {
+                resultSettingsInvalid("settings.result", "type", "settings.result must be a JSON object.")
+            }
+
+            else -> {
+                result.properties().forEach { (key, value) -> scanResultSettingProperty(key, value) }
+            }
+        }
+    }
+
+    private fun scanResultSettingProperty(
+        key: String,
+        value: JsonNode,
+    ) {
+        when (key) {
+            "cache" -> scanResultCache(value)
+            "retention" -> scanResultRetention(value)
+            else -> {
+                val safePath = "settings.result.${key.truncateForError()}".truncateForErrorPath()
+                resultSettingsInvalid(
+                    safePath,
+                    "unknown_property",
+                    "Unknown property under settings.result; allowed properties are ${ResultSettings.ALLOWED_KEYS}.",
+                    mapOf("allowed" to ResultSettings.ALLOWED_KEYS),
+                )
+            }
+        }
+    }
+
+    private fun scanResultCache(value: JsonNode) {
+        when {
+            value.isNull -> {
+                resultSettingsInvalid("settings.result.cache", "null", "settings.result.cache must not be null.")
+            }
+
+            !value.isBoolean -> {
+                resultSettingsInvalid("settings.result.cache", "type", "settings.result.cache must be a JSON boolean.")
+            }
+        }
+    }
+
+    private fun scanResultRetention(value: JsonNode) {
+        when {
+            value.isNull -> {
+                resultSettingsInvalid("settings.result.retention", "null", "settings.result.retention must not be null.")
+            }
+
+            !value.isTextual -> {
+                resultSettingsInvalid("settings.result.retention", "type", "settings.result.retention must be a JSON string.")
+            }
+
+            ResultRetentionProfile.fromWireOrNull(value.asText()) == null -> {
+                resultSettingsInvalid(
+                    "settings.result.retention",
+                    "unsupported_profile",
+                    "settings.result.retention must be one of ${ResultRetentionProfile.WIRE_VALUES}.",
+                    mapOf("supported" to ResultRetentionProfile.WIRE_VALUES),
+                )
+            }
+        }
+    }
+
+    private fun resultSettingsInvalid(
+        path: String,
+        reason: String,
+        message: String,
+        extra: Map<String, Any?> = emptyMap(),
+    ) = add(
+        PipelineErrorCodes.Validation.RESULT_SETTINGS_INVALID,
+        path,
+        message,
+        mapOf("reason" to reason) + extra,
+    )
 
     private fun scanParameters() {
         val parameters = tree.path("parameters")

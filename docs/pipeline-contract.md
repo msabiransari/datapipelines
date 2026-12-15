@@ -668,7 +668,32 @@ If `settings.tempdb` is omitted entirely, defaults to H2 with default config.
 
 Pipeline-level, not global, for the same reason §5.2 gives `settings.tempdb`: different pipelines scan different volumes against different engines, authors declare the resource need once for the whole pipeline instead of repeating it on every node, and the setting travels with the pipeline across environments. It does not raise or lower any node's own **wall-clock** deadline (`node.settings.timeout_seconds`) — the two settings are independent, and §12.8's invariant is checked per node against whichever statement timeout applies to it.
 
-### 5.4 Future settings (out of scope for v1)
+### 5.4 `settings.result` — result reuse and retention (#1287)
+
+```json
+"settings": {
+  "result": {
+    "cache": false,
+    "retention": "LONG"
+  }
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cache` | boolean | no | Strict JSON boolean, default `false`. Selects whether the pipeline declares reusable result lookup eligibility. In R01, valid `cache: true` reads still compute independently under their configured retention with no shared reuse. |
+| `retention` | string | no | Case-sensitive uppercase retention profile name: `SHORT`, `STANDARD`, `LONG`, or `EXTENDED`. Absence is preserved separately from explicit `SHORT` through canonical JSON, hashing, persistence, export, import, promotion, MCP, and read-only UI display. |
+
+Canonical projection:
+
+- Omitted `settings.result`, `{}`, or `{"cache": false}` serializes with `settings.result` absent (preserving legacy body hashes and caller-controlled `DP-Result-TTL-Seconds` clamping).
+- `{"retention": "<PROFILE>"}` and `{"cache": false, "retention": "<PROFILE>"}` serialize as `{"retention": "<PROFILE>"}`.
+- `{"cache": true}` serializes unchanged (retaining absent `retention`; runtime resolves the default `SHORT` profile).
+- `{"cache": true, "retention": "<PROFILE>"}` serializes unchanged.
+
+Only the declaration travels across environments; durations, opt-ins, data-class approvals, workspace budgets, and expiry accounting remain local ([Configuration §3.5](configuration.md#35-results)). Explicit `null`, non-boolean `cache` (including string booleans), non-string or wrong-case/unknown `retention`, non-object `result`, and unknown nested properties (such as free-form keys, TTL, or strategy) are refused before binding (`pipeline.validation.result_settings_invalid`).
+
+### 5.5 Future settings (out of scope for v1)
 
 - `settings.execution.parallelism` — per-pipeline concurrency limit override (different from the global default).
 - `settings.execution.timeout_seconds` — per-pipeline overall timeout.
@@ -1136,6 +1161,9 @@ is the same hole as an interpolated one, one directive earlier.
 | `pipeline.validation.node_timeout_invalid` | A node's `settings.timeout_seconds` is a positive integer no greater than `datapipelines.executor.node-timeout-max-seconds` (default 900). Refused rather than clamped: an author who writes 14 400 and silently runs at 900 debugs a timeout that says nothing about what they asked for. `details` carries the node id, the requested value and the ceiling (§4.11) |
 | `pipeline.validation.pipeline_query_timeout_invalid` | `settings.query_timeout_seconds` (the pipeline-wide SQL statement timeout) is a positive integer no greater than `datapipelines.executor.node-query-timeout-max-seconds` (default 900). `details` carries the requested value and the ceiling (§5.3) |
 | `pipeline.validation.node_query_timeout_invalid` | A node's `settings.query_timeout_seconds` (this node's own SQL statement timeout) is a positive integer no greater than `datapipelines.executor.node-query-timeout-max-seconds` (default 900); is not declared on a node type that runs no SQL statement (`PIPELINE`, `CALCULATOR`); and does not exceed that node's own effective wall-clock deadline (`settings.timeout_seconds`, else `datapipelines.executor.node-timeout-seconds`) — a statement budget the node's own lifecycle could never reach is never what an author meant. `details` names which check failed, the node id, the requested value, and the number it was compared against (§4.11) |
+| `pipeline.validation.result_settings_invalid` | `settings.result` is malformed (§5.4, #1287): explicit `null`, wrong JSON type (including non-object `result` or string boolean), unknown nested property, or unknown/wrong-case profile name. `details.reason` is `null`, `type`, `unknown_property`, or `unsupported_profile`; no raw value is echoed |
+| `pipeline.validation.result_output_invalid` | `settings.result` declares `cache: true` or explicit `retention` on a pipeline that cannot satisfy it (§5.4, #1287): `details.reason` is `no_caller_output` (takes precedence when no node resolves to `output.target: "caller"`) or `ineligible_graph` (`cache: true` with any local `DML`/`DDL` node, `output.target: "datasource"`, or non-null `delivery`) |
+| `pipeline.validation.result_policy_invalid` | Local result retention policy refuses release or activation of the pipeline's declared profile (§5.4, #1287; [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
 
 ### 12.9 Composition validations
 
@@ -1236,6 +1264,7 @@ Error codes follow the format `{domain}.{entity}.{failure}`. Codes are lowercase
 | `pipeline.import.missing_template` | 400 | Imported pipeline references a template version not present in this env |
 | `pipeline.import.version_conflict` | 409 | Pipeline id+version already exists **with different content** (or the id collides with a soft-deleted pipeline's retained id); a same-hash re-import of an existing released version is an idempotent no-op (preserved-version import rules: [Versioning §9.2](versioning.md#92-import-with-preserved-versions)) |
 | `pipeline.import.context_key_missing` | 409 | The imported body reads a Context key this deployment does not provide — an `org_*` key the target's `datapipelines.org.*` block does not define and the body neither declares as a parameter nor writes from a node: a `"$key"` input, a composition argument `"${key}"`, a `:key` bind in a pinned template or any library it imports, or a FreeMarker directive that cannot render without it. Most often because the body was authored on a deployment with a key this one lacks (Configuration §3.21). Refused rather than silently defaulted: a promoted pipeline reading a made-up currency or fiscal start produces wrong numbers with no error anywhere |
+| `pipeline.import.result_policy_conflict` | 409 | A valid imported or promoted pipeline's `settings.result` retention profile is incompatible with the receiving deployment's local result retention policy, rejected before persistence (#1287, [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
 | `pipeline.import.hash_mismatch` | 400 | Import payload's declared `body_hash` doesn't match the hash recomputed from its body — transfer corruption or canonicalization drift between app versions ([Versioning §9.2](versioning.md#92-import-with-preserved-versions)) |
 
 ### 13.3 Pipeline execution (run-time)
@@ -1442,6 +1471,7 @@ Defined and described in [REST API §7](rest-api.md#7-result-delivery).
 | `result.format_unsupported` | 400 | Unknown `format` parameter |
 | `result.too_large` | 500 | Caller result exceeded `datapipelines.result.max-size-bytes`; execution failed |
 | `result.storage_unavailable` | 503 | Redis unavailable. At result-write time the execution fails (the code in its `pipeline_failed`); on a read — [REST API §10.3](rest-api.md#103-replay-sse-stream)'s replay log, `details.reason: event_log_unavailable` — the request is refused and may be retried. Was 500 until v1.56 (#487) |
+| `result.policy_unavailable` | 503 | Local result retention binding is unavailable or workspace result storage budget is exhausted before starting policy-controlled work (#1287, [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
 
 ### 13.11 Rate limiting / idempotency
 
