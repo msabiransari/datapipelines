@@ -991,7 +991,7 @@ class PipelineExecutor(
      * allowed the lookup may have been withdrawn while the run was working.
      *
      * The write has the lifecycle writes' bound. Past it the statement may still land, which is safe either way: it only
-     * applies to a row that is still `RUNNING`, and the failure this throws ends in a terminal write of its own.
+     * applies to a row the run has not ended yet, and the failure this throws ends in a terminal write of its own.
      */
     private suspend fun bindResult(
         run: ExecutionRun,

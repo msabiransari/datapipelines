@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.pipeline.PipelineErrorCodes
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -13,8 +14,10 @@ import java.util.UUID
  *
  * The success and its binding are ONE statement — a data-modifying CTE that moves the row from `RUNNING` to `SUCCESS`
  * and inserts the binding from what it updated — so they commit or roll back together without a transaction manager in
- * this module, and a lost connection can never leave one without the other. The `status = 'RUNNING'` guard is what
- * orders it against a competing terminal write: whichever lands second finds nothing to do.
+ * this module, and a lost connection can never leave one without the other. The status guard is what orders it against
+ * a competing terminal write: whichever lands second finds nothing to do. One terminal status is not a decision of the
+ * run but another instance's guess — the crash sweep's `instance_lost` — and the run that turns out to be alive
+ * corrects it, as its terminal write always could.
  *
  * [writeTimeoutSeconds] is the lifecycle writes' bound (`datapipelines.executor.lifecycle-write-timeout-seconds`).
  */
@@ -91,8 +94,11 @@ class ExecutionResultReferenceRepository(
                        duration_ms = CASE WHEN :settles THEN :durationMs ELSE duration_ms END,
                        result_row_count = :rowCount,
                        result_size_bytes = :sizeBytes,
-                       result_schema_json = CAST(:schemaJson AS jsonb)
-                 WHERE execution_id = :executionId AND status = 'RUNNING' AND result_reference_required
+                       result_schema_json = CAST(:schemaJson AS jsonb),
+                       error_json = CASE WHEN :settles THEN NULL ELSE error_json END
+                 WHERE execution_id = :executionId AND result_reference_required
+                   AND (status = 'RUNNING'
+                        OR (:settles AND status = 'ABORTED' AND error_json ->> 'code' = '${PipelineErrorCodes.Execution.INSTANCE_LOST}'))
                 RETURNING execution_id
             )
             INSERT INTO execution_result_references (

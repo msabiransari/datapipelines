@@ -302,13 +302,9 @@ class CommitInstanceLossIntegrationTest : SharedTwoProviderOidcE2eBase() {
         expected.forEach { (id, outcome) ->
             // REST, the MCP tool and the paged listing (one row per page) all carry the swept record.
             history.assertRecordOnEverySurface(id, outcome.first, outcome.second, "swept $id")
-            // The sweep writes status only: no history surface claims a terminal event nobody ran, except the one a
-            // confirmed commit really emitted before its instance died.
-            if (id == runs.s3.id) {
-                history.assertCompletedWithoutResult(id, "swept $id")
-            } else {
-                history.assertNothingTerminal(id, "swept $id")
-            }
+            // The sweep writes status only: no history surface claims a terminal event nobody ran. That holds for s3 too:
+            // a success is announced only after its record is durable (#1288), and A died while writing that record.
+            history.assertNothingTerminal(id, "swept $id")
         }
         // The confirmed family's result is not fetchable, on REST and MCP, with the delivery error and not a rerun.
         val cursor =

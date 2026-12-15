@@ -126,7 +126,9 @@ interface ResultBindings {
     /**
      * Commits [binding] and the execution's success together, or neither.
      *
-     * @return false when the execution is no longer `RUNNING` or is not one that may be bound; nothing was written.
+     * A run another instance's sweep recorded as lost is still its own: its success replaces that record.
+     *
+     * @return false when the execution has ended or is not one that may be bound; nothing was written.
      * @throws org.springframework.dao.DataAccessException when the metadata database did not confirm the write.
      */
     fun bindSuccess(

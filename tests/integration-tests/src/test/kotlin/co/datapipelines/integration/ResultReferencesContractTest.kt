@@ -209,7 +209,7 @@ class ResultReferencesContractTest {
     }
 
     @Test
-    fun `a download that loses its access or its content on the way breaks and never ends as a short file`() {
+    fun `a download that loses its access on the way breaks and never ends as a short file`() {
         val run = id(scenario.served(alice, "orders?n=240"))
         val csv = "orders/executions/$run/result?format=csv"
         scenario.download(alice, csv).body().trim().lines() shouldHaveSize 241

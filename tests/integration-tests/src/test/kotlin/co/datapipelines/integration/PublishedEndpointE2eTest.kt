@@ -564,18 +564,28 @@ class PublishedEndpointE2eTest : SharedLocalAuthE2eBase() {
                     .port(port)
                     .header(API_KEY_HEADER, endpointKey)
                     .`when`()
-                    .get("/api/nyc/v1/revenue/Manhattan/executions/$accepted/result")
+                    .get("/api/slow/v1/thing/executions/$accepted/result")
                     .then()
                     .extract()
                     .statusCode()
         }
+
+        // #1288: under the route that started it only — another route the same key may call cannot claim the run.
+        given()
+            .port(port)
+            .header(API_KEY_HEADER, endpointKey)
+            .`when`()
+            .get("/api/nyc/v1/revenue/Manhattan/executions/$accepted/result")
+            .then()
+            .statusCode(404)
+            .body("error.code", org.hamcrest.Matchers.equalTo("result.execution_not_found"))
 
         // The key that started the run reads its result (#215 A12 — api_caller's own runs).
         given()
             .port(port)
             .header(API_KEY_HEADER, endpointKey)
             .`when`()
-            .get("/api/nyc/v1/revenue/Manhattan/executions/$accepted/result")
+            .get("/api/slow/v1/thing/executions/$accepted/result")
             .then()
             .statusCode(200)
             .body("data.rows.size()", equalTo(1))

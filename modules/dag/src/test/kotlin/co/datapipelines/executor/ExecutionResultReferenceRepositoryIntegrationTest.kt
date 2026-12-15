@@ -94,6 +94,21 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
         executions.findById(WORKSPACE, cases.getValue("unmarked")).shouldNotBeNull().status shouldBe ExecutionStatus.RUNNING
     }
 
+    /** The sweep's record is a guess about another instance; a run that is alive after all replaces it, error and all. */
+    @Test
+    fun `a live run another instance recorded as lost is bound and its record corrected, a child of one is not`() {
+        val lost = listOf(true, false).associateWith { running(required = true) }
+        executions.sweepStaleRunning(Instant.now().plusSeconds(60), Instant.now().plusSeconds(60))
+        lost.values.forEach { executions.findById(WORKSPACE, it).shouldNotBeNull().status shouldBe ExecutionStatus.ABORTED }
+
+        lost.forEach { (settles, id) -> bindings.bindSuccess(binding(id), success().copy(settlesStatus = settles)) shouldBe settles }
+
+        val corrected = executions.findById(WORKSPACE, lost.getValue(true)).shouldNotBeNull()
+        corrected.status shouldBe ExecutionStatus.SUCCESS
+        corrected.errorJson.shouldBeNull()
+        executions.findById(WORKSPACE, lost.getValue(false)).shouldNotBeNull().status shouldBe ExecutionStatus.ABORTED
+    }
+
     @Test
     fun `a binding the database refuses leaves the execution running`() {
         val id = running(required = true)

@@ -203,7 +203,7 @@ class CommitHistoryReader(
     }
 
     /**
-     * A root whose instance died after its commit was confirmed: the history ends at its `pipeline_completed` (SUCCESS) and
+     * A root whose result was lost after its commit was confirmed: the history ends at its `pipeline_completed` (SUCCESS) and
      * announces no result (`data_ready` was never delivered), identically on every surface.
      */
     fun assertCompletedWithoutResult(
