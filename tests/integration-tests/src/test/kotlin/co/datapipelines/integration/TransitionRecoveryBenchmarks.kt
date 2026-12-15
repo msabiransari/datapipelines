@@ -19,8 +19,10 @@ import java.util.concurrent.TimeUnit
  * runs its first tick against an unreachable writer. The baseline is the same-choice no-op begin.
  */
 internal class TransitionRecoveryBenchmarks(
-    private val harness: TransitionRecoveryHarness,
+    harness: TransitionRecoveryHarness,
 ) {
+    private val harness: TransitionRecoveryHarness = harness
+
     data class Result(
         val label: String,
         val requests: Int,

@@ -283,11 +283,15 @@ internal class TransitionRecoveryHarness : AutoCloseable {
 
 /** One application instance; closing it is a process that stopped. */
 internal class TransitionInstance(
-    val spring: WriteAdmissionContractHarness.SpringHarness,
-    val writer: SettledWriteTestFixture,
-    val assembly: WriteRecoveryAssembly,
-    private val pool: HikariDataSource?,
+    spring: WriteAdmissionContractHarness.SpringHarness,
+    writer: SettledWriteTestFixture,
+    assembly: WriteRecoveryAssembly,
+    pool: HikariDataSource?,
 ) : AutoCloseable {
+    val spring: WriteAdmissionContractHarness.SpringHarness = spring
+    val writer: SettledWriteTestFixture = writer
+    val assembly: WriteRecoveryAssembly = assembly
+    private val pool: HikariDataSource? = pool
     val transitions get() = assembly.transitions
     val runtime get() = assembly.runtime
 

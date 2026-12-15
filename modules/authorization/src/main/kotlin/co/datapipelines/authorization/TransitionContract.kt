@@ -292,6 +292,13 @@ class IssuedTransitionProof(
     override fun toString(): String = "IssuedTransitionProof(kind=${kind.wire}, expiresAt=$expiresAt, secret=[redacted])"
 }
 
+private const val HTTP_BAD_REQUEST = 400
+private const val HTTP_UNAUTHORIZED = 401
+private const val HTTP_FORBIDDEN = 403
+private const val HTTP_NOT_FOUND = 404
+private const val HTTP_CONFLICT = 409
+private const val HTTP_SERVICE_UNAVAILABLE = 503
+
 /** F01 error codes a transition may refuse with, and their HTTP status (§4 error conventions). */
 enum class TransitionError(
     val code: String,
@@ -304,16 +311,6 @@ enum class TransitionError(
     CONFLICT("application.conflict", HTTP_CONFLICT),
     CONTEXT_CHANGED("application.context_changed", HTTP_CONFLICT),
     UNAVAILABLE("application.unavailable", HTTP_SERVICE_UNAVAILABLE),
-    ;
-
-    private companion object {
-        const val HTTP_BAD_REQUEST = 400
-        const val HTTP_UNAUTHORIZED = 401
-        const val HTTP_FORBIDDEN = 403
-        const val HTTP_NOT_FOUND = 404
-        const val HTTP_CONFLICT = 409
-        const val HTTP_SERVICE_UNAVAILABLE = 503
-    }
 }
 
 /** The single authorization #1239 consumes to issue fresh credentials after a completed switch or acting start. */

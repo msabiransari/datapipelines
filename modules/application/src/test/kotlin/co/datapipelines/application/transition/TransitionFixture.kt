@@ -282,11 +282,13 @@ internal class ScriptedAuthority : LiveWriteAuthority {
  * migrations), with controlled writer, eligibility, target and issuance adapters.
  */
 internal class TransitionFixture(
-    val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
+    limits: WriteRecoveryLimits = WriteRecoveryLimits(),
     holdListener: RestoreHoldListener? = null,
-    val lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
+    lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     clock: Clock = Clock.systemUTC(),
 ) : AutoCloseable {
+    val limits: WriteRecoveryLimits = limits
+    val lateAuditor: LateCompletionAuditor = lateAuditor
     val dataSource = SharedPostgres.dataSource()
     val jdbc = NamedParameterJdbcTemplate(dataSource)
     val txManager = DataSourceTransactionManager(dataSource)
