@@ -364,7 +364,10 @@ internal object WriteRecoveryRound4Scenarios {
                 inst2.writer
                     .executeBlocking(admitted) { conn, rec -> harness.base.applySettingsChange(conn, rec, "theme", "committed-lost-ack") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.OutcomeUnknown>()
-                harness.metadataCount("write_hold_permits", "decision_id = '$decisionId' AND state = 'uncertain'") shouldBe 1L
+                harness.metadataCount(
+                    "write_hold_permits",
+                    "decision_id = '$decisionId' AND state = 'quiesced' AND quiesced_at IS NOT NULL",
+                ) shouldBe 1L
                 harness.base.readWriterReceipt(decisionId)?.first shouldBe "committed"
 
                 inst1.assembly.holds.hold(DS1, "restore-lost-ack") shouldBe RestoreHoldOutcome.Drained(DS1, 1L)
@@ -396,7 +399,10 @@ internal object WriteRecoveryRound4Scenarios {
                     .settle(decisionId, admitted.record.commandDigest, DS1, Instant.now().plusSeconds(10))
                     .shouldBeInstanceOf<WriterSettlementOutcome.WriterUnavailable>()
                 harness.base.readWriterReceipt(decisionId) shouldBe null
-                harness.metadataCount("write_hold_permits", "decision_id = '$decisionId' AND state = 'uncertain'") shouldBe 1L
+                harness.metadataCount(
+                    "write_hold_permits",
+                    "decision_id = '$decisionId' AND state = 'quiesced' AND quiesced_at IS NOT NULL",
+                ) shouldBe 1L
 
                 val draining =
                     inst1.assembly.holds

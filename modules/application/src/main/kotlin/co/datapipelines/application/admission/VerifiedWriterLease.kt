@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Stage-1 [capturedHoldEpoch] it was verified under. Exactly one owner closes it: the transaction it is handed
  * to, or [releaseUnused].
  *
- * [enlistedConnection] delegates every JDBC call to [connection] while tracking when `conn.commit()` enters and
- * exits on DAG's commit thread so an in-process commit permit stays marked live until the JDBC commit call returns.
+ * [enlistedConnection] reports the driver outcome on DAG's commit thread, even when its caller has already
+ * stopped waiting for the JDBC commit.
  */
 internal class VerifiedWriterLease(
     val binding: RegisteredWriterBinding,
@@ -29,33 +29,26 @@ internal class VerifiedWriterLease(
     val capturedHoldEpoch: Long = 0L,
 ) {
     private val handedOver = AtomicBoolean(false)
-    private val commitEntered = AtomicBoolean(false)
-    private val permitFinish = AtomicReference<(() -> Unit)?>(null)
+    private val commitOutcome = AtomicReference<((Boolean) -> Unit)?>(null)
     val enlistedConnection: Connection = CommitTrackingConnection(connection, this)
-
-    val driverCommitEntered: Boolean get() = commitEntered.get()
 
     fun handOver(trackCommit: Boolean = false): Connection {
         check(handedOver.compareAndSet(false, true)) { "verified writer connection was already handed over" }
         return if (trackCommit) enlistedConnection else connection
     }
 
-    /** Registers [onFinished] to fire when `conn.commit()` exits on the driver thread (or explicitly on non-entry). */
-    fun attachCommitFinish(onFinished: () -> Unit) {
-        permitFinish.set(onFinished)
+    /** Registers [onCommitFinished] to run after the JDBC commit call exits. */
+    fun attachCommitOutcome(onCommitFinished: (committed: Boolean) -> Unit) {
+        commitOutcome.set(onCommitFinished)
     }
 
-    internal fun onDriverCommitEnter() {
-        commitEntered.set(true)
+    /** Drops the callback when the owning transaction never submitted a commit. */
+    fun clearCommitOutcome() {
+        commitOutcome.set(null)
     }
 
-    internal fun onDriverCommitExit() {
-        permitFinish.getAndSet(null)?.invoke()
-    }
-
-    /** Finishes permit liveness when `commit()` never entered the JDBC driver. */
-    fun finishPermitIfCommitNotEntered() {
-        if (!commitEntered.get()) permitFinish.getAndSet(null)?.invoke()
+    private fun onDriverCommitExit(committed: Boolean) {
+        commitOutcome.getAndSet(null)?.invoke(committed)
     }
 
     /** Closes the connection when no transaction ever enlisted it. Idempotent; never throws. */
@@ -68,19 +61,12 @@ internal class VerifiedWriterLease(
         private val lease: VerifiedWriterLease,
     ) : Connection by delegate {
         override fun commit() {
-            lease.onDriverCommitEnter()
+            var committed = false
             try {
                 delegate.commit()
+                committed = true
             } finally {
-                lease.onDriverCommitExit()
-            }
-        }
-
-        override fun close() {
-            try {
-                delegate.close()
-            } finally {
-                lease.onDriverCommitExit()
+                lease.onDriverCommitExit(committed)
             }
         }
     }

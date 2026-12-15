@@ -2793,7 +2793,7 @@ CREATE TABLE public.write_restore_holds (
 
 **Notes:**
 - **Enforced at the writer boundary on every replica (`WriterHoldGate`).** `PostgresWriterSettlement`, `SettledLocalWriteExecutor`, and `WriteRecoverySweep` check `write_restore_holds` in short bounded metadata transactions (under shared advisory locks, never spanning writer I/O) before protected activation, fresh write execution, request-side replay, or worker settlement — even before an observing replica runs its recovery tick.
-- **Drained vs. draining quiescence.** Placing a hold immediately sets `active = TRUE` and increments `hold_epoch` under an exclusive per-datasource advisory lock so all replicas refuse new protected work immediately, and returns `RestoreHoldOutcome.Drained` only when zero unresolved `write_hold_permits` rows remain for that datasource; otherwise it returns `RestoreHoldOutcome.Draining` and keeps `reactivate` refused (`drain_pending`) until those permits settle on the pinned writer or are explicitly reconciled in `PairedCheckpointEvidence.reconciledPermits`.
+- **Drained vs. draining quiescence.** Placing a hold immediately sets `active = TRUE` and increments `hold_epoch` under an exclusive per-datasource advisory lock so all replicas refuse new protected work immediately, and returns `RestoreHoldOutcome.Drained` only when zero unresolved `write_hold_permits` rows remain for that datasource; otherwise it returns `RestoreHoldOutcome.Draining` and keeps `reactivate` refused (`drain_pending`) until those permits settle on the pinned writer or every remaining permit has durable quiescence covered by the paired writer checkpoint and is named in `PairedCheckpointEvidence.reconciledPermits`. The caller's drain budget applies across the whole drain loop and all receipt probes.
 - **Closed-until-released reactivation.** Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit drained or explicitly reconciled. Read-only writer verification runs outside any metadata transaction while keeping the writer registration closed until `store.release` verifies `active = TRUE AND hold_epoch = :expectedEpoch` and commits `active = FALSE`; a hold placed again meanwhile advances `hold_epoch` and wins (`hold_changed`).
 - Rows are never deleted. Holding a datasource again advances `hold_epoch`, sets `active = TRUE`, and clears the four release columns without deleting unresolved permits.
 
@@ -2809,10 +2809,11 @@ CREATE TABLE public.write_hold_permits (
     command_digest BYTEA       NOT NULL,       -- 32-byte command digest for read-only pinned-writer receipt probes
     operation_kind TEXT        NOT NULL,       -- 'write' | 'cancel'
     hold_epoch     BIGINT      NOT NULL,       -- 0 before any hold row exists, else last released write_restore_holds.hold_epoch
-    state          TEXT        NOT NULL DEFAULT 'in_flight', -- 'in_flight' | 'uncertain'
+    state          TEXT        NOT NULL DEFAULT 'in_flight', -- 'in_flight' | 'uncertain' | 'quiesced'
     acquired_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    deadline_at    TIMESTAMPTZ NOT NULL        -- acquired_at < deadline_at <= acquired_at + 30 seconds
-    -- chk_write_hold_permits_datasource, _digest_len, _kind, _epoch, _state, _window
+    deadline_at    TIMESTAMPTZ NOT NULL,       -- acquired_at < deadline_at <= acquired_at + 30 seconds
+    quiesced_at    TIMESTAMPTZ NULL            -- required at or after acquired_at for quiesced, else NULL
+    -- chk_write_hold_permits_datasource, _digest_len, _kind, _epoch, _state, _window, _quiesced
 );
 
 CREATE INDEX idx_write_hold_permits_datasource
@@ -2820,9 +2821,9 @@ CREATE INDEX idx_write_hold_permits_datasource
 ```
 
 **Notes:**
-- **Never expired or deleted by clock time.** `deadline_at` is diagnostic/reconciliation metadata only; a timer alone never proves an in-flight writer commit drained. `WriteTransitionSqlAppendOnlyTest` forbids `TRUNCATE`, forbids timer-based deletes (`deadline_at <= clock_timestamp()`), and allows `UPDATE` only to set `state = 'uncertain'` under `(permit_id, datasource_id, hold_epoch)`.
-- **Deletion only on proven resolution.** A permit is deleted only when (1) the driver confirms `COMMIT` or rollback before commit entry, (2) a strictly read-only `lookupForPermitDrain` on the exact pinned writer observes an immutable terminal receipt (`Found`), or (3) `WriteRestoreHolds.reactivate` atomically deletes permits explicitly reconciled in `PairedCheckpointEvidence.reconciledPermits` at `writerCheckpointAt >= acquired_at` when no longer live in-process.
-- On an unknown commit outcome (`commitAttempted && !commitConfirmed` or cancellation timeout/exception after `commitEntered`), the permit is retained with `state = 'uncertain'` so holds report `Draining` until proven terminal on the writer or reconciled at release.
+- `deadline_at` determines when an in-flight permit becomes eligible for a read-only receipt probe. Deadline expiry and a caller timeout establish neither a receipt nor durable quiescence.
+- A caller with an unanswered commit can advance `in_flight` to `uncertain`. Only the owning driver's commit exit can advance either state to `quiesced` and stamp `quiesced_at` on the metadata primary when the commit outcome is unconfirmed. The guarded writes prevent downgrading a quiesced row.
+- A confirmed commit, rollback before commit submission, or a terminal receipt on the exact pinned writer removes the permit. Explicit paired release across replicas requires every remaining permit to be named and durably quiesced, with `writerCheckpointAt >= quiesced_at` and matching decision evidence where required.
 
 ## 5. Index Strategy Summary
 
@@ -3485,7 +3486,7 @@ There is no destructive down migration shipped for V73, and none may run while a
 
 1. **Close the affected path.** No new transition starts (the routes are #1294's; this release registers none) and every affected fence stays closed — a pending transition's fences are already closed.
 2. **Settle admitted work.** Let the worker run, or run the #1285 reconciliation of §7.10, until `SELECT count(*) FROM public.write_recovery_work` and `SELECT count(*) FROM public.write_transitions WHERE state = 'pending'` both return `0`. A writer that is unavailable keeps its decisions pending; a quarantined one needs an operator.
-3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) and reports `Draining` while any pre-hold `write_hold_permits` row ([§4.73](#473-write_hold_permits)) remains unresolved until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit resolved on the writer or explicitly reconciled in `reconciledPermits` — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
+3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) and reports `Draining` while any pre-hold `write_hold_permits` row ([§4.73](#473-write_hold_permits)) remains unresolved until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit resolved on the writer or named in `reconciledPermits` with durable quiescence at or before the writer checkpoint — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
 4. **Keep closed rights closed.** Terminal transitions, fences, decisions and restore holds are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
 
 ---

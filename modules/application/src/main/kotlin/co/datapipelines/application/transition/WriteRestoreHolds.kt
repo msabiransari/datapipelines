@@ -8,6 +8,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 /**
  * Independent evidence an operator pairs after a restore (#1286 §A.2.4, D1): the metadata and writer checkpoints,
@@ -23,7 +24,7 @@ data class PairedCheckpointEvidence(
     val keyPinHex: String,
     /** Decisions the operator attests absent from the writer checkpoint; settled by the worker only after release. */
     val reconciledAbsent: Set<UUID> = emptySet(),
-    /** Unresolved commit-window permits attested quiescent at [writerCheckpointAt] (`>= permit.acquiredAt`). */
+    /** Unresolved commit-window permits attested quiescent at [writerCheckpointAt] (`>= permit.quiescedAt`). */
     val reconciledPermits: Set<UUID> = emptySet(),
 )
 
@@ -36,6 +37,7 @@ data class UnresolvedHoldPermit(
     val state: String,
     val acquiredAt: Instant,
     val deadlineAt: Instant,
+    val quiescedAt: Instant? = null,
 )
 
 /** Immediate outcome of placing a restore hold (#1286 D1.3): always blocks new protected work immediately. */
@@ -105,8 +107,8 @@ interface RestoreHoldListener {
  * its next recovery tick. Pre-hold commits that already entered Stage 2 retain non-expiring decision-linked
  * `write_hold_permits` rows across timeouts and lost acknowledgements: [hold] returns [RestoreHoldOutcome.Drained]
  * only when zero unresolved permits remain and otherwise returns [RestoreHoldOutcome.Draining], blocking [reactivate]
- * (`REASON_DRAIN_PENDING`) until every permit either resolves on the pinned writer or is explicitly reconciled in
- * [PairedCheckpointEvidence.reconciledPermits].
+ * (`REASON_DRAIN_PENDING`) until every permit either resolves on the pinned writer or has durable quiescence
+ * covered by the checkpoint and is named in [PairedCheckpointEvidence.reconciledPermits].
  */
 class WriteRestoreHolds internal constructor(
     private val keyPinHex: String,
@@ -138,13 +140,15 @@ class WriteRestoreHolds internal constructor(
         reason: String,
         drainTimeout: Duration = DEFAULT_DRAIN_TIMEOUT,
     ): RestoreHoldOutcome {
+        val deadlineNanos = drainDeadline(drainTimeout)
+        WriterHoldGate.requireNoActiveMetadataTransaction()
         val placed =
             try {
                 store.hold(datasourceId, reason)
             } finally {
                 notifyHold(datasourceId)
             }
-        return when (val status = awaitDrain(datasourceId, drainTimeout)) {
+        return when (val status = awaitDrainUntil(datasourceId, deadlineNanos)) {
             is HoldDrainStatus.Drained -> RestoreHoldOutcome.Drained(datasourceId, status.holdEpoch)
             is HoldDrainStatus.Draining -> RestoreHoldOutcome.Draining(datasourceId, status.holdEpoch, status.unresolvedPermits)
             HoldDrainStatus.NotHeld -> RestoreHoldOutcome.Drained(datasourceId, placed.holdEpoch)
@@ -160,43 +164,74 @@ class WriteRestoreHolds internal constructor(
     /** Returns the current drained-vs-draining status of [datasourceId] from the metadata primary. */
     fun drainStatus(datasourceId: String): HoldDrainStatus = toDrainStatus(store.readDrainSnapshot(datasourceId))
 
-    /**
-     * Checks any non-live or `'uncertain'` commit-window permit of [datasourceId] via strictly read-only lookup on
-     * governed pinned writers (`SET LOCAL transaction_read_only = on`). Deletes a permit ONLY when the pinned writer
-     * proves a terminal receipt (`Found`); `NotFound`, `WriterUnavailable`, and `Quarantined` keep the permit.
-     */
-    fun reconcilePermits(datasourceId: String): HoldDrainStatus {
+    /** Checks eligible permits on pinned writers within one [timeout]. Only a terminal receipt removes a permit. */
+    @JvmOverloads
+    fun reconcilePermits(
+        datasourceId: String,
+        timeout: Duration = PERMIT_PROBE_TIMEOUT,
+    ): HoldDrainStatus {
         WriterHoldGate.requireNoActiveMetadataTransaction()
-        val snapshot = store.readDrainSnapshot(datasourceId)
-        if (snapshot.activeHold == null) return HoldDrainStatus.NotHeld
-        for (stored in snapshot.permits) {
-            val permit = stored.permit
-            val probeable = !holdGate.isPermitLiveInProcess(permit.permitId) || permit.state == RestoreHoldRepository.STATE_UNCERTAIN
-            if (probeable && isTerminalOnPinnedWriter(datasourceId, stored)) {
-                store.deletePermit(permit.permitId, datasourceId, permit.holdEpoch)
-            }
-        }
-        return drainStatus(datasourceId)
+        return reconcilePermitsUntil(datasourceId, drainDeadline(timeout))
     }
 
-    /** Polls [reconcilePermits] outside metadata locks until drained, released, or [timeout] elapses. */
+    private fun reconcilePermitsUntil(
+        datasourceId: String,
+        deadlineNanos: Long,
+    ): HoldDrainStatus {
+        val snapshot = store.readDrainSnapshot(datasourceId)
+        if (snapshot.activeHold == null || snapshot.permits.isEmpty()) return toDrainStatus(snapshot)
+        var deletedAny = false
+        val eligible =
+            snapshot.permits
+                .asSequence()
+                .filter {
+                    it.permit.state != RestoreHoldRepository.STATE_IN_FLIGHT || !snapshot.databaseNow.isBefore(it.permit.deadlineAt)
+                }.iterator()
+        while (deadlineNanos - System.nanoTime() > 0L && eligible.hasNext()) {
+            val stored = eligible.next()
+            val permit = stored.permit
+            when (probePermit(datasourceId, stored, deadlineNanos)) {
+                is WriterLookupOutcome.Found -> {
+                    store.deletePermit(permit.permitId, datasourceId, permit.holdEpoch)
+                    deletedAny = true
+                }
+
+                is WriterLookupOutcome.WriterUnavailable -> {
+                    break
+                }
+
+                else -> {
+                    Unit
+                }
+            }
+        }
+        return if (deletedAny) drainStatus(datasourceId) else toDrainStatus(snapshot)
+    }
+
+    /** Polls permit receipts outside metadata locks until drained, released, or [timeout] elapses. */
     fun awaitDrain(
         datasourceId: String,
         timeout: Duration = DEFAULT_DRAIN_TIMEOUT,
     ): HoldDrainStatus {
         WriterHoldGate.requireNoActiveMetadataTransaction()
-        val deadlineNanos = System.nanoTime() + timeout.toNanos().coerceAtLeast(0L)
+        return awaitDrainUntil(datasourceId, drainDeadline(timeout))
+    }
+
+    private fun awaitDrainUntil(
+        datasourceId: String,
+        deadlineNanos: Long,
+    ): HoldDrainStatus {
         while (true) {
-            val status = reconcilePermits(datasourceId)
+            val status = reconcilePermitsUntil(datasourceId, deadlineNanos)
             if (status !is HoldDrainStatus.Draining) return status
             val remainingNanos = deadlineNanos - System.nanoTime()
             if (remainingNanos <= 0L) return status
-            val sleepMs = minOf(DRAIN_POLL_INTERVAL_MS, (remainingNanos / NANOS_PER_MILLI).coerceAtLeast(1L))
+            val sleepNanos = minOf(DRAIN_POLL_INTERVAL_NANOS, remainingNanos)
             try {
-                Thread.sleep(sleepMs)
+                TimeUnit.NANOSECONDS.sleep(sleepNanos)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return drainStatus(datasourceId)
+                return status
             }
         }
     }
@@ -230,7 +265,7 @@ class WriteRestoreHolds internal constructor(
         try {
             if (!listener.verifyWriter(datasourceId)) return ReactivationOutcome.Refused(REASON_VERIFICATION_FAILED)
             reconcilePermits(datasourceId)
-            val outcome = store.release(datasourceId, hold, evidence, refusal, holdGate::isPermitLiveInProcess)
+            val outcome = store.release(datasourceId, hold, evidence, refusal)
             if (outcome is ReactivationOutcome.Reactivated) {
                 released = true
                 listener.onReleased(datasourceId, hold.holdEpoch)
@@ -242,19 +277,25 @@ class WriteRestoreHolds internal constructor(
         }
     }
 
-    private fun isTerminalOnPinnedWriter(
+    private fun probePermit(
         datasourceId: String,
         stored: StoredHoldPermit,
-    ): Boolean {
-        val probeDeadline = clock.instant().plus(PERMIT_PROBE_TIMEOUT)
-        return governedSettlements.any { settlement ->
+        deadlineNanos: Long,
+    ): WriterLookupOutcome? {
+        for (settlement in governedSettlements) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) break
+            val probeDeadline = clock.instant().plusNanos(minOf(remainingNanos, PERMIT_PROBE_TIMEOUT.toNanos()))
             val outcome =
                 runCatching {
                     settlement.lookupForPermitDrain(stored.permit.decisionId, stored.commandDigest, datasourceId, probeDeadline)
-                }.getOrNull()
-            outcome is WriterLookupOutcome.Found
+                }.getOrElse { WriterLookupOutcome.WriterUnavailable("writer_unavailable") }
+            if (outcome is WriterLookupOutcome.Found || outcome is WriterLookupOutcome.WriterUnavailable) return outcome
         }
+        return null
     }
+
+    private fun drainDeadline(timeout: Duration): Long = System.nanoTime() + timeout.toNanos().coerceAtLeast(0L)
 
     private fun notifyHold(datasourceId: String) {
         listener.onHold(datasourceId)
@@ -298,8 +339,7 @@ class WriteRestoreHolds internal constructor(
         const val REASON_DRAIN_PENDING = "drain_pending"
         val DEFAULT_DRAIN_TIMEOUT: Duration = Duration.ofSeconds(2)
         private val PERMIT_PROBE_TIMEOUT: Duration = Duration.ofSeconds(2)
-        private const val DRAIN_POLL_INTERVAL_MS = 10L
-        private const val NANOS_PER_MILLI = 1_000_000L
+        private val DRAIN_POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(10L)
 
         /** A process with no writer registration of its own to close or verify. */
         internal val NO_REGISTRATION =

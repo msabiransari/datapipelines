@@ -259,6 +259,7 @@ CREATE TABLE public.write_hold_permits (
     state          TEXT        NOT NULL DEFAULT 'in_flight',
     acquired_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     deadline_at    TIMESTAMPTZ NOT NULL,
+    quiesced_at    TIMESTAMPTZ NULL,
 
     CONSTRAINT chk_write_hold_permits_datasource
         CHECK (btrim(datasource_id) <> '' AND octet_length(datasource_id) <= 256),
@@ -269,7 +270,12 @@ CREATE TABLE public.write_hold_permits (
     CONSTRAINT chk_write_hold_permits_epoch
         CHECK (hold_epoch >= 0),
     CONSTRAINT chk_write_hold_permits_state
-        CHECK (state IN ('in_flight', 'uncertain')),
+        CHECK (state IN ('in_flight', 'uncertain', 'quiesced')),
+    CONSTRAINT chk_write_hold_permits_quiesced
+        CHECK (
+            (state = 'quiesced' AND quiesced_at IS NOT NULL AND quiesced_at >= acquired_at)
+            OR (state IN ('in_flight', 'uncertain') AND quiesced_at IS NULL)
+        ),
     CONSTRAINT chk_write_hold_permits_window
         CHECK (deadline_at > acquired_at AND deadline_at <= acquired_at + INTERVAL '30 seconds')
 );

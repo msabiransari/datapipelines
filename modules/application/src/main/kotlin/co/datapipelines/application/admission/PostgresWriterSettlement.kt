@@ -183,15 +183,17 @@ class PostgresWriterSettlement(
     /**
      * Strictly read-only receipt check for restore-hold permit drain (`SET LOCAL transaction_read_only = on`,
      * exact established `VerifiedWriterPin` verification) bypassing only the hold-closure flag (#1286 D1.3).
+     * A settlement without a binding for this datasource returns null.
      */
     internal fun lookupForPermitDrain(
         decisionId: UUID,
         commandDigest: Digest32,
         datasourceId: String,
         deadline: Instant,
-    ): WriterLookupOutcome {
+    ): WriterLookupOutcome? {
         WriterHoldGate.requireNoActiveMetadataTransaction()
         return runLookup(decisionId, commandDigest, datasourceId, deadline, allowHeld = true)
+            .takeUnless { it is WriterLookupOutcome.WriterUnavailable && it.reason == WriterSettlementSupport.REASON_NO_BINDING }
     }
 
     /** Leases and verifies the one connection a settled write will run on, inside the remaining [deadline]. */
@@ -253,8 +255,8 @@ class PostgresWriterSettlement(
         gate.get().markCommitWindowUncertain(permit)
     }
 
-    internal fun finishCommitPermit(permitId: UUID) {
-        gate.get().finishPermitExecution(permitId)
+    internal fun markWriteCommitWindowQuiesced(permit: WriteCommitPermit) {
+        gate.get().markCommitWindowQuiesced(permit)
     }
 
     /** True while the live binding and registration still match what [lease] was verified under. */
@@ -428,14 +430,12 @@ class PostgresWriterSettlement(
                     runCatching { gate.get().completeCommitWindow(permit) }
                 } catch (t: Throwable) {
                     if (operation.commitEntered) {
-                        markPermitUncertainQuietly(permit)
+                        runCatching { gate.get().markCommitWindowQuiesced(permit) }
                     } else {
                         runCatching { conn.rollback() }
                         runCatching { gate.get().completeCommitWindow(permit) }
                     }
                     throw t
-                } finally {
-                    gate.get().finishPermitExecution(permit.permitId)
                 }
                 cancelled.outcome
             }

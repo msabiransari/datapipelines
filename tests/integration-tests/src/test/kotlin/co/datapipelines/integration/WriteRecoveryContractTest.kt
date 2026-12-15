@@ -456,6 +456,41 @@ class WriteRecoveryContractTest {
     }
 
     @Test
+    fun `round five refuses an expired other replica write permit`() {
+        WriteRecoveryRound5Scenarios.beforeDriverCommit(harness, write = true)
+    }
+
+    @Test
+    fun `round five refuses an expired other replica cancel permit`() {
+        WriteRecoveryRound5Scenarios.beforeDriverCommit(harness, write = false)
+    }
+
+    @Test
+    fun `round five refuses an unanswered other replica write commit`() {
+        WriteRecoveryRound5Scenarios.unansweredDriverCommit(harness, write = true)
+    }
+
+    @Test
+    fun `round five refuses an unanswered other replica cancel commit`() {
+        WriteRecoveryRound5Scenarios.unansweredDriverCommit(harness, write = false)
+    }
+
+    @Test
+    fun `round five drain uses one budget for slow receipt probes`() {
+        WriteRecoveryRound5Scenarios.sharedDrainBudget(harness)
+    }
+
+    @Test
+    fun `round five refuses changed authoritative targets within business coverage`() {
+        WriteRecoveryTargetScopeScenarios.rejectsAuthorityDrift(harness)
+    }
+
+    @Test
+    fun `round five refuses changed reduction targets within business and system coverage`() {
+        WriteRecoveryTargetScopeScenarios.rejectsReductionDrift(harness)
+    }
+
+    @Test
     fun `the worker pool is the metadata runtime login, logins stay separate both ways and a standalone tick leases nothing`() {
         harness.instance().use { _ ->
             workerPoolCurrentUser() shouldBe WriteAdmissionContractHarness.META_RUNTIME_USER

@@ -20,9 +20,8 @@ import java.io.File
  *   unleased-or-expired predicate, or is the `SKIP LOCKED` claim.
  * - `write_restore_holds`: never deleted or truncated; upserted to active advancing `hold_epoch` with every release
  *   column cleared, or released once from `active = TRUE AND hold_epoch = :expectedEpoch` with checkpoints and key pin.
- * - `write_hold_permits`: never truncated; updated only to `state = 'uncertain'` guarded by
- *   `permit_id = :permitId AND datasource_id = :ds AND hold_epoch = :holdEpoch`; deleted only by that exact single-permit
- *   guard or by `datasource_id = :ds AND permit_id IN (:permitIds)` during paired-checkpoint release (never by clock time).
+ * - `write_hold_permits`: advances from `in_flight` to `uncertain` or from either state to `quiesced`.
+ *   Mutations use the exact permit key and epoch; paired release deletes only named `quiesced` rows.
  */
 class WriteTransitionSqlAppendOnlyTest {
     @Test
@@ -41,6 +40,7 @@ class WriteTransitionSqlAppendOnlyTest {
                     "hold_release" to 1,
                     "permit_delete" to 2,
                     "permit_uncertain" to 1,
+                    "permit_quiesced" to 1,
                     "transition_finish" to 1,
                     "transition_exchange" to 1,
                     "work_delete" to 1,
@@ -80,6 +80,21 @@ class WriteTransitionSqlAppendOnlyTest {
             )
         planted.forEach { sql ->
             withClue(sql) { audit(mapOf("Planted.kt" to "val sql = $sql")).violations.shouldNotBeEmpty() }
+        }
+    }
+
+    @Test
+    fun `positive controls reject unguarded permit state changes and paired deletes`() {
+        val planted =
+            listOf(
+                "DELETE FROM write_hold_permits WHERE datasource_id = :ds AND permit_id IN (:permitIds)",
+                "UPDATE write_hold_permits SET state = 'uncertain' WHERE $SINGLE_PERMIT_GUARD",
+                "UPDATE write_hold_permits SET $QUIESCENCE_ASSIGNMENTS " +
+                    "WHERE $SINGLE_PERMIT_GUARD AND state IN ('in_flight', 'uncertain') AND deadline_at <= pg_catalog.clock_timestamp()",
+                "UPDATE write_hold_permits SET $QUIESCENCE_ASSIGNMENTS WHERE state IN ('in_flight', 'uncertain')",
+            )
+        planted.forEach { sql ->
+            withClue(sql) { audit(mapOf("Planted.kt" to "val sql = \"$sql\"")).violations.shouldNotBeEmpty() }
         }
     }
 
@@ -157,24 +172,20 @@ class WriteTransitionSqlAppendOnlyTest {
     }
 
     private fun classifyPermitUpdate(stmt: String): String {
-        val set = assignedColumns(stmt)
+        val set = stmt.substringAfter(" SET ").substringBefore(" WHERE ")
         val where = stmt.substringAfter(" WHERE ", "")
-        val valid =
-            set == setOf("state") &&
-                stmt.contains("SET state = 'uncertain'") &&
-                SINGLE_PERMIT_GUARDS.all(where::contains)
-        return if (valid) "permit_uncertain" else "!unguarded write_hold_permits update"
+        return when {
+            set == "state = 'uncertain'" && where == "$SINGLE_PERMIT_GUARD AND state = 'in_flight'" -> "permit_uncertain"
+            set == QUIESCENCE_ASSIGNMENTS && where == "$SINGLE_PERMIT_GUARD AND state IN ('in_flight', 'uncertain')" -> "permit_quiesced"
+            else -> "!unguarded write_hold_permits update"
+        }
     }
 
     private fun classifyPermitDelete(sql: String): String {
         val where = sql.substringAfter(" WHERE ", "")
-        val singleGuarded = SINGLE_PERMIT_GUARDS.all(where::contains)
-        val batchGuarded = where.contains("datasource_id = :ds") && where.contains("permit_id IN (:permitIds)")
-        val timerBased = where.contains("deadline_at") || where.contains("clock_timestamp")
-        return if (!timerBased && (singleGuarded || batchGuarded)) {
-            "permit_delete"
-        } else {
-            "!unguarded or timer-based write_hold_permits delete"
+        return when (where) {
+            SINGLE_PERMIT_GUARD, "datasource_id = :ds AND permit_id IN (:permitIds) AND state = 'quiesced'" -> "permit_delete"
+            else -> "!unguarded or timer-based write_hold_permits delete"
         }
     }
 
@@ -222,6 +233,7 @@ class WriteTransitionSqlAppendOnlyTest {
         val HOLD_UPDATE =
             Regex("(?i)(UPDATE\\s+(?:public\\.)?write_restore_holds\\s+SET\\b|INSERT\\s+INTO\\s+(?:public\\.)?write_restore_holds\\b).*")
         val RELEASE_COLUMNS = setOf("reactivated_at", "metadata_checkpoint_at", "writer_checkpoint_at", "key_pin_sha256")
-        val SINGLE_PERMIT_GUARDS = listOf("permit_id = :permitId", "datasource_id = :ds", "hold_epoch = :holdEpoch")
+        const val SINGLE_PERMIT_GUARD = "permit_id = :permitId AND datasource_id = :ds AND hold_epoch = :holdEpoch"
+        const val QUIESCENCE_ASSIGNMENTS = "state = 'quiesced', quiesced_at = pg_catalog.clock_timestamp()"
     }
 }

@@ -41,7 +41,7 @@ internal class WriterSettlementSupport(
     }
 
     fun resolveRegistration(datasourceId: String): RegistrationLookup {
-        val binding = bindings.resolve(datasourceId) ?: return RegistrationLookup.Missing("unknown_writer_binding")
+        val binding = bindings.resolve(datasourceId) ?: return RegistrationLookup.Missing(REASON_NO_BINDING)
         if (binding.datasourceId != datasourceId) return RegistrationLookup.Missing("writer_binding_mismatch")
         val ds =
             registry.getVisible(binding.registrationName, binding.workspaceId)
@@ -161,8 +161,9 @@ internal class WriterSettlementSupport(
         return if (quarantine) WriterSettlementOutcome.Quarantined(reason) else WriterSettlementOutcome.WriterUnavailable(reason)
     }
 
-    private companion object {
-        val QUARANTINE_REASONS =
+    companion object {
+        const val REASON_NO_BINDING = "unknown_writer_binding"
+        private val QUARANTINE_REASONS =
             setOf(WriterSettlementVerifier.REASON_VERSION_MISMATCH, WriterSettlementVerifier.REASON_IDENTITY_CHANGED)
     }
 }

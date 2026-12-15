@@ -54,8 +54,8 @@ interface WriterHoldGate {
 
     /**
      * Stage 2 commit-window permit: under shared advisory lock on [datasourceId], verifies no hold is active and the
-     * epoch still equals [expectedEpoch], persists a non-expiring decision-linked `write_hold_permits` row, registers
-     * the permit as live in this process, and returns it; returns `null` if a hold arrived or cycled.
+     * epoch still equals [expectedEpoch], persists a non-expiring decision-linked `write_hold_permits` row,
+     * and returns it. Returns `null` if a hold arrived or cycled.
      */
     fun enterCommitWindow(
         datasourceId: String,
@@ -72,11 +72,8 @@ interface WriterHoldGate {
     /** Retains [permit] as `'uncertain'` when writer COMMIT was entered without a confirmed outcome. */
     fun markCommitWindowUncertain(permit: WriteCommitPermit)
 
-    /** Marks [permitId] as no longer executing an in-process JDBC `commit()` call. */
-    fun finishPermitExecution(permitId: UUID) = Unit
-
-    /** True while [permitId]'s JDBC commit execution is still in progress in this JVM. */
-    fun isPermitLiveInProcess(permitId: UUID): Boolean = false
+    /** Stamps durable quiescence after the owning JDBC commit call exits without confirming its outcome. */
+    fun markCommitWindowQuiesced(permit: WriteCommitPermit) = Unit
 
     companion object {
         const val REASON_RESTORE_HOLD = "restore_hold_active"

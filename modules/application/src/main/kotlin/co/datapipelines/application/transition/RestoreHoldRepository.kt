@@ -36,7 +36,7 @@ internal data class DrainSnapshot(
 )
 
 /** Where restore holds and commit-window permits are kept. */
-internal interface RestoreHoldStore {
+internal interface RestoreHoldStore : RestoreHoldPermitStore {
     fun hold(
         datasourceId: String,
         reason: String,
@@ -62,12 +62,16 @@ internal interface RestoreHoldStore {
         expected: ActiveHold,
         evidence: PairedCheckpointEvidence,
         refusal: (Set<UUID>) -> ReactivationOutcome.Refused?,
-        isPermitLive: (UUID) -> Boolean,
     ): ReactivationOutcome
 
     /** Stage 1 check under shared advisory lock: open `hold_epoch` (`0` if never held) or `null` when active. */
     fun currentEpochIfOpen(datasourceId: String): Long?
 
+    fun readDrainSnapshot(datasourceId: String): DrainSnapshot
+}
+
+/** Persists and resolves the writer's decision-linked commit windows. */
+internal interface RestoreHoldPermitStore {
     /** Stage 2 check under shared advisory lock: persists a commit-window permit iff open at [expectedEpoch]. */
     fun enterCommitWindow(
         datasourceId: String,
@@ -90,7 +94,11 @@ internal interface RestoreHoldStore {
         holdEpoch: Long,
     )
 
-    fun readDrainSnapshot(datasourceId: String): DrainSnapshot
+    fun markPermitQuiesced(
+        permitId: UUID,
+        datasourceId: String,
+        holdEpoch: Long,
+    )
 }
 
 /**
@@ -163,7 +171,6 @@ internal class RestoreHoldRepository(
         expected: ActiveHold,
         evidence: PairedCheckpointEvidence,
         refusal: (Set<UUID>) -> ReactivationOutcome.Refused?,
-        isPermitLive: (UUID) -> Boolean,
     ): ReactivationOutcome =
         transactions.run {
             lockHoldExclusive(datasourceId)
@@ -173,17 +180,17 @@ internal class RestoreHoldRepository(
             }
             val currentAdmitted = admitted(datasourceId)
             refusal(currentAdmitted)?.let { return@run it }
-            val permits = readPermits(datasourceId)
+            val permits = readPermits(datasourceId, forUpdate = true)
             if (permits.isNotEmpty()) {
-                val now = databaseNow()
                 val blocking =
                     permits.count { stored ->
-                        !permitReconciled(stored.permit, evidence, currentAdmitted, now, isPermitLive)
+                        !permitReconciled(stored.permit, evidence, currentAdmitted)
                     }
                 if (blocking > 0) {
                     return@run ReactivationOutcome.Refused(WriteRestoreHolds.REASON_DRAIN_PENDING, unreconciled = blocking)
                 }
-                deleteReconciledPermits(datasourceId, permits.map { it.permit.permitId })
+                val deleted = deleteReconciledPermits(datasourceId, permits.map { it.permit.permitId })
+                check(deleted == permits.size) { "reconciled permits changed under their locks" }
             }
             check(markReleased(datasourceId, expected.holdEpoch, evidence) == 1) { "active hold changed under its lock" }
             ReactivationOutcome.Reactivated
@@ -266,6 +273,27 @@ internal class RestoreHoldRepository(
                  WHERE permit_id = :permitId
                    AND datasource_id = :ds
                    AND hold_epoch = :holdEpoch
+                   AND state = 'in_flight'
+                """.trimIndent(),
+                mapOf("permitId" to permitId, "ds" to datasourceId, "holdEpoch" to holdEpoch),
+            )
+        }
+    }
+
+    override fun markPermitQuiesced(
+        permitId: UUID,
+        datasourceId: String,
+        holdEpoch: Long,
+    ) {
+        transactions.run {
+            jdbc.update(
+                """
+                UPDATE write_hold_permits
+                   SET state = 'quiesced', quiesced_at = pg_catalog.clock_timestamp()
+                 WHERE permit_id = :permitId
+                   AND datasource_id = :ds
+                   AND hold_epoch = :holdEpoch
+                   AND state IN ('in_flight', 'uncertain')
                 """.trimIndent(),
                 mapOf("permitId" to permitId, "ds" to datasourceId, "holdEpoch" to holdEpoch),
             )
@@ -332,13 +360,17 @@ internal class RestoreHoldRepository(
             ) { rs, _ -> rs.getObject("decision_id", UUID::class.java) }
             .toSet()
 
-    private fun readPermits(datasourceId: String): List<StoredHoldPermit> =
-        jdbc.query(
+    private fun readPermits(
+        datasourceId: String,
+        forUpdate: Boolean = false,
+    ): List<StoredHoldPermit> {
+        val lock = if (forUpdate) "FOR UPDATE" else ""
+        return jdbc.query(
             """
-            SELECT permit_id, decision_id, command_digest, operation_kind, hold_epoch, state, acquired_at, deadline_at
+            SELECT permit_id, decision_id, command_digest, operation_kind, hold_epoch, state, acquired_at, deadline_at, quiesced_at
               FROM write_hold_permits
              WHERE datasource_id = :ds
-             ORDER BY acquired_at, permit_id
+             ORDER BY acquired_at, permit_id $lock
             """.trimIndent(),
             mapOf("ds" to datasourceId),
         ) { rs, _ ->
@@ -352,24 +384,26 @@ internal class RestoreHoldRepository(
                         state = rs.getString("state"),
                         acquiredAt = rs.getObject("acquired_at", OffsetDateTime::class.java).toInstant(),
                         deadlineAt = rs.getObject("deadline_at", OffsetDateTime::class.java).toInstant(),
+                        quiescedAt = rs.getObject("quiesced_at", OffsetDateTime::class.java)?.toInstant(),
                     ),
                 commandDigest = Digest32.of(rs.getBytes("command_digest")),
             )
         }
+    }
 
     private fun deleteReconciledPermits(
         datasourceId: String,
         permitIds: List<UUID>,
-    ) {
+    ): Int =
         jdbc.update(
             """
             DELETE FROM write_hold_permits
              WHERE datasource_id = :ds
                AND permit_id IN (:permitIds)
+               AND state = 'quiesced'
             """.trimIndent(),
             mapOf("ds" to datasourceId, "permitIds" to permitIds),
         )
-    }
 
     private fun markReleased(
         datasourceId: String,
@@ -409,6 +443,7 @@ internal class RestoreHoldRepository(
         const val HOLD_ADVISORY_NAMESPACE = 128601
         const val STATE_IN_FLIGHT = "in_flight"
         const val STATE_UNCERTAIN = "uncertain"
+        const val STATE_QUIESCED = "quiesced"
         private const val MAX_PERMIT_WINDOW_MS = 5_000L
 
         internal fun advisoryKey(datasourceId: String): Int {
@@ -420,20 +455,18 @@ internal class RestoreHoldRepository(
             permit: UnresolvedHoldPermit,
             evidence: PairedCheckpointEvidence,
             currentAdmitted: Set<UUID>,
-            databaseNow: Instant,
-            isPermitLive: (UUID) -> Boolean,
         ): Boolean {
+            val quiescedAt = permit.quiescedAt ?: return false
             val named = permit.permitId in evidence.reconciledPermits
-            val quiesced = !isPermitLive(permit.permitId) && (permit.state == STATE_UNCERTAIN || !databaseNow.isBefore(permit.deadlineAt))
-            val checkpointCovers = !evidence.writerCheckpointAt.isBefore(permit.acquiredAt)
+            val checkpointCovers = !evidence.writerCheckpointAt.isBefore(quiescedAt)
+            val decisionNeedsCoverage = permit.operationKind == WriterHoldGate.OP_WRITE || permit.decisionId in currentAdmitted
             val decisionCovered =
-                if (permit.operationKind == WriterHoldGate.OP_WRITE || permit.decisionId in currentAdmitted) {
-                    permit.decisionId in evidence.metadataDecisionIds &&
-                        (permit.decisionId in evidence.reconciledAbsent || permit.decisionId in evidence.writerReceiptDecisionIds)
-                } else {
-                    true
-                }
-            return named && quiesced && checkpointCovers && decisionCovered
+                !decisionNeedsCoverage ||
+                    (
+                        permit.decisionId in evidence.metadataDecisionIds &&
+                            (permit.decisionId in evidence.reconciledAbsent || permit.decisionId in evidence.writerReceiptDecisionIds)
+                    )
+            return named && permit.state == STATE_QUIESCED && checkpointCovers && decisionCovered
         }
     }
 }
@@ -466,15 +499,13 @@ internal class InMemoryRestoreHoldStore : RestoreHoldStore {
         expected: ActiveHold,
         evidence: PairedCheckpointEvidence,
         refusal: (Set<UUID>) -> ReactivationOutcome.Refused?,
-        isPermitLive: (UUID) -> Boolean,
     ): ReactivationOutcome {
         val refused = refusal(emptySet())
         if (refused != null) return refused
         val matching = permits.values.filter { it.first == datasourceId }.map { it.second }
-        val now = Instant.now()
         val blocking =
             matching.count {
-                !RestoreHoldRepository.permitReconciled(it.permit, evidence, emptySet(), now, isPermitLive)
+                !RestoreHoldRepository.permitReconciled(it.permit, evidence, emptySet())
             }
         if (blocking > 0) return ReactivationOutcome.Refused(WriteRestoreHolds.REASON_DRAIN_PENDING, unreconciled = blocking)
         if (!held.remove(datasourceId, expected)) return ReactivationOutcome.Refused(WriteRestoreHolds.REASON_HOLD_CHANGED)
@@ -527,8 +558,31 @@ internal class InMemoryRestoreHoldStore : RestoreHoldStore {
         datasourceId: String,
         holdEpoch: Long,
     ) {
-        permits.computeIfPresent(permitId) { _, (ds, stored) ->
-            ds to stored.copy(permit = stored.permit.copy(state = RestoreHoldRepository.STATE_UNCERTAIN))
+        permits.computeIfPresent(permitId) { _, entry ->
+            val (ds, stored) = entry
+            val permit = stored.permit
+            if (ds == datasourceId && permit.holdEpoch == holdEpoch && permit.state == RestoreHoldRepository.STATE_IN_FLIGHT) {
+                ds to stored.copy(permit = permit.copy(state = RestoreHoldRepository.STATE_UNCERTAIN))
+            } else {
+                entry
+            }
+        }
+    }
+
+    override fun markPermitQuiesced(
+        permitId: UUID,
+        datasourceId: String,
+        holdEpoch: Long,
+    ) {
+        permits.computeIfPresent(permitId) { _, entry ->
+            val (ds, stored) = entry
+            val permit = stored.permit
+            if (ds == datasourceId && permit.holdEpoch == holdEpoch && permit.state != RestoreHoldRepository.STATE_QUIESCED) {
+                val quiesced = permit.copy(state = RestoreHoldRepository.STATE_QUIESCED, quiescedAt = Instant.now())
+                ds to stored.copy(permit = quiesced)
+            } else {
+                entry
+            }
         }
     }
 

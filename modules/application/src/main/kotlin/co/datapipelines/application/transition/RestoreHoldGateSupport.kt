@@ -6,7 +6,6 @@ import co.datapipelines.application.admission.WriterHoldScope
 import co.datapipelines.authorization.Digest32
 import java.time.Duration
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Routes restore-hold queries to the worker metadata pool whenever running inside `WriteRecoverySweep` (including
@@ -38,8 +37,7 @@ internal class RoutingRestoreHoldStore(
         expected: ActiveHold,
         evidence: PairedCheckpointEvidence,
         refusal: (Set<UUID>) -> ReactivationOutcome.Refused?,
-        isPermitLive: (UUID) -> Boolean,
-    ): ReactivationOutcome = delegate().release(datasourceId, expected, evidence, refusal, isPermitLive)
+    ): ReactivationOutcome = delegate().release(datasourceId, expected, evidence, refusal)
 
     override fun currentEpochIfOpen(datasourceId: String): Long? = delegate().currentEpochIfOpen(datasourceId)
 
@@ -64,23 +62,26 @@ internal class RoutingRestoreHoldStore(
         holdEpoch: Long,
     ) = delegate().markPermitUncertain(permitId, datasourceId, holdEpoch)
 
+    override fun markPermitQuiesced(
+        permitId: UUID,
+        datasourceId: String,
+        holdEpoch: Long,
+    ) = delegate().markPermitQuiesced(permitId, datasourceId, holdEpoch)
+
     override fun readDrainSnapshot(datasourceId: String): DrainSnapshot = delegate().readDrainSnapshot(datasourceId)
 }
 
 /**
  * Primary-backed [WriterHoldGate] wired by `WriteRecoveryAssembly.create` (#1286 D1.2).
  *
- * Tracks [livePermitIds] in-process from permit acquisition until the JDBC `commit()` call actually returns (even
- * across abandoned commit timeouts), enforces `!TransactionSynchronizationManager.isActualTransactionActive()`,
- * and notifies local hold closure immediately whenever an active hold is observed.
+ * Records the writer commit window on the metadata primary and notifies local hold closure whenever an active
+ * hold is observed. Writer I/O runs outside metadata transactions.
  */
 internal class PrimaryWriterHoldGate(
     private val store: RestoreHoldStore,
     private val maxPermitWindow: Duration = WriteRecoveryLimits.MAX_COMMIT_PERMIT_WINDOW,
     private val onHoldObserved: (String) -> Unit,
 ) : WriterHoldGate {
-    private val livePermitIds: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
-
     override fun currentEpochIfOpen(datasourceId: String): Long? {
         WriterHoldGate.requireNoActiveMetadataTransaction()
         val epoch = store.currentEpochIfOpen(datasourceId)
@@ -108,11 +109,7 @@ internal class PrimaryWriterHoldGate(
                 operationKind = operationKind,
                 window = Duration.ofMillis(boundedMs),
             )
-        if (permit == null) {
-            onHoldObserved(datasourceId)
-            return null
-        }
-        livePermitIds += permit.permitId
+        if (permit == null) onHoldObserved(datasourceId)
         return permit
     }
 
@@ -126,9 +123,8 @@ internal class PrimaryWriterHoldGate(
         store.markPermitUncertain(permit.permitId, permit.datasourceId, permit.holdEpoch)
     }
 
-    override fun finishPermitExecution(permitId: UUID) {
-        livePermitIds.remove(permitId)
+    override fun markCommitWindowQuiesced(permit: WriteCommitPermit) {
+        WriterHoldGate.requireNoActiveMetadataTransaction()
+        store.markPermitQuiesced(permit.permitId, permit.datasourceId, permit.holdEpoch)
     }
-
-    override fun isPermitLiveInProcess(permitId: UUID): Boolean = permitId in livePermitIds
 }

@@ -2214,6 +2214,7 @@ class FlywayMigrationIntegrationTest {
                 "hold_epoch",
                 "operation_kind",
                 "permit_id",
+                "quiesced_at",
                 "state",
             )
     }
@@ -2328,7 +2329,8 @@ class FlywayMigrationIntegrationTest {
                         "'in_flight'",
                         "now() + INTERVAL '5 seconds'",
                     ),
-                "chk_write_hold_permits_state" to
+                // An unknown state fails both checks. PostgreSQL checks quiescence first by constraint name.
+                "chk_write_hold_permits_quiesced" to
                     permit.format(
                         "'ds'",
                         d32,
@@ -2346,6 +2348,28 @@ class FlywayMigrationIntegrationTest {
                 permit.format("'ds-1'", d32, "'cancel'", "2", "'uncertain'", "now() + INTERVAL '5 seconds'"),
             )
         assertSqlChecks(violations, accepted)
+        assertV73PermitQuiescenceCheck()
+    }
+
+    private fun assertV73PermitQuiescenceCheck() {
+        val sql =
+            """
+            INSERT INTO public.write_hold_permits (
+                permit_id, datasource_id, decision_id, command_digest, operation_kind,
+                hold_epoch, state, acquired_at, deadline_at, quiesced_at
+            )
+            VALUES (gen_random_uuid(), 'ds', gen_random_uuid(), decode(repeat('b1', 32), 'hex'), 'write',
+                    0, '%s', now(), now() + interval '5 seconds', %s)
+            """.trimIndent()
+        val checkName = "chk_write_hold_permits_quiesced"
+        val violations =
+            listOf(
+                checkName to sql.format("quiesced", "NULL"),
+                checkName to sql.format("quiesced", "now() - interval '1 second'"),
+                checkName to sql.format("in_flight", "now()"),
+                checkName to sql.format("uncertain", "now()"),
+            )
+        assertSqlChecks(violations, listOf(sql.format("quiesced", "now()")))
     }
 
     private fun assertSqlChecks(
@@ -3159,6 +3183,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_write_hold_permits_digest_len",
                 "chk_write_hold_permits_epoch",
                 "chk_write_hold_permits_kind",
+                "chk_write_hold_permits_quiesced",
                 "chk_write_hold_permits_state",
                 "chk_write_hold_permits_window",
                 "chk_write_recovery_work_attempts",

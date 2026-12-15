@@ -254,8 +254,8 @@ class SettledLocalWriteExecutor(
     /**
      * The commit boundary. Acquires a durable Stage-2 restore-hold permit immediately before writer `COMMIT`: if a
      * hold arrived meanwhile, rolls back with zero effects. After confirmed `COMMIT` or confirmed non-entry rollback,
-     * deletes the permit; on unknown commit outcome (`commitAttempted && !commitConfirmed`), retains the permit as
-     * `'uncertain'` without deleting it.
+     * deletes the permit. An unanswered submission keeps its driver callback armed. A failed driver exit records
+     * quiescence, even when the caller has already received an unknown outcome.
      */
     private suspend fun commitAndDisclose(
         tx: LocalWriteTransaction,
@@ -281,24 +281,22 @@ class SettledLocalWriteExecutor(
             rollback(tx)
             return SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = WriterHoldGate.REASON_RESTORE_HOLD)
         }
-        lease.attachCommitFinish { settlement.finishCommitPermit(permit.permitId) }
+        lease.attachCommitOutcome { committed ->
+            if (committed) {
+                runCatching { settlement.completeWriteCommitWindow(permit) }
+            } else {
+                runCatching { settlement.markWriteCommitWindowQuiesced(permit) }
+            }
+        }
         val barrierFailure =
             try {
                 runCommitBarrier(record.authority.datasourceId, record.decisionId)
             } catch (e: CancellationException) {
-                rollback(tx)
-                withContext(NonCancellable + dispatcher.context) {
-                    runCatching { settlement.completeWriteCommitWindow(permit) }
-                    lease.finishPermitIfCommitNotEntered()
-                }
+                discardUnsubmittedPermit(tx, lease, permit)
                 throw e
             }
         if (barrierFailure != null) {
-            rollback(tx)
-            withContext(NonCancellable + dispatcher.context) {
-                runCatching { settlement.completeWriteCommitWindow(permit) }
-                lease.finishPermitIfCommitNotEntered()
-            }
+            discardUnsubmittedPermit(tx, lease, permit)
             return SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = barrierFailure)
         }
         val failure = commitFailure(tx)
@@ -333,28 +331,35 @@ class SettledLocalWriteExecutor(
             tx.commitConfirmed -> {
                 withContext(NonCancellable + dispatcher.context) {
                     runCatching { settlement.completeWriteCommitWindow(permit) }
-                    lease.finishPermitIfCommitNotEntered()
                     disclosure.recordAndDisclose(record, span.outcome, authority, replayed = false, onWithheld = tx::markResultUnavailable)
                 }
             }
 
             tx.commitAttempted -> {
+                // The driver task may still be waiting to enter commit on COMMIT_THREADS.
                 withContext(NonCancellable + dispatcher.context) {
                     runCatching { settlement.markWriteCommitWindowUncertain(permit) }
-                    lease.finishPermitIfCommitNotEntered()
                 }
                 SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, failure ?: "commit_confirmation_lost")
             }
 
             else -> {
-                rollback(tx)
-                withContext(NonCancellable + dispatcher.context) {
-                    runCatching { settlement.completeWriteCommitWindow(permit) }
-                    lease.finishPermitIfCommitNotEntered()
-                }
+                discardUnsubmittedPermit(tx, lease, permit)
                 SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = failure ?: "commit_not_attempted")
             }
         }
+
+    private suspend fun discardUnsubmittedPermit(
+        tx: LocalWriteTransaction,
+        lease: VerifiedWriterLease,
+        permit: WriteCommitPermit,
+    ) {
+        lease.clearCommitOutcome()
+        rollback(tx)
+        withContext(NonCancellable + dispatcher.context) {
+            runCatching { settlement.completeWriteCommitWindow(permit) }
+        }
+    }
 
     /** Commits without letting a cancelled caller hide whether the driver confirmed; returns the failure reason. */
     private suspend fun commitFailure(tx: LocalWriteTransaction): String? =
