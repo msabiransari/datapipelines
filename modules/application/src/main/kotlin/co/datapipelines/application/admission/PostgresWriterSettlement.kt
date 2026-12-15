@@ -71,6 +71,17 @@ class PostgresWriterSettlement(
         activations.forget(datasourceId)
     }
 
+    /**
+     * Closes the activation for a restore hold (#1286 §A.2.4) and keeps the pin, so settled writes, settles and lookups
+     * are refused until [verifyForActivation] succeeds again against the same database.
+     */
+    fun closeActivation(
+        datasourceId: String,
+        reason: String,
+    ) {
+        activations.close(datasourceId, reason)
+    }
+
     override fun settle(
         decisionId: UUID,
         commandDigest: Digest32,

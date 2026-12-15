@@ -1,0 +1,71 @@
+package co.datapipelines.application.transition
+
+import java.time.Duration
+
+/**
+ * The worker's bounds (#1286 §A.2.1). Code constants, not configuration keys: a knob nobody should turn.
+ */
+data class WriteRecoveryLimits(
+    val tickBudget: Duration = Duration.ofSeconds(10),
+    val maxDecisions: Int = 32,
+    val sourcesPerTick: Int = 8,
+    val decisionsPerSource: Int = 4,
+    val maxRepairs: Int = 32,
+    val maxCompletions: Int = 32,
+    val concurrency: Int = 4,
+    val leaseSeconds: Long = 30,
+    val attemptBound: Duration = Duration.ofSeconds(5),
+    val phaseReserve: Duration = Duration.ofSeconds(2),
+    val abandonGrace: Duration = Duration.ofSeconds(1),
+    val overrunAlert: Duration = Duration.ofSeconds(5),
+    val backlogAlert: Duration = Duration.ofSeconds(60),
+) {
+    init {
+        require(maxDecisions >= 1 && sourcesPerTick >= 1 && decisionsPerSource >= 1 && concurrency >= 1) { "Limits must be positive" }
+        require(maxRepairs >= 1 && maxCompletions >= 1 && leaseSeconds >= 1) { "Limits must be positive" }
+        require(phaseReserve.multipliedBy(2) < tickBudget) { "The two reserves must leave dispatch time" }
+    }
+
+    /** Seconds to wait after a deferred attempt: 1, 2, 4, 8, 16, then 30 at most. */
+    fun backoffSeconds(attempts: Int): Long = BACKOFF_SECONDS[attempts.coerceIn(0, BACKOFF_SECONDS.size - 1)]
+
+    companion object {
+        val BACKOFF_SECONDS = listOf(1L, 2L, 4L, 8L, 16L, 30L)
+        val MAX_BACKOFF_SECONDS: Long = BACKOFF_SECONDS.last()
+    }
+}
+
+/** What one tick did; counts only, for the bounded-outcome metrics. */
+data class WriteRecoveryTickReport(
+    val active: Boolean,
+    val repaired: Int = 0,
+    val sources: Int = 0,
+    val claimed: Int = 0,
+    val committed: Int = 0,
+    val refused: Int = 0,
+    val cancelled: Int = 0,
+    val alreadySettled: Int = 0,
+    val deferred: Int = 0,
+    val quarantined: Int = 0,
+    val leaseLost: Int = 0,
+    val released: Int = 0,
+    val failed: Int = 0,
+    val abandoned: Int = 0,
+    val writerCalls: Int = 0,
+    val transitionsCompleted: Int = 0,
+    val transitionsTerminated: Int = 0,
+    val transitionsFailed: Int = 0,
+    val transitionsWaiting: Int = 0,
+    val maxConcurrent: Int = 0,
+    val elapsedMs: Long = 0,
+    val overrunMs: Long = 0,
+    val oldestPendingAgeMs: Long? = null,
+    val oldestTransitionAgeMs: Long? = null,
+) {
+    val settled: Int get() = committed + refused + cancelled + alreadySettled
+
+    companion object {
+        /** A tick with no verified runtime adapter: no database work, no writer lease, no activation. */
+        val INACTIVE = WriteRecoveryTickReport(active = false)
+    }
+}

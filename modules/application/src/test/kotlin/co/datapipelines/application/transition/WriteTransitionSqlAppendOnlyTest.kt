@@ -1,0 +1,130 @@
+package co.datapipelines.application.transition
+
+import co.datapipelines.application.TestRepoFiles
+import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+import java.io.File
+
+/**
+ * Append-only and guarded-write guard for V73's tables across all production SQL in `modules/application/src/main/kotlin`
+ * (#1286 §A.1; the sibling of `WriteAdmissionSqlAppendOnlyTest`). The runtime login keeps V70's full table DML, so this
+ * build-time scan is what holds:
+ *
+ * - `write_transitions`, `write_transition_fences`, `write_transition_decisions`: never deleted or truncated; fences and
+ *   decisions never updated; a transition updated only from `pending` (state, active revision, completion time) or once
+ *   from `exchanged_at IS NULL` on a completed one.
+ * - `write_recovery_work`: deleted only under the claim's lease token; every update carries the lease token, the
+ *   unleased-or-expired predicate, or is the `SKIP LOCKED` claim.
+ */
+class WriteTransitionSqlAppendOnlyTest {
+    @Test
+    fun `production SQL obeys the transition and work-queue write rules at every expected site`() {
+        val sources =
+            File(TestRepoFiles.root, "modules/application/src/main/kotlin")
+                .walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .associate { it.name to it.readText() }
+        val audit = audit(sources)
+        withClue("Forbidden SQL on V73 tables:\n${audit.violations.joinToString("\n")}") { audit.violations.shouldBeEmpty() }
+        withClue("guarded write sites by kind: ${audit.sites}") {
+            audit.sites shouldBe
+                mapOf(
+                    "transition_finish" to 1,
+                    "transition_exchange" to 1,
+                    "work_delete" to 1,
+                    "work_update" to 5,
+                )
+        }
+    }
+
+    @Test
+    fun `positive controls reject a planted delete, an unguarded transition update and a work update without a lease`() {
+        val planted =
+            listOf(
+                "\"DELETE FROM write_transitions WHERE transition_id = :id\"",
+                "\"TRUNCATE write_transition_decisions\"",
+                "\"UPDATE write_transition_fences SET advanced_epoch = 3 WHERE transition_id = :id\"",
+                "\"UPDATE write_transitions SET state = 'pending' WHERE transition_id = :id\"",
+                "\"UPDATE write_transitions SET exchanged_at = NULL WHERE transition_id = :id AND state = 'completed'\"",
+                "\"UPDATE write_recovery_work SET next_attempt_at = now() WHERE decision_id = :id\"",
+                "\"DELETE FROM write_recovery_work WHERE decision_id = :id\"",
+                "\"UPDATE write_transitions SET state = :state, target_ref = :t WHERE transition_id = :id AND state = 'pending'\"",
+            )
+        planted.forEach { sql ->
+            withClue(sql) { audit(mapOf("Planted.kt" to "val sql = $sql")).violations.shouldNotBeEmpty() }
+        }
+    }
+
+    private data class Audit(
+        val violations: List<String>,
+        val sites: Map<String, Int>,
+    )
+
+    private fun audit(sources: Map<String, String>): Audit {
+        val violations = mutableListOf<String>()
+        val sites = sortedMapOf<String, Int>()
+        for ((file, raw) in sources) {
+            for (literal in literals(raw)) {
+                val sql = literal.replace(WHITESPACE, " ").trim()
+                FORBIDDEN.findAll(sql).forEach { violations += "$file: forbidden '${it.value}'" }
+                classify(sql)?.let { kind ->
+                    if (kind.startsWith("!")) violations += "$file: ${kind.drop(1)} '${sql.take(SNIPPET)}'" else sites.merge(kind, 1, Int::plus)
+                }
+            }
+        }
+        return Audit(violations, sites)
+    }
+
+    /** The guarded-write kind of one SQL literal, `!reason` for a violation, or null when it writes none of these tables. */
+    private fun classify(sql: String): String? {
+        val transitionUpdate = TRANSITION_UPDATE.find(sql)?.value
+        val workUpdate = WORK_UPDATE.find(sql) != null
+        val workDelete = WORK_DELETE.find(sql) != null
+        return when {
+            transitionUpdate != null -> classifyTransition(transitionUpdate)
+            workDelete -> if (sql.contains("AND lease_id = :lease")) "work_delete" else "!work delete without the lease token"
+            workUpdate -> if (workUpdateGuarded(sql)) "work_update" else "!work update without lease or claim guard"
+            else -> null
+        }
+    }
+
+    private fun classifyTransition(stmt: String): String {
+        val set = stmt.substringAfter("SET ").substringBefore(" WHERE ").split(", ").map { it.substringBefore(" =").trim() }.toSet()
+        val where = stmt.substringAfter(" WHERE ", "")
+        return when {
+            set == FINISH_SET && where.contains("transition_id = :id") && where.contains("state = 'pending'") -> "transition_finish"
+            set == EXCHANGE_SET && where.contains("exchanged_at IS NULL") && where.contains("state = 'completed'") -> "transition_exchange"
+            else -> "!unguarded write_transitions update"
+        }
+    }
+
+    private fun workUpdateGuarded(sql: String): Boolean =
+        sql.contains("lease_id = :lease") ||
+            sql.contains("(lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())") &&
+            (sql.contains("FOR UPDATE SKIP LOCKED") || sql.contains("decision_id IN (:ids)"))
+
+    private fun literals(source: String): List<String> =
+        TRIPLE.findAll(source).map { it.groupValues[1] }.toList() +
+            SINGLE.findAll(source.replace(TRIPLE, "")).map { it.groupValues[1] }.toList()
+
+    private companion object {
+        const val SNIPPET = 140
+        val WHITESPACE = Regex("\\s+")
+        val TRIPLE = Regex("\"\"\"(.*?)\"\"\"", RegexOption.DOT_MATCHES_ALL)
+        val SINGLE = Regex("\"((?:[^\"\\\\\\n]|\\\\.)*)\"")
+        val FORBIDDEN =
+            Regex(
+                "(?i)(DELETE\\s+FROM\\s+(?:public\\.)?write_transition(?:s|_fences|_decisions)\\b" +
+                    "|TRUNCATE\\s+(?:TABLE\\s+)?(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|recovery_work)\\b" +
+                    "|UPDATE\\s+(?:public\\.)?write_transition_(?:fences|decisions)\\b)",
+            )
+        val TRANSITION_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_transitions\\s+SET\\b.*")
+        val WORK_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_recovery_work\\b")
+        val WORK_DELETE = Regex("(?i)DELETE\\s+FROM\\s+(?:public\\.)?write_recovery_work\\b")
+        val FINISH_SET = setOf("state", "active_revision", "completed_at")
+        val EXCHANGE_SET = setOf("exchanged_at")
+    }
+}
