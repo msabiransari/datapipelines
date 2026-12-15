@@ -123,61 +123,57 @@ class ResultCursor(
     }
 
     /**
-     * Writes the full result as CSV (§7.5): header row of column names, one line per row, big
-     * integers/decimals in their wire-string form. Values arrive from the store already
+     * Opens the full result as a CSV download (§7.5) as the response body that writes it: a header row of column names, then one
+     * line per row, big integers and decimals in their wire-string form. Values arrive from the store already
      * wire-encoded, so rendering is quoting, not conversion.
      *
-     * The response streams page by page, so its status is committed with the first chunk: a
-     * result whose TTL elapses **mid-download** (fixed expiry, §7.4 — reads never extend it)
-     * surfaces as a truncated stream, not a retroactive 410. Clients near the boundary see the
-     * honest `expires_at` on every JSON page and in `data_ready`.
+     * Everything that can refuse is asked here, before the first byte (#1288): the first chunk is read, and when there
+     * are more, the last row, whose position proves that none is missing. So an expired or unreadable result answers
+     * with its own status instead of a broken `200`.
      *
-     * Every chunk is authorized again (#1288) and the rows written must add up to the result's total: a chunk that
-     * cannot be read whole ends the download in an error, so a short file never ends like a complete one.
+     * From then on the response streams chunk by chunk and its status is committed: a result whose TTL elapses
+     * **mid-download** (fixed expiry, §7.4 — reads never extend it) surfaces as a broken stream, not a retroactive 410.
+     * Every chunk is authorized again and has to be whole, so a short file never ends like a complete one.
      */
-    fun writeCsv(
+    fun openCsv(readable: ReadableResult): CsvDownload {
+        // Zero-caller: an empty 200 body.
+        if (readable.record.resultRowCount == null) return CsvDownload { }
+        val first = csvPage(readable, 0L, resultConfig.pageMaxRows)
+        if (first.hasMore) csvPage(readable, first.totalRows - 1, 1)
+        return CsvDownload { out -> writeCsv(readable, first, out) }
+    }
+
+    private fun writeCsv(
         readable: ReadableResult,
+        first: ResultPage,
         out: OutputStream,
     ) {
-        val executionId = readable.record.executionId
-        if (readable.record.resultRowCount == null) return // zero-caller: an empty 200 body
         val writer = OutputStreamWriter(out, StandardCharsets.UTF_8)
-        var offset = 0L
-        var headerWritten = false
+        // Column names are server-generated identifiers, not cell data — quote only.
+        writer.write(first.schema.joinToString(",") { if (needsQuoting(it.name)) "\"${it.name}\"" else it.name } + "\n")
+        var page = first
         while (true) {
-            val page =
-                results.page(executionId, readable.reader, offset, resultConfig.pageMaxRows)
-                    ?: run {
-                        metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_EXPIRED)
-                        throw ApiErrors.resultExpired(executionId.toString())
-                    }
-            if (!headerWritten) {
-                // Column names are server-generated identifiers, not cell data — quote only.
-                writer.write(page.schema.joinToString(",") { if (needsQuoting(it.name)) "\"${it.name}\"" else it.name } + "\n")
-                headerWritten = true
-            }
             page.rows.forEach { row ->
                 writer.write(row.mapIndexed { i, value -> csvField(value, page.schema[i]) }.joinToString(",") + "\n")
             }
             writer.flush()
-            offset += page.rows.size
             if (!page.hasMore) break
-            if (page.rows.isEmpty()) throw ApiErrors.resultUnreadable(executionId.toString())
+            if (page.rows.isEmpty()) throw ApiErrors.resultUnreadable(readable.record.executionId.toString())
+            page = csvPage(readable, page.offset + page.rows.size, resultConfig.pageMaxRows)
         }
         metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_HIT)
     }
 
-    /**
-     * Refuses a download before its first byte: an expired or unreadable result answers with its own status instead of
-     * an empty `200` (#1288). The stream still checks every chunk it writes.
-     */
-    fun requireStored(readable: ReadableResult) {
-        if (readable.record.resultRowCount == null) return
-        val executionId = readable.record.executionId
-        if (results.page(executionId, readable.reader, 0L, 1) != null) return
-        metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_EXPIRED)
-        throw ApiErrors.resultExpired(executionId.toString())
-    }
+    private fun csvPage(
+        readable: ReadableResult,
+        offset: Long,
+        limit: Int,
+    ): ResultPage =
+        results.page(readable.record.executionId, readable.reader, offset, limit)
+            ?: run {
+                metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_EXPIRED)
+                throw ApiErrors.resultExpired(readable.record.executionId.toString())
+            }
 
     private fun pagePayload(
         executionId: UUID,

@@ -33,6 +33,7 @@ import co.datapipelines.staging.EngineDispatchingStagingFactory
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.web.dashboards.runtime.RefreshStreamRegistry
+import co.datapipelines.web.executions.CsvDownloadConverter
 import co.datapipelines.web.executions.ExecutionVisibility
 import co.datapipelines.web.executions.ResultCursor
 import co.datapipelines.web.health.DuckDbScratchHealthIndicator
@@ -231,6 +232,10 @@ class WebSurfaceConfiguration {
         metrics: WebMetrics,
         visibility: ExecutionVisibility,
     ): ResultCursor = ResultCursor(executions, results, resultConfig, metrics, visibility)
+
+    /** Puts an opened CSV result on the wire, for both result routes (rest-api §7.5). */
+    @Bean
+    fun csvDownloadConverter(): CsvDownloadConverter = CsvDownloadConverter()
 
     /**
      * The scope execute coroutines launch into. `SupervisorJob`: one execution's failure must not

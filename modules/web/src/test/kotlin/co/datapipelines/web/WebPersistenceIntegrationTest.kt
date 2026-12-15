@@ -572,7 +572,7 @@ class WebPersistenceIntegrationTest {
         page["has_more"] shouldBe true
 
         val out = java.io.ByteArrayOutputStream()
-        cursor.writeCsv(cursor.readable(executionId, principal), out)
+        cursor.openCsv(cursor.readable(executionId, principal)).writeTo(out)
         val lines = out.toString(Charsets.UTF_8).lines().filter { it.isNotBlank() }
         lines.size shouldBe 6 // header + 5 rows
         lines[0] shouldBe "n,label,big"

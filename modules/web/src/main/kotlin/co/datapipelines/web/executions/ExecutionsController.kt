@@ -34,7 +34,6 @@ import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
-import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody
 import java.time.Instant
 import java.util.UUID
 
@@ -276,9 +275,7 @@ class ExecutionsController(
         val chosen = cursor.formatOf(format)
         val readable = cursor.readable(id, principal)
         if (chosen == ResultCursor.FORMAT_CSV) {
-            cursor.requireStored(readable)
-            val body = StreamingResponseBody { out -> cursor.writeCsv(readable, out) }
-            return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv")).body(body)
+            return ResponseEntity.ok().contentType(CsvDownloadConverter.TEXT_CSV).body(cursor.openCsv(readable))
         }
         val page = cursor.jsonPage(readable, offset ?: 0L, limit)
         return ResponseEntity.ok(ApiResponse.of(page))

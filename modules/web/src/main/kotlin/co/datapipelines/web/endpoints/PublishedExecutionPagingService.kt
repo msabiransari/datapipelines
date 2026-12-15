@@ -11,13 +11,12 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.ApiResponse
+import co.datapipelines.web.executions.CsvDownloadConverter
 import co.datapipelines.web.executions.ExecutionMetadataProjection
 import co.datapipelines.web.executions.ExecutionVisibility
 import co.datapipelines.web.executions.ResultCursor
 import co.datapipelines.web.executions.ResultReaders
-import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
-import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody
 import java.util.UUID
 
 /**
@@ -119,9 +118,7 @@ class PublishedExecutionPagingService(
         // A zero-caller mutation succeeded and produced no rows by design: nothing to page (published-mutation-apis §4).
         if (origin != null && !origin.hasCaller) return ResponseEntity.noContent().build()
         return if (chosen == ResultCursor.FORMAT_CSV) {
-            cursor.requireStored(readable)
-            val body = StreamingResponseBody { out -> cursor.writeCsv(readable, out) }
-            ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv")).body<Any>(body)
+            ResponseEntity.ok().contentType(CsvDownloadConverter.TEXT_CSV).body<Any>(cursor.openCsv(readable))
         } else {
             val page = cursor.jsonPage(readable, offset ?: 0L, limit)
             ResponseEntity.ok(ApiResponse.of(page))

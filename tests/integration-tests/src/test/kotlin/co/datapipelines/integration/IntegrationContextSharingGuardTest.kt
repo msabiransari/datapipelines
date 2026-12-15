@@ -402,7 +402,7 @@ class IntegrationContextSharingGuardTest {
             listOf(".MockitoBean", ".MockitoSpyBean", ".MockBean", ".SpyBean")
 
         /**
-         * The 52 dedicated `@SpringBootTest` concrete classes that own private containers,
+         * The 53 dedicated `@SpringBootTest` concrete classes that own private containers,
          * scratch metadata DBs, HTTP/SMTP stubs, `@Import` / `@SpringBootTest(classes = ...)`
          * test configs, `@MockitoSpyBean` overrides, boot-time `LocalAdminSeeder` credentials,
          * temp bootstrap files, per-class managed-lake buckets or non-`RANDOM_PORT` web
@@ -496,6 +496,8 @@ class IntegrationContextSharingGuardTest {
                     "owned metadata Postgres (sourceDb) and promotion forwarder",
                 "co.datapipelines.integration.PromotionStepReceiveIntegrationTest" to
                     "owned metadata Postgres (database) and promotion server key",
+                "co.datapipelines.integration.ResultReferencesContractTest" to
+                    "@Import(SyntheticReusePolicy::class)",
                 "co.datapipelines.integration.SampleDataBootstrapE2eTest" to
                     "temp bootstrap datasources and examples files",
                 "co.datapipelines.integration.ScheduleBindingsE2eTest" to
