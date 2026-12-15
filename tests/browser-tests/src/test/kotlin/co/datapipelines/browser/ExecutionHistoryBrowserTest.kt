@@ -3,7 +3,9 @@ package co.datapipelines.browser
 import com.microsoft.playwright.Locator.LocatorOptions
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
 import com.microsoft.playwright.options.SelectOption
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
@@ -111,6 +113,102 @@ class ExecutionHistoryBrowserTest : BrowserSuite() {
         page.locator("#status").selectOption("SUCCESS")
         assertThat(table.locator("tbody tr.app-row-clickable")).hasCount(20)
         assertThat(table).not().containsText("$today 00:00")
+    }
+
+    /**
+     * #1288 (implementation spec §9.3 R8, "refresh an eligible view"): the third page of a view whose result expired is
+     * reached by asking the original question ONCE more, following its 202, and opening the same page of the new run.
+     */
+    @Test
+    fun `a view whose result expired refreshes itself once, and never after a denial or a changed context`() {
+        val views = openResultViews("refresh")
+        val first = views.open("orders")
+        views.show(0, 50)["shown"] shouldBe (1..50).toList()
+        views.show(50, 50)["pages"] shouldBe mapOf("0" to 50, "50" to 50)
+
+        views.expire(first["execution"] as String)
+        views.delaySeconds(2)
+        val refreshed = views.show(100, 50)
+        withClue(refreshed) {
+            refreshed["status"] shouldBe 200
+            refreshed["shown"] shouldBe (101..150).toList()
+            refreshed["followed"] shouldBe true
+            refreshed["execution"] shouldNotBe first["execution"]
+            // The pages of the expired run are gone from the view; only the one just opened is in it.
+            refreshed["pages"] shouldBe mapOf("100" to 50)
+            refreshed["notice"] shouldBe "Refreshed"
+            originalReads(refreshed) shouldBe 1
+        }
+        assertThat(page.locator("#result-view-state")).hasText("Refreshed")
+
+        // Another context than the one the view was opened in: the expiry is reported, nothing is asked again.
+        views.delaySeconds(0)
+        views.expire(refreshed["execution"] as String)
+        views.changeContext()
+        notRetried(views.show(100, 50), 410)
+
+        // A withdrawn grant: the denial is the answer, even for a result that has expired as well.
+        val last = views.open("orders")
+        views.expire(last["execution"] as String)
+        views.withdrawGrant()
+        notRetried(views.show(100, 50), 403)
+    }
+
+    /**
+     * #1288 (R8, "continue a business query"): a business cursor is an input of a NEW authorized query, whatever the
+     * transport says about more rows; and one business page split over transport pages shows each row exactly once.
+     */
+    @Test
+    fun `a business cursor starts a new query, and both kinds of continuation end with the grant`() {
+        val views = openResultViews("cursor")
+        val people = views.open("people")
+        val row = (people["rows"] as List<*>).single() as List<*>
+        row[0] shouldBe (1..50).joinToString(",")
+        row[1] shouldBe 50
+        people["hasMore"] shouldBe false
+        val next = views.open("people", mapOf("after_id" to 50), continuation = true)
+        ((next["rows"] as List<*>).single() as List<*>)[0] shouldBe (51..100).joinToString(",")
+        next["execution"] shouldNotBe people["execution"]
+
+        // An expired business continuation is the user's to restart: the client does not ask again by itself.
+        views.expire(next["execution"] as String)
+        notRetried(views.show(0, 1), 410)
+
+        // One business page of 120 rows over transport pages of 50.
+        val split = views.open("orders", mapOf("after_id" to 50, "n" to 120), continuation = true)
+        val rows = listOf(0, 50, 100).flatMap { offset -> views.show(offset, 50)["shown"] as List<*> }
+        rows shouldBe (51..170).toList()
+
+        views.withdrawGrant()
+        split["status"] shouldBe 200
+        notRetried(views.show(50, 50), 403)
+        views.open("orders", mapOf("after_id" to 170, "n" to 120), continuation = true)["status"] shouldBe 403
+    }
+
+    private fun openResultViews(slug: String): ResultViewFixtures {
+        startTrace()
+        val suffix = slug + generatedPassword("s").take(8).lowercase().filter { it.isLetterOrDigit() }
+        val user = seedLocalUser(uniqueEmail("view1288-$suffix"), generatedPassword("pw"), mustChange = false)
+        login(user.email, user.oneTimePassword)
+        page.waitForURL("**/dashboard")
+        createWorkspace("view1288-$suffix")
+        return ResultViewFixtures(page, suffix).also {
+            it.seed()
+            it.openClient()
+        }
+    }
+
+    /** How often the client asked the view's original question: every request that is not under an execution. */
+    private fun originalReads(view: Map<String, Any?>): Int =
+        (view["requests"] as List<*>).count { !it.toString().contains("/executions/") }
+
+    private fun notRetried(
+        view: Map<String, Any?>,
+        status: Int,
+    ) = withClue(view) {
+        view["status"] shouldBe status
+        originalReads(view) shouldBe 0
+        (view["requests"] as List<*>).size shouldBe 1
     }
 
     /**
