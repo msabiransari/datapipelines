@@ -122,6 +122,21 @@ class WriteAdmissionDigests(
         return computeDigest(COMMAND_DIGEST_DOMAIN, fields)
     }
 
+    /**
+     * The same length-prefixed keyed encoding under another namespace (#1286 transitions). Only `transition-` domains
+     * are accepted, so a transition digest can never equal an admission, fence or key-pin digest.
+     */
+    internal fun namespacedDigest(
+        domain: String,
+        fields: List<String?>,
+    ): Digest32 {
+        require(domain.startsWith(TRANSITION_DOMAIN_PREFIX)) { "Namespaced digests use the transition- domains only" }
+        return computeDigest(domain, fields)
+    }
+
+    /** The canonical field encoding of [value], as the command digest appends it. */
+    internal fun canonicalFields(value: CanonicalValue): List<String?> = mutableListOf<String?>().also { appendCanonical(it, value) }
+
     private fun appendCanonical(
         out: MutableList<String?>,
         value: CanonicalValue,
@@ -219,6 +234,7 @@ class WriteAdmissionDigests(
         private const val FENCE_DOMAIN = "write-fence-v1"
         private const val COMMAND_ID_DOMAIN = "write-command-id-v1"
         private const val COMMAND_DIGEST_DOMAIN = "write-command-digest-v1"
+        private const val TRANSITION_DOMAIN_PREFIX = "transition-"
         private const val PAYLOAD_ABSENT = "payload:absent"
         private const val PAYLOAD_PRESENT = "payload:present"
         private val NULL_MARKER = byteArrayOf(0x00)

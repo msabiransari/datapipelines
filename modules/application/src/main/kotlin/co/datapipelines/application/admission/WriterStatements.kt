@@ -33,6 +33,20 @@ internal object WriterStatements {
         ) : ClaimResult
     }
 
+    sealed interface CancelResult {
+        data class Cancelled(
+            val outcome: WriterSettlementOutcome,
+        ) : CancelResult
+
+        data class Existing(
+            val outcome: WriterSettlementOutcome,
+        ) : CancelResult
+
+        data class Rejected(
+            val outcome: WriterSettlementOutcome.Quarantined,
+        ) : CancelResult
+    }
+
     /** Makes the transaction already open on [conn] read only; a rollback ends it. */
     fun beginReadOnly(
         operation: WriterOperation,
@@ -79,12 +93,34 @@ internal object WriterStatements {
         conn: Connection,
         decisionId: UUID,
         commandDigest: Digest32,
-    ): WriterSettlementOutcome =
+    ): CancelResult =
         callRoutine(operation, conn, CANCEL_SQL, decisionId, commandDigest) { rs ->
-            when {
-                !rs.next() -> WriterSettlementOutcome.Quarantined("empty_cancel_response")
-                rs.getString("status") == "digest_mismatch" -> WriterSettlementOutcome.Quarantined("command_digest_mismatch")
-                else -> mapTerminal(rs)
+            if (!rs.next()) {
+                CancelResult.Rejected(WriterSettlementOutcome.Quarantined("empty_cancel_response"))
+            } else {
+                when (rs.getString("status")) {
+                    "cancelled" -> {
+                        when (val outcome = mapTerminal(rs)) {
+                            is WriterSettlementOutcome.Quarantined -> CancelResult.Rejected(outcome)
+                            else -> CancelResult.Cancelled(outcome)
+                        }
+                    }
+
+                    "existing" -> {
+                        when (val outcome = mapTerminal(rs)) {
+                            is WriterSettlementOutcome.Quarantined -> CancelResult.Rejected(outcome)
+                            else -> CancelResult.Existing(outcome)
+                        }
+                    }
+
+                    "digest_mismatch" -> {
+                        CancelResult.Rejected(WriterSettlementOutcome.Quarantined("command_digest_mismatch"))
+                    }
+
+                    else -> {
+                        CancelResult.Rejected(WriterSettlementOutcome.Quarantined("unexpected_cancel_status"))
+                    }
+                }
             }
         }
 

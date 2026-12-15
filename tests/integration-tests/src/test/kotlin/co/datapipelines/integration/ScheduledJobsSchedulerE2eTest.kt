@@ -623,6 +623,8 @@ class ScheduledJobsSchedulerE2eTest {
                 "co.datapipelines.web.dashboards.runtime.DashboardRefreshSweepScheduler.sweep",
                 // #818: the managed lake's freshness tick, booted at a one-second cadence below.
                 "co.datapipelines.web.config.ManagedLakeFreshnessScheduler.tick",
+                // #1286: internal write recovery on `dp-scheduled`; inactive (no statement) without a verified runtime.
+                "co.datapipelines.web.config.WriteRecoveryScheduler.sweep",
             )
         val WRITERS = listOf("audit", "execution_events", "replay_log")
 

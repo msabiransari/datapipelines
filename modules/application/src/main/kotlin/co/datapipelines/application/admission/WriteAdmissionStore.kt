@@ -100,19 +100,24 @@ open class WriteAdmissionStore(
         transitionId: UUID,
         expectedEpochs: Map<Digest32, Long>,
         timeout: Duration = MAX_LOCK_TIMEOUT,
-    ): WriteCloseOutcome = closeUnderTransaction(transitionId, expectedEpochs, timeout) { }
+    ): WriteCloseOutcome = closeUnderTransaction(transitionId, CloseTargets(expectedEpochs), timeout) { }
 
     /**
      * Joining close operation for #1286: executes [onClosed] inside the same metadata transaction
      * before commit so the transition record and exact unsettled set persist atomically with closure.
+     *
+     * [takeoverFailedFences] names fences a failed transition left closed, each with the epoch and the failed
+     * transition it is held at; they advance to [transitionId] together with the open ones and stay closed.
+     * [onClosed] stays the last parameter: callers pass it as a trailing lambda.
      */
     @Transactional("metadataTransactionManager", isolation = Isolation.READ_COMMITTED)
     open fun closeJoining(
         transitionId: UUID,
         expectedEpochs: Map<Digest32, Long>,
         timeout: Duration = MAX_LOCK_TIMEOUT,
+        takeoverFailedFences: Map<Digest32, Pair<Long, UUID>> = emptyMap(),
         onClosed: (WriteCloseOutcome.Closed) -> Unit,
-    ): WriteCloseOutcome = closeUnderTransaction(transitionId, expectedEpochs, timeout, onClosed)
+    ): WriteCloseOutcome = closeUnderTransaction(transitionId, CloseTargets(expectedEpochs, takeoverFailedFences), timeout, onClosed)
 
     /**
      * Settles an `admitted` row using only a proven matching durable terminal writer outcome.
@@ -326,66 +331,69 @@ open class WriteAdmissionStore(
 
     private fun closeUnderTransaction(
         transitionId: UUID,
-        expectedEpochs: Map<Digest32, Long>,
+        targets: CloseTargets,
         timeout: Duration,
         onClosed: (WriteCloseOutcome.Closed) -> Unit,
     ): WriteCloseOutcome {
-        if (expectedEpochs.isEmpty()) {
+        if (targets.sortedKeys.isEmpty()) {
             return WriteCloseOutcome.Conflict(reason = "empty_fence_set")
         }
         val budget = OperationBudget.ofDuration(clock, timeout)
         return runMetadataOperation(budget, { WriteCloseOutcome.Unavailable(reason = it) }) {
             applyBudget(budget)
-            val sortedKeys = expectedEpochs.keys.sorted()
-            val locked = repository.lockFencesForUpdate(sortedKeys)
-            if (locked.size != sortedKeys.size) {
+            val locked = repository.lockFencesForUpdate(targets.sortedKeys)
+            if (locked.size != targets.sortedKeys.size) {
                 return@runMetadataOperation WriteCloseOutcome.Denied(reason = "fence_missing")
             }
             applyBudget(budget)
-            classifyAndApplyClose(transitionId, sortedKeys, expectedEpochs, locked, onClosed).also { requireBudget(budget) }
+            classifyAndApplyClose(transitionId, targets, locked, onClosed).also { requireBudget(budget) }
         }
     }
 
     private fun classifyAndApplyClose(
         transitionId: UUID,
-        sortedKeys: List<Digest32>,
-        expectedEpochs: Map<Digest32, Long>,
+        targets: CloseTargets,
         locked: List<WriteFence>,
         onClosed: (WriteCloseOutcome.Closed) -> Unit,
     ): WriteCloseOutcome {
         val isIdempotentReplay =
             locked.all { fence ->
-                val expected = expectedEpochs.getValue(fence.fenceKey)
-                fence.closed && fence.transitionId == transitionId && fence.epoch == expected + 1L
+                fence.closed && fence.transitionId == transitionId && fence.epoch == targets.epochOf(fence.fenceKey) + 1L
             }
         if (isIdempotentReplay) {
             val advanced = locked.associate { it.fenceKey to it.epoch }
-            val unsettled = repository.findAdmittedDecisionIdsForFences(sortedKeys)
+            val unsettled = repository.findAdmittedDecisionIdsForFences(targets.sortedKeys)
             return WriteCloseOutcome.Closed(transitionId, advanced, unsettled)
         }
-        val hasConflict =
-            locked.any { fence ->
-                val expected = expectedEpochs.getValue(fence.fenceKey)
-                fence.closed || fence.epoch != expected
-            }
-        if (hasConflict) {
+        if (locked.any { !targets.matches(it) }) {
             return WriteCloseOutcome.Conflict(reason = "fence_epoch_or_transition_conflict")
         }
         val advancedEpochs = linkedMapOf<Digest32, Long>()
-        for (key in sortedKeys) {
-            val expected = expectedEpochs.getValue(key)
-            val updated = repository.closeFenceAtEpoch(key, expected, transitionId)
-            if (updated != 1) {
+        for (key in targets.sortedKeys) {
+            if (advanceFence(key, targets, transitionId) != 1) {
                 markRollbackOnly()
                 return WriteCloseOutcome.Conflict(reason = "fence_update_conflict")
             }
-            advancedEpochs[key] = expected + 1L
+            advancedEpochs[key] = targets.epochOf(key) + 1L
         }
         liveAuthority.invalidateOnClose(transitionId, advancedEpochs)
-        val unsettled = repository.findAdmittedDecisionIdsForFences(sortedKeys)
+        val unsettled = repository.findAdmittedDecisionIdsForFences(targets.sortedKeys)
         val closed = WriteCloseOutcome.Closed(transitionId, advancedEpochs, unsettled)
         onClosed(closed)
         return closed
+    }
+
+    private fun advanceFence(
+        key: Digest32,
+        targets: CloseTargets,
+        transitionId: UUID,
+    ): Int {
+        val failedHolder = targets.takeover[key]?.second
+        return if (failedHolder == null) {
+            repository.closeFenceAtEpoch(key, targets.epochOf(key), transitionId)
+        } else {
+            repository.takeoverFailedFenceAtEpoch(key, targets.epochOf(key), failedHolder, transitionId)
+        }
     }
 
     /** Re-bounds the transaction by what is left now: the wait for fence locks has already spent some of it. */
@@ -445,6 +453,26 @@ open class WriteAdmissionStore(
 
     private fun markRollbackOnly() {
         runCatching { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly() }
+    }
+
+    /** The fences one close advances: the open ones at their epochs, and those taken over from a failed transition. */
+    private class CloseTargets(
+        private val open: Map<Digest32, Long>,
+        val takeover: Map<Digest32, Pair<Long, UUID>> = emptyMap(),
+    ) {
+        init {
+            require(open.keys.none { it in takeover }) { "A fence is either open or taken over" }
+        }
+
+        val sortedKeys: List<Digest32> = (open.keys + takeover.keys).sorted()
+
+        fun epochOf(key: Digest32): Long = takeover[key]?.first ?: open.getValue(key)
+
+        /** The locked fence is exactly as the caller saw it: open, or still held by the named failed transition. */
+        fun matches(fence: WriteFence): Boolean {
+            val failedHolder = takeover[fence.fenceKey]?.second
+            return fence.epoch == epochOf(fence.fenceKey) && fence.closed == (failedHolder != null) && fence.transitionId == failedHolder
+        }
     }
 
     /** Unwinds an operation whose budget ran out; never leaves the store. */

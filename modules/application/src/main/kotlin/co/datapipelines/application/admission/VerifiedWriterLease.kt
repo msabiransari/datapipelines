@@ -10,10 +10,15 @@ import co.datapipelines.typesystem.Dialect
 import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * One physical writer connection that already passed verification, with the registration snapshot and pin it
- * was verified under. Exactly one owner closes it: the transaction it is handed to, or [releaseUnused].
+ * One physical writer connection that already passed verification, with the registration snapshot, pin, and
+ * Stage-1 [capturedHoldEpoch] it was verified under. Exactly one owner closes it: the transaction it is handed
+ * to, or [releaseUnused].
+ *
+ * [enlistedConnection] reports the driver outcome on DAG's commit thread, even when its caller has already
+ * stopped waiting for the JDBC commit.
  */
 internal class VerifiedWriterLease(
     val binding: RegisteredWriterBinding,
@@ -21,17 +26,49 @@ internal class VerifiedWriterLease(
     val pin: VerifiedWriterPin,
     val connection: Connection,
     val pool: ConnectionPool,
+    val capturedHoldEpoch: Long = 0L,
 ) {
     private val handedOver = AtomicBoolean(false)
+    private val commitOutcome = AtomicReference<((Boolean) -> Unit)?>(null)
+    val enlistedConnection: Connection = CommitTrackingConnection(connection, this)
 
-    fun handOver(): Connection {
+    fun handOver(trackCommit: Boolean = false): Connection {
         check(handedOver.compareAndSet(false, true)) { "verified writer connection was already handed over" }
-        return connection
+        return if (trackCommit) enlistedConnection else connection
+    }
+
+    /** Registers [onCommitFinished] to run after the JDBC commit call exits. */
+    fun attachCommitOutcome(onCommitFinished: (committed: Boolean) -> Unit) {
+        commitOutcome.set(onCommitFinished)
+    }
+
+    /** Drops the callback when the owning transaction never submitted a commit. */
+    fun clearCommitOutcome() {
+        commitOutcome.set(null)
+    }
+
+    private fun onDriverCommitExit(committed: Boolean) {
+        commitOutcome.getAndSet(null)?.invoke(committed)
     }
 
     /** Closes the connection when no transaction ever enlisted it. Idempotent; never throws. */
     fun releaseUnused() {
         if (handedOver.compareAndSet(false, true)) runCatching { connection.close() }
+    }
+
+    private class CommitTrackingConnection(
+        private val delegate: Connection,
+        private val lease: VerifiedWriterLease,
+    ) : Connection by delegate {
+        override fun commit() {
+            var committed = false
+            try {
+                delegate.commit()
+                committed = true
+            } finally {
+                lease.onDriverCommitExit(committed)
+            }
+        }
     }
 }
 
@@ -42,6 +79,7 @@ internal class VerifiedWriterLease(
  */
 internal class SingleLeaseWriterRegistry(
     private val lease: VerifiedWriterLease,
+    private val trackCommit: Boolean = false,
     private val isCurrent: () -> Boolean,
 ) : DatasourceRegistry {
     override fun getVisible(
@@ -83,7 +121,7 @@ internal class SingleLeaseWriterRegistry(
     private inner class VerifiedConnectionPool : ConnectionPool {
         override val name: String = lease.binding.registrationName
 
-        override fun leaseConnection(): Connection = lease.handOver()
+        override fun leaseConnection(): Connection = lease.handOver(trackCommit)
 
         override fun discard(connection: Connection) = lease.pool.discard(connection)
 

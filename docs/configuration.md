@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.126 (operator reference; source-traced configuration authority)
+**Status:** v1.127 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-15
 
 ---
 
@@ -222,6 +222,8 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `datapipelines.executions.stale-timeout-minutes` | `60` | Positive age-from-start cutoff for marking a RUNNING execution ABORTED **only when its heartbeat is null**. Rows with a heartbeat instead use three times `datapipelines.executor.heartbeat-seconds`; this setting is the legacy-row fallback, not the normal crash-detection interval |
 
 **Not a key: the scheduled jobs' statement bounds (#326, #636).** The stale sweep's UPDATE and the dashboard refresh sweep's UPDATE are cancelled after 10 s and the hourly retention's metadata statements (the `execution_events` DELETE, the audit retention's cutoff read and batches, the keys purge's FK read and two DELETEs, the dashboard refreshes' DELETE, the parameter evaluations' sweep UPDATE and batch DELETE) after 25 s — a JDBC `queryTimeout`, failing the tick with SQLState `57014` ([Metadata DB §8.1](metadata-db.md#81-execution-event-cleanup), [§8.3](metadata-db.md#83-stale-execution-sweep), [§8.4](metadata-db.md#84-stale-dashboard-refresh-sweep), [§8.5](metadata-db.md#85-stale-parameter-evaluation-sweep)). They are code constants beside the cadences they serve (`SWEEP_STATEMENT_TIMEOUT_SECONDS`, `REFRESH_SWEEP_STATEMENT_TIMEOUT_SECONDS`, `RETENTION_STATEMENT_TIMEOUT_SECONDS`), as the cadences are, not keys: each is set by its own cadence and the 30 s shutdown phase, not by a deployment.
+
+**Not a key: the write recovery worker's bounds (#1286).** `WriteRecoveryScheduler#sweep` ticks every 5 s after the previous tick ends; with a verified runtime adapter (none is registered on any installation yet, so the tick is inactive) a tick spends at most 10 s on work, claims at most 32 decisions from 8 rotating datasources (4 each) under a 30 s lease, repairs at most 32 missing work rows and finalizes at most 32 transitions, runs 4 writer attempts at once (one per datasource) of at most 5 s each, bounds every metadata statement, lock wait and connection checkout to 2 s on its own isolated pool, and backs off 1, 2, 4, 8, 16, then 30 s. Eligibility evidence may be at most 2 s old on the metadata primary's clock, and an issued proof lives 5 minutes ([Metadata DB §4.71](metadata-db.md#471-write_recovery_work), [Observability §3.4AB](observability.md#34ab-the-write-recovery-workers-events-1286)). All are code constants in `WriteRecoveryLimits`, not keys: a knob nobody should turn.
 
 ### 3.12 Audit
 
@@ -1576,6 +1578,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.127 | 1286 (#1286) | **§3 "Not a key"** gains the write recovery worker's bounds (`WriteRecoveryLimits`). No key, default or template change. |
 | 2026-12-13 | v1.126 | 1265 (#1265) — renumbered at merge after #1237's v1.125 | **§3.36** and **§7:** the process memory admission gains the *writer* term with the lake on — the most deliveries open at once × `min(staging-memory-limit, 512 MiB)`, each delivery's append writer database (2 × 512 MiB = 1 GiB at the shipped defaults); the breakdown line gains `writer=<n>x<bytes>B=<bytes>B(append_writer_cap)` after `staging`, and the enabled refusal reads `staging + writer + reader + heap + reserve`. With the lake off nothing changes. A container sized with less than 1 GiB to spare now refuses to start with the lake on. |
 | 2026-12-12 | v1.125 | 1237 (#1237, management member MFA, round 8) | **§3.20:** "Keep old keys" and "Rotating." state that under `env` version 1 is required at every start and never removed, so only an additional version is retired ([Datasources §7.3](datasources.md#73-key-rotation)). No key, default or bound changed. |
 | 2026-12-12 | v1.124 | 1237 (#1237, management member MFA, round 7) | **§3.20:** name every store covered by the shared key (datasource credentials, legacy sealed API-key copies, and MFA active and pending seeds) and point rotation and retirement to the [Datasources §7.3](datasources.md#73-key-rotation) checklist and replica ordering. No key, default or bound changed. |

@@ -486,6 +486,7 @@ class ArchitectureGuardTest {
                 "RetentionSchedulingConfiguration.kt",
                 "DashboardRuntimeConfiguration.kt",
                 "LakeSettlementSchedulingConfiguration.kt", // #799: conditional, bounded, non-request delivery recovery.
+                "WriteRecoverySchedulingConfiguration.kt", // #1286: internal write recovery; inactive without a verified runtime.
             )
 
         /** 100 transport files on the inventory base; a scan that finds far fewer is looking in the wrong place. */
@@ -517,6 +518,7 @@ class ArchitectureGuardTest {
          * #957 adds the lake maintenance worker, its run, and the scheduler's system-job seam.
          * #959 adds the maintenance planner, its measurer, its readers and its repository (the figures READ,
          * `PlanFiguresReader`, is P8's and deliberately not listed).
+         * #1286 adds the write recovery scheduler, its sweep and the runtime façade the scheduler ticks.
          */
         val JOB_SERVICE =
             Regex(
@@ -527,7 +529,8 @@ class ArchitectureGuardTest {
                     "ReaderLeaseKeeper|refreshManagedGenerations|" +
                     "LakeSettlementScheduler|LakeSettlementSweep|LakeMetadataReads|LakeAppendRuntime|" +
                     "MaintenanceWorker|MaintenanceRun|KeyedSystemJob|RecurringSystemJob|SystemJobQueue|" +
-                    "MaintenancePlanner|TableMeasurer|PlanReaders|PlanRepository)\\b",
+                    "MaintenancePlanner|TableMeasurer|PlanReaders|PlanRepository|" +
+                    "WriteRecoveryScheduler|WriteRecoverySweep|WriteRecoveryRuntime)\\b",
             )
 
         /** The ordinary evaluate's call sites (spec §4.5) — the REST route, the dashboard runtime, the MCP tool. */

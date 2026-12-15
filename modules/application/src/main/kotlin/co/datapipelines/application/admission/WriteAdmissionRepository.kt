@@ -27,7 +27,8 @@ import java.util.UUID
  * Append-only and guarded-update invariants (checked by `WriteAdmissionSqlAppendOnlyTest`):
  * - No DELETE or TRUNCATE on any of the three tables.
  * - No UPDATE on `write_admission_fences` or any immutable column of `write_admissions`.
- * - Guarded UPDATE on `write_fences` only at matching `fence_key`, `epoch`, and `closed = FALSE`.
+ * - Guarded UPDATE on `write_fences` only at matching `fence_key`, `epoch`, and `closed = FALSE`, except the one
+ *   takeover of a fence a failed transition left closed ([takeoverFailedFenceAtEpoch]).
  * - Guarded UPDATE on `write_admissions` only to `state`, `receipt_ref`, `settled_at` where
  *   `state = 'admitted'` and both `decision_id` and `command_digest` match.
  */
@@ -122,6 +123,40 @@ class WriteAdmissionRepository(
             MapSqlParameterSource()
                 .addValue("fenceKey", fenceKey.bytes(), Types.BINARY)
                 .addValue("expectedEpoch", expectedEpoch)
+                .addValue("transitionId", transitionId),
+        )
+
+    /**
+     * Moves a closed fence from the failed transition that holds it to [transitionId], advancing its epoch. It never
+     * opens the fence and never matches one held by a transition in any other state (#1286 D3).
+     */
+    fun takeoverFailedFenceAtEpoch(
+        fenceKey: Digest32,
+        expectedEpoch: Long,
+        failedTransitionId: UUID,
+        transitionId: UUID,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE write_fences
+               SET epoch = epoch + 1,
+                   closed = TRUE,
+                   transition_id = :transitionId
+             WHERE fence_key = :fenceKey
+               AND epoch = :expectedEpoch
+               AND closed = TRUE
+               AND transition_id = :failedTransitionId
+               AND EXISTS (
+                   SELECT 1
+                     FROM write_transitions t
+                    WHERE t.transition_id = :failedTransitionId
+                      AND t.state = 'failed'
+               )
+            """.trimIndent(),
+            MapSqlParameterSource()
+                .addValue("fenceKey", fenceKey.bytes(), Types.BINARY)
+                .addValue("expectedEpoch", expectedEpoch)
+                .addValue("failedTransitionId", failedTransitionId)
                 .addValue("transitionId", transitionId),
         )
 

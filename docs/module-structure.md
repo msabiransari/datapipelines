@@ -650,6 +650,16 @@ So `PipelineService` lives in `pipeline-contract` (it needs only the pipeline ag
 - `ExecutionLaunch`, `LaunchDecision`, `IdempotencyMetrics` — its request, its answer, and the
   counter port `web` adapts onto `WebMetrics`.
 
+**Write recovery and access transitions (#1286, F02b).** `application/transition` holds the trusted
+`TransitionService` implementation (close, wait, complete over #1285's joining close), the final
+`TransitionRevalidator`, the bounded `WriteRecoverySweep` and their JDBC stores over V73's tables. It
+implements `authorization`'s pure ports and reuses `application/admission`'s store, repository and
+digests; it adds no module edge. Admission and closure take their fence targets from one definition,
+`authorization`'s `WriteFenceTargets`. Restore holds are rows on the metadata primary
+(`WriteRestoreHolds` over `write_restore_holds`), not a fact of one process. `web` sees only the façade `WriteRecoveryRuntime` (application and
+JDK types) through `WriteRecoverySchedulingConfiguration`, and without a verified runtime adapter the
+façade is inactive: no route, token or request handler is registered here (#1294 and #1239 own them).
+
 **Constraints:**
 - **No web or MCP types, ever.** No `HttpStatus`, no `ResponseEntity`, no `ApiResponse`, no MCP
   wire type. The mapping to a status code stays in `ApiErrorCatalog`; the mapping to an MCP error
@@ -1444,6 +1454,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.NEXT | #1286 | **§5.13:** `application/transition` — the transition service, final revalidation and bounded write recovery worker; `web` wires only the `WriteRecoveryRuntime` façade. No module edge. |
 | 2026-12-15 | v1.NEXT | #1284 | **§§3, 3.1, 4.1, 4.2, 5.11 and 5.26.** Add the layer-zero `authorization` module with offline contracts and a test-only System inventory consumer. |
 | 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |
 | 2026-12-11 | v1.36 | 1236 (#1236) — renumbered at sync after #1248's v1.35 | **§3.1 rule 2, §5.10:** the application's database login cannot alter the schema; `app` compiles against `flyway-core`. |

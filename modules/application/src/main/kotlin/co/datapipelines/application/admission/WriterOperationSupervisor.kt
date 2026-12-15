@@ -204,7 +204,8 @@ internal object WriterOperationSupervisor {
     ): T {
         if (budget.expired) return onExpired(false)
         val operation = WriterOperation(budget)
-        val future = WORKERS.submit<T> { block(operation) }
+        val workerScoped = WriterHoldScope.isWorkerThread()
+        val future = WORKERS.submit<T> { WriterHoldScope.withWorkerScope(workerScoped) { block(operation) } }
         return try {
             future.get(budget.remainingMs().coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
