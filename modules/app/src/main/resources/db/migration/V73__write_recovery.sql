@@ -11,11 +11,13 @@
 --   write_transition_decisions  the exact unsettled decisions it waits for
 --   write_recovery_work         the persistent primary queue of admitted
 --                               decisions the recovery worker must settle
+--   write_restore_holds         one row per writer datasource ever held after
+--                               a restore; active until paired evidence
 --
 -- Existing admitted rows are seeded into the work queue here; the worker's
 -- bounded repair pass adds any row missed later. Only a proven terminal
--- outcome removes a work row; transitions, fences and decisions are never
--- deleted (docs/metadata-db.md §7.11 is the down path).
+-- outcome removes a work row; transitions, fences, decisions and restore
+-- holds are never deleted (docs/metadata-db.md §7.11 is the down path).
 -- =============================================================================
 
 CREATE TABLE public.write_transitions (
@@ -46,6 +48,12 @@ CREATE TABLE public.write_transitions (
     created_at            TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     completed_at          TIMESTAMPTZ NULL,
     exchanged_at          TIMESTAMPTZ NULL,
+    -- The acting session's own fence, created by the completed acting start its credential is exchanged for.
+    provisioned_fence_key BYTEA       NULL REFERENCES public.write_fences(fence_key) ON DELETE RESTRICT,
+    -- The authority an administrator's removal or invalidation closed.
+    authority_namespace   TEXT        NULL,
+    authority_kind        TEXT        NULL,
+    authority_id          TEXT        NULL,
 
     CONSTRAINT uq_write_transitions_command_id UNIQUE (command_id),
     CONSTRAINT uq_write_transitions_proof_digest UNIQUE (proof_digest),
@@ -120,6 +128,27 @@ CREATE TABLE public.write_transitions (
             OR (state = 'completed' AND action IN ('context.select', 'acting.start')
                 AND proof_kind = 'browser' AND exchanged_at >= completed_at)
         ),
+    CONSTRAINT chk_write_transitions_provisioned_fence
+        CHECK (
+            (provisioned_fence_key IS NULL OR octet_length(provisioned_fence_key) = 32)
+            AND ((state = 'completed' AND action = 'acting.start' AND provisioned_fence_key IS NOT NULL)
+                OR ((state <> 'completed' OR action <> 'acting.start') AND provisioned_fence_key IS NULL))
+        ),
+    -- An authority is closed in the caller's own namespace; only an instance-scoped System caller reaches 'shared'.
+    CONSTRAINT chk_write_transitions_authority
+        CHECK (
+            (action IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NOT NULL AND authority_kind IS NOT NULL AND authority_id IS NOT NULL
+                AND btrim(authority_namespace) <> '' AND octet_length(authority_namespace) <= 256
+                AND btrim(authority_kind) <> '' AND octet_length(authority_kind) <= 64
+                AND btrim(authority_id) <> '' AND octet_length(authority_id) <= 512
+                AND (action <> 'grant.remove' OR authority_kind = 'grant')
+                AND ((namespace <> 'system' AND namespace <> 'shared' AND authority_namespace = namespace)
+                    OR (namespace = 'system'
+                        AND (authority_namespace = 'system' OR (scope = 'system' AND authority_namespace = 'shared')))))
+            OR (action NOT IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NULL AND authority_kind IS NULL AND authority_id IS NULL)
+        ),
     CONSTRAINT chk_write_transitions_nonblank
         CHECK (
             btrim(caller_id) <> ''
@@ -183,6 +212,32 @@ CREATE TABLE public.write_recovery_work (
 CREATE INDEX idx_write_recovery_work_due
     ON public.write_recovery_work (datasource_id, next_attempt_at, decision_id);
 
+-- A held writer datasource is only looked up, never settled by cancellation, on every replica and after a restart.
+CREATE TABLE public.write_restore_holds (
+    datasource_id          TEXT        PRIMARY KEY,
+    active                 BOOLEAN     NOT NULL DEFAULT TRUE,
+    reason                 TEXT        NOT NULL,
+    held_at                TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    reactivated_at         TIMESTAMPTZ NULL,
+    metadata_checkpoint_at TIMESTAMPTZ NULL,
+    writer_checkpoint_at   TIMESTAMPTZ NULL,
+    key_pin_sha256         TEXT        NULL,
+
+    CONSTRAINT chk_write_restore_holds_datasource
+        CHECK (btrim(datasource_id) <> '' AND octet_length(datasource_id) <= 256),
+    CONSTRAINT chk_write_restore_holds_reason
+        CHECK (btrim(reason) <> '' AND octet_length(reason) <= 256),
+    CONSTRAINT chk_write_restore_holds_state
+        CHECK (
+            (active AND reactivated_at IS NULL AND metadata_checkpoint_at IS NULL
+                AND writer_checkpoint_at IS NULL AND key_pin_sha256 IS NULL)
+            OR (NOT active AND reactivated_at IS NOT NULL AND reactivated_at >= held_at
+                AND metadata_checkpoint_at IS NOT NULL AND writer_checkpoint_at IS NOT NULL
+                AND writer_checkpoint_at >= metadata_checkpoint_at
+                AND key_pin_sha256 IS NOT NULL AND octet_length(key_pin_sha256) = 64)
+        )
+);
+
 -- Every decision admitted before this migration becomes recoverable work, due at its deadline.
 INSERT INTO public.write_recovery_work (decision_id, datasource_id, next_attempt_at, attempts)
 SELECT decision_id, datasource_id, deadline_at, 0
@@ -196,12 +251,14 @@ REVOKE ALL ON TABLE
     public.write_transitions,
     public.write_transition_fences,
     public.write_transition_decisions,
-    public.write_recovery_work
+    public.write_recovery_work,
+    public.write_restore_holds
 FROM PUBLIC, "${runtimeRole}";
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.write_transitions,
     public.write_transition_fences,
     public.write_transition_decisions,
-    public.write_recovery_work
+    public.write_recovery_work,
+    public.write_restore_holds
 TO "${runtimeRole}";

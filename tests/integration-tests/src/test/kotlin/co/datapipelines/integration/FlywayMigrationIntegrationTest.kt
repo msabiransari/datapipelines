@@ -234,7 +234,7 @@ class FlywayMigrationIntegrationTest {
                 // #1285 (V72) — write admission and revocation fences: write_fences, write_admissions, write_admission_fences.
                 "72|write admission|true",
                 // #1286 (V73) — write recovery and access transitions: write_transitions, write_transition_fences,
-                // write_transition_decisions, write_recovery_work (seeded from admitted rows).
+                // write_transition_decisions, write_recovery_work (seeded from admitted rows), write_restore_holds.
                 "73|write recovery|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
@@ -2123,6 +2123,32 @@ class FlywayMigrationIntegrationTest {
 
     @Test
     fun `V73 creates the transition and recovery tables with RESTRICT FKs, a partial pending index and enforced CHECKs`() {
+        assertV73Columns()
+        query(
+            "SELECT conrelid::regclass::text || '->' || confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
+                "WHERE contype = 'f' AND conrelid IN ('write_transition_fences'::regclass, 'write_transition_decisions'::regclass, " +
+                "'write_recovery_work'::regclass, 'write_transitions'::regclass, 'write_restore_holds'::regclass) ORDER BY 1",
+        ) { it.getString(1) } shouldContainExactly
+            listOf(
+                "write_recovery_work->write_admissions:r",
+                "write_transition_decisions->write_admissions:r",
+                "write_transition_decisions->write_transitions:r",
+                "write_transition_fences->write_fences:r",
+                "write_transition_fences->write_transitions:r",
+                "write_transitions->write_fences:r",
+            )
+        query("SELECT pg_get_expr(indpred, indrelid) FROM pg_index WHERE indexrelid = 'idx_write_transitions_pending'::regclass") {
+            it.getString(1)
+        } shouldContainExactly listOf("(state = 'pending'::text)")
+        query("SELECT count(*) FROM pg_trigger WHERE tgrelid::regclass::text LIKE 'write_%' AND NOT tgisinternal") {
+            it.getLong(1)
+        } shouldContainExactly
+            listOf(0L)
+        assertV73ChecksEnforced()
+        assertV73Round2ChecksEnforced()
+    }
+
+    private fun assertV73Columns() {
         columnsOf("write_transition_fences") shouldContainExactly listOf("advanced_epoch", "fence_key", "transition_id")
         columnsOf("write_transition_decisions") shouldContainExactly listOf("decision_id", "transition_id")
         columnsOf("write_recovery_work") shouldContainExactly
@@ -2156,27 +2182,22 @@ class FlywayMigrationIntegrationTest {
                 "created_at",
                 "completed_at",
                 "exchanged_at",
+                "provisioned_fence_key",
+                "authority_namespace",
+                "authority_kind",
+                "authority_id",
             )
-        query(
-            "SELECT conrelid::regclass::text || '->' || confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
-                "WHERE contype = 'f' AND conrelid IN ('write_transition_fences'::regclass, 'write_transition_decisions'::regclass, " +
-                "'write_recovery_work'::regclass) ORDER BY 1",
-        ) { it.getString(1) } shouldContainExactly
+        columnsOf("write_restore_holds") shouldContainExactly
             listOf(
-                "write_recovery_work->write_admissions:r",
-                "write_transition_decisions->write_admissions:r",
-                "write_transition_decisions->write_transitions:r",
-                "write_transition_fences->write_fences:r",
-                "write_transition_fences->write_transitions:r",
+                "active",
+                "datasource_id",
+                "held_at",
+                "key_pin_sha256",
+                "metadata_checkpoint_at",
+                "reactivated_at",
+                "reason",
+                "writer_checkpoint_at",
             )
-        query("SELECT pg_get_expr(indpred, indrelid) FROM pg_index WHERE indexrelid = 'idx_write_transitions_pending'::regclass") {
-            it.getString(1)
-        } shouldContainExactly listOf("(state = 'pending'::text)")
-        query("SELECT count(*) FROM pg_trigger WHERE tgrelid::regclass::text LIKE 'write_%' AND NOT tgisinternal") {
-            it.getLong(1)
-        } shouldContainExactly
-            listOf(0L)
-        assertV73ChecksEnforced()
     }
 
     private fun assertV73ChecksEnforced() {
@@ -2225,6 +2246,79 @@ class FlywayMigrationIntegrationTest {
             }
         }
     }
+
+    /** The acting-session fence, the closed authority's namespace rules and the restore-hold states, each refused by name. */
+    private fun assertV73Round2ChecksEnforced() {
+        val hold = "INSERT INTO public.write_restore_holds (datasource_id, active, reason, held_at%s) VALUES (%s, %s, %s, now()%s)"
+        val released = ", reactivated_at, metadata_checkpoint_at, writer_checkpoint_at, key_pin_sha256"
+        val pin = "repeat('a', 64)"
+        val violations =
+            listOf(
+                "chk_write_transitions_provisioned_fence" to
+                    V73Row("acting.start", "business:1", "business", "browser", "completed", 2, "now() + INTERVAL '1 second'").insert(),
+                "chk_write_transitions_authority" to adminTransition("business:1", "business", "business:2"),
+                "chk_write_transitions_authority" to adminTransition("business:1", "business", "system"),
+                "chk_write_transitions_authority" to adminTransition("business:1", "business", "shared"),
+                "chk_write_transitions_authority" to adminTransition("system", "system", "business:1"),
+                "chk_write_transitions_authority" to adminTransition("system", "business", "shared"),
+                "chk_write_transitions_authority" to adminTransition("business:1", "business", null),
+                "chk_write_restore_holds_datasource" to hold.format("", "' '", "TRUE", "'restore'", ""),
+                "chk_write_restore_holds_reason" to hold.format("", "'ds'", "TRUE", "' '", ""),
+                // Released without evidence, held with evidence, and released on an earlier writer checkpoint.
+                "chk_write_restore_holds_state" to hold.format("", "'ds'", "FALSE", "'restore'", ""),
+                "chk_write_restore_holds_state" to
+                    hold.format(released, "'ds'", "TRUE", "'restore'", ", now(), now(), now(), $pin"),
+                "chk_write_restore_holds_state" to
+                    hold.format(released, "'ds'", "FALSE", "'restore'", ", now(), now(), now() - INTERVAL '1 second', $pin"),
+            )
+        val accepted =
+            listOf(
+                adminTransition("business:1", "business", "business:1"),
+                adminTransition("system", "system", "shared"),
+                hold.format("", "'ds-held'", "TRUE", "'restore'", ""),
+                hold.format(released, "'ds-released'", "FALSE", "'restore'", ", now(), now(), now(), $pin"),
+            )
+        dataSource.connection.use { conn ->
+            violations.forEach { (constraint, sql) ->
+                conn.createStatement().use { stmt ->
+                    shouldThrow<SQLException> { stmt.execute(sql) }.message.orEmpty() shouldContain constraint
+                }
+            }
+            conn.autoCommit = false
+            accepted.forEach { sql -> conn.createStatement().use { it.executeUpdate(sql) shouldBe 1 } }
+            conn.rollback()
+        }
+    }
+
+    /** One `write_transitions` row as V73's CHECKs see it; every column not named here is valid. */
+    private data class V73Row(
+        val action: String,
+        val namespace: String,
+        val scope: String,
+        val proofKind: String,
+        val state: String = "pending",
+        val activeRevision: Int = 1,
+        val completedAt: String = "NULL",
+        val authorityNamespace: String? = null,
+    ) {
+        fun insert(): String {
+            val digests = List(4) { "sha256(gen_random_uuid()::text::bytea)" }.joinToString(", ")
+            val authority = authorityNamespace?.let { "'$it', 'principal', 'p-1'" } ?: "NULL, NULL, NULL"
+            return "INSERT INTO public.write_transitions (transition_id, caller_kind, caller_id, client_id, subject_id, action, " +
+                "namespace, scope, target_ref, sid, target_pins_json, command_id, command_digest, original_proof_digest, " +
+                "proof_digest, proof_kind, proof_expires_at, expected_revision, pending_revision, active_revision, state, " +
+                "created_at, completed_at, authority_namespace, authority_kind, authority_id) VALUES (gen_random_uuid(), 'human', " +
+                "'u', 'c', 'u', '$action', '$namespace', '$scope', 't', gen_random_uuid(), " +
+                "jsonb_build_object('v', '1', 'action', '$action'), $digests, '$proofKind', now() + INTERVAL '4 minutes', 1, 2, " +
+                "$activeRevision, '$state', now(), $completedAt, $authority)"
+        }
+    }
+
+    private fun adminTransition(
+        namespace: String,
+        scope: String,
+        authorityNamespace: String?,
+    ): String = V73Row("authority.invalidate", namespace, scope, "admin", authorityNamespace = authorityNamespace).insert()
 
     @Test
     fun `V8 adds the typed-template column and relaxes dialect to nullable`() {
@@ -2363,8 +2457,9 @@ class FlywayMigrationIntegrationTest {
                 "write_admission_fences",
                 "write_admissions",
                 "write_fences",
-                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.71, §5A environment-local).
+                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.72, §5A environment-local).
                 "write_recovery_work",
+                "write_restore_holds",
                 "write_transition_decisions",
                 "write_transition_fences",
                 "write_transitions",
@@ -2632,9 +2727,10 @@ class FlywayMigrationIntegrationTest {
                 "write_admissions.uq_write_admissions_command_id",
                 "write_admissions.write_admissions_pkey",
                 "write_fences.write_fences_pkey",
-                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.71, §5).
+                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.72, §5).
                 "write_recovery_work.idx_write_recovery_work_due",
                 "write_recovery_work.write_recovery_work_pkey",
+                "write_restore_holds.write_restore_holds_pkey",
                 "write_transition_decisions.idx_write_transition_decisions_decision",
                 "write_transition_decisions.write_transition_decisions_pkey",
                 "write_transition_fences.idx_write_transition_fences_fence",
@@ -2963,14 +3059,18 @@ class FlywayMigrationIntegrationTest {
                 "chk_write_fences_closed_transition",
                 "chk_write_fences_epoch",
                 "chk_write_fences_key_len",
-                // #1286 (V73) — write recovery and access transition CHECKs (metadata-db §4.68–§4.71).
+                // #1286 (V73) — write recovery and access transition CHECKs (metadata-db §4.68–§4.72).
                 "chk_write_recovery_work_attempts",
                 "chk_write_recovery_work_datasource",
                 "chk_write_recovery_work_lease",
+                "chk_write_restore_holds_datasource",
+                "chk_write_restore_holds_reason",
+                "chk_write_restore_holds_state",
                 "chk_write_transition_fences_epoch",
                 "chk_write_transition_fences_key_len",
                 "chk_write_transitions_action",
                 "chk_write_transitions_actor",
+                "chk_write_transitions_authority",
                 "chk_write_transitions_caller_kind",
                 "chk_write_transitions_caller_subject",
                 "chk_write_transitions_digest_len",
@@ -2979,6 +3079,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_write_transitions_pins",
                 "chk_write_transitions_proof_expiry",
                 "chk_write_transitions_proof_kind",
+                "chk_write_transitions_provisioned_fence",
                 "chk_write_transitions_revisions",
                 "chk_write_transitions_scope",
                 "chk_write_transitions_scope_targets",

@@ -101,7 +101,9 @@ write_transitions ──1:N── write_transition_fences (fences a transition c
 write_fences ──1:N── write_transition_fences (transitions that hold a fence, ON DELETE RESTRICT — §4.65, §4.69)
 write_transitions ──1:N── write_transition_decisions (the exact unsettled decisions a transition waits for, ON DELETE RESTRICT — §4.68, §4.70)
 write_admissions ──1:N── write_transition_decisions (transitions waiting for a decision, ON DELETE RESTRICT — §4.66, §4.70)
+write_fences ──1:N── write_transitions (provisioned_fence_key: the acting session's own fence a completed acting start created, nullable, ON DELETE RESTRICT — §4.65, §4.68)
 write_admissions ──1:0..1── write_recovery_work (a decision the recovery worker still owes an outcome, ON DELETE RESTRICT — §4.66, §4.71)
+write_restore_holds (one row per writer datasource ever held after a restore; datasource_id is not a foreign key — §4.72)
 ```
 
 Not shown, because they are not foreign keys: `execution_capture_sessions.endpoint_id` (a window belongs to one route ENTITY; a route unpublished and published again is a new entity and inherits nothing — §4.62), `published_mutation_reservations.endpoint_id` and `.execution_id` (the origin outlives the route, and the reservation precedes the execution row — §4.61); `audit_log.key_id` names an `api_keys` row without referencing it (the audit trail outlives the key), and `template_versions.imports_json` references other template versions inside a JSONB array (validated at save time, D2 — a JSONB array cannot carry an FK). The `{id, version}` entries in that array — and the `template` refs inside `pipeline_versions.body_json` — name a template by its human id (`templates.name` since V4), never by the surrogate `templates.id`.
@@ -2679,10 +2681,14 @@ CREATE TABLE public.write_transitions (
     state                 TEXT        NOT NULL DEFAULT 'pending',   -- pending | completed | terminated | failed
     created_at            TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     completed_at          TIMESTAMPTZ NULL,       -- set iff terminal
-    exchanged_at          TIMESTAMPTZ NULL        -- the single credential exchange of a completed switch or acting start
+    exchanged_at          TIMESTAMPTZ NULL,       -- the single credential exchange of a completed switch or acting start
+    provisioned_fence_key BYTEA       NULL REFERENCES public.write_fences(fence_key) ON DELETE RESTRICT,   -- a completed acting start's new session fence
+    authority_namespace   TEXT        NULL,       -- the authority a grant.remove or authority.invalidate closed
+    authority_kind        TEXT        NULL,       -- principal | grant | client | binding
+    authority_id          TEXT        NULL        -- one id; a binding's three ids are length-prefixed
     -- CONSTRAINTs: uq_write_transitions_command_id, uq_write_transitions_proof_digest, chk_write_transitions_digest_len,
     -- _caller_kind, _action, _scope, _scope_targets, _caller_subject, _actor, _proof_kind, _proof_expiry, _pins,
-    -- _revisions, _state, _terminal_time, _exchange, _nonblank (V73 holds their exact expressions)
+    -- _revisions, _state, _terminal_time, _exchange, _provisioned_fence, _authority, _nonblank (V73 holds their exact expressions)
 );
 
 CREATE INDEX idx_write_transitions_pending
@@ -2695,6 +2701,10 @@ CREATE INDEX idx_write_transitions_pending
 - **Identity rules** follow `write_admissions` (§4.66): a human caller is the actor when acting and the subject otherwise; a delegated caller is neither; a service-kind caller is its own subject and never acts. A browser proof requires a session and a human or delegated caller; an administrator's launch receipt requires a human operator; each action takes exactly one proof kind.
 - **State machine.** A row is inserted `pending` in the same transaction that closes its fences (#1285's joining close), and moves once: to `completed` (active revision advances to the pending revision), `terminated` (acting end, logout) or `failed` (changed eligibility or approval, a concurrent revocation, a fence that is no longer its own). `exchanged_at` moves once from NULL, on a completed switch or acting start only.
 - **`target_pins_json`** is the closed v1 object `{v, action, client_id, source_id, source_revision, …}` with the action's exact extra keys (`target_id`, `target_revision`, `grant_pins`, `policy_pins`, `operation_pins`, `delegation_id`, `approval_id`, `expires_at`); `TransitionPinsCodec` validates the key set on write and on every read. Identifiers and revisions only.
+- **A credential is exchanged only for a session that is still open.** The exchange locks the command, then the recorded and provisioned fences in byte order (`FOR SHARE`), then this row (`FOR UPDATE`). A switch's session fence must be open at its recorded `advanced_epoch`; an acting start's `provisioned_fence_key` must be open at epoch `1`. `chk_write_transitions_provisioned_fence` requires that key on a completed `acting.start` and refuses it everywhere else. A session closed or moved on since answers `409`, and `exchanged_at` stays NULL.
+- **The closed authority is persisted and confined to its namespace.** `chk_write_transitions_authority` requires `authority_*` exactly on `grant.remove` and `authority.invalidate`. A Business or Tenant caller closes authority only in its own namespace; a `system` caller closes `system`, and `shared` only when its scope is `system`. No caller reaches another Business namespace; the coordinator refuses it with `403` before any lookup, and the CHECK refuses the row.
+- **Time is the primary's.** `proof_expires_at`, the pinned `expires_at` and the age and validity of the eligibility evidence are compared with `clock_timestamp()` read inside the final transaction; the update that sets `exchanged_at` rechecks the proof's expiry itself.
+- **One finalization transaction.** The final eligibility recheck, the target change, the fence reopen or provision and this row's completion commit together on the worker's isolated pool. An adapter that fails rolls its part back: the row stays `pending` and the proof stays valid.
 - `idx_write_transitions_pending` serves the worker's rotating completion batch and the oldest-pending age.
 
 ### 4.69 `write_transition_fences`
@@ -2717,6 +2727,8 @@ CREATE INDEX idx_write_transition_fences_fence
 **Notes:**
 - A browser transition whose fence is already closed is a competing close (409). An administrator's revocation instead **joins** a fence a pending transition holds closed: the row records the fence at its current epoch, and the pending transition, finding a later claim on its fence through `idx_write_transition_fences_fence`, fails rather than reopen it — a concurrent revocation is never cleared.
 - On success the finalizer reopens only the continuing session of a switch and the surviving bindings of a reduction, keeping the advanced epoch (`closed = FALSE, transition_id = NULL` where the fence is still closed by this transition at `advanced_epoch` — the one guarded reopen `WriteAdmissionSqlAppendOnlyTest` admits). Replaced, terminated, revoked, retired and failed fences stay closed.
+- **Takeover of a failed reduction.** A fence whose every claim at its current epoch failed has nobody left to reopen it. A fresh, authorized `access.reduce` takes it over: one guarded update advances the epoch and names the new transition, only where the fence is still closed by that failed transition at that epoch. A fence any completed or terminated transition also claims stays closed, so a revocation is never undone; a claim that is still `pending` makes the new reduction a competing close (409).
+- Admission and closure derive their fence targets from one definition, `WriteFenceTargets`: an `operation_binding` fence is the grant, the operation and the resource, so a reduction closes exactly the writes admitted on that binding.
 
 ### 4.70 `write_transition_decisions`
 
@@ -2757,6 +2769,30 @@ CREATE INDEX idx_write_recovery_work_due
 **Notes:**
 - A claim takes `FOR UPDATE SKIP LOCKED` rows that are due and unleased or expired, sets a fresh 30-second lease and commits before any writer I/O. Every later update and the delete carry the claim's lease token, so a worker whose lease was taken over can never move the row again. An expired lease permits takeover only.
 - The row is deleted only by the terminal comparison: the admission locked first, then the work row, the lease and digest verified, #1285's single compare-and-set applied — in one transaction. Nothing else removes it; transitions, fences and decisions are never deleted.
+
+### 4.72 `write_restore_holds`
+
+**The writer datasources held after a restore** (V73; #1286). Environment-local, in `public` under V70's DML grants; no triggers. A hold is a row on the metadata primary, so it binds every replica and survives a restart. Only `RestoreHoldRepository` writes it.
+
+```sql
+CREATE TABLE public.write_restore_holds (
+    datasource_id          TEXT        PRIMARY KEY,
+    active                 BOOLEAN     NOT NULL DEFAULT TRUE,
+    reason                 TEXT        NOT NULL,
+    held_at                TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    reactivated_at         TIMESTAMPTZ NULL,      -- these four are set together, when paired evidence releases the hold
+    metadata_checkpoint_at TIMESTAMPTZ NULL,
+    writer_checkpoint_at   TIMESTAMPTZ NULL,
+    key_pin_sha256         TEXT        NULL       -- 64 hex characters
+    -- chk_write_restore_holds_datasource and _reason (nonblank, <= 256 bytes), _state (active without evidence, or released with
+    -- all of it and a writer checkpoint not earlier than the metadata one)
+);
+```
+
+**Notes:**
+- While a datasource is held the worker only looks receipts up. An absent receipt is never turned into a cancellation: a missing or earlier snapshot may hide a commit. Each process closes its own writer registration when it places the hold or first reads it.
+- Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, and every outstanding decision — the caller's list and the primary's own `admitted` rows of the datasource — covered by a writer receipt or attested absent. The writer is verified between two short transactions, never inside one; a hold placed again meanwhile wins.
+- Rows are never deleted. Holding a released datasource again updates its row to `active` and clears the four release columns.
 
 ## 5. Index Strategy Summary
 
@@ -2957,6 +2993,7 @@ CREATE INDEX idx_write_recovery_work_due
 | `write_transition_decisions` | `idx_write_transition_decisions_decision` | explicit | V73 (#1286): transitions waiting for one decision ([§4.70](#470-write_transition_decisions)) |
 | `write_recovery_work` | `write_recovery_work_pkey` | via PK | V73 (#1286): the terminal comparison and lease-guarded updates by `decision_id` ([§4.71](#471-write_recovery_work)) |
 | `write_recovery_work` | `idx_write_recovery_work_due` | explicit | V73 (#1286): the rotating source keyset and a source's oldest due rows `(datasource_id, next_attempt_at, decision_id)` ([§4.71](#471-write_recovery_work)) |
+| `write_restore_holds` | `write_restore_holds_pkey` | via PK | V73 (#1286): the hold lookup before an absent receipt may be settled, and the `FOR UPDATE` row lock of a release ([§4.72](#472-write_restore_holds)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3060,6 +3097,7 @@ table and the test's expected-table list in the same commit.
 | `write_transition_fences` | environment-local | WriteRecovery | — | — | Per-deployment fences a transition closed or joined and their epochs (#1286); follows `write_transitions` and `write_fences` |
 | `write_transition_decisions` | environment-local | WriteRecovery | — | — | Per-deployment exact unsettled decisions each transition waits for (#1286); follows `write_transitions` and `write_admissions` |
 | `write_recovery_work` | environment-local | WriteRecovery | — | — | Per-deployment recovery queue and leases for admitted decisions (#1286); runtime state, never promoted |
+| `write_restore_holds` | environment-local | WriteRecovery | — | — | Per-deployment holds on restored writer datasources (#1286); a fact about this deployment's own databases, never promoted |
 
 ---
 
@@ -3414,8 +3452,8 @@ There is no destructive down migration shipped for V73, and none may run while a
 
 1. **Close the affected path.** No new transition starts (the routes are #1294's; this release registers none) and every affected fence stays closed — a pending transition's fences are already closed.
 2. **Settle admitted work.** Let the worker run, or run the #1285 reconciliation of §7.10, until `SELECT count(*) FROM public.write_recovery_work` and `SELECT count(*) FROM public.write_transitions WHERE state = 'pending'` both return `0`. A writer that is unavailable keeps its decisions pending; a quarantined one needs an operator.
-3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held (`WriteRestoreHolds`) until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision reconciled — reactivates it.
-4. **Keep closed rights closed.** Terminal transitions, fences and decisions are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
+3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision reconciled — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
+4. **Keep closed rights closed.** Terminal transitions, fences, decisions and restore holds are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
 
 ---
 
@@ -3595,7 +3633,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`** and **§4.71 `write_recovery_work`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange and pins CHECKs, partial `idx_write_transitions_pending`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 ten index rows, §5A (`environment-local` for all four) and **§7.11** rollback added. |
+| 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`** and **§4.72 `write_restore_holds`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority, pins and restore-hold CHECKs, partial `idx_write_transitions_pending`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 eleven index rows, §5A (`environment-local` for all five) and **§7.11** rollback added. |
 | 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |
 | 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |
 | 2026-12-12 | v1.82 | 1237 (#1237, management member MFA, round 6) | **§4.1, §8.7:** V71 stores the pending first-sign-in notice on `public.users` and drops the corresponding field from the challenge definition. |
