@@ -671,6 +671,8 @@ class DomainConfiguration {
         guard: co.datapipelines.pipeline.release.ReleaseMutationGuard,
         // #778 — the lake reference scanner, told of the RELEASED version each import lands (seam ruling 2026-11-02).
         observer: co.datapipelines.pipeline.release.ReleasedVersionObserver,
+        // #1287 — local result retention policy evaluated before persistence on import and promotion receipt.
+        resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
     ): PipelineImportService =
         PipelineImportService(
             pipelines = pipelines,
@@ -685,6 +687,7 @@ class DomainConfiguration {
                     .TransactionTemplate(metadataTransactionManager),
             guard = guard,
             observer = observer,
+            resultRetentionPolicy = resultRetentionPolicy,
         )
 
     @Bean

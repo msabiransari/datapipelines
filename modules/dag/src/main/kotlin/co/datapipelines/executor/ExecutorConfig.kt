@@ -1,7 +1,10 @@
 package co.datapipelines.executor
 
 import co.datapipelines.pipeline.OrgContext
+import co.datapipelines.pipeline.ResultRetentionProfile
 import co.datapipelines.typesystem.Dialect
+import java.time.Instant
+import java.util.UUID
 
 /**
  * The executor's resolved runtime settings (dag-executor.md §5.3).
@@ -279,9 +282,40 @@ data class ResolvedQueryTimeout(
 )
 
 /**
+ * Per-workspace storage and concurrency budget for policy-controlled results (Configuration §3.5, #1287).
+ */
+data class WorkspaceResultBudget(
+    val maxBytes: Long,
+    val maxConcurrentFills: Int,
+    val maxResults: Int,
+) {
+    init {
+        require(maxBytes > 0) { "workspace result budget maxBytes must be positive, was $maxBytes" }
+        require(maxConcurrentFills > 0) { "workspace result budget maxConcurrentFills must be positive, was $maxConcurrentFills" }
+        require(maxResults > 0) { "workspace result budget maxResults must be positive, was $maxResults" }
+    }
+}
+
+/**
+ * Local retention approval for one workspace and exact pipeline name (Configuration §3.5, #1287).
+ */
+data class RetentionBinding(
+    val dataClass: String,
+    val allowedProfiles: Set<ResultRetentionProfile>,
+    val bodyHash: String? = null,
+    val expiresAt: Instant? = null,
+) {
+    init {
+        require(dataClass.isNotBlank()) { "retention binding dataClass must be nonblank" }
+        require(allowedProfiles.isNotEmpty()) { "retention binding allowedProfiles must be nonempty" }
+        require(bodyHash == null || bodyHash.isNotBlank()) { "retention binding bodyHash must be nonblank when present" }
+    }
+}
+
+/**
  * Result-delivery settings — `datapipelines.result.*`
  * ([Configuration §3.5](../../../../../../../docs/configuration.md)), read by the result store
- * (§6.4.2) and by `data_ready` construction.
+ * (§6.4.2), retention policy admission (#1287) and `data_ready` construction.
  */
 data class ResultConfig(
     val ttlDefaultSeconds: Long = 300,
@@ -290,12 +324,22 @@ data class ResultConfig(
     val maxSizeBytes: Long = 104_857_600,
     val pageSizeRows: Int = 1000,
     val pageMaxRows: Int = 100_000,
+    val retentionDurations: Map<ResultRetentionProfile, Long> = DEFAULT_RETENTION_DURATIONS,
+    val extendedEnabled: Boolean = false,
+    val workspaceBudgets: Map<String, WorkspaceResultBudget> = emptyMap(),
+    val retentionBindings: Map<UUID, Map<String, RetentionBinding>> = emptyMap(),
 ) {
     init {
         require(ttlMinSeconds > 0 && ttlMaxSeconds >= ttlMinSeconds) { "result TTL clamp is inverted or non-positive" }
         require(ttlDefaultSeconds > 0) { "ttlDefaultSeconds must be positive" }
         require(maxSizeBytes > 0) { "maxSizeBytes must be positive" }
         require(pageSizeRows in 1..pageMaxRows) { "pageSizeRows must be in 1..pageMaxRows" }
+        require(maxSizeBytes <= Long.MAX_VALUE / DEFAULT_WORKSPACE_BUDGET_MULTIPLIER) {
+            "maxSizeBytes ($maxSizeBytes) overflows default workspace byte budget (4x cap)"
+        }
+        retentionDurations.forEach { (profile, seconds) ->
+            require(seconds > 0) { "retention duration for ${profile.wire} must be positive, was $seconds" }
+        }
     }
 
     /**
@@ -309,4 +353,39 @@ data class ResultConfig(
 
     /** The cursor `limit` a request resolves to: default page size, capped at `page-max-rows`. */
     fun effectiveLimit(requested: Int?): Int = (requested ?: pageSizeRows).coerceIn(1, pageMaxRows)
+
+    /** Default per-workspace budget: 4x configured single-result byte cap, 2 concurrent fills, 64 results. */
+    fun defaultWorkspaceBudget(): WorkspaceResultBudget =
+        WorkspaceResultBudget(
+            maxBytes = Math.multiplyExact(maxSizeBytes, DEFAULT_WORKSPACE_BUDGET_MULTIPLIER),
+            maxConcurrentFills = DEFAULT_WORKSPACE_MAX_CONCURRENT_FILLS,
+            maxResults = DEFAULT_WORKSPACE_MAX_RESULTS,
+        )
+
+    /** Resolves workspace UUID override before `default` before computed default budget. */
+    fun budgetFor(workspaceId: UUID): WorkspaceResultBudget =
+        workspaceBudgets[workspaceId.toString()]
+            ?: workspaceBudgets[DEFAULT_BUDGET_KEY]
+            ?: defaultWorkspaceBudget()
+
+    /** Looks up a local retention binding by exact workspace UUID and exact pipeline name. */
+    fun bindingFor(
+        workspaceId: UUID,
+        pipelineName: String,
+    ): RetentionBinding? = retentionBindings[workspaceId]?.get(pipelineName)
+
+    companion object {
+        const val DEFAULT_BUDGET_KEY = "default"
+        const val DEFAULT_WORKSPACE_BUDGET_MULTIPLIER = 4L
+        const val DEFAULT_WORKSPACE_MAX_CONCURRENT_FILLS = 2
+        const val DEFAULT_WORKSPACE_MAX_RESULTS = 64
+
+        val DEFAULT_RETENTION_DURATIONS: Map<ResultRetentionProfile, Long> =
+            mapOf(
+                ResultRetentionProfile.SHORT to 300L,
+                ResultRetentionProfile.STANDARD to 3600L,
+                ResultRetentionProfile.LONG to 86_400L,
+                ResultRetentionProfile.EXTENDED to 604_800L,
+            )
+    }
 }

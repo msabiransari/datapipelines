@@ -48,6 +48,15 @@ class WebPropertiesSpecDriftTest {
         documented.getValue("datapipelines.result.max-size-bytes") shouldBe props.maxSizeBytes.toString()
         documented.getValue("datapipelines.result.page-size-rows") shouldBe props.pageSizeRows.toString()
         documented.getValue("datapipelines.result.page-max-rows") shouldBe props.pageMaxRows.toString()
+        documented.getValue("datapipelines.result.extended-enabled") shouldBe props.extendedEnabled.toString()
+        documented.getValue("datapipelines.result.retention.short") shouldBe
+            props.retention.getValue(co.datapipelines.pipeline.ResultRetentionProfile.SHORT).toString()
+        documented.getValue("datapipelines.result.retention.standard") shouldBe
+            props.retention.getValue(co.datapipelines.pipeline.ResultRetentionProfile.STANDARD).toString()
+        documented.getValue("datapipelines.result.retention.long") shouldBe
+            props.retention.getValue(co.datapipelines.pipeline.ResultRetentionProfile.LONG).toString()
+        documented.getValue("datapipelines.result.retention.extended") shouldBe
+            props.retention.getValue(co.datapipelines.pipeline.ResultRetentionProfile.EXTENDED).toString()
     }
 
     @Test

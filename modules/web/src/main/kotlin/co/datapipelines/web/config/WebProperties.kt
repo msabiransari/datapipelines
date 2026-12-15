@@ -1,14 +1,19 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.executor.ErrorDetail
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.RetentionBinding
+import co.datapipelines.executor.WorkspaceResultBudget
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.RequestLimits
+import co.datapipelines.pipeline.ResultRetentionProfile
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.SupportedPresentationLocales
 import co.datapipelines.typesystem.body.StructuredBodyLimits
 import org.springframework.boot.context.properties.ConfigurationProperties
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 /**
  * The `datapipelines.sse.*` keys ([Configuration §3.6](../../../../../../../docs/configuration.md)).
@@ -106,6 +111,145 @@ data class RequestLimitsProperties(
 }
 
 /**
+ * Local per-workspace storage and concurrency limits (`datapipelines.result.workspace-budgets.*`, #1287).
+ *
+ * Nullable constructor parameters ensure a YAML entry that omits a leaf is detected and refused
+ * rather than silently defaulted.
+ */
+data class WorkspaceBudgetProperties(
+    val maxBytes: Long? = null,
+    val maxConcurrentFills: Int? = null,
+    val maxResults: Int? = null,
+) {
+    fun toDomain(key: String): WorkspaceResultBudget {
+        val bytes = requireNotNull(maxBytes) { "datapipelines.result.workspace-budgets.$key.max-bytes is required" }
+        val fills = requireNotNull(maxConcurrentFills) { "datapipelines.result.workspace-budgets.$key.max-concurrent-fills is required" }
+        val results = requireNotNull(maxResults) { "datapipelines.result.workspace-budgets.$key.max-results is required" }
+        require(bytes > 0) { "datapipelines.result.workspace-budgets.$key.max-bytes must be positive" }
+        require(fills > 0) { "datapipelines.result.workspace-budgets.$key.max-concurrent-fills must be positive" }
+        require(results > 0) { "datapipelines.result.workspace-budgets.$key.max-results must be positive" }
+        return WorkspaceResultBudget(maxBytes = bytes, maxConcurrentFills = fills, maxResults = results)
+    }
+}
+
+/**
+ * Local retention approval for one workspace and exact pipeline name (`datapipelines.result.retention-bindings.*.*`, #1287).
+ *
+ * Nullable constructor parameters ensure a YAML entry that omits a required leaf (`data-class`,
+ * `allowed-profiles`) is detected and refused rather than silently defaulted.
+ */
+data class RetentionBindingProperties(
+    val dataClass: String? = null,
+    val allowedProfiles: List<String>? = null,
+    val bodyHash: String? = null,
+    val expiresAt: String? = null,
+) {
+    fun toDomain(
+        workspaceKey: String,
+        pipelineName: String,
+    ): RetentionBinding {
+        val prefix = "datapipelines.result.retention-bindings.[$workspaceKey].[$pipelineName]"
+        val cls = dataClass?.trim()
+        require(!cls.isNullOrEmpty()) { "$prefix.data-class is required and must be nonblank" }
+        val rawProfiles = allowedProfiles
+        require(!rawProfiles.isNullOrEmpty()) { "$prefix.allowed-profiles is required and must be nonempty" }
+        val profiles =
+            rawProfiles.map { raw ->
+                ResultRetentionProfile.fromWireOrNull(raw)
+                    ?: throw IllegalArgumentException(
+                        "$prefix.allowed-profiles contains unknown or wrong-case profile; allowed: ${ResultRetentionProfile.WIRE_VALUES}",
+                    )
+            }.toSet()
+        val pin =
+            bodyHash?.let { hash ->
+                require(hash.isNotBlank()) { "$prefix.body-hash must be nonblank when supplied" }
+                hash.trim()
+            }
+        val deadline =
+            expiresAt?.let { raw ->
+                runCatching { Instant.parse(raw.trim()) }.getOrElse {
+                    throw IllegalArgumentException("$prefix.expires-at must be an ISO-8601 UTC instant")
+                }
+            }
+        return RetentionBinding(dataClass = cls, allowedProfiles = profiles, bodyHash = pin, expiresAt = deadline)
+    }
+}
+
+/** Safe time arithmetic and ordering rules for `datapipelines.result.retention.*` (#1287). */
+object ResultRetentionBounds {
+    val MAX_DEADLINE: Instant = Instant.parse("9999-12-31T23:59:59Z")
+    const val MAX_SAFE_DURATION_SECONDS: Long = 3_153_600_000L
+
+    fun validateDurations(
+        retention: Map<ResultRetentionProfile, Long>,
+        now: Instant = Instant.now(),
+    ): List<String> {
+        val violations = mutableListOf<String>()
+        ResultRetentionProfile.entries.forEach { profile ->
+            val seconds = retention[profile]
+            val key = "datapipelines.result.retention.${profile.wire.lowercase()}"
+            when {
+                seconds == null -> violations += "$key must be set"
+                seconds <= 0L -> violations += "$key must be > 0; got $seconds"
+                seconds > MAX_SAFE_DURATION_SECONDS -> violations += "$key exceeds safe time arithmetic bound"
+                runCatching { now.plusSeconds(seconds) }.getOrNull()?.let { !it.isAfter(MAX_DEADLINE) } != true ->
+                    violations += "$key produces a deadline beyond safe UTC bounds"
+            }
+        }
+        if (violations.isEmpty()) {
+            val ordered = ResultRetentionProfile.entries.map { it to retention.getValue(it) }
+            ordered.zipWithNext().forEach { (low, high) ->
+                if (low.second >= high.second) {
+                    violations +=
+                        "datapipelines.result.retention must be strictly increasing: " +
+                        "${low.first.wire} (${low.second}) < ${high.first.wire} (${high.second}) failed"
+                }
+            }
+        }
+        return violations
+    }
+
+    const val DEFAULT_WORKSPACE_BUDGET_MULTIPLIER: Long = ResultConfig.DEFAULT_WORKSPACE_BUDGET_MULTIPLIER
+
+    val WIRE_PROFILE_NAMES: List<String> = ResultRetentionProfile.WIRE_VALUES
+
+    fun isValidWireProfile(name: String): Boolean = ResultRetentionProfile.fromWireOrNull(name) != null
+
+    fun validateRawDurations(raw: Map<String, String?>): List<String> {
+        if (raw.isEmpty()) return emptyList()
+        val violations = mutableListOf<String>()
+        val parsed = linkedMapOf<ResultRetentionProfile, Long>()
+        raw.forEach { (key, value) ->
+            val profile = ResultRetentionProfile.fromWireOrNull(key.trim().uppercase())
+            if (profile == null) {
+                violations +=
+                    "datapipelines.result.retention.$key is not a known profile; allowed: ${ResultRetentionProfile.WIRE_VALUES}."
+            } else {
+                val seconds = value?.trim()?.toLongOrNull()
+                if (seconds == null) {
+                    violations +=
+                        "datapipelines.result.retention.$key must be a positive 64-bit integer number of seconds."
+                } else {
+                    parsed[profile] = seconds
+                }
+            }
+        }
+        if (parsed.size == ResultRetentionProfile.entries.size) {
+            violations += validateDurations(parsed)
+        } else {
+            val missing = ResultRetentionProfile.entries.filterNot { it in parsed }.map { it.wire.lowercase() }
+            if (missing.isNotEmpty()) {
+                violations += "datapipelines.result.retention is missing profile(s): $missing."
+            }
+        }
+        return violations
+    }
+
+    fun isValidWorkspaceKey(key: String): Boolean =
+        key == ResultConfig.DEFAULT_BUDGET_KEY || runCatching { UUID.fromString(key) }.isSuccess
+}
+
+/**
  * The `datapipelines.result.*` keys (Configuration §3.5).
  *
  * Bound here and projected onto `dag`'s [co.datapipelines.executor.ResultConfig], which is a plain
@@ -120,6 +264,10 @@ data class ResultProperties(
     val maxSizeBytes: Long = 104_857_600,
     val pageSizeRows: Int = 1000,
     val pageMaxRows: Int = 100_000,
+    val extendedEnabled: Boolean = false,
+    val retention: Map<ResultRetentionProfile, Long> = ResultConfig.DEFAULT_RETENTION_DURATIONS,
+    val workspaceBudgets: Map<String, WorkspaceBudgetProperties> = emptyMap(),
+    val retentionBindings: Map<String, Map<String, RetentionBindingProperties>> = emptyMap(),
 ) {
     init {
         // configuration.md §7 — the validator asserts exactly this ordering at startup.
@@ -130,7 +278,46 @@ data class ResultProperties(
             "datapipelines.result.page-size-rows must be in 1..page-max-rows"
         }
         require(maxSizeBytes > 0) { "datapipelines.result.max-size-bytes must be > 0" }
+        require(maxSizeBytes <= Long.MAX_VALUE / ResultConfig.DEFAULT_WORKSPACE_BUDGET_MULTIPLIER) {
+            "datapipelines.result.max-size-bytes overflows default workspace byte budget (4x cap)"
+        }
+        ResultRetentionBounds.validateDurations(retention).firstOrNull()?.let { throw IllegalArgumentException(it) }
+        workspaceBudgets.forEach { (key, entry) ->
+            require(ResultRetentionBounds.isValidWorkspaceKey(key)) {
+                "datapipelines.result.workspace-budgets key '$key' must be 'default' or a workspace UUID"
+            }
+            entry.toDomain(key)
+        }
+        retentionBindings.forEach { (workspaceKey, pipelines) ->
+            require(runCatching { UUID.fromString(workspaceKey) }.isSuccess) {
+                "datapipelines.result.retention-bindings key '$workspaceKey' must be a workspace UUID"
+            }
+            pipelines.forEach { (pipelineName, binding) ->
+                require(pipelineName.isNotBlank()) {
+                    "datapipelines.result.retention-bindings.[$workspaceKey] contains a blank pipeline name"
+                }
+                binding.toDomain(workspaceKey, pipelineName)
+            }
+        }
     }
+
+    /** Projects validated Spring properties onto `dag`'s configuration-free [ResultConfig]. */
+    fun toResultConfig(): ResultConfig =
+        ResultConfig(
+            ttlDefaultSeconds = ttlDefaultSeconds,
+            ttlMinSeconds = ttlMinSeconds,
+            ttlMaxSeconds = ttlMaxSeconds,
+            maxSizeBytes = maxSizeBytes,
+            pageSizeRows = pageSizeRows,
+            pageMaxRows = pageMaxRows,
+            retentionDurations = retention.toMap(),
+            extendedEnabled = extendedEnabled,
+            workspaceBudgets = workspaceBudgets.mapValues { (key, entry) -> entry.toDomain(key) },
+            retentionBindings =
+                retentionBindings.entries.associate { (wsKey, pipelines) ->
+                    UUID.fromString(wsKey) to pipelines.mapValues { (name, binding) -> binding.toDomain(wsKey, name) }
+                },
+        )
 }
 
 /**

@@ -319,7 +319,9 @@ class PipelineStepPort(
         actor: UUID,
     ): List<StepItem> {
         absent.forEach { item ->
-            val pipeline = item.release().pipeline
+            val release = item.release()
+            imports.requireStepResultPolicy(workspaceId, release)
+            val pipeline = release.pipeline
             if (pipeline.checks.isEmpty()) return@forEach
             val outcomes =
                 checkRunner.run(

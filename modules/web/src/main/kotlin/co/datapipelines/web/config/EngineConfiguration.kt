@@ -20,13 +20,18 @@ import co.datapipelines.executor.LocalWritePlanner
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.RedisCancellationFlags
 import co.datapipelines.executor.RedisIdempotencyStore
+import co.datapipelines.executor.RedisResultBudgetTracker
 import co.datapipelines.executor.RedisResultStore
+import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionCleanup
+import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.SubPipelineRunner
 import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.executor.pipelineExecutor
+import co.datapipelines.pipeline.ResultPolicyGate
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import io.micrometer.core.instrument.MeterRegistry
@@ -72,15 +77,19 @@ class EngineConfiguration {
         ExecutionEventRepository(jdbc, ExecutionEventRetentionScheduler.RETENTION_STATEMENT_TIMEOUT_SECONDS)
 
     @Bean
-    fun resultConfig(properties: ResultProperties): ResultConfig =
-        ResultConfig(
-            ttlDefaultSeconds = properties.ttlDefaultSeconds,
-            ttlMinSeconds = properties.ttlMinSeconds,
-            ttlMaxSeconds = properties.ttlMaxSeconds,
-            maxSizeBytes = properties.maxSizeBytes,
-            pageSizeRows = properties.pageSizeRows,
-            pageMaxRows = properties.pageMaxRows,
-        )
+    fun resultConfig(properties: ResultProperties): ResultConfig = properties.toResultConfig()
+
+    @Bean
+    fun resultRetentionPolicy(config: ResultConfig): ResultRetentionPolicy = ResultRetentionPolicy(config)
+
+    @Bean
+    fun resultPolicyGate(policy: ResultRetentionPolicy): ResultPolicyGate =
+        ResultPolicyGate { workspaceId, pipelineName, bodyHash, resultSettings ->
+            policy.requireForReleaseOrActivation(workspaceId, pipelineName, bodyHash, resultSettings)
+        }
+
+    @Bean
+    fun resultBudgetTracker(redis: StringRedisTemplate): ResultBudgetTracker = RedisResultBudgetTracker(redis)
 
     @Bean
     fun executorConfig(
@@ -146,7 +155,23 @@ class EngineConfiguration {
         redis: StringRedisTemplate,
         config: ResultConfig,
         metrics: ExecutorMetrics,
-    ): ResultStore = RedisResultStore(redis, config, metrics)
+        policy: ResultRetentionPolicy,
+        budgetTracker: ResultBudgetTracker,
+    ): ResultStore = RedisResultStore(redis, config, metrics, policy = policy, budgetTracker = budgetTracker)
+
+    @Bean
+    fun resultRetentionCleanup(
+        resultStore: ResultStore,
+        budgetTracker: ResultBudgetTracker,
+        meterRegistry: MeterRegistry,
+    ): ResultRetentionCleanup = ResultRetentionCleanup(resultStore, budgetTracker, meterRegistry)
+
+    /** #1287 — rechecks retained policy-controlled Redis results against current local config at startup. */
+    @Bean
+    fun resultRetentionStartupCleanup(
+        cleanup: ResultRetentionCleanup,
+    ): org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent> =
+        org.springframework.context.ApplicationListener { cleanup.sweepOnce() }
 
     @Bean
     fun cancellationFlags(redis: StringRedisTemplate): CancellationFlags = RedisCancellationFlags(redis)

@@ -40,6 +40,9 @@ enum class ScheduledJob(
 
     /** Expired MFA challenges and enrollment authorizations purge (`auth`'s `MfaRetentionPurge`, hourly; #1237). */
     MFA_RETENTION("mfa_retention"),
+
+    /** Policy-controlled Redis result retention recheck and expiry cleanup (`dag`'s `ResultRetentionCleanup`, #1287). */
+    RESULT_RETENTION("result_retention"),
     ;
 
     companion object {

@@ -144,6 +144,8 @@ open class PipelineService(
     private val maxBlockers: Int = ReleaseBounds.DEFAULT_MAX_BLOCKERS,
     /** #873 §D.3 — the transitive restore recheck; [RestoreDependencyGuard.DIRECT_ONLY] in a directly constructed test. */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
+    /** #1287 — local result retention policy check before restore or activation; [ResultPolicyGate.ALLOW_ALL] in tests. */
+    private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
 ) {
     private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
     private val restorePins = PipelineRestorePins(pipelines, templateStatuses, templateIds, maxBlockers, deserializer, restoreGuard)
@@ -793,6 +795,8 @@ open class PipelineService(
         if (detail.status != PipelineVersionStatus.DISCARDED) throw notDiscarded(pipelineId, version, detail.status)
         val body = pipelines.findVersionBody(workspaceId, pipelineId, version) ?: throw versionNotFound(pipelineId, version)
         restorePins.recheck(workspaceId, record, version, body)
+        val parsed = deserializer.readOrThrow(body)
+        resultPolicyGate.requireForReleaseOrActivation(workspaceId, record.name, detail.bodyHash, parsed.settings.result)
 
         return pipelines.restoreVersion(
             workspaceId,
@@ -936,12 +940,16 @@ open class PipelineService(
         lockWorkspace(workspaceId)
         // AnyStatus: a DISCARDED entity's versions are addressable — their switch answer is
         // not_eligible (the status check below), not a 404.
-        pipelines.findByIdAnyStatus(workspaceId, pipelineId) ?: throw pipelineNotFound(pipelineId)
+        val record = pipelines.findByIdAnyStatus(workspaceId, pipelineId) ?: throw pipelineNotFound(pipelineId)
         val detail =
             pipelines.findVersionDetail(workspaceId, pipelineId, version)
                 ?: throw versionNotFound(pipelineId, version)
         if (!PipelineVersionStatus.eligibleForPointer(detail.status, authoring.developmentPosture)) {
             throw notEligible(pipelineId, version, detail.status)
+        }
+        pipelines.findVersionBody(workspaceId, pipelineId, version)?.let { body ->
+            val parsed = deserializer.readOrThrow(body)
+            resultPolicyGate.requireForReleaseOrActivation(workspaceId, record.name, detail.bodyHash, parsed.settings.result)
         }
         return pipelines.switchCurrent(
             workspaceId,

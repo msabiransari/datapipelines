@@ -90,8 +90,9 @@ class ConfigValidator(
          * 55 since #1236 added `MetadataDatabaseRules.checkMigrationLogin`, `checkRuntimeLogin` and
          * `checkMetadataHostAliases` (§2 / §7 / §3.26 — the metadata database's two logins and its other host names).
          * 57 since #1237 added `AuthOAuthRules.checkOAuthMfaLimit` and `checkOAuthOrigin` (§3.4 / §7).
+         * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          */
-        internal const val CHECK_COUNT = 57
+        internal const val CHECK_COUNT = 58
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -139,6 +140,7 @@ class ConfigValidator(
             AuthProviderRules.checkProviderProtocols(snapshot, violations)
             AuthProviderRules.checkProviderReadTimeout(snapshot, violations)
             checkResultTtlOrdering(snapshot, violations)
+            ResultRetentionRules.checkResultRetention(snapshot, violations)
             checkEndpointsTimeoutOrdering(snapshot, violations)
             // §3.22 (#1043) — the runtime capture window and detail retention, judged on the raw text.
             EndpointCaptureRules.checkEndpointsCaptureDurations(snapshot, violations)
@@ -936,6 +938,7 @@ class ConfigValidator(
                     environment.getProperty("datapipelines.auth.allow-local-only", Boolean::class.java) ?: false,
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
+                resultRetention = ResultRetentionRules.snapshot(environment),
             ).withMetadataDatabase(environment)
 
         /**
@@ -1214,6 +1217,8 @@ internal data class ConfigSnapshot(
     val authoringEnabled: Boolean? = null,
     /** §3.27 (137) — the mail block, its own value so the snapshot builder stays readable. */
     val mail: MailSnapshot = MailSnapshot(),
+    /** §3.5 (#1287) — retention durations, extended opt-in, workspace budgets, and retention bindings. */
+    val resultRetention: ResultRetentionSnapshot = ResultRetentionSnapshot(),
 ) {
     // Render diagnostic fields while keeping credentials and raw locale and currency input out of the log.
     @Suppress("LongMethod")

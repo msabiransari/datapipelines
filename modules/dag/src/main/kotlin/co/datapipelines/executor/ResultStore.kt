@@ -49,6 +49,16 @@ interface ResultStore {
         observer: OperationObserver = OperationObserver.NONE,
     ): StoredResult
 
+    /** #1287 — [materialize] with trusted policy-controlled [retention]. */
+    suspend fun materialize(
+        executionId: UUID,
+        resultSet: ResultSet,
+        sourceDialect: Dialect,
+        ttlSeconds: Long,
+        observer: OperationObserver,
+        retention: ResolvedResultRetention?,
+    ): StoredResult = materialize(executionId, resultSet, sourceDialect, retention?.ttlSeconds ?: ttlSeconds, observer)
+
     /**
      * Stores an **already-decoded** result — canonical [schema] plus [rows] — under exactly the
      * contract [materialize] fulfils: same key layout, same during-drain size cap, same expiry,
@@ -71,6 +81,16 @@ interface ResultStore {
         /** As [materialize]; here the pull from [rows] is reported as the fetch. */
         observer: OperationObserver = OperationObserver.NONE,
     ): StoredResult
+
+    /** #1287 — [materializeRows] with trusted policy-controlled [retention]. */
+    suspend fun materializeRows(
+        executionId: UUID,
+        schema: List<ColumnSchema>,
+        rows: Sequence<List<Any?>>,
+        ttlSeconds: Long,
+        observer: OperationObserver,
+        retention: ResolvedResultRetention?,
+    ): StoredResult = materializeRows(executionId, schema, rows, retention?.ttlSeconds ?: ttlSeconds, observer)
 
     /**
      * Everything `data_ready` needs, read back **from the stored result** rather than from the
@@ -121,6 +141,12 @@ interface ResultStore {
 
     /** Drops a stored result — used to discard a partial result after an aborted drain. */
     fun discard(key: String)
+
+    /**
+     * Rechecks a stored result against current local retention policy (#1287).
+     * Tightens expiry in place when limits narrowed; deletes and returns false when ineligible or absent.
+     */
+    fun recheckPolicy(key: String): Boolean = true
 }
 
 /**
@@ -136,6 +162,8 @@ data class StoredResult(
     val expiresAt: Instant,
     /** Type-mapping warnings raised for the result's columns; never fatal (type-system §8.2). */
     val warnings: List<TypeMappingWarning> = emptyList(),
+    /** Effective lifetime in seconds stored with the result (#1287). */
+    val ttlSeconds: Long? = null,
 )
 
 /** The stored result's header plus its inline first page — the source of `data_ready`. */
@@ -148,6 +176,8 @@ data class StoredResultView(
     val bytes: Long,
     val expiresAt: Instant,
     val warnings: List<TypeMappingWarning> = emptyList(),
+    /** Stored lifetime in seconds (#1287), or null for legacy/mocked views. */
+    val ttlSeconds: Long? = null,
 ) {
     /** True when the stored result holds more rows than the inline first page carries. */
     val hasMore: Boolean get() = totalRows > firstPage.size
