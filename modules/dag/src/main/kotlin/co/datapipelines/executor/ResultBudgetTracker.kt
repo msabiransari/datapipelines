@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -125,11 +126,12 @@ interface ResultBudgetTracker {
     /**
      * Records that the charge filed under [fill]'s id belongs to a reusable fill of [workspaceId] (#1288): the other
      * methods name content by id alone, which is enough for an execution's own content and not for a fill. Forgotten
-     * when the charge is released.
+     * when the charge is released, and on its own no sooner than [lifetime], the longest the fill can be charged for.
      */
     fun recordFill(
         workspaceId: UUID,
         fill: ResultReference.Reusable,
+        lifetime: Duration,
     ) = Unit
 
     /** The content charged under [contentId]: a recorded fill, otherwise the execution of that id's own content. */

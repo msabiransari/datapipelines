@@ -502,11 +502,7 @@ class EndpointsConfiguration {
             grants = grants,
             resultRetentionPolicy = resultRetentionPolicy,
             executorMetrics = executorMetrics,
-            recordConfirmation =
-                executorConfig.lifecycleWriteTimeoutSeconds
-                    .takeIf { it > 0 }
-                    ?.let { Duration.ofSeconds(it.toLong()) }
-                    ?: PublishedEndpointServeService.DEFAULT_RECORD_CONFIRMATION,
+            recordConfirmation = Duration.ofSeconds(executorConfig.lifecycleWriteTimeoutSeconds.toLong()),
         )
 
     private fun timeoutBounds(properties: EndpointsProperties) =

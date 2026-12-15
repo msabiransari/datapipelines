@@ -8,7 +8,7 @@ import java.util.UUID
  *
  * A graph is ineligible when any part of it writes, has no result of its own, or reads something the pins do not fix:
  * the platform's `execution_id`, `current_timestamp` and `current_date`, the database's clock, a random source, a
- * script's clock. A name is resolved in the scope of the pipeline that reads it first: a parameter or a node's
+ * script's clock. A name is resolved in the scope of the pipeline that reads it first: a parameter or ANOTHER node's
  * `context_key` of the same spelling shadows the platform key, and is an ordinary input.
  *
  * It is a refusal list, not a proof: SQL can be volatile in ways no scan sees. Passing it lets a pipeline DECLARE
@@ -72,9 +72,10 @@ class ResultReuseGraph(
         workspaceId: UUID,
     ): Obstacle? {
         pipeline.nodes.firstOrNull { it.writesOutsideTheResult() }?.let { return Obstacle(Kind.WRITES, pipeline.name, it.id) }
-        val platform = ContextKeys.PLATFORM.toSet() - pipeline.parameters.keys - pipeline.nodeWrittenKeys()
+        val platform = ContextKeys.PLATFORM.toSet() - pipeline.parameters.keys
         return pipeline.nodes.firstNotNullOfOrNull { node ->
-            val names = volatileNames(node, workspaceId, platform)
+            // What a node reads under a key it writes itself is still the platform's value (ContextProviders.resolve).
+            val names = volatileNames(node, workspaceId, platform - pipeline.keysWrittenBesides(node))
             if (names.isEmpty()) null else Obstacle(Kind.VOLATILE, pipeline.name, node.id, names)
         }
     }
@@ -136,6 +137,6 @@ internal fun Node.writesOutsideTheResult(): Boolean =
 /** The template-carrying node types (§4.1): the others bind the blank reference [Node.fromJson] fills in. */
 private val Node.hasTemplate: Boolean get() = type == NodeType.DQL || type == NodeType.SCRIPT
 
-/** Every Context key a CALCULATOR or a value-mode SCRIPT of this pipeline writes. */
-private fun Pipeline.nodeWrittenKeys(): Set<String> =
-    nodes.flatMapTo(mutableSetOf()) { node -> listOfNotNull(node.contextKey) + node.contextKeys?.values.orEmpty() }
+/** Every Context key a CALCULATOR or a value-mode SCRIPT other than [reader] writes. */
+private fun Pipeline.keysWrittenBesides(reader: Node): Set<String> =
+    nodes.filter { it.id != reader.id }.flatMapTo(mutableSetOf()) { node -> listOfNotNull(node.contextKey) + node.contextKeys?.values.orEmpty() }

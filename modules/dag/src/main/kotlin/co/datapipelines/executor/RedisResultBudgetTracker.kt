@@ -6,6 +6,7 @@ import co.datapipelines.executor.RedisResultBudgetScripts.DIR_UNREGISTER_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.HOLD_ABANDONED_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.MARK_DISCARD_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.PRUNE_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.RECORD_FILL_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.RELEASE_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.RESERVE_SCRIPT
 import co.datapipelines.executor.RedisResultBudgetScripts.RETAINED_AFTER_SCRIPT
@@ -13,6 +14,7 @@ import co.datapipelines.executor.RedisResultBudgetScripts.UPDATE_EXPIRY_SCRIPT
 import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.StringRedisTemplate
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -177,8 +179,15 @@ class RedisResultBudgetTracker(
     override fun recordFill(
         workspaceId: UUID,
         fill: ResultReference.Reusable,
+        lifetime: Duration,
     ) {
-        redis.opsForHash<String, String>().put(fillsKey(workspaceId), fill.fillId.toString(), fill.locator)
+        redis.execute(
+            RECORD_FILL_SCRIPT,
+            listOf(fillsKey(workspaceId)),
+            fill.fillId.toString(),
+            fill.locator,
+            (lifetime.toMillis() + KEY_TTL_BUFFER_MS).toString(),
+        )
     }
 
     /** A record that cannot be read back is a failure, never "an execution's own content": that would free the wrong charge. */

@@ -108,5 +108,7 @@ object VolatileSourceScan {
 
     private val JSONATA_CALLS = Regex("""(\$(?:now|millis|random|shuffle))\b""")
 
-    private val JAVASCRIPT_CALLS = Regex("""\b(Date\s*\.\s*now|new\s+Date(?=\s*\(\s*\))|Math\s*\.\s*random)""")
+    /** `Date()` and `new Date` read the clock; `new Date(value)` does not. */
+    private val JAVASCRIPT_CALLS =
+        Regex("""\b(Date\s*\.\s*now|Math\s*\.\s*random|Date(?=\s*\(\s*\))|(?<=\bnew\s)Date(?!\s*[(.\w]))""")
 }

@@ -37,7 +37,7 @@ internal class ResultReusePlanner(
         if (!grant.identity.keys.containsAll(ResultIdentityFields.REQUIRED_CONTEXT)) return null
         val dependencies = sharing.dependencies.resolve(request) ?: return null
         return try {
-            val fields = ResultIdentityFields.assemble(request, values, grant, dependencies)
+            val fields = ResultIdentityFields.assemble(request, values, context.callerSupplied, grant, dependencies)
             ReusePlan(grant, ResultIdentityEncoder.digest(fields), retention)
         } catch (_: UnsupportedIdentityValueException) {
             null
@@ -94,6 +94,8 @@ internal object ResultIdentityFields {
     fun assemble(
         request: ExecuteRequest,
         values: Map<String, Any?>,
+        /** Keys a node writes that the caller supplied instead: inputs, whatever they are called. */
+        suppliedKeys: Set<String>,
         grant: ResultSharingGrant,
         dependencies: ResultDependencies,
     ): Map<String, IdentityValue> =
@@ -104,7 +106,7 @@ internal object ResultIdentityFields {
             "templates" to artifacts(sorted(dependencies.templates)),
             "datasources" to datasources(dependencies.datasources),
             "parameters" to parameters(request, values),
-            "environment" to environment(request, values),
+            "environment" to environment(request, values, suppliedKeys),
             "context" to IdentityValue.Entries(grant.identity),
             "generations" to IdentityValue.Entries(grant.generations.mapValues { (_, value) -> IdentityValue.of(value) }),
         )
@@ -152,14 +154,18 @@ internal object ResultIdentityFields {
             },
         )
 
-    /** The organisation's context values, minus the platform keys an eligible graph cannot read. */
+    /**
+     * The organisation's context values and the node-written keys the caller supplied. The platform keys are left out
+     * because an eligible graph cannot read them, unless the caller supplied a value under that very name.
+     */
     private fun environment(
         request: ExecuteRequest,
         values: Map<String, Any?>,
+        suppliedKeys: Set<String>,
     ): IdentityValue =
         IdentityValue.Entries(
             values
-                .filterKeys { it !in request.pipeline.parameters && it !in ContextKeys.PLATFORM_TYPES }
+                .filterKeys { it !in request.pipeline.parameters && (it !in ContextKeys.PLATFORM_TYPES || it in suppliedKeys) }
                 .mapValues { (_, value) -> IdentityValue.ofRuntime(value) },
         )
 

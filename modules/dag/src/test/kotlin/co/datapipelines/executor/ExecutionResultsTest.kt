@@ -1,0 +1,150 @@
+package co.datapipelines.executor
+
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.ResultRetentionProfile
+import co.datapipelines.typesystem.DatapipelinesException
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import org.junit.jupiter.api.Test
+import org.springframework.dao.QueryTimeoutException
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.UUID
+
+/** #1288 A.4 — locate, authorize, expiry, read: in that order, for every reader. */
+class ExecutionResultsTest {
+    private val now = Instant.parse("2026-12-15T10:00:00Z")
+    private val clock = Clock.fixed(now, ZoneOffset.UTC)
+    private val store = mockk<ResultStore>()
+    private val bindings = mockk<ResultBindings>()
+    private val policy = GrantingPolicy()
+    private val workspace = UUID.randomUUID()
+    private val caller = UUID.randomUUID()
+    private val executionId = UUID.randomUUID()
+    private val fill = ResultReference.Reusable(ResultDigest("0f".repeat(32)), UUID.randomUUID())
+    private val reader = ResultReader(caller, workspace, ResultReader.REST)
+    private val results = results()
+
+    private fun results(config: ResultConfig = ResultConfig()) =
+        ExecutionResults(store, bindings, ResultRetentionPolicy(config, clock), policy, clock = clock)
+
+    @Test
+    fun `a bound execution is read by its binding and a legacy one by its own id`() {
+        val page = page()
+        bound(fill)
+        every { store.page(fill, 50, 50) } returns page
+        results.page(executionId, reader, 50, 50) shouldBe page
+
+        val own = ResultReference.ExecutionSpecific(executionId)
+        every { bindings.locate(executionId) } returns ResultLocation.Legacy(own)
+        every { store.page(own, 0, 10) } returns null
+        results.page(executionId, reader, 0, 10).shouldBeNull()
+    }
+
+    @Test
+    fun `a denial comes before the expiry and before the store, and reads as not found`() {
+        val denials =
+            mapOf<String, () -> ResultReader>(
+                "another workspace" to { reader.copy(workspaceId = UUID.randomUUID()) },
+                "another route" to { reader.copy(route = ResultRouteClaim { false }) },
+                "the sharing policy" to {
+                    policy.decision = ResultAccessDecision.DENIED
+                    reader
+                },
+            )
+        for (expiresAt in listOf(now.plusSeconds(60), now.minusSeconds(60))) {
+            bound(fill, expiresAt)
+            denials.forEach { (what, readerOf) ->
+                withClue("$what, expires $expiresAt") {
+                    val reads = listOf<(ResultReader) -> Any?>({ results.page(executionId, it, 0, 1) }, { results.describe(executionId, it) })
+                    reads.forEach { read ->
+                        val refused = shouldThrow<DatapipelinesException> { read(readerOf()) }
+                        refused.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+                    }
+                    policy.decision = ResultAccessDecision.ALLOWED
+                }
+            }
+        }
+        verify(exactly = 0) { store.page(any(), any(), any()) }
+        verify(exactly = 0) { store.describe(any(), any()) }
+    }
+
+    @Test
+    fun `a route claim has to cover the pinned pattern, and never opens a workspace run`() {
+        bound(ResultReference.ExecutionSpecific(executionId))
+        results.requireAuthorized(executionId, reader.copy(route = ResultRouteClaim { it == "/orders/{id}" }))
+
+        bound(ResultReference.ExecutionSpecific(executionId), audience = ResultAudience.WORKSPACE)
+        shouldThrow<DatapipelinesException> {
+            results.requireAuthorized(executionId, reader.copy(route = ResultRouteClaim { true }))
+        }
+    }
+
+    @Test
+    fun `an expired binding is an expiry and the store is not asked`() {
+        bound(fill, now)
+        results.describe(executionId, reader).shouldBeNull()
+
+        every { bindings.locate(executionId) } returns ResultLocation.Unbound
+        results.describe(executionId, reader).shouldBeNull()
+        verify(exactly = 0) { store.describe(any(), any()) }
+    }
+
+    @Test
+    fun `live content that is missing or unreadable is unavailable, and the answer names no shared key`() {
+        bound(fill)
+        val faults =
+            listOf<() -> ResultPage?>(
+                { null },
+                { throw QueryTimeoutException("command timed out on ${fill.locator}") },
+                { throw DatapipelinesException(PipelineErrorCodes.Result.STORAGE_UNAVAILABLE, "cannot read ${fill.locator}") },
+            )
+        faults.forEach { fault ->
+            every { store.page(any(), any(), any()) } answers { fault() }
+            val refused = shouldThrow<DatapipelinesException> { results.page(executionId, reader, 0, 10) }
+
+            refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+            refused.details["reason"] shouldBe "content_unreadable"
+            (refused.message + refused.details) shouldNotContain "dp:cache"
+        }
+    }
+
+    @Test
+    fun `content the policy removed early is an expiry, not a fault`() {
+        every { store.page(any(), any(), any()) } returns null
+        bound(fill, now.plusMillis(900))
+        results.page(executionId, reader, 0, 10).shouldBeNull()
+
+        // The profile is no longer offered, so the cleanup deleted the bytes before their recorded expiry.
+        bound(fill, now.plusSeconds(600), profile = ResultRetentionProfile.EXTENDED)
+        results(ResultConfig(extendedEnabled = false)).page(executionId, reader, 0, 10).shouldBeNull()
+    }
+
+    private fun bound(
+        reference: ResultReference,
+        expiresAt: Instant = now.plusSeconds(60),
+        audience: ResultAudience = ResultAudience.ENDPOINT,
+        profile: ResultRetentionProfile? = null,
+    ) {
+        every { bindings.locate(executionId) } returns
+            ResultLocation.Bound(
+                ExecutionResultBinding(
+                    executionId = executionId,
+                    reference = reference,
+                    pins = ResultAccessPins(caller, caller, workspace, audience, "GET", "/orders/{id}", "endpoint:1", 1),
+                    resource = PinnedResource(UUID.randomUUID(), 1),
+                    attribution = ResultAttribution("ENDPOINT", profile = profile, pipelineName = "reports/x", writtenAt = now),
+                    expiresAt = expiresAt,
+                ),
+            )
+    }
+
+    private fun page() = ResultPage(emptyList(), emptyList(), 50, 50, 240, now.plusSeconds(60))
+}

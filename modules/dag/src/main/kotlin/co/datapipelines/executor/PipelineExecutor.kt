@@ -1798,7 +1798,10 @@ class PipelineExecutor(
         val outcome =
             withContext(dispatcher.context) {
                 try {
-                    if (reference is ResultReference.Reusable) resultBudgetTracker.recordFill(workspaceId, reference)
+                    if (reference is ResultReference.Reusable) {
+                        val seconds = retention.ttlSeconds + config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS
+                        resultBudgetTracker.recordFill(workspaceId, reference, Duration.ofSeconds(seconds))
+                    }
                     resultBudgetTracker
                         .reserve(
                             workspaceId = workspaceId,

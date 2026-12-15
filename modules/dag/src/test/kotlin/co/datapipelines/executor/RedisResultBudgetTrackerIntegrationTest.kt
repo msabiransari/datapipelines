@@ -360,8 +360,8 @@ class RedisResultBudgetTrackerIntegrationTest {
         val legacyMeta =
             """{"executionId":"$legacyId","schema":[{"name":"id","type":"INTEGER","nullable":true,"rawType":null}],""" +
                 """"totalRows":1,"warnings":[],"bytes":10,"expiresAt":"${baseTime.plusSeconds(300)}"}"""
-        redis.opsForList().rightPush("$legacyKey:rows", "[1]")
-        redis.opsForValue().set("$legacyKey:meta", legacyMeta)
+        redis.opsForList().rightPush("${legacyKey.locator}:rows", "[1]")
+        redis.opsForValue().set("${legacyKey.locator}:meta", legacyMeta)
         store.describe(legacyKey).shouldNotBeNull().totalRows shouldBe 1
     }
 

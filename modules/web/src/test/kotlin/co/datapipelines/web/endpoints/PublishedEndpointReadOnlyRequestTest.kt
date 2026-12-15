@@ -141,12 +141,12 @@ class PublishedEndpointReadOnlyRequestTest {
     @Test
     fun `the serve request is read-only`() {
         val seen = mutableListOf<ExecuteRequest>()
-        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT) } coAnswers {
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
             val sent = firstArg<ExecuteRequest>()
             seen += sent
             succeeded(sent.executionId ?: error("the serve request carries no execution id"))
         }
-        every { resultStore.describe(any()) } returns view()
+        every { resultStore.describe(any(), any()) } returns view()
         every { resultStore.page(any(), 0, any()) } returns page(UUID.randomUUID())
 
         val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)

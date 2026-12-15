@@ -290,6 +290,7 @@ class DashboardErrorReferenceCoverageTest {
             // admission throw and hands back the code alone as a source outcome — the stream's source_failed,
             // whose code set the stream table names OPEN ("whatever the execution throws").
             "PipelineExecutor" to DELEGATED_EXECUTION,
+            "WebEventEmitter" to DELEGATED_EXECUTION + " (the unrecorded run; RecordingSourceStarter catches it by type)",
             "WritebackRunner" to DELEGATED_EXECUTION + " (and the admission refuses a writeback source first)",
             "CancellationRegistry" to DELEGATED_EXECUTION,
             "ExecutionRepository" to

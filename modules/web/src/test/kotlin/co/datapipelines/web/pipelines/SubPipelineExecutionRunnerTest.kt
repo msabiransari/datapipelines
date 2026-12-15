@@ -713,7 +713,7 @@ class SubPipelineExecutionRunnerTest {
         runTest {
             stubRegistry()
             val stored = StoredResult(ResultReference.ExecutionSpecific(UUID.randomUUID()), 2, 40, Instant.now().plusSeconds(300))
-            coEvery { resultStore.materializeRows(any(), any(), any(), any()) } returns stored
+            coEvery { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) } returns stored
             val stub = ExecutorStub()
             stub.drive = { request ->
                 request.directSink shouldNotBe null
@@ -723,7 +723,7 @@ class SubPipelineExecutionRunnerTest {
 
             val result = runner(stub).run(pipelineNode(output = NodeOutput.Caller), context())
 
-            result.callerResultRef shouldBe "dp:result:parent"
+            result.callerResultRef shouldBe stored.reference
             result.rowsOut shouldBe 2
             result.bytesOutEstimate shouldBe 40
             // The result is keyed by the PARENT's execution, with the parent's TTL — never the child's.
@@ -757,7 +757,7 @@ class SubPipelineExecutionRunnerTest {
             upstreamRows shouldBe listOf(listOf("EU", 3), listOf("US", 4))
             result.rowsOut shouldBe 2
             result.callerResultRef shouldBe null
-            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) }
         }
 
     @Test
@@ -765,7 +765,7 @@ class SubPipelineExecutionRunnerTest {
         runTest {
             stubRegistry()
             val stored = StoredResult(ResultReference.ExecutionSpecific(UUID.randomUUID()), 0, 0, Instant.now().plusSeconds(300))
-            coEvery { resultStore.materializeRows(any(), any(), any(), any()) } returns stored
+            coEvery { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) } returns stored
             val stub = ExecutorStub()
             stub.drive = { request ->
                 request.directSink?.accept(schema, emptySequence())
@@ -774,7 +774,7 @@ class SubPipelineExecutionRunnerTest {
 
             val result = runner(stub).run(pipelineNode(output = NodeOutput.Caller), context())
 
-            result.callerResultRef shouldBe "dp:result:parent"
+            result.callerResultRef shouldBe stored.reference
             result.rowsOut shouldBe 0
             coVerifyStore(parentExecutionId, 300)
         }
@@ -1012,7 +1012,7 @@ class SubPipelineExecutionRunnerTest {
             result.rowsOut shouldBe 0
             result.callerResultRef shouldBe null
             result.childExecutionId shouldNotBe null
-            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) }
         }
 
     /** Base tables in the parent's tempdb catalog under [tableName] — 0 when nothing was staged. */
@@ -1033,7 +1033,7 @@ class SubPipelineExecutionRunnerTest {
         ttl: Long,
     ) {
         coVerify(exactly = 1) {
-            resultStore.materializeRows(executionId, schema, any(), ttl)
+            resultStore.materializeRows(executionId, schema, any(), ttl, any(), any())
         }
     }
 
