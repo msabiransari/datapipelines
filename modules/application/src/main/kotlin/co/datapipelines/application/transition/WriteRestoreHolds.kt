@@ -1,12 +1,19 @@
 package co.datapipelines.application.transition
 
+import co.datapipelines.application.admission.PostgresWriterSettlement
+import co.datapipelines.application.admission.WriterHoldGate
+import co.datapipelines.authorization.WriterLookupOutcome
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Independent evidence an operator pairs after a restore (#1286 §A.2.4): the metadata and writer checkpoints, the
- * decision ids the metadata checkpoint holds, the decision ids the writer checkpoint holds receipts for, and the
- * admission key pin of the restored deployment.
+ * Independent evidence an operator pairs after a restore (#1286 §A.2.4, D1): the metadata and writer checkpoints,
+ * the decision ids the metadata checkpoint holds, the decision ids the writer checkpoint holds receipts for, the
+ * admission key pin of the restored deployment, decisions attested absent from the writer checkpoint, and any
+ * unresolved commit-window permit IDs explicitly attested as quiescent at [writerCheckpointAt].
  */
 data class PairedCheckpointEvidence(
     val metadataCheckpointAt: Instant,
@@ -16,7 +23,51 @@ data class PairedCheckpointEvidence(
     val keyPinHex: String,
     /** Decisions the operator attests absent from the writer checkpoint; settled by the worker only after release. */
     val reconciledAbsent: Set<UUID> = emptySet(),
+    /** Unresolved commit-window permits attested quiescent at [writerCheckpointAt] (`>= permit.acquiredAt`). */
+    val reconciledPermits: Set<UUID> = emptySet(),
 )
+
+/** One commit-window permit whose writer commit has not yet resolved durably (#1286 D1.3). */
+data class UnresolvedHoldPermit(
+    val permitId: UUID,
+    val decisionId: UUID,
+    val operationKind: String,
+    val holdEpoch: Long,
+    val state: String,
+    val acquiredAt: Instant,
+    val deadlineAt: Instant,
+)
+
+/** Immediate outcome of placing a restore hold (#1286 D1.3): always blocks new protected work immediately. */
+sealed interface RestoreHoldOutcome {
+    val datasourceId: String
+    val holdEpoch: Long
+
+    data class Drained(
+        override val datasourceId: String,
+        override val holdEpoch: Long,
+    ) : RestoreHoldOutcome
+
+    data class Draining(
+        override val datasourceId: String,
+        override val holdEpoch: Long,
+        val unresolvedPermits: List<UnresolvedHoldPermit>,
+    ) : RestoreHoldOutcome
+}
+
+/** Observed quiescence status of a datasource's restore hold (#1286 D1.3). */
+sealed interface HoldDrainStatus {
+    data object NotHeld : HoldDrainStatus
+
+    data class Drained(
+        val holdEpoch: Long,
+    ) : HoldDrainStatus
+
+    data class Draining(
+        val holdEpoch: Long,
+        val unresolvedPermits: List<UnresolvedHoldPermit>,
+    ) : HoldDrainStatus
+}
 
 /** What an explicit reactivation request decided. */
 sealed interface ReactivationOutcome {
@@ -28,61 +79,139 @@ sealed interface ReactivationOutcome {
     ) : ReactivationOutcome
 }
 
-/** The registration side of a hold: close the writer registration and prior sessions, reopen only on explicit request. */
+/**
+ * The registration side of a restore hold (#1286 D1.3): verification runs outside any metadata transaction while
+ * keeping the writer registration CLOSED, and local hold state opens ONLY after the durable primary release commits.
+ */
 interface RestoreHoldListener {
-    /** Closes the registration in this process. Called again whenever the hold is seen, so it must be idempotent. */
+    /** Closes local writer hold state in this process. Idempotent. */
     fun onHold(datasourceId: String)
 
-    /** Verifies the writer afresh; false keeps the registration closed. */
-    fun onReactivate(datasourceId: String): Boolean
+    /** Verifies the writer read-only OUTSIDE any metadata transaction while keeping the registration CLOSED. */
+    fun verifyWriter(datasourceId: String): Boolean
+
+    /** Opens local hold state ONLY after the durable release of [holdEpoch] committed on the metadata primary. */
+    fun onReleased(
+        datasourceId: String,
+        holdEpoch: Long,
+    ) = Unit
 }
 
 /**
- * Restore holds per writer datasource (#1286 §A.2.4). While a datasource is held the worker only looks receipts up:
- * an absent receipt is never turned into a cancellation, because a missing or earlier snapshot may hide a commit.
- * Reactivation is explicit and needs paired checkpoint evidence that is continuous in key, covers every outstanding
- * decision of the datasource in the metadata checkpoint and with a writer receipt, and whose writer checkpoint is not
- * earlier than the metadata one.
+ * Durable restore holds per writer datasource (#1286 §A.2.4, D1).
  *
- * A hold is a row on the metadata primary, so it binds every replica and survives a restart. Each process closes its
- * own writer registration when it places the hold or first reads it, at the latest on its next recovery tick. A release
- * verifies the writer of the process that ran it; any other process keeps its registration closed until it verifies.
+ * Placing a hold immediately persists `active = TRUE` and advances `hold_epoch` on the metadata primary so every
+ * replica refuses new protected activations, writes, replays and cancellations at the writer boundary even before
+ * its next recovery tick. Pre-hold commits that already entered Stage 2 retain non-expiring decision-linked
+ * `write_hold_permits` rows across timeouts and lost acknowledgements: [hold] returns [RestoreHoldOutcome.Drained]
+ * only when zero unresolved permits remain and otherwise returns [RestoreHoldOutcome.Draining], blocking [reactivate]
+ * (`REASON_DRAIN_PENDING`) until every permit either resolves on the pinned writer or is explicitly reconciled in
+ * [PairedCheckpointEvidence.reconciledPermits].
  */
 class WriteRestoreHolds internal constructor(
     private val keyPinHex: String,
     private val listener: RestoreHoldListener,
     private val store: RestoreHoldStore,
+    private val clock: Clock = Clock.systemUTC(),
+    maxPermitWindow: Duration = WriteRecoveryLimits.MAX_COMMIT_PERMIT_WINDOW,
 ) {
-    /** Places the hold everywhere; this process closes its registration even when the primary does not answer. */
-    fun hold(
-        datasourceId: String,
-        reason: String,
-    ) {
-        try {
-            store.hold(datasourceId, reason)
-        } finally {
-            listener.onHold(datasourceId)
+    private val governedSettlements = CopyOnWriteArrayList<PostgresWriterSettlement>()
+    internal val holdGate: WriterHoldGate = PrimaryWriterHoldGate(store, maxPermitWindow, ::notifyHold)
+
+    /**
+     * Binds [settlement] to this process's durable primary-backed [WriterHoldGate] and registers it for read-only
+     * permit-drain receipt checks and local hold-closure notifications (#1286 D1.2).
+     */
+    fun govern(settlement: PostgresWriterSettlement) {
+        settlement.attachHoldGate(holdGate)
+        if (governedSettlements.none { it === settlement }) {
+            governedSettlements += settlement
         }
     }
 
-    /** Reads the primary; a hold another replica placed closes this process's registration too. */
-    fun isHeld(datasourceId: String): Boolean = store.isHeld(datasourceId).also { if (it) listener.onHold(datasourceId) }
+    /**
+     * Places a restore hold immediately across all replicas (closing local hold state even if primary fails) and
+     * waits up to [drainTimeout] for pre-hold commit-window permits to drain. Never expires permits by clock time.
+     */
+    fun hold(
+        datasourceId: String,
+        reason: String,
+        drainTimeout: Duration = DEFAULT_DRAIN_TIMEOUT,
+    ): RestoreHoldOutcome {
+        val placed =
+            try {
+                store.hold(datasourceId, reason)
+            } finally {
+                notifyHold(datasourceId)
+            }
+        return when (val status = awaitDrain(datasourceId, drainTimeout)) {
+            is HoldDrainStatus.Drained -> RestoreHoldOutcome.Drained(datasourceId, status.holdEpoch)
+            is HoldDrainStatus.Draining -> RestoreHoldOutcome.Draining(datasourceId, status.holdEpoch, status.unresolvedPermits)
+            HoldDrainStatus.NotHeld -> RestoreHoldOutcome.Drained(datasourceId, placed.holdEpoch)
+        }
+    }
 
-    /** Closes this process's registration of every held datasource, whether or not it owes that datasource anything. */
-    fun observe() = store.heldDatasources().forEach(listener::onHold)
+    /** Reads the primary; a hold another replica placed closes this process's hold state too. */
+    fun isHeld(datasourceId: String): Boolean = store.isHeld(datasourceId).also { if (it) notifyHold(datasourceId) }
+
+    /** Closes this process's hold state for every held datasource, whether or not it owes that datasource anything. */
+    fun observe() = store.heldDatasources().forEach(::notifyHold)
+
+    /** Returns the current drained-vs-draining status of [datasourceId] from the metadata primary. */
+    fun drainStatus(datasourceId: String): HoldDrainStatus = toDrainStatus(store.readDrainSnapshot(datasourceId))
 
     /**
-     * Releases a hold only with reconciled evidence. [outstanding] is every decision of [datasourceId] the caller knows
-     * metadata still holds as admitted; the primary's own list is added to it.
-     *
-     * The writer is verified between two short transactions, never inside one. The second rechecks the evidence under
-     * the hold's row lock; when it does not release the hold, this process closes its registration again.
+     * Checks any non-live or `'uncertain'` commit-window permit of [datasourceId] via strictly read-only lookup on
+     * governed pinned writers (`SET LOCAL transaction_read_only = on`). Deletes a permit ONLY when the pinned writer
+     * proves a terminal receipt (`Found`); `NotFound`, `WriterUnavailable`, and `Quarantined` keep the permit.
+     */
+    fun reconcilePermits(datasourceId: String): HoldDrainStatus {
+        WriterHoldGate.requireNoActiveMetadataTransaction()
+        val snapshot = store.readDrainSnapshot(datasourceId)
+        if (snapshot.activeHold == null) return HoldDrainStatus.NotHeld
+        for (stored in snapshot.permits) {
+            val permit = stored.permit
+            val probeable = !holdGate.isPermitLiveInProcess(permit.permitId) || permit.state == RestoreHoldRepository.STATE_UNCERTAIN
+            if (probeable && isTerminalOnPinnedWriter(datasourceId, stored)) {
+                store.deletePermit(permit.permitId, datasourceId, permit.holdEpoch)
+            }
+        }
+        return drainStatus(datasourceId)
+    }
+
+    /** Polls [reconcilePermits] outside metadata locks until drained, released, or [timeout] elapses. */
+    fun awaitDrain(
+        datasourceId: String,
+        timeout: Duration = DEFAULT_DRAIN_TIMEOUT,
+    ): HoldDrainStatus {
+        WriterHoldGate.requireNoActiveMetadataTransaction()
+        val deadlineNanos = System.nanoTime() + timeout.toNanos().coerceAtLeast(0L)
+        while (true) {
+            val status = reconcilePermits(datasourceId)
+            if (status !is HoldDrainStatus.Draining) return status
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) return status
+            val sleepMs = minOf(DRAIN_POLL_INTERVAL_MS, (remainingNanos / NANOS_PER_MILLI).coerceAtLeast(1L))
+            try {
+                Thread.sleep(sleepMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return drainStatus(datasourceId)
+            }
+        }
+    }
+
+    /**
+     * Releases a hold only with verified writer compatibility, drained or reconciled commit permits, and paired
+     * checkpoint evidence. Writer verification and permit reconciliation run outside any metadata transaction while
+     * keeping the local writer registration CLOSED until the primary release commits `active = FALSE`.
      */
     fun reactivate(
         datasourceId: String,
         evidence: PairedCheckpointEvidence,
         outstanding: Set<UUID>,
     ): ReactivationOutcome {
+        WriterHoldGate.requireNoActiveMetadataTransaction()
         val refusal = { admitted: Set<UUID> -> refusalOf(evidence, outstanding + admitted) }
         val inspected =
             store.inspect(datasourceId) { hold, admitted -> hold to refusal(admitted) }
@@ -99,10 +228,45 @@ class WriteRestoreHolds internal constructor(
     ): ReactivationOutcome {
         var released = false
         try {
-            if (!listener.onReactivate(datasourceId)) return ReactivationOutcome.Refused(REASON_VERIFICATION_FAILED)
-            return store.release(datasourceId, hold, evidence, refusal).also { released = it is ReactivationOutcome.Reactivated }
+            if (!listener.verifyWriter(datasourceId)) return ReactivationOutcome.Refused(REASON_VERIFICATION_FAILED)
+            reconcilePermits(datasourceId)
+            val outcome = store.release(datasourceId, hold, evidence, refusal, holdGate::isPermitLiveInProcess)
+            if (outcome is ReactivationOutcome.Reactivated) {
+                released = true
+                listener.onReleased(datasourceId, hold.holdEpoch)
+                governedSettlements.forEach { it.releaseRestoreHold(datasourceId, hold.holdEpoch) }
+            }
+            return outcome
         } finally {
-            if (!released) listener.onHold(datasourceId)
+            if (!released) notifyHold(datasourceId)
+        }
+    }
+
+    private fun isTerminalOnPinnedWriter(
+        datasourceId: String,
+        stored: StoredHoldPermit,
+    ): Boolean {
+        val probeDeadline = clock.instant().plus(PERMIT_PROBE_TIMEOUT)
+        return governedSettlements.any { settlement ->
+            val outcome =
+                runCatching {
+                    settlement.lookupForPermitDrain(stored.permit.decisionId, stored.commandDigest, datasourceId, probeDeadline)
+                }.getOrNull()
+            outcome is WriterLookupOutcome.Found
+        }
+    }
+
+    private fun notifyHold(datasourceId: String) {
+        listener.onHold(datasourceId)
+        governedSettlements.forEach { it.markRestoreHeld(datasourceId) }
+    }
+
+    private fun toDrainStatus(snapshot: DrainSnapshot): HoldDrainStatus {
+        val active = snapshot.activeHold ?: return HoldDrainStatus.NotHeld
+        return if (snapshot.permits.isEmpty()) {
+            HoldDrainStatus.Drained(active.holdEpoch)
+        } else {
+            HoldDrainStatus.Draining(active.holdEpoch, snapshot.permits.map { it.permit })
         }
     }
 
@@ -131,13 +295,18 @@ class WriteRestoreHolds internal constructor(
         const val REASON_UNRECONCILED = "unreconciled_decisions"
         const val REASON_VERIFICATION_FAILED = "writer_verification_failed"
         const val REASON_HOLD_CHANGED = "hold_changed"
+        const val REASON_DRAIN_PENDING = "drain_pending"
+        val DEFAULT_DRAIN_TIMEOUT: Duration = Duration.ofSeconds(2)
+        private val PERMIT_PROBE_TIMEOUT: Duration = Duration.ofSeconds(2)
+        private const val DRAIN_POLL_INTERVAL_MS = 10L
+        private const val NANOS_PER_MILLI = 1_000_000L
 
         /** A process with no writer registration of its own to close or verify. */
         internal val NO_REGISTRATION =
             object : RestoreHoldListener {
                 override fun onHold(datasourceId: String) = Unit
 
-                override fun onReactivate(datasourceId: String): Boolean = true
+                override fun verifyWriter(datasourceId: String): Boolean = true
             }
 
         /** No datasource held and nothing persisted; for unit tests without a metadata database. */

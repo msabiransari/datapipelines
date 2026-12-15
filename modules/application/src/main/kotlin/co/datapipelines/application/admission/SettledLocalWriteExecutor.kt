@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -187,7 +188,7 @@ class SettledLocalWriteExecutor(
                 rootExecutionId = record.decisionId,
                 workspaceId = lease.binding.workspaceId,
                 registration = lease.binding.registrationName,
-                registry = SingleLeaseWriterRegistry(lease) { settlement.isRegistrationCurrent(lease) },
+                registry = SingleLeaseWriterRegistry(lease, trackCommit = true) { settlement.isRegistrationCurrent(lease) },
                 metrics = metrics,
                 dispatcher = dispatcher,
                 deadline = deadline,
@@ -196,7 +197,7 @@ class SettledLocalWriteExecutor(
         try {
             val span = runSpan(tx, SettledWriteSpan(settlement, disclosure, barrier, lease, record, authority, operation), deadline)
             return if (span is SpanResult.ReadyToCommit) {
-                commitAndDisclose(tx, record, authority, span)
+                commitAndDisclose(tx, lease, record, authority, span, deadline)
             } else {
                 rollback(tx)
                 withContext(NonCancellable + dispatcher.context) { concludeUncommitted(record, authority, span) }
@@ -251,33 +252,109 @@ class SettledLocalWriteExecutor(
         }
 
     /**
-     * The commit boundary. Before the attempt the write rolls back; after an unconfirmed attempt its outcome is
-     * unknown; once confirmed it is durable, and only metadata and disclosure are left to fail.
+     * The commit boundary. Acquires a durable Stage-2 restore-hold permit immediately before writer `COMMIT`: if a
+     * hold arrived meanwhile, rolls back with zero effects. After confirmed `COMMIT` or confirmed non-entry rollback,
+     * deletes the permit; on unknown commit outcome (`commitAttempted && !commitConfirmed`), retains the permit as
+     * `'uncertain'` without deleting it.
      */
     private suspend fun commitAndDisclose(
         tx: LocalWriteTransaction,
+        lease: VerifiedWriterLease,
         record: WriteAdmissionRecord,
         authority: WriteAuthorityContext,
         span: SpanResult.ReadyToCommit,
+        deadline: Instant,
     ): SettledWriteExecutionOutcome {
+        val remaining = Duration.between(clock.instant(), deadline).takeIf { !it.isNegative && !it.isZero } ?: Duration.ofMillis(1L)
+        val permit =
+            try {
+                withContext(NonCancellable + dispatcher.context) {
+                    settlement.enterWriteCommitWindow(lease, record.decisionId, record.commandDigest, remaining)
+                }
+            } catch (
+                @Suppress("TooGenericExceptionCaught") _: RuntimeException,
+            ) {
+                rollback(tx)
+                return SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = "hold_gate_unavailable")
+            }
+        if (permit == null) {
+            rollback(tx)
+            return SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = WriterHoldGate.REASON_RESTORE_HOLD)
+        }
+        lease.attachCommitFinish { settlement.finishCommitPermit(permit.permitId) }
+        val barrierFailure =
+            try {
+                runCommitBarrier(record.authority.datasourceId, record.decisionId)
+            } catch (e: CancellationException) {
+                rollback(tx)
+                withContext(NonCancellable + dispatcher.context) {
+                    runCatching { settlement.completeWriteCommitWindow(permit) }
+                    lease.finishPermitIfCommitNotEntered()
+                }
+                throw e
+            }
+        if (barrierFailure != null) {
+            rollback(tx)
+            withContext(NonCancellable + dispatcher.context) {
+                runCatching { settlement.completeWriteCommitWindow(permit) }
+                lease.finishPermitIfCommitNotEntered()
+            }
+            return SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = barrierFailure)
+        }
         val failure = commitFailure(tx)
-        return when {
+        return finishCommittedOrUncertain(tx, lease, permit, record, authority, span, failure)
+    }
+
+    private suspend fun runCommitBarrier(
+        datasourceId: String,
+        decisionId: UUID,
+    ): String? =
+        try {
+            withContext(dispatcher.context) { barrier.afterCommitPermitAcquired(datasourceId, decisionId, WriterHoldGate.OP_WRITE) }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (
+            @Suppress("TooGenericExceptionCaught") _: RuntimeException,
+        ) {
+            "commit_barrier_failed"
+        }
+
+    private suspend fun finishCommittedOrUncertain(
+        tx: LocalWriteTransaction,
+        lease: VerifiedWriterLease,
+        permit: WriteCommitPermit,
+        record: WriteAdmissionRecord,
+        authority: WriteAuthorityContext,
+        span: SpanResult.ReadyToCommit,
+        failure: String?,
+    ): SettledWriteExecutionOutcome =
+        when {
             tx.commitConfirmed -> {
                 withContext(NonCancellable + dispatcher.context) {
+                    runCatching { settlement.completeWriteCommitWindow(permit) }
+                    lease.finishPermitIfCommitNotEntered()
                     disclosure.recordAndDisclose(record, span.outcome, authority, replayed = false, onWithheld = tx::markResultUnavailable)
                 }
             }
 
             tx.commitAttempted -> {
+                withContext(NonCancellable + dispatcher.context) {
+                    runCatching { settlement.markWriteCommitWindowUncertain(permit) }
+                    lease.finishPermitIfCommitNotEntered()
+                }
                 SettledWriteExecutionOutcome.OutcomeUnknown(record.decisionId, failure ?: "commit_confirmation_lost")
             }
 
             else -> {
                 rollback(tx)
+                withContext(NonCancellable + dispatcher.context) {
+                    runCatching { settlement.completeWriteCommitWindow(permit) }
+                    lease.finishPermitIfCommitNotEntered()
+                }
                 SettledWriteExecutionOutcome.Unavailable(record.decisionId, reason = failure ?: "commit_not_attempted")
             }
         }
-    }
 
     /** Commits without letting a cancelled caller hide whether the driver confirmed; returns the failure reason. */
     private suspend fun commitFailure(tx: LocalWriteTransaction): String? =
@@ -344,12 +421,13 @@ internal class SettledWriteSpan(
         conn: Connection,
         budget: OperationBudget,
     ): SpanResult {
-        if (conn !== lease.connection) return SpanResult.Quarantined("writer_connection_substituted")
+        if (conn !== lease.enlistedConnection) return SpanResult.Quarantined("writer_connection_substituted")
+        val raw = lease.connection
         val writer = WriterOperation(budget)
         return WriterOperationSupervisor.superviseSpan(writer, lease) {
             barrier.beforeClaim(decisionId)
-            writer.applyLocalTimeouts(conn)
-            handoffProblem(writer, conn, budget) ?: claimAndApply(writer, conn)
+            writer.applyLocalTimeouts(raw)
+            handoffProblem(writer, raw, budget) ?: claimAndApply(writer, raw)
         }
     }
 

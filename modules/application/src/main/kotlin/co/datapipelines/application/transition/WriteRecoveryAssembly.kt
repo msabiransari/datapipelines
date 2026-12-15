@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.LateCompletionAuditor
+import co.datapipelines.application.admission.PostgresWriterSettlement
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
@@ -9,6 +10,7 @@ import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.TransitionTargetApplier
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.executor.BoundedJdbc
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -50,6 +52,12 @@ class WriteRecoverySpec(
     val metadataTransactionManager: PlatformTransactionManager,
     val settlement: WriterSettlement,
     val eligibility: TransitionEligibility,
+    /**
+     * Authoritative pre-close target-scope resolver (#1286 D2; required with no permissive default).
+     * `#1293` (`ProviderRegistry` / `ClientRegistry`) and `#1298` (`AccessActivation`) wire primary-JDBC
+     * implementations verifying target ownership before and under fence locks.
+     */
+    val targetResolver: TransitionTargetResolver,
     val applier: TransitionTargetApplier,
     val issuance: CredentialIssuance,
     val holdListener: RestoreHoldListener? = null,
@@ -101,14 +109,23 @@ class WriteRecoveryAssembly private constructor(
                         admissionStore = spec.admissionStore,
                         digests = digests,
                         finalizer = finalizer,
-                        eligibility = spec.eligibility,
-                        issuance = spec.issuance,
+                        adapters = TransitionAdapters(spec.eligibility, spec.targetResolver, spec.issuance),
                         clock = spec.clock,
                         proofTtl = spec.limits.proofTtl,
                     ),
                 )
-            // Holds use the worker's pool: the worker reads them on every absent receipt.
-            val holds = WriteRestoreHolds(factory.keyPinHex(), spec.holdListener ?: WriteRestoreHolds.NO_REGISTRATION, worker.holds)
+            val holdStore = RoutingRestoreHoldStore(requestStore = metadata.holds, workerStore = worker.holds)
+            val holds =
+                WriteRestoreHolds(
+                    keyPinHex = factory.keyPinHex(),
+                    listener = spec.holdListener ?: WriteRestoreHolds.NO_REGISTRATION,
+                    store = holdStore,
+                    clock = spec.clock,
+                    maxPermitWindow = spec.limits.commitPermitWindow,
+                )
+            if (spec.settlement is PostgresWriterSettlement) {
+                holds.govern(spec.settlement)
+            }
             val sweep =
                 WriteRecoverySweep(
                     store = WriteRecoveryStore(worker.transactions, worker.work, worker.admissions),

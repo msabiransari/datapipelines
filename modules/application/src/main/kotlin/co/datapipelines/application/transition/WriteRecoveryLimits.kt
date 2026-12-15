@@ -21,9 +21,14 @@ data class WriteRecoveryLimits(
     val backlogAlert: Duration = Duration.ofSeconds(DEFAULT_BACKLOG_ALERT_SECONDS),
     /** How long a transition's continuation or receipt is valid, on the primary's clock; five minutes at most. */
     val proofTtl: Duration = MAX_PROOF_TTL,
+    /** Upper bound on a Stage-2 restore-hold commit-window permit deadline; five seconds at most (#1286 D1.2). */
+    val commitPermitWindow: Duration = MAX_COMMIT_PERMIT_WINDOW,
 ) {
     init {
         require(proofTtl.toMillis() >= 1L && proofTtl <= MAX_PROOF_TTL) { "Proof lifetime must be positive and at most $MAX_PROOF_TTL" }
+        require(commitPermitWindow.toMillis() >= 1L && commitPermitWindow <= MAX_COMMIT_PERMIT_WINDOW) {
+            "Commit permit window must be positive and at most $MAX_COMMIT_PERMIT_WINDOW"
+        }
         require(maxDecisions >= 1 && sourcesPerTick >= 1 && decisionsPerSource >= 1 && concurrency >= 1) { "Limits must be positive" }
         require(maxRepairs >= 1 && maxCompletions >= 1 && leaseSeconds >= 1) { "Limits must be positive" }
         require(phaseReserve.multipliedBy(2) < tickBudget) { "The two reserves must leave dispatch time" }
@@ -41,6 +46,9 @@ data class WriteRecoveryLimits(
 
         /** The longest a proof may live; `chk_write_transitions_proof_expiry` holds the same bound. */
         val MAX_PROOF_TTL: Duration = Duration.ofMinutes(MAX_PROOF_TTL_MINUTES)
+
+        /** The longest Stage-2 commit-window permit deadline; never auto-expires permits (#1286 D1). */
+        val MAX_COMMIT_PERMIT_WINDOW: Duration = Duration.ofSeconds(DEFAULT_ATTEMPT_BOUND_SECONDS)
         val BACKOFF_SECONDS = listOf(1L, 2L, 4L, 8L, 16L, 30L)
         val MAX_BACKOFF_SECONDS: Long = BACKOFF_SECONDS.last()
     }

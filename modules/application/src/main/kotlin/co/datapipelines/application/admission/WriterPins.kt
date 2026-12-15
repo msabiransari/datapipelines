@@ -85,28 +85,68 @@ interface WriterHandoffBarrier {
     /** Inside the open writer transaction, before the last identity, registration and authority rechecks. */
     fun beforeClaim(decisionId: UUID) = Unit
 
+    /** Immediately after a Stage-2 commit-window permit was persisted and before irreversible writer COMMIT. */
+    fun afterCommitPermitAcquired(
+        datasourceId: String,
+        decisionId: UUID,
+        operationKind: String,
+    ) = Unit
+
     companion object {
         val NOOP = object : WriterHandoffBarrier {}
     }
 }
 
 /**
- * Per-datasource activation state: the pin an activation established and the datasources whose activation is
- * closed. A failed activation keeps the earlier pin, so a later call cannot adopt a swapped database.
+ * Per-datasource activation state: the pin an activation established, incompatibility closures ([closedActivations]),
+ * restore-hold closures ([heldDatasources]), and verified-but-not-yet-released hold candidates. Separating hold
+ * closure from incompatibility closure lets a released restore hold restore service on every replica while preserving
+ * incompatibility closures verbatim.
  */
 internal class WriterActivations {
     private val establishedPins = ConcurrentHashMap<String, VerifiedWriterPin>()
     private val closedActivations = ConcurrentHashMap<String, String>()
+    private val heldDatasources = ConcurrentHashMap<String, Boolean>()
+    private val verifiedHoldCandidates = ConcurrentHashMap<String, VerifiedWriterPin>()
 
     fun establishedPin(datasourceId: String): VerifiedWriterPin? = establishedPins[datasourceId]
 
     fun isClosed(datasourceId: String): Boolean = closedActivations.containsKey(datasourceId)
+
+    fun isHeld(datasourceId: String): Boolean = heldDatasources.containsKey(datasourceId)
 
     fun close(
         datasourceId: String,
         reason: String,
     ) {
         closedActivations[datasourceId] = reason
+    }
+
+    fun markHeld(datasourceId: String) {
+        verifiedHoldCandidates.remove(datasourceId)
+        heldDatasources[datasourceId] = true
+    }
+
+    fun clearHeld(datasourceId: String) {
+        heldDatasources.remove(datasourceId)
+    }
+
+    /** Records a verified pin for an upcoming hold release while keeping the activation CLOSED. */
+    fun stashVerifiedCandidate(
+        datasourceId: String,
+        pin: VerifiedWriterPin,
+    ): Boolean {
+        val established = establishedPins[datasourceId]
+        if (established != null && established != pin) return false
+        verifiedHoldCandidates[datasourceId] = pin
+        return true
+    }
+
+    /** Opens a previously stashed verified candidate (if any) and clears hold state after primary release committed. */
+    fun releaseHold(datasourceId: String) {
+        val candidate = verifiedHoldCandidates.remove(datasourceId)
+        if (candidate != null) open(datasourceId, candidate)
+        heldDatasources.remove(datasourceId)
     }
 
     /** Opens the activation under [pin]; returns false without changing the pin when another one is established. */
@@ -123,5 +163,6 @@ internal class WriterActivations {
     /** Operator recovery: forgets the pin. The activation stays closed until it is verified again. */
     fun forget(datasourceId: String) {
         establishedPins.remove(datasourceId)
+        verifiedHoldCandidates.remove(datasourceId)
     }
 }

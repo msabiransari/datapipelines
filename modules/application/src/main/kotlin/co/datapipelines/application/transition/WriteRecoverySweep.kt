@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.LateCompletionAuditor
+import co.datapipelines.application.admission.WriterHoldScope
 import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
@@ -57,26 +58,27 @@ class WriteRecoverySweep internal constructor(
     private var completionCursor: PendingCursor? = null
 
     /** Runs one tick; never throws for a metadata or writer failure (the next tick retries). */
-    fun runOnce(): WriteRecoveryTickReport {
-        val startedNanos = System.nanoTime()
-        val tally = Tally()
-        val tickEnd = startedNanos + limits.tickBudget.toNanos()
-        val reserve = limits.phaseReserve.toNanos()
-        guard(tally) { holds.observe() }
-        guard(tally) { repair(tally) }
-        guard(tally) { dispatch(tally, tickEnd - reserve) }
-        guard(tally) { complete(tally, tickEnd) }
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
-        val report =
-            tally.report(
-                elapsedMs = elapsedMs,
-                overrunMs = (elapsedMs - limits.tickBudget.toMillis()).coerceAtLeast(0L),
-                oldestPendingAgeMs = quietly { store.oldestPendingAgeMs() },
-                oldestTransitionAgeMs = completions?.let { c -> quietly { c.oldestPendingAgeMs() } },
-            )
-        alertIfNeeded(report)
-        return report
-    }
+    fun runOnce(): WriteRecoveryTickReport =
+        WriterHoldScope.withWorkerScope(true) {
+            val startedNanos = System.nanoTime()
+            val tally = Tally()
+            val tickEnd = startedNanos + limits.tickBudget.toNanos()
+            val reserve = limits.phaseReserve.toNanos()
+            guard(tally) { holds.observe() }
+            guard(tally) { repair(tally) }
+            guard(tally) { dispatch(tally, tickEnd - reserve) }
+            guard(tally) { complete(tally, tickEnd) }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
+            val report =
+                tally.report(
+                    elapsedMs = elapsedMs,
+                    overrunMs = (elapsedMs - limits.tickBudget.toMillis()).coerceAtLeast(0L),
+                    oldestPendingAgeMs = quietly { store.oldestPendingAgeMs() },
+                    oldestTransitionAgeMs = completions?.let { c -> quietly { c.oldestPendingAgeMs() } },
+                )
+            alertIfNeeded(report)
+            report
+        }
 
     override fun close() {
         pool.shutdownNow()
@@ -97,7 +99,10 @@ class WriteRecoverySweep internal constructor(
         tally.sources.set(sources.size)
         val claims = claimAll(sources)
         tally.claimed.set(claims.sumOf { it.items.size })
-        val futures = claims.map { batch -> batch to pool.submit { runBatch(batch, dispatchEnd, tally) } }
+        val futures =
+            claims.map { batch ->
+                batch to pool.submit { WriterHoldScope.withWorkerScope(true) { runBatch(batch, dispatchEnd, tally) } }
+            }
         for ((batch, future) in futures) {
             awaitOrAbandon(batch, future, dispatchEnd, tally)
         }
