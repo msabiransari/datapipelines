@@ -17,6 +17,7 @@
 
 # own-module: each reaches the repository root (a settings.gradle.kts marker, user.dir) only to
 # resolve a path inside its own module, so the module's own stage-2 check already covers it.
+own-module      co.datapipelines.application.admission.WriteAdmissionSqlAppendOnlyTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/main/kotlin
 own-module      co.datapipelines.application.dependencies.ReleaseGoldenGeneratorTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/test/resources/dependencies/release-goldens (ReleaseGoldens.DIR)
 own-module      co.datapipelines.application.dependencies.ReleaseGoldenParityTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/test/resources/dependencies/release-goldens (ReleaseGoldens.DIR)
 own-module      co.datapipelines.auth.AuthBoundaryTest  reaches the root (marker,user.dir) to read only its own module: modules/auth/src/main/kotlin
@@ -99,6 +100,7 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # named is one the check finds in the class's own call graph). Most reach the root only to read
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.checks.PipelineCheckRunRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.compatibility.LocalWriteCompatibilityCliIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.datasources.LakeTableRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -399,6 +401,7 @@ waived-for-cost co.datapipelines.integration.RoleWalkE2eTest  starts a container
 waived-for-cost co.datapipelines.integration.AuthSurfaceInventoryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ScriptNodeMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspaceRolesMigrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.WriteAdmissionContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer

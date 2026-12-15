@@ -231,6 +231,8 @@ class FlywayMigrationIntegrationTest {
                 "70|metadata privilege split|true",
                 // #1237 (V71) — management member MFA: authenticators, single-use enrollment authorizations, challenges.
                 "71|member mfa|true",
+                // #1285 (V72) — write admission and revocation fences: write_fences, write_admissions, write_admission_fences.
+                "72|write admission|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2057,6 +2059,66 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
+    fun `V72 creates write admission and fence tables with ON DELETE RESTRICT FKs and enforced CHECKs`() {
+        columnsOf("write_fences") shouldContainExactly listOf("closed", "epoch", "fence_key", "transition_id")
+        columnsOf("write_admission_fences") shouldContainExactly listOf("decision_id", "epoch", "fence_key")
+        columnsOf("write_admissions") shouldContainExactlyInAnyOrder
+            listOf(
+                "decision_id",
+                "command_id",
+                "command_digest",
+                "admitted_at",
+                "deadline_at",
+                "state",
+                "receipt_ref",
+                "settled_at",
+                "caller_kind",
+                "caller_id",
+                "client_id",
+                "subject_id",
+                "subject_kind",
+                "acting",
+                "actor_id",
+                "channel",
+                "audience",
+                "scope",
+                "tenant_id",
+                "workspace_id",
+                "resource_workspace_id",
+                "datasource_id",
+                "operation_id",
+                "resource_id",
+                "policy_id",
+                "role_id",
+                "action",
+                "version",
+                "resource_version",
+                "policy_version",
+                "grant_revision",
+                "sid",
+                "session_revision",
+                "context_revision",
+            )
+        query(
+            "SELECT confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
+                "WHERE conrelid = 'write_admission_fences'::regclass AND contype = 'f' ORDER BY 1",
+        ) { it.getString(1) } shouldContainExactly listOf("write_admissions:r", "write_fences:r")
+
+        dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                val badClosedFence =
+                    shouldThrow<SQLException> {
+                        stmt.execute(
+                            "INSERT INTO public.write_fences (fence_key, epoch, closed, transition_id) " +
+                                "VALUES (decode(repeat('ab', 32), 'hex'), 1, TRUE, NULL)",
+                        )
+                    }
+                badClosedFence.message.orEmpty() shouldContain "chk_write_fences_closed_transition"
+            }
+        }
+    }
+
+    @Test
     fun `V8 adds the typed-template column and relaxes dialect to nullable`() {
         // template-hierarchy-design §5.1 (046): `type` is NOT NULL backfilled 'sql' — every
         // pre-V8 template is SQL by construction, so the default IS the truthful value — and
@@ -2189,6 +2251,10 @@ class FlywayMigrationIntegrationTest {
                 "workspace_invitations",
                 "workspace_members",
                 "workspaces",
+                // #1285 (V72) — write admission and revocation fences (metadata-db §4.65–§4.67, §5A environment-local).
+                "write_admission_fences",
+                "write_admissions",
+                "write_fences",
             )
     }
 
@@ -2446,6 +2512,13 @@ class FlywayMigrationIntegrationTest {
                 "workspaces.idx_workspaces_active",
                 "workspaces.workspaces_name_key",
                 "workspaces.workspaces_pkey",
+                // #1285 (V72) — write admission and revocation fences (metadata-db §4.65–§4.67, §5).
+                "write_admission_fences.idx_write_admission_fences_fence",
+                "write_admission_fences.write_admission_fences_pkey",
+                "write_admissions.idx_write_admissions_admitted",
+                "write_admissions.uq_write_admissions_command_id",
+                "write_admissions.write_admissions_pkey",
+                "write_fences.write_fences_pkey",
             )
     }
 
@@ -2745,6 +2818,27 @@ class FlywayMigrationIntegrationTest {
                 // V29 (177, D1): one role per membership — viewer | author | promoter |
                 // workspace_admin; the V23 admin-implies-author CHECK left with the flags.
                 "chk_workspace_member_role",
+                // #1285 (V72) — write admission and revocation fence CHECKs (metadata-db §4.65–§4.67).
+                "chk_write_admission_fences_epoch",
+                "chk_write_admission_fences_key_len",
+                "chk_write_admissions_acting",
+                "chk_write_admissions_caller_kind",
+                "chk_write_admissions_caller_subject",
+                "chk_write_admissions_channel",
+                "chk_write_admissions_command_digest_len",
+                "chk_write_admissions_command_id_len",
+                "chk_write_admissions_deadline",
+                "chk_write_admissions_nonblank",
+                "chk_write_admissions_scope",
+                "chk_write_admissions_scope_targets",
+                "chk_write_admissions_session",
+                "chk_write_admissions_settlement",
+                "chk_write_admissions_state",
+                "chk_write_admissions_subject_kind",
+                "chk_write_admissions_versions",
+                "chk_write_fences_closed_transition",
+                "chk_write_fences_epoch",
+                "chk_write_fences_key_len",
             )
     }
 
