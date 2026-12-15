@@ -578,6 +578,11 @@ class ScriptVocabularyGuardTest {
                     "§7.6's visualization.release row (the block's pin) and dashboard.execute row (the refresh stage)",
                 ),
                 Triple(
+                    Regex("^modules/authorization/src/main/resources/auth-contracts/v1/system-baseline\\.json$"),
+                    Regex("the transform pin RELEASED|the transform run WITHOUT"),
+                    "#1284 — the frozen §7.6 baseline copies visualization.release and dashboard.execute verbatim",
+                ),
+                Triple(
                     Regex("^docs/versioning\\.md$"),
                     Regex("its transform pin RELEASED|the transform pins of any pushed visualization|visualization's transform template"),
                     "the visualization release gate, the transfer closure and the #873 release/restore closures (the block's pin)",
@@ -703,6 +708,10 @@ class ScriptVocabularyGuardTest {
                 "modules/mcp-server/src/main/kotlin/co/datapipelines/mcp/VisualizationsTools.kt" to
                     "    \"transform\": {\"type\": \"object\", \"description\": \"Optional\"",
                 "docs/auth.md" to "| `visualization.release` | Release a visualization's draft (a test case, the transform pin RELEASED",
+                "modules/authorization/src/main/resources/auth-contracts/v1/system-baseline.json" to
+                    "      \"restriction\": \"Release a visualization's draft (a test case, the transform pin RELEASED",
+                "modules/authorization/src/main/resources/auth-contracts/v1/system-baseline.json" to
+                    "      \"restriction\": \"Run a dashboard — the set evaluation and the transform run WITHOUT consulting",
                 "docs/versioning.md" to "with at least one test case, its transform pin RELEASED (or the 142 cascade",
                 "docs/ui-screens.md" to "the inputs and their columns, the transform pin with its status and bindings",
                 "modules/dag/src/main/kotlin/co/datapipelines/executor/RefreshAbortFlags.kt" to " * a pending transform, a source",
@@ -747,6 +756,8 @@ class ScriptVocabularyGuardTest {
                 "docs/mcp-server.md" to "and so is a TRANSFORM node (use templates_evaluate)",
                 "modules/mcp-server/src/main/kotlin/co/datapipelines/mcp/VisualizationsTools.kt" to "a pinned TRANSFORM template",
                 "docs/auth.md" to "`GET /partials/templates/transform-face`",
+                "modules/authorization/src/main/resources/auth-contracts/v1/system-baseline.json" to
+                    "      \"id\": \"handler|GET /partials/templates/transform-face\",",
                 "docs/versioning.md" to "a transform template's draft",
                 "modules/mcp-server/src/main/resources/skill/dashboards.md" to "a pinned transform template that reshapes",
                 "docs/ui-screens.md" to "the transform face's Save draft",
