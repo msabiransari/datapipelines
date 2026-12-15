@@ -74,81 +74,6 @@ enum class TransitionAudience(
     fun statusUrl(transitionId: UUID): String = statusPrefix + transitionId
 }
 
-/** The authority kinds an [ClosureScope.Authority] invalidates across every matching device. */
-enum class AuthorityKind(
-    val wire: String,
-    val dimensions: List<FenceDimension>,
-) {
-    PRINCIPAL("principal", listOf(FenceDimension.PRINCIPAL, FenceDimension.ACTOR, FenceDimension.DELEGATION)),
-    GRANT("grant", listOf(FenceDimension.GRANT)),
-    CLIENT("client", listOf(FenceDimension.CLIENT)),
-    BINDING("binding", listOf(FenceDimension.OPERATION_BINDING)),
-}
-
-/** The pinned definitions an access-reducing activation narrows. */
-enum class BindingKind(
-    val wire: String,
-) {
-    ROLE("role"),
-    POLICY("policy"),
-    OPERATION("operation"),
-    SCOPE("scope"),
-}
-
-/** One exact affected pin of a reduction. */
-data class ReductionBinding(
-    val kind: BindingKind,
-    val id: String,
-    val revision: Long,
-) {
-    init {
-        require(id.isNotBlank()) { "Reduction binding id must not be blank" }
-        require(revision >= 1L) { "Reduction binding revision must be positive" }
-    }
-
-    /** The binding fence every admission under this pin links: one stable id, `<kind>:<id>`. */
-    fun fenceTarget(namespace: String): FenceTarget = FenceTarget(namespace, FenceDimension.OPERATION_BINDING, listOf("${kind.wire}:$id"))
-}
-
-/**
- * What a transition closes. A session closes one device; an authority closes every device of that principal, grant,
- * client or binding, including the subject, caller, delegator and actor roles of a principal; a reduction closes the
- * exact affected pins. Unaffected sessions, tenants, principals and System access keep working.
- */
-sealed interface ClosureScope {
-    fun fenceTargets(namespace: String): Set<FenceTarget>
-
-    data class Session(
-        val sid: UUID,
-    ) : ClosureScope {
-        override fun fenceTargets(namespace: String): Set<FenceTarget> =
-            setOf(FenceTarget(namespace, FenceDimension.SESSION, listOf(sid.toString())))
-    }
-
-    data class Authority(
-        val namespace: String,
-        val kind: AuthorityKind,
-        val id: String,
-    ) : ClosureScope {
-        init {
-            require(namespace.isNotBlank() && id.isNotBlank()) { "Authority scope requires namespace and id" }
-        }
-
-        override fun fenceTargets(namespace: String): Set<FenceTarget> =
-            kind.dimensions.map { FenceTarget(this.namespace, it, listOf(id)) }.toSet()
-    }
-
-    data class Reduction(
-        val bindings: Set<ReductionBinding>,
-    ) : ClosureScope {
-        init {
-            require(bindings.isNotEmpty()) { "Reduction scope requires at least one binding" }
-        }
-
-        override fun fenceTargets(namespace: String): Set<FenceTarget> = bindings.map { it.fenceTarget(namespace) }.toSet()
-    }
-}
-
 /** The immutable revalidation descriptor persisted as the closed v1 `target_pins_json` object. */
 data class TransitionPins(
     val sourceId: String,
@@ -410,14 +335,21 @@ data class TransitionView(
     val expectedRevision: Long,
     val pendingRevision: Long,
     val createdAt: Instant,
+    /** The authority a grant removal or an authority invalidation closed; null for every other action. */
+    val closedAuthority: ClosedAuthority? = null,
 )
 
-/** Fresh domain eligibility evidence read just before finalization, outside the metadata transaction. */
+/**
+ * Fresh domain eligibility evidence read just before finalization, outside the metadata transaction. Both instants of an
+ * observation are judged against the metadata primary's clock: one observed too long ago is gathered again, and one
+ * whose [Observed.validUntil] has passed means the eligibility ended.
+ */
 sealed interface EligibilityEvidence {
     data class Observed(
         val observedAt: Instant,
         val eligible: Boolean,
         val reason: String,
+        val validUntil: Instant? = null,
     ) : EligibilityEvidence
 
     data class Unavailable(
@@ -473,7 +405,11 @@ sealed interface TargetApplyOutcome {
     ) : TargetApplyOutcome
 }
 
-/** Commits the new context (#1294) or graph (#1298) in the final metadata transaction; joins the caller's transaction. */
+/**
+ * Commits the new context (#1294) or graph (#1298) in the final metadata transaction. Work through the primary metadata
+ * DataSource or its transaction manager joins that transaction, also when the recovery worker runs it on its own pool;
+ * a throw, a refusal or an unavailable answer leaves none of it behind.
+ */
 fun interface TransitionTargetApplier {
     fun apply(
         transition: TransitionView,

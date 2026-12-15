@@ -2,6 +2,7 @@ package co.datapipelines.authorization
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -35,7 +36,8 @@ class TransitionContractTest {
         assertTrue(TransitionProofKind.BROWSER.purpose != TransitionProofKind.ADMIN.purpose)
         assertEquals("/api/system/v1/transitions/$transitionId", TransitionAudience.SYSTEM.statusUrl(transitionId))
         assertEquals("/api/business/v1/transitions/$transitionId", TransitionAudience.BUSINESS.statusUrl(transitionId))
-        assertEquals(BindingKind.entries.map { it.wire }.toSet(), setOf("role", "policy", "operation", "scope"))
+        AuthorityKind.entries.forEach { assertEquals(it, AuthorityKind.fromWire(it.wire)) }
+        assertThrows(IllegalArgumentException::class.java) { AuthorityKind.fromWire("role") }
         assertEquals(AuthorityKind.entries.map { it.wire }.toSet(), setOf("principal", "grant", "client", "binding"))
     }
 
@@ -51,21 +53,94 @@ class TransitionContractTest {
             principal.map { it.dimension }.toSet(),
         )
         assertTrue(principal.all { it.authorityNamespace == "business:1" && it.stableIds == listOf("user-1") })
-        val reduction =
-            ClosureScope.Reduction(setOf(ReductionBinding(BindingKind.ROLE, "r1", 2), ReductionBinding(BindingKind.POLICY, "p1", 3)))
+        assertEquals(setOf(WriteFenceTargets.grant("ns", "g")), ClosureScope.Authority("ns", AuthorityKind.GRANT, "g").fenceTargets("x"))
+        assertEquals(setOf(WriteFenceTargets.client("ns", "c")), ClosureScope.Authority("ns", AuthorityKind.CLIENT, "c").fenceTargets("x"))
+        val reduction = ClosureScope.Reduction(setOf(ReductionBinding("g1", "op", "r1", 2), ReductionBinding("g2", "op", "r1", 3)))
         assertEquals(
-            setOf(listOf("role:r1"), listOf("policy:p1")),
+            setOf(listOf("g1", "op", "r1"), listOf("g2", "op", "r1")),
             reduction.fenceTargets("business:1").map { it.stableIds }.toSet(),
         )
-        assertEquals(
-            reduction.fenceTargets("business:1").first { it.stableIds == listOf("role:r1") },
-            ClosureScope.Authority("business:1", AuthorityKind.BINDING, "role:r1").fenceTargets("business:1").single(),
-        )
+        // A binding authority, a reduction and an admission name one fence.
+        val binding = ClosureScope.Authority.binding("business:1", "g1", "op", "r1")
+        assertEquals(setOf(ReductionBinding("g1", "op", "r1").fenceTarget("business:1")), binding.fenceTargets("ignored"))
+        assertTrue(binding.fenceTargets("ignored").single() in WriteFenceTargets.forAdmission("business:1", authority(), grantId = "g1"))
         assertThrows(IllegalArgumentException::class.java) { ClosureScope.Reduction(emptySet()) }
         assertThrows(IllegalArgumentException::class.java) { ClosureScope.Authority(" ", AuthorityKind.GRANT, "g") }
         assertThrows(IllegalArgumentException::class.java) { ClosureScope.Authority("ns", AuthorityKind.GRANT, " ") }
-        assertThrows(IllegalArgumentException::class.java) { ReductionBinding(BindingKind.ROLE, " ", 1) }
-        assertThrows(IllegalArgumentException::class.java) { ReductionBinding(BindingKind.ROLE, "r", 0) }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding(" ", "op", "r") }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", " ", "r") }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", " ") }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", 0) }
+        assertThrows(IllegalArgumentException::class.java) { ReductionBinding("g", "op", "r", roleId = " ") }
+    }
+
+    @Test
+    fun `a closed authority has one unambiguous persisted identity and the right number of ids`() {
+        assertEquals(
+            ClosedAuthority("ns", AuthorityKind.GRANT, "g|1"),
+            ClosureScope.Authority("ns", AuthorityKind.GRANT, "g|1").closed(),
+        )
+        assertEquals(
+            "1:g|4:op|x|1:r",
+            ClosureScope.Authority
+                .binding("ns", "g", "op|x", "r")
+                .closed()
+                .id,
+        )
+        assertNotEquals(
+            ClosureScope.Authority.binding("ns", "a", "b|1:c", "d").closed(),
+            ClosureScope.Authority.binding("ns", "a", "b", "c|1:d").closed(),
+        )
+        val refused =
+            listOf(
+                { ClosureScope.Authority("ns", AuthorityKind.BINDING, "role:r1") },
+                { ClosureScope.Authority("ns", AuthorityKind.BINDING, listOf("g", "op")) },
+                { ClosureScope.Authority("ns", AuthorityKind.GRANT, listOf("g", "op", "r")) },
+                { ClosureScope.Authority("ns", AuthorityKind.GRANT, emptyList()) },
+                { ClosureScope.Authority("ns", AuthorityKind.GRANT, "g".repeat(513)) },
+                { ClosureScope.Authority("n".repeat(257), AuthorityKind.GRANT, "g") },
+            )
+        refused.forEach { assertThrows(IllegalArgumentException::class.java) { it() } }
+    }
+
+    @Test
+    fun `an admission is fenced under each identity it runs for`() {
+        val base =
+            setOf(
+                WriteFenceTargets.client("ns", "client-1"),
+                WriteFenceTargets.principal("ns", "user-1"),
+                WriteFenceTargets.session("ns", sid),
+                WriteFenceTargets.grant("ns", "role-1"),
+                WriteFenceTargets.operationBinding("ns", "role-1", "op", "r1"),
+            )
+        assertEquals(base, WriteFenceTargets.forAdmission("ns", authority()))
+        // An acting person is the caller: fenced as the actor, not a second time as a principal.
+        val acting = authority().copy(callerId = "admin-1", actorId = "admin-1", acting = true)
+        assertEquals(base + WriteFenceTargets.actor("ns", "admin-1"), WriteFenceTargets.forAdmission("ns", acting))
+        // A delegated caller is a principal of its own, next to the subject, the actor and the delegators.
+        val delegated = acting.copy(callerKind = WriteCallerKind.DELEGATED, callerId = "svc-1")
+        val upstream = WriteFenceTargets.upstreamAuthority("shared", "provider-1")
+        assertEquals(
+            base + upstream +
+                setOf(
+                    WriteFenceTargets.principal("ns", "svc-1"),
+                    WriteFenceTargets.actor("ns", "admin-1"),
+                    WriteFenceTargets.delegation("ns", "user-7"),
+                ),
+            WriteFenceTargets.forAdmission("ns", delegated, delegatorIds = setOf("user-7"), upstreamAuthorityTargets = setOf(upstream)),
+        )
+        val service =
+            authority().copy(
+                callerKind = WriteCallerKind.SERVICE,
+                callerId = "svc-1",
+                subjectId = "svc-1",
+                subjectKind = WriteSubjectKind.SERVICE,
+                sid = null,
+                sessionRevision = null,
+                contextRevision = null,
+            )
+        val other = WriteFenceTargets.forAdmission("ns", service, grantId = "g-9")
+        assertTrue(WriteFenceTargets.grant("ns", "g-9") in other && other.none { it.dimension == FenceDimension.SESSION })
     }
 
     @Test
@@ -73,7 +148,7 @@ class TransitionContractTest {
         val session = ClosureScope.Session(sid)
         val grant = ClosureScope.Authority("ns", AuthorityKind.GRANT, "g1")
         val client = ClosureScope.Authority("ns", AuthorityKind.CLIENT, "c1")
-        val reduction = ClosureScope.Reduction(setOf(ReductionBinding(BindingKind.OPERATION, "op", 1)))
+        val reduction = ClosureScope.Reduction(setOf(ReductionBinding("g", "op", "r")))
         val allowed =
             mapOf(
                 TransitionAction.CONTEXT_SWITCH to session,
@@ -198,11 +273,43 @@ class TransitionContractTest {
         assertEquals(2, issuance.authorize(view).activeRevision)
         assertEquals("x", (EligibilityEvidence.Unavailable("x")).reason)
         assertTrue(EligibilityEvidence.Observed(Instant.EPOCH, true, "ok").eligible)
+        assertNull(EligibilityEvidence.Observed(Instant.EPOCH, true, "ok").validUntil)
+        assertNull(view.closedAuthority)
         assertEquals("c", EligibilityVerdict.Changed("c").reason)
         assertEquals("u", EligibilityVerdict.Unavailable("u").reason)
         assertEquals("c", TargetApplyOutcome.Changed("c").reason)
         assertEquals("u", TargetApplyOutcome.Unavailable("u").reason)
     }
+
+    private fun authority() =
+        WriteAuthorityContext(
+            callerKind = WriteCallerKind.HUMAN,
+            callerId = "user-1",
+            clientId = "client-1",
+            subjectId = "user-1",
+            subjectKind = WriteSubjectKind.HUMAN,
+            acting = false,
+            actorId = null,
+            channel = WriteChannel.REST,
+            audience = "dp:business:1",
+            scope = WriteScopeKind.TENANT,
+            tenantId = "tenant-1",
+            workspaceId = null,
+            resourceWorkspaceId = "ws-1",
+            datasourceId = "ds-1",
+            operationId = "op",
+            version = 1,
+            resourceId = "r1",
+            resourceVersion = 1,
+            policyId = "policy-1",
+            policyVersion = 1,
+            roleId = "role-1",
+            action = "write",
+            grantRevision = 1,
+            sid = sid,
+            sessionRevision = 1,
+            contextRevision = 1,
+        )
 
     private fun context(
         callerKind: WriteCallerKind = WriteCallerKind.HUMAN,

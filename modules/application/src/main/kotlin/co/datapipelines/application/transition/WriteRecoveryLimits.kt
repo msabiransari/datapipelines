@@ -19,8 +19,11 @@ data class WriteRecoveryLimits(
     val abandonGrace: Duration = Duration.ofSeconds(1),
     val overrunAlert: Duration = Duration.ofSeconds(DEFAULT_OVERRUN_ALERT_SECONDS),
     val backlogAlert: Duration = Duration.ofSeconds(DEFAULT_BACKLOG_ALERT_SECONDS),
+    /** How long a transition's continuation or receipt is valid, on the primary's clock; five minutes at most. */
+    val proofTtl: Duration = MAX_PROOF_TTL,
 ) {
     init {
+        require(proofTtl.toMillis() >= 1L && proofTtl <= MAX_PROOF_TTL) { "Proof lifetime must be positive and at most $MAX_PROOF_TTL" }
         require(maxDecisions >= 1 && sourcesPerTick >= 1 && decisionsPerSource >= 1 && concurrency >= 1) { "Limits must be positive" }
         require(maxRepairs >= 1 && maxCompletions >= 1 && leaseSeconds >= 1) { "Limits must be positive" }
         require(phaseReserve.multipliedBy(2) < tickBudget) { "The two reserves must leave dispatch time" }
@@ -34,6 +37,10 @@ data class WriteRecoveryLimits(
         const val DEFAULT_ATTEMPT_BOUND_SECONDS = 5L
         const val DEFAULT_OVERRUN_ALERT_SECONDS = 5L
         const val DEFAULT_BACKLOG_ALERT_SECONDS = 60L
+        private const val MAX_PROOF_TTL_MINUTES = 5L
+
+        /** The longest a proof may live; `chk_write_transitions_proof_expiry` holds the same bound. */
+        val MAX_PROOF_TTL: Duration = Duration.ofMinutes(MAX_PROOF_TTL_MINUTES)
         val BACKOFF_SECONDS = listOf(1L, 2L, 4L, 8L, 16L, 30L)
         val MAX_BACKOFF_SECONDS: Long = BACKOFF_SECONDS.last()
     }

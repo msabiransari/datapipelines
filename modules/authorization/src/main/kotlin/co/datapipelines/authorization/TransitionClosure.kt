@@ -1,0 +1,138 @@
+package co.datapipelines.authorization
+
+import java.util.UUID
+
+/** The authority kinds an [ClosureScope.Authority] invalidates across every matching device. */
+enum class AuthorityKind(
+    val wire: String,
+) {
+    PRINCIPAL("principal"),
+    GRANT("grant"),
+    CLIENT("client"),
+    BINDING("binding"),
+    ;
+
+    companion object {
+        private val BY_WIRE = entries.associateBy(AuthorityKind::wire)
+
+        fun fromWire(value: String): AuthorityKind = requireNotNull(BY_WIRE[value]) { "Unsupported authority kind: $value" }
+    }
+}
+
+/**
+ * One exact affected binding of a reduction: a grant's use of an operation on a resource, at the pinned revision. The
+ * role, policy and scope that led to it are descriptive; the fence is the binding admission links.
+ */
+data class ReductionBinding(
+    val grantId: String,
+    val operationId: String,
+    val resourceId: String,
+    val revision: Long = 1L,
+    val roleId: String? = null,
+    val policyId: String? = null,
+    val scope: WriteScopeKind? = null,
+) {
+    init {
+        require(grantId.isNotBlank() && operationId.isNotBlank() && resourceId.isNotBlank()) { "Reduction binding ids must not be blank" }
+        require(listOfNotNull(roleId, policyId).all { it.isNotBlank() }) { "Reduction binding pins must not be blank" }
+        require(revision >= 1L) { "Reduction binding revision must be positive" }
+    }
+
+    fun fenceTarget(namespace: String): FenceTarget = WriteFenceTargets.operationBinding(namespace, grantId, operationId, resourceId)
+}
+
+/** The authority an administrator's transition closed, as persisted on its row. */
+data class ClosedAuthority(
+    val namespace: String,
+    val kind: AuthorityKind,
+    val id: String,
+)
+
+/**
+ * What a transition closes. A session closes one device; an authority closes every device of that principal, grant,
+ * client or binding, including the subject, caller, delegator and actor roles of a principal; a reduction closes the
+ * exact affected bindings. Unaffected sessions, tenants, principals and System access keep working.
+ */
+sealed interface ClosureScope {
+    fun fenceTargets(namespace: String): Set<FenceTarget>
+
+    data class Session(
+        val sid: UUID,
+    ) : ClosureScope {
+        override fun fenceTargets(namespace: String): Set<FenceTarget> = setOf(WriteFenceTargets.session(namespace, sid))
+    }
+
+    /** [ids] is one id, or grant, operation and resource for a [AuthorityKind.BINDING]. */
+    data class Authority(
+        val namespace: String,
+        val kind: AuthorityKind,
+        val ids: List<String>,
+    ) : ClosureScope {
+        /** A single-id authority; a binding has three ids and is refused here. */
+        constructor(namespace: String, kind: AuthorityKind, id: String) : this(namespace, kind, listOf(id))
+
+        init {
+            require(namespace.isNotBlank() && ids.all { it.isNotBlank() }) { "Authority scope requires namespace and id" }
+            require(ids.size == if (kind == AuthorityKind.BINDING) BINDING_PARTS else 1) { "Wrong number of ids for ${kind.wire}" }
+            require(namespace.encodeToByteArray().size <= MAX_NAMESPACE_BYTES) { "Authority namespace is too long" }
+            require(closed().id.encodeToByteArray().size <= MAX_ID_BYTES) { "Authority id is too long" }
+        }
+
+        /** The persisted identity; a binding's parts are length-prefixed so that no two bindings share one text. */
+        fun closed(): ClosedAuthority =
+            ClosedAuthority(
+                namespace,
+                kind,
+                if (kind == AuthorityKind.BINDING) ids.joinToString("|") { "${it.length}:$it" } else ids.single(),
+            )
+
+        /** The authority names its own namespace; the caller's namespace is checked before this is ever asked. */
+        override fun fenceTargets(namespace: String): Set<FenceTarget> {
+            val id = ids.first()
+            return when (kind) {
+                AuthorityKind.PRINCIPAL -> {
+                    setOf(
+                        WriteFenceTargets.principal(this.namespace, id),
+                        WriteFenceTargets.actor(this.namespace, id),
+                        WriteFenceTargets.delegation(this.namespace, id),
+                    )
+                }
+
+                AuthorityKind.GRANT -> {
+                    setOf(WriteFenceTargets.grant(this.namespace, id))
+                }
+
+                AuthorityKind.CLIENT -> {
+                    setOf(WriteFenceTargets.client(this.namespace, id))
+                }
+
+                AuthorityKind.BINDING -> {
+                    setOf(WriteFenceTargets.operationBinding(this.namespace, id, ids[1], ids[2]))
+                }
+            }
+        }
+
+        companion object {
+            const val MAX_NAMESPACE_BYTES = 256
+            const val MAX_ID_BYTES = 512
+            private const val BINDING_PARTS = 3
+
+            fun binding(
+                namespace: String,
+                grantId: String,
+                operationId: String,
+                resourceId: String,
+            ): Authority = Authority(namespace, AuthorityKind.BINDING, listOf(grantId, operationId, resourceId))
+        }
+    }
+
+    data class Reduction(
+        val bindings: Set<ReductionBinding>,
+    ) : ClosureScope {
+        init {
+            require(bindings.isNotEmpty()) { "Reduction scope requires at least one binding" }
+        }
+
+        override fun fenceTargets(namespace: String): Set<FenceTarget> = bindings.map { it.fenceTarget(namespace) }.toSet()
+    }
+}

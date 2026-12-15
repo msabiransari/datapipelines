@@ -76,7 +76,7 @@ class WriteRecoverySweepIntegrationTest {
                     .record
             val refused = f.admit("w-refused", grantId = "grant-2").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
             f.writer.receipts[refused.decisionId] = WriterSettlementOutcome.Refused(UUID.randomUUID())
-            awaitDatabasePast(expired.deadlineAt)
+            TransitionFixture.awaitDatabasePast(expired.deadlineAt)
             f.expediteAll()
             f.runtime.tick().let {
                 it.cancelled shouldBe 1
@@ -269,16 +269,22 @@ class WriteRecoverySweepIntegrationTest {
             ) shouldBe
                 ReactivationOutcome.Reactivated
             holds.isHeld(TransitionFixture.DATASOURCE) shouldBe false
-            events shouldContainExactly
-                listOf(
-                    "hold:${TransitionFixture.DATASOURCE}",
-                    "verify:${TransitionFixture.DATASOURCE}",
-                    "verify:${TransitionFixture.DATASOURCE}",
-                )
+            // Placed; seen by the worker; verification refused, so closed again; read as held; verified and released.
+            events.map { it.substringBefore(':') } shouldContainExactly listOf("hold", "hold", "verify", "hold", "hold", "verify")
+            f.count(
+                "write_restore_holds",
+                "NOT active AND reactivated_at >= held_at AND writer_checkpoint_at > metadata_checkpoint_at AND key_pin_sha256 = '$pin'",
+            ) shouldBe 1
 
             f.expediteAll()
             f.runtime.tick().cancelled shouldBe 1
         }
+    }
+
+    @Test
+    fun `a restore hold binds every replica and survives a restart, and reactivation rechecks the primary's own decisions`() {
+        RestoreHoldScenarios.secondReplicaHonoursTheHold()
+        RestoreHoldScenarios.aHoldPlacedDuringVerificationWins()
     }
 
     @Test
@@ -353,20 +359,6 @@ class WriteRecoverySweepIntegrationTest {
     private fun TransitionFixture.recoveryStore(): WriteRecoveryStore {
         val repository = runtimeFactory.repository
         return WriteRecoveryStore(MetadataTransactions(txManager, repository), RecoveryWorkRepository(jdbc), repository)
-    }
-
-    /** Waits on the primary's own clock, never on a sleep the database did not observe. */
-    private fun awaitDatabasePast(instant: Instant) {
-        val gate = CountDownLatch(1)
-        while (gate.count > 0) {
-            val past =
-                SharedPostgres.ownerJdbc.queryForObject(
-                    "SELECT clock_timestamp() > ?::timestamptz",
-                    Boolean::class.java,
-                    instant.toString(),
-                )
-            if (past == true) gate.countDown() else Thread.onSpinWait()
-        }
     }
 
     private companion object {

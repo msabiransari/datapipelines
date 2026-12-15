@@ -56,7 +56,10 @@ class WriteRecoverySpec(
     val lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
     val clock: Clock = runtimeFactory.clock,
-    /** The worker's own metadata pool, isolated from request pools with a bounded checkout; defaults to the metadata one. */
+    /**
+     * The worker's own metadata pool, isolated from request pools with a bounded checkout; defaults to the metadata one.
+     * [eligibility] and [applier] keep using the metadata DataSource: inside a finalization it is the worker's connection.
+     */
     val workerDataSource: DataSource? = null,
 )
 
@@ -86,13 +89,7 @@ class WriteRecoveryAssembly private constructor(
             val digests = TransitionDigests(factory.digests)
             val revalidator = TransitionRevalidator(spec.eligibility, spec.applier, factory.digests)
             val metadata = Pieces(factory.jdbc, spec.metadataTransactionManager, factory.repository, spec.clock)
-            val worker =
-                (spec.workerDataSource ?: requireNotNull(factory.jdbc.jdbcTemplate.dataSource)).let { ds ->
-                    // #326/#837 house shape: every worker statement carries a 2 s query timeout and a socket read bound.
-                    val jdbc = BoundedJdbc.bounded(NamedParameterJdbcTemplate(ds), WORKER_STATEMENT_SECONDS, "write recovery worker")
-                    val manager = if (spec.workerDataSource == null) spec.metadataTransactionManager else DataSourceTransactionManager(ds)
-                    Pieces(jdbc, manager, WriteAdmissionRepository(jdbc), spec.clock)
-                }
+            val worker = workerPieces(spec)
             val finalizer = metadata.finalizer(digests, revalidator, spec.eligibility)
             val coordinator =
                 TransitionCoordinator(
@@ -107,9 +104,11 @@ class WriteRecoveryAssembly private constructor(
                         eligibility = spec.eligibility,
                         issuance = spec.issuance,
                         clock = spec.clock,
+                        proofTtl = spec.limits.proofTtl,
                     ),
                 )
-            val holds = spec.holdListener?.let { WriteRestoreHolds(factory.keyPinHex(), it) } ?: WriteRestoreHolds.none(factory.keyPinHex())
+            // Holds use the worker's pool: the worker reads them on every absent receipt.
+            val holds = WriteRestoreHolds(factory.keyPinHex(), spec.holdListener ?: WriteRestoreHolds.NO_REGISTRATION, worker.holds)
             val sweep =
                 WriteRecoverySweep(
                     store = WriteRecoveryStore(worker.transactions, worker.work, worker.admissions),
@@ -122,6 +121,20 @@ class WriteRecoveryAssembly private constructor(
                 )
             return WriteRecoveryAssembly(coordinator, WriteRecoveryRuntime.active(sweep), holds)
         }
+
+        /**
+         * The worker's pieces, on its own pool when it has one. Its connection then also answers for the request-side
+         * metadata DataSource inside each worker transaction, so adapters join it.
+         */
+        private fun workerPieces(spec: WriteRecoverySpec): Pieces {
+            val primary = requireNotNull(spec.runtimeFactory.jdbc.jdbcTemplate.dataSource) { "The metadata template needs a DataSource" }
+            val own = spec.workerDataSource ?: primary
+            // #326/#837 house shape: every worker statement carries a 2 s query timeout and a socket read bound.
+            val jdbc = BoundedJdbc.bounded(NamedParameterJdbcTemplate(own), WORKER_STATEMENT_SECONDS, "write recovery worker")
+            val manager = if (own === primary) spec.metadataTransactionManager else DataSourceTransactionManager(own)
+            val joined = if (own === primary) null else JoinedDataSource(owner = own, alias = primary)
+            return Pieces(jdbc, manager, WriteAdmissionRepository(jdbc), spec.clock, joined)
+        }
     }
 
     /** One metadata pool's repositories and transactions. */
@@ -130,10 +143,12 @@ class WriteRecoveryAssembly private constructor(
         transactionManager: PlatformTransactionManager,
         val admissions: WriteAdmissionRepository,
         val clock: Clock,
+        joined: JoinedDataSource? = null,
     ) {
-        val transactions = MetadataTransactions(transactionManager, admissions, clock = clock)
+        val transactions = MetadataTransactions(transactionManager, admissions, clock = clock, joined = joined)
         val transitions = TransitionRepository(jdbc)
         val work = RecoveryWorkRepository(jdbc)
+        val holds = RestoreHoldRepository(transactions, jdbc)
 
         fun finalizer(
             digests: TransitionDigests,

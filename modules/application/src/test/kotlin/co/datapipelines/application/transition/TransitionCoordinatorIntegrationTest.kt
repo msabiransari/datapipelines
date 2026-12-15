@@ -1,11 +1,9 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.authorization.AuthorityKind
-import co.datapipelines.authorization.BindingKind
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.FenceDimension
 import co.datapipelines.authorization.FenceTarget
-import co.datapipelines.authorization.ReductionBinding
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionError
@@ -15,7 +13,6 @@ import co.datapipelines.authorization.TransitionProof
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteCallerKind
-import co.datapipelines.authorization.WriterSettlementOutcome
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -24,16 +21,11 @@ import io.kotest.matchers.string.shouldHaveLength
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.time.Clock
 import java.time.Duration
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The transition service over real PostgreSQL metadata (#1286 §A.1, §A.3) with controlled adapters for the writer,
@@ -225,9 +217,9 @@ class TransitionCoordinatorIntegrationTest {
     @Test
     fun `a revocation joining a pending reduction's closed binding fails it, so the binding never reopens`() {
         TransitionFixture().use { f ->
-            val binding = ReductionBinding(BindingKind.ROLE, "r1", 3)
+            val binding = TransitionFixture.binding(revision = 3)
             val bindingFence = binding.fenceTarget(TransitionFixture.NAMESPACE)
-            val decision = f.admit("w-1", extraFences = setOf(bindingFence)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+            val decision = f.admit("w-1").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
             f.applier.reopenByAction[TransitionAction.ACCESS_REDUCTION] = setOf(bindingFence)
             val reduction =
                 TransitionCommand(
@@ -248,15 +240,15 @@ class TransitionCoordinatorIntegrationTest {
             val admin = f.admin()
             val pending = f.transitions.begin(reduction, admin).shouldBeInstanceOf<TransitionOutcome.Pending>()
             pending.proof.shouldNotBeNull().kind shouldBe TransitionProofKind.ADMIN
-            val revocation =
-                TransitionCommand(
-                    TransitionAction.AUTHORITY_INVALIDATION,
-                    "revoke-1",
-                    ClosureScope.Authority(TransitionFixture.NAMESPACE, AuthorityKind.BINDING, "role:r1"),
-                    1,
-                    "binding:role:r1",
-                    TransitionPins("binding:role:r1", 1, targetId = "role:r1"),
+            // The binding authority and the reduction name one and the same fence.
+            val authority =
+                ClosureScope.Authority.binding(
+                    TransitionFixture.NAMESPACE,
+                    "grant-1",
+                    TransitionFixture.OPERATION,
+                    TransitionFixture.RESOURCE,
                 )
+            val revocation = f.invalidation("revoke-1", authority)
             val joined = f.transitions.begin(revocation, admin).shouldBeInstanceOf<TransitionOutcome.Pending>()
             f.count("write_transition_decisions", "decision_id = '${decision.decisionId}'") shouldBe 2
 
@@ -269,7 +261,7 @@ class TransitionCoordinatorIntegrationTest {
                 1
             f.count("write_transitions", "transition_id = '${joined.transitionId}' AND state = 'completed'") shouldBe 1
             f.fence(bindingFence)["closed"] shouldBe true
-            f.admit("w-after", extraFences = setOf(bindingFence)).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+            f.admit("w-after").shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
         }
     }
 
@@ -301,7 +293,7 @@ class TransitionCoordinatorIntegrationTest {
                         targetRevision = 1,
                         grantPins = listOf("impersonate"),
                         delegationId = "d-1",
-                        expiresAt = Instant.parse("2026-12-15T12:00:00Z"),
+                        expiresAt = TransitionFixture.databaseNow().plusSeconds(600),
                     ),
                 )
             val started = f.transitions.begin(start, operator).shouldBeInstanceOf<TransitionOutcome.Completed>()
@@ -340,8 +332,7 @@ class TransitionCoordinatorIntegrationTest {
 
     @Test
     fun `proofs bind client, actor, session, purpose and expiry, and an admin receipt never exchanges`() {
-        val clock = ShiftableClock()
-        TransitionFixture(clock = clock).use { f ->
+        TransitionFixture(limits = WriteRecoveryLimits(proofTtl = Duration.ofMillis(SHORT_PROOF_MS))).use { f ->
             f.admit("w-1")
             val context = f.browser()
             val pending = f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Pending>()
@@ -379,7 +370,8 @@ class TransitionCoordinatorIntegrationTest {
                 .transitionId shouldBe
                 removed.transitionId
 
-            clock.shift(Duration.ofMinutes(6))
+            // The proof's own lifetime passes on the primary's clock; no process clock is involved.
+            TransitionFixture.awaitDatabasePast(pending.proof!!.expiresAt)
             f.transitions
                 .status(id, f.browserProof(secret, context))
                 .shouldBeInstanceOf<TransitionOutcome.Rejected>()
@@ -573,8 +565,8 @@ class TransitionCoordinatorIntegrationTest {
     @Test
     fun `a reduction reopens surviving bindings at their advanced epoch and keeps retired ones closed`() {
         TransitionFixture().use { f ->
-            val surviving = ReductionBinding(BindingKind.ROLE, "r-keep", 2)
-            val retired = ReductionBinding(BindingKind.OPERATION, "op-gone", 2)
+            val surviving = TransitionFixture.binding()
+            val retired = TransitionFixture.binding(operationId = "op-gone")
             val keep = surviving.fenceTarget(TransitionFixture.NAMESPACE)
             val gone = retired.fenceTarget(TransitionFixture.NAMESPACE)
             f.applier.reopenByAction[TransitionAction.ACCESS_REDUCTION] = setOf(keep)
@@ -601,7 +593,7 @@ class TransitionCoordinatorIntegrationTest {
             }
             f.fence(gone)["closed"] shouldBe true
             f
-                .admit("w-keep", extraFences = setOf(keep))
+                .admit("w-keep")
                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 .record
                 .fenceEpochs[f.digests.fenceKey(keep)] shouldBe 2L
@@ -617,8 +609,12 @@ class TransitionCoordinatorIntegrationTest {
             val pending = f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Pending>()
             f.writer.commit(f.lastDecision("w-1"))
             f.expediteAll()
-            f.eligibility.eligible = false
+            // Nothing announces the midnight: the relationship still reads as eligible, until an instant that passes.
+            val midnight = TransitionFixture.databaseNow().plusMillis(SHORT_PROOF_MS)
+            f.eligibility.validUntil = midnight
+            TransitionFixture.awaitDatabasePast(midnight)
             f.runtime.tick().transitionsFailed shouldBe 1
+            f.eligibility.rechecks.get() shouldBe 0
             f.transitions
                 .complete(
                     pending.transitionId,
@@ -631,24 +627,66 @@ class TransitionCoordinatorIntegrationTest {
         }
     }
 
-    /** A clock whose offset the test moves. */
-    private class ShiftableClock(
-        private val base: Clock = Clock.systemUTC(),
-    ) : Clock() {
-        private val offset = AtomicReference(Duration.ZERO)
+    @Test
+    fun `a proof never exchanges once its session was logged out, switched again or its acting session ended`() {
+        SessionExchangeScenarios.afterLogout()
+        SessionExchangeScenarios.afterSecondSwitch()
+        SessionExchangeScenarios.afterActingEnd()
+    }
 
-        fun shift(by: Duration) {
-            offset.set(offset.get().plus(by))
-        }
+    @Test
+    fun `an acting start provisions exactly one new session in its own namespace or fails`() {
+        SessionExchangeScenarios.actingStartNeedsOneNewSession()
+    }
 
-        override fun getZone(): ZoneId = ZoneOffset.UTC
+    @Test
+    fun `an administrator closes authorities only in their own namespace, and the closed authority is persisted`() {
+        AuthorityIsolationScenarios.refusals()
+        AuthorityIsolationScenarios.permittedAndPersisted()
+    }
 
-        override fun withZone(zone: ZoneId?): Clock = this
+    @Test
+    fun `a principal invalidation closes writes where it is only subject, caller, delegator or actor`() {
+        AuthorityIsolationScenarios.principalInEveryRole()
+    }
 
-        override fun instant(): Instant = base.instant().plus(offset.get())
+    @Test
+    fun `a fresh reduction takes over a failed one's fence, and never a revoked or contested one`() {
+        ReductionTakeoverScenarios.freshReductionTakesOver()
+        ReductionTakeoverScenarios.completedRevocationIsNeverTakenOver()
+        ReductionTakeoverScenarios.joinedRevocationKeepsTheFenceClosed()
+        ReductionTakeoverScenarios.pendingReductionIsCompeting()
+    }
+
+    @Test
+    fun `the worker's adapters share its one transaction and take nothing from the request pool`() {
+        WorkerTransactionScenarios.nothingSurvivesARefusal()
+        WorkerTransactionScenarios.everythingCommitsTogether()
+    }
+
+    @Test
+    fun `a throwing adapter keeps the issued proof at begin and consumes nothing at complete`() {
+        AdapterFailureScenarios.beginKeepsTheProof()
+        AdapterFailureScenarios.completeConsumesNothing()
+    }
+
+    @Test
+    fun `pins, evidence and proofs are judged by the primary's clock inside the final transactions`() {
+        PrimaryClockScenarios.expiredPinFails()
+        PrimaryClockScenarios.staleEvidenceDefers()
+        PrimaryClockScenarios.proofExpiresBeforeTheExchange()
+        PrimaryClockScenarios.exchangeRechecksPinsAndEvidence()
+    }
+
+    @Test
+    fun `exchange, finalization and a later close serialize in one lock order without a deadlock`() {
+        LockOrderScenarios.completeRacingAFinalizer()
+        LockOrderScenarios.closeWaitsForTheExchange()
+        LockOrderScenarios.exchangeWaitsForTheClose()
     }
 
     private companion object {
         const val CLIENTS = 16
+        const val SHORT_PROOF_MS = 400L
     }
 }

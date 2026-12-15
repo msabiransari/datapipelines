@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.EligibilityEvidence
@@ -13,11 +14,13 @@ import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionEligibility
+import co.datapipelines.authorization.TransitionLifecycle
 import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
+import co.datapipelines.authorization.WriteFence
 import co.datapipelines.authorization.WriteScopeKind
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
@@ -198,7 +201,9 @@ class TransitionUnitsTest {
             Revalidation.Fail(TransitionRevalidator.REASON_REOPEN_REFUSED)
         decide(TransitionAction.ACTING_START, TargetApplyOutcome.Applied(provision = setOf(foreign)))
             .shouldBeInstanceOf<Revalidation.Apply>()
-            .provision shouldContainExactly listOf(adm.fenceKey(foreign))
+            .provision shouldBe adm.fenceKey(foreign)
+        decide(TransitionAction.ACTING_START, TargetApplyOutcome.Applied()) shouldBe
+            Revalidation.Fail(TransitionRevalidator.REASON_PROVISION_REFUSED)
         decide(TransitionAction.ACTING_START, TargetApplyOutcome.Applied(provision = setOf(session))) shouldBe
             Revalidation.Fail(TransitionRevalidator.REASON_PROVISION_REFUSED)
         decide(TransitionAction.CONTEXT_SWITCH, TargetApplyOutcome.Applied(provision = setOf(foreign))) shouldBe
@@ -220,6 +225,113 @@ class TransitionUnitsTest {
     }
 
     @Test
+    fun `an adapter that throws is uncertain, at the recheck and at the apply`() {
+        val throwing =
+            object : TransitionEligibility {
+                override fun gather(
+                    transition: TransitionView,
+                    deadline: Instant,
+                ): EligibilityEvidence = error("unused")
+
+                override fun recheck(
+                    transition: TransitionView,
+                    evidence: EligibilityEvidence,
+                    lockedEpochs: Map<Digest32, Long>,
+                    now: Instant,
+                ): EligibilityVerdict = error("domain hook failed")
+            }
+        val finalizing =
+            FinalizingTransition(
+                view(TransitionAction.LOGOUT),
+                EligibilityEvidence.Observed(Instant.EPOCH, true, "ok"),
+                emptyList(),
+                Instant.EPOCH,
+            )
+        val uncertain = Revalidation.Retry(TransitionRevalidator.REASON_ADAPTER_FAILED)
+        TransitionRevalidator(throwing, { _, _ -> TargetApplyOutcome.Applied() }, adm).checkAndApply(finalizing, emptyMap()) shouldBe
+            uncertain
+        TransitionRevalidator(FixedEligibility(EligibilityVerdict.Eligible), { _, _ -> error("graph store failed") }, adm)
+            .checkAndApply(finalizing, emptyMap()) shouldBe uncertain
+    }
+
+    @Test
+    fun `time rules refuse an expired pin first, an ended eligibility next and stale or future evidence as uncertain`() {
+        val now = Instant.parse("2026-01-01T00:00:00Z")
+        val pins = switchPins.copy(expiresAt = now.plusSeconds(1))
+
+        fun judge(
+            evidence: EligibilityEvidence,
+            at: Instant = now,
+            pinned: TransitionPins = pins,
+        ) = TransitionTimeRules.refusal(pinned, evidence, at)
+
+        fun observed(
+            at: Instant,
+            until: Instant? = null,
+        ) = EligibilityEvidence.Observed(at, true, "ok", until)
+        judge(observed(now)) shouldBe null
+        judge(observed(now), pinned = switchPins) shouldBe null
+        // An instant is the first moment the limit no longer holds.
+        judge(observed(now), at = now.plusSeconds(1)) shouldBe Revalidation.Fail(TransitionTimeRules.REASON_PIN_EXPIRED)
+        judge(EligibilityEvidence.Unavailable("x"), at = now.plusSeconds(1)) shouldBe
+            Revalidation.Fail(TransitionTimeRules.REASON_PIN_EXPIRED)
+        judge(EligibilityEvidence.Unavailable("x")) shouldBe Revalidation.Retry("x")
+        judge(observed(now, until = now)) shouldBe Revalidation.Fail(TransitionTimeRules.REASON_ELIGIBILITY_EXPIRED)
+        judge(observed(now, until = now.plusNanos(1))) shouldBe null
+        val stale = Revalidation.Retry(TransitionTimeRules.REASON_EVIDENCE_STALE)
+        judge(observed(now.minus(TransitionFinalizer.EVIDENCE_BOUND))) shouldBe null
+        judge(observed(now.minus(TransitionFinalizer.EVIDENCE_BOUND).minusNanos(1))) shouldBe stale
+        judge(observed(now.plus(TransitionTimeRules.CLOCK_SKEW_BOUND))) shouldBe null
+        judge(observed(now.plus(TransitionTimeRules.CLOCK_SKEW_BOUND).plusNanos(1))) shouldBe stale
+    }
+
+    @Test
+    fun `only a reduction takes over a closed fence, and only when its holder and every later claim failed`() {
+        val holder = UUID(0, 1)
+        val fence = WriteFence(adm.fenceKey(TransitionFixture.binding().fenceTarget("ns")), 4, true, holder)
+
+        fun classify(
+            vararg states: Pair<UUID, TransitionLifecycle>,
+            action: TransitionAction = TransitionAction.ACCESS_REDUCTION,
+        ) = ClosedFences.classify(action, listOf(fence), states.map { (id, state) -> FenceClaim(fence.fenceKey, id, state) })
+        val failed = holder to TransitionLifecycle.FAILED
+        val taken = ClosedFences(emptyList(), mapOf(fence.fenceKey to (4L to holder)), contested = false)
+        val joined = ClosedFences(listOf(fence), emptyMap(), contested = false)
+        classify(failed) shouldBe taken
+        classify(failed, UUID(0, 2) to TransitionLifecycle.FAILED) shouldBe taken
+        classify(failed, UUID(0, 2) to TransitionLifecycle.COMPLETED) shouldBe joined
+        classify(failed, UUID(0, 2) to TransitionLifecycle.TERMINATED) shouldBe joined
+        classify(holder to TransitionLifecycle.COMPLETED) shouldBe joined
+        classify(failed, UUID(0, 2) to TransitionLifecycle.PENDING) shouldBe joined.copy(contested = true)
+        // A fence closed outside the transition service has no recorded holder, so nothing proves it abandoned.
+        classify() shouldBe joined
+        classify(UUID(0, 2) to TransitionLifecycle.FAILED) shouldBe joined
+        classify(failed, action = TransitionAction.AUTHORITY_INVALIDATION) shouldBe joined
+    }
+
+    @Test
+    fun `the command digest binds the closed authority`() {
+        val keys = emptyList<Digest32>()
+        val id = Digest32.of(ByteArray(32) { 4 })
+        val closures =
+            listOf(
+                ClosureScope.Authority("ns", AuthorityKind.GRANT, "x"),
+                ClosureScope.Authority("ns", AuthorityKind.CLIENT, "x"),
+                ClosureScope.Authority("other", AuthorityKind.CLIENT, "x"),
+                ClosureScope.Authority("ns", AuthorityKind.CLIENT, "y"),
+                ClosureScope.Authority.binding("ns", "a", "b|1:c", "d"),
+                ClosureScope.Authority.binding("ns", "a", "b", "c|1:d"),
+            )
+        closures
+            .map {
+                val command =
+                    TransitionCommand(TransitionAction.AUTHORITY_INVALIDATION, "r", it, 1, "t", TransitionPins("p", 1, targetId = "p"))
+                digests.commandDigest(id, command, context(), keys)
+            }.toSet()
+            .size shouldBe closures.size
+    }
+
+    @Test
     fun `the worker limits back off one to thirty seconds and keep dispatch time between the reserves`() {
         val limits = WriteRecoveryLimits()
         (0..7).map(limits::backoffSeconds) shouldContainExactly listOf(1L, 2L, 4L, 8L, 16L, 30L, 30L, 30L)
@@ -231,6 +343,16 @@ class TransitionUnitsTest {
         shouldThrow<IllegalArgumentException> { WriteRecoveryLimits(phaseReserve = java.time.Duration.ofSeconds(5)) }
         shouldThrow<IllegalArgumentException> { WriteRecoveryLimits(concurrency = 0) }
         shouldThrow<IllegalArgumentException> { WriteRecoveryLimits(maxRepairs = 0) }
+        limits.proofTtl shouldBe java.time.Duration.ofMinutes(5)
+        shouldThrow<IllegalArgumentException> { WriteRecoveryLimits(proofTtl = java.time.Duration.ZERO) }
+        shouldThrow<IllegalArgumentException> {
+            WriteRecoveryLimits(
+                proofTtl =
+                    java.time.Duration
+                        .ofMinutes(5)
+                        .plusMillis(1),
+            )
+        }
         WriteRecoveryStore.outcomeOf(
             co.datapipelines.authorization.WriteAdmissionRecord(
                 UUID.randomUUID(),

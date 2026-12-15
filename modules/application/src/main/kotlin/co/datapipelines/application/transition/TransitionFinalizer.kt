@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.EligibilityEvidence
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionLifecycle
@@ -95,18 +96,41 @@ internal class TransitionFinalizer(
             }
         if (refusal != null) return fail(row, refusal)
         val finalizing = FinalizingTransition(row.view, evidence, own, admissionRepository.currentDatabaseTime())
-        return when (val decided = revalidator.checkAndApply(finalizing, locked.mapValues { it.value.epoch })) {
+        return decide(status, row, finalizing, locked.mapValues { it.value.epoch })
+    }
+
+    /**
+     * Runs the adapters behind a savepoint: a transition that ends failed commits only its own failure, with nothing the
+     * adapters wrote; an uncertain one rolls back entirely.
+     */
+    private fun decide(
+        status: TransactionStatus,
+        row: TransitionRow,
+        finalizing: FinalizingTransition,
+        lockedEpochs: Map<Digest32, Long>,
+    ): FinalizeResult {
+        val beforeAdapters = status.createSavepoint()
+        val decided = revalidator.checkAndApply(finalizing, lockedEpochs)
+        val settled =
+            if (decided is Revalidation.Apply && decided.provision?.let(admissionRepository::insertFence) == false) {
+                // The acting session must be new: an existing fence, open or closed, belongs to somebody else.
+                Revalidation.Fail(TransitionRevalidator.REASON_PROVISION_REFUSED)
+            } else {
+                decided
+            }
+        return when (settled) {
             is Revalidation.Retry -> {
                 status.setRollbackOnly()
-                FinalizeResult.Deferred(row, decided.reason)
+                FinalizeResult.Deferred(row, settled.reason)
             }
 
             is Revalidation.Fail -> {
-                fail(row, decided.reason)
+                status.rollbackToSavepoint(beforeAdapters)
+                fail(row, settled.reason)
             }
 
             is Revalidation.Apply -> {
-                apply(status, row, decided)
+                apply(status, row, settled)
             }
         }
     }
@@ -116,13 +140,12 @@ internal class TransitionFinalizer(
         row: TransitionRow,
         decided: Revalidation.Apply,
     ): FinalizeResult {
-        decided.provision.sorted().forEach(admissionRepository::insertFence)
         if (decided.reopen.any { repository.reopenFence(row.transitionId, it) != 1 }) {
             status.setRollbackOnly()
             return FinalizeResult.Deferred(row, REASON_REOPEN_CONFLICT)
         }
         val terminal = if (row.view.action.terminates) TransitionLifecycle.TERMINATED else TransitionLifecycle.COMPLETED
-        check(repository.finish(row.transitionId, terminal) == 1) { "pending transition changed under its lock" }
+        check(repository.finish(row.transitionId, terminal, decided.provision) == 1) { "pending transition changed under its lock" }
         return FinalizeResult.Finished(requireNotNull(repository.findById(row.transitionId)))
     }
 

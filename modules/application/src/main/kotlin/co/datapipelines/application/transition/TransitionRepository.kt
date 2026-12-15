@@ -1,5 +1,7 @@
 package co.datapipelines.application.transition
 
+import co.datapipelines.authorization.AuthorityKind
+import co.datapipelines.authorization.ClosedAuthority
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionLifecycle
@@ -13,6 +15,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
 import java.sql.Types
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -30,11 +33,19 @@ internal data class TransitionRow(
     val activeRevision: Long,
     val completedAt: Instant?,
     val exchangedAt: Instant?,
+    /** The acting session's fence, present only on a completed acting start. */
+    val provisionedFenceKey: Digest32? = null,
 ) {
     val transitionId: UUID get() = view.transitionId
 }
 
-/** Values of a new pending transition; the primary stamps its times. */
+/** A row and the primary's clock at the moment it was read; a proof is judged by that clock, never this process's. */
+internal data class TimedTransition(
+    val row: TransitionRow,
+    val databaseNow: Instant,
+)
+
+/** Values of a new pending transition; the primary stamps its times, the proof's expiry [proofTtl] after creation. */
 internal data class NewTransition(
     val view: TransitionView,
     val commandId: Digest32,
@@ -43,6 +54,7 @@ internal data class NewTransition(
     val originalProofDigest: Digest32,
     val proofKind: TransitionProofKind,
     val proofDigest: Digest32,
+    val proofTtl: Duration,
 )
 
 /** A recorded fence of a transition and the epoch it holds. */
@@ -81,6 +93,16 @@ internal class TransitionRepository(
         return jdbc.query("$SELECT_TRANSITION WHERE transition_id = :id$lock", mapOf("id" to transitionId), ROW_MAPPER).firstOrNull()
     }
 
+    /** Reads a transition and the primary's clock in one statement. */
+    fun findTimed(transitionId: UUID): TimedTransition? =
+        jdbc
+            .query("$SELECT_TRANSITION WHERE transition_id = :id", mapOf("id" to transitionId)) { rs, index ->
+                TimedTransition(
+                    requireNotNull(ROW_MAPPER.mapRow(rs, index)),
+                    rs.getObject("db_now", OffsetDateTime::class.java).toInstant(),
+                )
+            }.firstOrNull()
+
     fun insertTransition(row: NewTransition): Instant {
         val v = row.view
         val params =
@@ -104,7 +126,11 @@ internal class TransitionRepository(
                 .addValue("original", row.originalProofDigest.bytes(), Types.BINARY)
                 .addValue("proofKind", row.proofKind.wire)
                 .addValue("proofDigest", row.proofDigest.bytes(), Types.BINARY)
+                .addValue("proofTtlMs", row.proofTtl.toMillis())
                 .addValue("expected", v.expectedRevision)
+                .addValue("authorityNamespace", v.closedAuthority?.namespace)
+                .addValue("authorityKind", v.closedAuthority?.kind?.wire)
+                .addValue("authorityId", v.closedAuthority?.id)
         return requireNotNull(jdbc.queryForObject(INSERT_TRANSITION, params, OffsetDateTime::class.java)).toInstant()
     }
 
@@ -154,7 +180,33 @@ internal class TransitionRepository(
             .toMap()
     }
 
-    /** True when a transition recorded after [transitionId] holds any of [fenceKeys]: a later revocation joined them. */
+    /** Every transition recorded on one of [fenceKeys] at or after that fence's current epoch. */
+    fun claimsOn(fenceKeys: List<Digest32>): List<FenceClaim> {
+        if (fenceKeys.isEmpty()) return emptyList()
+        return jdbc.query(
+            """
+            SELECT l.fence_key, t.transition_id, t.state
+              FROM write_transition_fences l
+              JOIN write_fences f ON f.fence_key = l.fence_key
+              JOIN write_transitions t ON t.transition_id = l.transition_id
+             WHERE l.fence_key IN (:keys)
+               AND l.advanced_epoch >= f.epoch
+             ORDER BY l.fence_key, t.transition_id
+            """.trimIndent(),
+            mapOf("keys" to fenceKeys.map(Digest32::bytes)),
+        ) { rs, _ ->
+            FenceClaim(
+                Digest32.of(rs.getBytes("fence_key")),
+                rs.getObject("transition_id", UUID::class.java),
+                TransitionLifecycle.fromWire(rs.getString("state")),
+            )
+        }
+    }
+
+    /**
+     * True when a transition recorded after [transitionId] holds any of [fenceKeys]: a later revocation joined them. A
+     * failed one holds nothing.
+     */
     fun hasLaterClaim(
         transitionId: UUID,
         fenceKeys: List<Digest32>,
@@ -175,6 +227,7 @@ internal class TransitionRepository(
                        AND f.transition_id <> :id
                        AND f.advanced_epoch >= mine_f.advanced_epoch
                        AND other.created_at >= mine.created_at
+                       AND other.state <> 'failed'
                 )
                 """.trimIndent(),
                 mapOf("id" to transitionId, "keys" to fenceKeys.map(Digest32::bytes)),
@@ -183,10 +236,14 @@ internal class TransitionRepository(
         )
     }
 
-    /** Moves a pending transition to its one terminal state; completed also advances the active revision. */
+    /**
+     * Moves a pending transition to its one terminal state; completed also advances the active revision. A completed
+     * acting start records the session fence it provisioned.
+     */
     fun finish(
         transitionId: UUID,
         state: TransitionLifecycle,
+        provisionedFenceKey: Digest32? = null,
     ): Int {
         require(state != TransitionLifecycle.PENDING) { "finish requires a terminal state" }
         return jdbc.update(
@@ -194,15 +251,19 @@ internal class TransitionRepository(
             UPDATE write_transitions
                SET state = :state,
                    active_revision = CASE WHEN :state = 'completed' THEN pending_revision ELSE expected_revision END,
-                   completed_at = pg_catalog.clock_timestamp()
+                   completed_at = pg_catalog.clock_timestamp(),
+                   provisioned_fence_key = :provisionedFenceKey
              WHERE transition_id = :id
                AND state = 'pending'
             """.trimIndent(),
-            mapOf("id" to transitionId, "state" to state.wire),
+            MapSqlParameterSource()
+                .addValue("id", transitionId)
+                .addValue("state", state.wire)
+                .addValue("provisionedFenceKey", provisionedFenceKey?.bytes(), Types.BINARY),
         )
     }
 
-    /** The single exchange compare-and-set: from NULL, on a completed switch or acting start. */
+    /** The single exchange compare-and-set: from NULL, on a completed switch or acting start, while its proof is valid. */
     fun markExchanged(transitionId: UUID): Int =
         jdbc.update(
             """
@@ -213,6 +274,7 @@ internal class TransitionRepository(
                AND exchanged_at IS NULL
                AND proof_kind = 'browser'
                AND action IN ('context.select', 'acting.start')
+               AND pg_catalog.clock_timestamp() < proof_expires_at
             """.trimIndent(),
             mapOf("id" to transitionId),
         )
@@ -296,12 +358,14 @@ internal class TransitionRepository(
                 transition_id, command_id, command_digest, caller_kind, caller_id, client_id, subject_id, action,
                 namespace, scope, target_ref, actor_id, tenant_id, workspace_id, sid, target_pins_json,
                 original_proof_digest, proof_kind, proof_digest, proof_expires_at,
-                expected_revision, pending_revision, active_revision, state, created_at
+                expected_revision, pending_revision, active_revision, state, created_at,
+                authority_namespace, authority_kind, authority_id
             )
             SELECT :id, :commandId, :commandDigest, :callerKind, :callerId, :clientId, :subjectId, :action,
                    :namespace, :scope, :targetRef, :actorId, :tenantId, :workspaceId, :sid, CAST(:pins AS jsonb),
-                   :original, :proofKind, :proofDigest, now_.at + INTERVAL '5 minutes',
-                   :expected, :expected + 1, :expected, 'pending', now_.at
+                   :original, :proofKind, :proofDigest, now_.at + CAST(:proofTtlMs AS bigint) * INTERVAL '1 millisecond',
+                   :expected, :expected + 1, :expected, 'pending', now_.at,
+                   :authorityNamespace, :authorityKind, :authorityId
               FROM now_
             RETURNING created_at
             """.trimIndent()
@@ -310,7 +374,8 @@ internal class TransitionRepository(
             "SELECT transition_id, command_id, command_digest, caller_kind, caller_id, client_id, subject_id, action, " +
                 "namespace, scope, target_ref, actor_id, tenant_id, workspace_id, sid, target_pins_json::text AS pins, " +
                 "original_proof_digest, proof_kind, proof_digest, proof_expires_at, expected_revision, pending_revision, " +
-                "active_revision, state, created_at, completed_at, exchanged_at FROM write_transitions"
+                "active_revision, state, created_at, completed_at, exchanged_at, provisioned_fence_key, " +
+                "authority_namespace, authority_kind, authority_id, pg_catalog.clock_timestamp() AS db_now FROM write_transitions"
 
         val ROW_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
@@ -336,6 +401,7 @@ internal class TransitionRepository(
                             expectedRevision = rs.getLong("expected_revision"),
                             pendingRevision = rs.getLong("pending_revision"),
                             createdAt = instant(rs, "created_at")!!,
+                            closedAuthority = closedAuthority(rs),
                         ),
                     commandId = Digest32.of(rs.getBytes("command_id")),
                     commandDigest = Digest32.of(rs.getBytes("command_digest")),
@@ -347,7 +413,13 @@ internal class TransitionRepository(
                     activeRevision = rs.getLong("active_revision"),
                     completedAt = instant(rs, "completed_at"),
                     exchangedAt = instant(rs, "exchanged_at"),
+                    provisionedFenceKey = rs.getBytes("provisioned_fence_key")?.let(Digest32::of),
                 )
+            }
+
+        private fun closedAuthority(rs: ResultSet): ClosedAuthority? =
+            rs.getString("authority_namespace")?.let { namespace ->
+                ClosedAuthority(namespace, AuthorityKind.fromWire(rs.getString("authority_kind")), rs.getString("authority_id"))
             }
 
         private fun instant(

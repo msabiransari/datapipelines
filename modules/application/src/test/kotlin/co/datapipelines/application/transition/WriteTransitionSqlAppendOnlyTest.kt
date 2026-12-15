@@ -18,6 +18,8 @@ import java.io.File
  *   from `exchanged_at IS NULL` on a completed one.
  * - `write_recovery_work`: deleted only under the claim's lease token; every update carries the lease token, the
  *   unleased-or-expired predicate, or is the `SKIP LOCKED` claim.
+ * - `write_restore_holds`: never deleted or truncated; upserted to active with every release column cleared, or released
+ *   once from `active = TRUE` together with its checkpoints and key pin.
  */
 class WriteTransitionSqlAppendOnlyTest {
     @Test
@@ -32,6 +34,8 @@ class WriteTransitionSqlAppendOnlyTest {
         withClue("guarded write sites by kind: ${audit.sites}") {
             audit.sites shouldBe
                 mapOf(
+                    "hold_place" to 1,
+                    "hold_release" to 1,
                     "transition_finish" to 1,
                     "transition_exchange" to 1,
                     "work_delete" to 1,
@@ -52,6 +56,16 @@ class WriteTransitionSqlAppendOnlyTest {
                 "\"UPDATE write_recovery_work SET next_attempt_at = now() WHERE decision_id = :id\"",
                 "\"DELETE FROM write_recovery_work WHERE decision_id = :id\"",
                 "\"UPDATE write_transitions SET state = :state, target_ref = :t WHERE transition_id = :id AND state = 'pending'\"",
+                "\"UPDATE write_transitions SET provisioned_fence_key = :k WHERE transition_id = :id AND state = 'completed'\"",
+                "\"UPDATE write_transitions SET exchanged_at = now() \" + " +
+                    "\"WHERE transition_id = :id AND state = 'completed' AND exchanged_at IS NULL\"",
+                "\"DELETE FROM write_restore_holds WHERE datasource_id = :ds\"",
+                "\"TRUNCATE TABLE public.write_restore_holds\"",
+                "\"UPDATE write_restore_holds SET active = FALSE WHERE datasource_id = :ds AND active = TRUE\"",
+                "\"UPDATE write_restore_holds SET active = FALSE, reactivated_at = now(), metadata_checkpoint_at = :m, \" + " +
+                    "\"writer_checkpoint_at = :w, key_pin_sha256 = :k WHERE datasource_id = :ds\"",
+                "\"INSERT INTO write_restore_holds (datasource_id, reason) VALUES (:ds, :r) \" + " +
+                    "\"ON CONFLICT (datasource_id) DO UPDATE SET active = TRUE\"",
             )
         planted.forEach { sql ->
             withClue(sql) { audit(mapOf("Planted.kt" to "val sql = $sql")).violations.shouldNotBeEmpty() }
@@ -93,26 +107,45 @@ class WriteTransitionSqlAppendOnlyTest {
         val transitionUpdate = TRANSITION_UPDATE.find(sql)?.value
         val workUpdate = WORK_UPDATE.find(sql) != null
         val workDelete = WORK_DELETE.find(sql) != null
+        val holdUpdate = HOLD_UPDATE.find(sql)?.value
         return when {
             transitionUpdate != null -> classifyTransition(transitionUpdate)
+            holdUpdate != null -> classifyHold(holdUpdate)
             workDelete -> if (sql.contains("AND lease_id = :lease")) "work_delete" else "!work delete without the lease token"
             workUpdate -> if (workUpdateGuarded(sql)) "work_update" else "!work update without lease or claim guard"
             else -> null
         }
     }
 
+    private fun assignedColumns(stmt: String): Set<String> =
+        stmt
+            .substringAfter("SET ")
+            .substringBefore(" WHERE ")
+            .split(", ")
+            .map { it.substringBefore(" =").trim() }
+            .toSet()
+
+    private fun classifyHold(stmt: String): String {
+        val placed = stmt.contains("SET active = TRUE") && RELEASE_COLUMNS.all { stmt.contains("$it = NULL") }
+        val where = stmt.substringAfter(" WHERE ", "")
+        val released =
+            stmt.contains("SET active = FALSE") &&
+                assignedColumns(stmt) == RELEASE_COLUMNS + "active" &&
+                where.contains("datasource_id = :ds") &&
+                where.contains("active = TRUE")
+        return when {
+            placed && !stmt.contains(" WHERE ") -> "hold_place"
+            released -> "hold_release"
+            else -> "!unguarded write_restore_holds write"
+        }
+    }
+
     private fun classifyTransition(stmt: String): String {
-        val set =
-            stmt
-                .substringAfter("SET ")
-                .substringBefore(" WHERE ")
-                .split(", ")
-                .map { it.substringBefore(" =").trim() }
-                .toSet()
+        val set = assignedColumns(stmt)
         val where = stmt.substringAfter(" WHERE ", "")
         return when {
             set == FINISH_SET && where.contains("transition_id = :id") && where.contains("state = 'pending'") -> "transition_finish"
-            set == EXCHANGE_SET && where.contains("exchanged_at IS NULL") && where.contains("state = 'completed'") -> "transition_exchange"
+            set == EXCHANGE_SET && EXCHANGE_GUARDS.all(where::contains) -> "transition_exchange"
             else -> "!unguarded write_transitions update"
         }
     }
@@ -135,14 +168,18 @@ class WriteTransitionSqlAppendOnlyTest {
         val SINGLE = Regex("\"((?:[^\"\\\\\\n]|\\\\.)*)\"")
         val FORBIDDEN =
             Regex(
-                "(?i)(DELETE\\s+FROM\\s+(?:public\\.)?write_transition(?:s|_fences|_decisions)\\b" +
-                    "|TRUNCATE\\s+(?:TABLE\\s+)?(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|recovery_work)\\b" +
+                "(?i)(DELETE\\s+FROM\\s+(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|restore_holds)\\b" +
+                    "|TRUNCATE\\s+(?:TABLE\\s+)?(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|recovery_work|restore_holds)\\b" +
                     "|UPDATE\\s+(?:public\\.)?write_transition_(?:fences|decisions)\\b)",
             )
         val TRANSITION_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_transitions\\s+SET\\b.*")
         val WORK_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_recovery_work\\b")
         val WORK_DELETE = Regex("(?i)DELETE\\s+FROM\\s+(?:public\\.)?write_recovery_work\\b")
-        val FINISH_SET = setOf("state", "active_revision", "completed_at")
+        val FINISH_SET = setOf("state", "active_revision", "completed_at", "provisioned_fence_key")
         val EXCHANGE_SET = setOf("exchanged_at")
+        val EXCHANGE_GUARDS = listOf("exchanged_at IS NULL", "state = 'completed'", "pg_catalog.clock_timestamp() < proof_expires_at")
+        val HOLD_UPDATE =
+            Regex("(?i)(UPDATE\\s+(?:public\\.)?write_restore_holds\\s+SET\\b|INSERT\\s+INTO\\s+(?:public\\.)?write_restore_holds\\b).*")
+        val RELEASE_COLUMNS = setOf("reactivated_at", "metadata_checkpoint_at", "writer_checkpoint_at", "key_pin_sha256")
     }
 }

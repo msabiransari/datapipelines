@@ -1,0 +1,78 @@
+package co.datapipelines.authorization
+
+import java.util.UUID
+
+/**
+ * The single production definition of every [FenceTarget] (#1285 §A.2, #1286 D5). Admission derives the fences a write
+ * links from here and a transition derives the fences it closes from here, so a closure always meets the admissions it
+ * must stop. Nothing else builds a target by hand.
+ */
+object WriteFenceTargets {
+    fun client(
+        namespace: String,
+        clientId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.CLIENT, listOf(clientId))
+
+    fun principal(
+        namespace: String,
+        principalId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.PRINCIPAL, listOf(principalId))
+
+    fun actor(
+        namespace: String,
+        actorId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.ACTOR, listOf(actorId))
+
+    fun delegation(
+        namespace: String,
+        delegatorId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.DELEGATION, listOf(delegatorId))
+
+    fun session(
+        namespace: String,
+        sid: UUID,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.SESSION, listOf(sid.toString()))
+
+    fun grant(
+        namespace: String,
+        grantId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.GRANT, listOf(grantId))
+
+    /** One grant's use of one operation on one resource; the grant already pins its role and its tenant or workspace. */
+    fun operationBinding(
+        namespace: String,
+        grantId: String,
+        operationId: String,
+        resourceId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.OPERATION_BINDING, listOf(grantId, operationId, resourceId))
+
+    fun upstreamAuthority(
+        namespace: String,
+        providerId: String,
+    ): FenceTarget = FenceTarget(namespace, FenceDimension.UPSTREAM_AUTHORITY, listOf(providerId))
+
+    /**
+     * Every fence one admission links. A delegated caller is a principal of its own, so it is fenced next to the
+     * subject; a human caller already is the subject or the actor.
+     */
+    fun forAdmission(
+        namespace: String,
+        authority: WriteAuthorityContext,
+        grantId: String = authority.roleId,
+        delegatorIds: Set<String> = emptySet(),
+        upstreamAuthorityTargets: Set<FenceTarget> = emptySet(),
+    ): Set<FenceTarget> =
+        buildSet {
+            add(client(namespace, authority.clientId))
+            add(principal(namespace, authority.subjectId))
+            if (authority.callerId != authority.subjectId && authority.callerId != authority.actorId) {
+                add(principal(namespace, authority.callerId))
+            }
+            authority.actorId?.let { add(actor(namespace, it)) }
+            delegatorIds.forEach { add(delegation(namespace, it)) }
+            authority.sid?.let { add(session(namespace, it)) }
+            add(grant(namespace, grantId))
+            add(operationBinding(namespace, grantId, authority.operationId, authority.resourceId))
+            addAll(upstreamAuthorityTargets)
+        }
+}

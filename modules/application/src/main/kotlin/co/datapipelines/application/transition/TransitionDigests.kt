@@ -2,6 +2,7 @@ package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.authorization.CanonicalValue
+import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.ProofPresenter
 import co.datapipelines.authorization.TransitionCommand
@@ -40,13 +41,17 @@ internal class TransitionDigests(
             ),
         )
 
-    /** Pins the action, source and target scope, expected revision, target and the sorted affected fence keys and pins. */
+    /**
+     * Pins the action, source and target scope, expected revision, target, the closed authority, the sorted affected
+     * fence keys and the pins.
+     */
     fun commandDigest(
         commandId: Digest32,
         command: TransitionCommand,
         context: VerifiedTransitionContext,
         sortedFenceKeys: List<Digest32>,
     ): Digest32 {
+        val authority = (command.closure as? ClosureScope.Authority)?.closed()
         val fields =
             mutableListOf<String?>(
                 commandId.hex(),
@@ -58,6 +63,9 @@ internal class TransitionDigests(
                 context.activeTargetRef,
                 command.targetRef,
                 command.expectedRevision.toString(),
+                authority?.namespace,
+                authority?.kind?.wire,
+                authority?.id,
                 sortedFenceKeys.size.toString(),
             )
         sortedFenceKeys.mapTo(fields) { it.hex() }

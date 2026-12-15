@@ -15,12 +15,12 @@ import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.EligibilityEvidence
 import co.datapipelines.authorization.EligibilityVerdict
-import co.datapipelines.authorization.FenceDimension
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.IssuanceGrant
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.ProofPresenter
+import co.datapipelines.authorization.ReductionBinding
 import co.datapipelines.authorization.TargetApplyOutcome
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
@@ -33,9 +33,11 @@ import co.datapipelines.authorization.TransitionTargetApplier
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
+import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteAuthorityContext
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteChannel
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriteSubjectKind
 import co.datapipelines.authorization.WriterLookupOutcome
@@ -44,10 +46,14 @@ import co.datapipelines.authorization.WriterSettlementOutcome
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DelegatingDataSource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.annotation.EnableTransactionManagement
+import java.sql.Connection
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -56,6 +62,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
+import javax.sql.DataSource
 
 /** How a [ControlledWriter] answers for one datasource. */
 internal enum class WriterMode { NORMAL, UNAVAILABLE, QUARANTINE, HANG }
@@ -169,6 +176,19 @@ internal class ScriptedEligibility : TransitionEligibility {
     @Volatile var recheckChanged = false
 
     @Volatile var gatherThrows = false
+
+    @Volatile var recheckThrows = false
+
+    /** How old the observation is when it is returned, on the primary's clock. */
+    @Volatile var observedAge: Duration = Duration.ZERO
+
+    /** When the observed eligibility ends, on the primary's clock. */
+    @Volatile var validUntil: Instant? = null
+
+    /** Runs inside each call, before it answers; tests hold or observe the caller here. */
+    @Volatile var onGather: () -> Unit = {}
+
+    @Volatile var onRecheck: () -> Unit = {}
     val gathers = AtomicInteger()
     val rechecks = AtomicInteger()
     val lastEpochs = AtomicReference<Map<Digest32, Long>>(emptyMap())
@@ -178,11 +198,13 @@ internal class ScriptedEligibility : TransitionEligibility {
         deadline: Instant,
     ): EligibilityEvidence {
         gathers.incrementAndGet()
+        onGather()
         check(!gatherThrows) { "domain hook failed" }
         return if (gatherUnavailable) {
             EligibilityEvidence.Unavailable("domain_unavailable")
         } else {
-            EligibilityEvidence.Observed(Instant.now(), eligible, if (eligible) "eligible" else "relationship_expired")
+            val observedAt = TransitionFixture.databaseNow().minus(observedAge)
+            EligibilityEvidence.Observed(observedAt, eligible, if (eligible) "eligible" else "relationship_expired", validUntil)
         }
     }
 
@@ -194,6 +216,8 @@ internal class ScriptedEligibility : TransitionEligibility {
     ): EligibilityVerdict {
         rechecks.incrementAndGet()
         lastEpochs.set(lockedEpochs)
+        onRecheck()
+        check(!recheckThrows) { "domain hook failed" }
         return when {
             recheckUnavailable -> EligibilityVerdict.Unavailable("domain_unavailable")
             recheckChanged || !eligible -> EligibilityVerdict.Changed("eligibility_changed")
@@ -209,11 +233,19 @@ internal class ScriptedApplier : TransitionTargetApplier {
     val provision = AtomicReference<Set<FenceTarget>>(emptySet())
     val applied = CopyOnWriteArrayList<UUID>()
 
+    /** Runs inside the final transaction before the scripted answer, as a real applier's writes would. */
+    @Volatile var onApply: (TransitionView) -> Unit = {}
+
     override fun apply(
         transition: TransitionView,
         lockedEpochs: Map<Digest32, Long>,
-    ): TargetApplyOutcome =
-        when (mode) {
+    ): TargetApplyOutcome {
+        onApply(transition)
+        return when (mode) {
+            "throws" -> {
+                error("graph store failed")
+            }
+
             "changed" -> {
                 TargetApplyOutcome.Changed("approval_changed")
             }
@@ -227,10 +259,11 @@ internal class ScriptedApplier : TransitionTargetApplier {
                 TargetApplyOutcome.Applied(reopenByAction[transition.action] ?: defaultReopen(transition), provision.get())
             }
         }
+    }
 
     private fun defaultReopen(view: TransitionView): Set<FenceTarget> =
         when (view.action) {
-            TransitionAction.CONTEXT_SWITCH -> setOf(FenceTarget(view.namespace, FenceDimension.SESSION, listOf(view.sid.toString())))
+            TransitionAction.CONTEXT_SWITCH -> setOf(WriteFenceTargets.session(view.namespace, view.sid!!))
             else -> emptySet()
         }
 }
@@ -239,8 +272,12 @@ internal class ScriptedApplier : TransitionTargetApplier {
 internal class CountingIssuance : CredentialIssuance {
     val grants = CopyOnWriteArrayList<IssuanceGrant>()
 
-    override fun authorize(transition: TransitionView): IssuanceGrant =
-        IssuanceGrant(transition.transitionId, transition.pendingRevision, UUID.randomUUID()).also { grants += it }
+    @Volatile var throws = false
+
+    override fun authorize(transition: TransitionView): IssuanceGrant {
+        check(!throws) { "issuer failed" }
+        return IssuanceGrant(transition.transitionId, transition.pendingRevision, UUID.randomUUID()).also { grants += it }
+    }
 }
 
 /**
@@ -277,6 +314,18 @@ internal class ScriptedAuthority : LiveWriteAuthority {
     }
 }
 
+/** A DataSource that counts the connections taken from it: the request pool, observed. */
+internal class CountingDataSource(
+    target: DataSource,
+) : DelegatingDataSource(target) {
+    val leases = AtomicInteger()
+
+    override fun getConnection(): Connection {
+        leases.incrementAndGet()
+        return super.getConnection()
+    }
+}
+
 /**
  * The application-module transition fixture over the shared PostgreSQL metadata database (V73 applied by the shipped
  * migrations), with controlled writer, eligibility, target and issuance adapters.
@@ -286,10 +335,11 @@ internal class TransitionFixture(
     holdListener: RestoreHoldListener? = null,
     lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     clock: Clock = Clock.systemUTC(),
+    workerDataSource: DataSource? = null,
 ) : AutoCloseable {
     val limits: WriteRecoveryLimits = limits
     val lateAuditor: LateCompletionAuditor = lateAuditor
-    val dataSource = SharedPostgres.dataSource()
+    val dataSource = CountingDataSource(SharedPostgres.dataSource())
     val jdbc = NamedParameterJdbcTemplate(dataSource)
     val txManager = DataSourceTransactionManager(dataSource)
     val digests = WriteAdmissionDigests(ByteArray(32) { (it + 41).toByte() })
@@ -325,6 +375,7 @@ internal class TransitionFixture(
                 lateAuditor = lateAuditor,
                 limits = limits,
                 clock = clock,
+                workerDataSource = workerDataSource,
             ),
         )
     val transitions = assembly.transitions
@@ -344,11 +395,11 @@ internal class TransitionFixture(
         contextRevision: Long = 1,
         deadline: Instant = Instant.now().plusSeconds(30),
         extraFences: Set<FenceTarget> = emptySet(),
-    ): co.datapipelines.authorization.WriteAdmissionOutcome {
+    ): WriteAdmissionOutcome {
         val fences = fencesFor(sid, subjectId, grantId) + extraFences
         store.provisionFences(fences.map(digests::fenceKey))
         return store.admit(command(retryKey, sid, subjectId, grantId, datasourceId, contextRevision, deadline, fences)).also {
-            if (it is co.datapipelines.authorization.WriteAdmissionOutcome.Admitted) decisions[retryKey] = it.record.decisionId
+            if (it is WriteAdmissionOutcome.Admitted) decisions[retryKey] = it.record.decisionId
         }
     }
 
@@ -372,35 +423,7 @@ internal class TransitionFixture(
         deadline: Instant = Instant.now().plusSeconds(30),
         fences: Set<FenceTarget> = fencesFor(sid, subjectId, grantId),
     ) = WriteAdmissionCommand(
-        authority =
-            WriteAuthorityContext(
-                callerKind = WriteCallerKind.HUMAN,
-                callerId = subjectId,
-                clientId = CLIENT,
-                subjectId = subjectId,
-                subjectKind = WriteSubjectKind.HUMAN,
-                acting = false,
-                actorId = null,
-                channel = WriteChannel.REST,
-                audience = "dp:business:1",
-                scope = WriteScopeKind.TENANT,
-                tenantId = "tenant-1",
-                workspaceId = null,
-                resourceWorkspaceId = "00000000-0000-4000-8000-000000001286",
-                datasourceId = datasourceId,
-                operationId = "settings.update",
-                version = 1,
-                resourceId = "settings:general",
-                resourceVersion = 1,
-                policyId = "policy-1",
-                policyVersion = 1,
-                roleId = grantId,
-                action = "settings.write",
-                grantRevision = 1,
-                sid = sid,
-                sessionRevision = 1,
-                contextRevision = contextRevision,
-            ),
+        authority = authorityOf(sid, subjectId, grantId, datasourceId, contextRevision),
         retryKey = retryKey,
         method = "PUT",
         concreteTarget = "/settings/general",
@@ -413,13 +436,53 @@ internal class TransitionFixture(
         sid: UUID,
         subjectId: String,
         grantId: String,
-    ): Set<FenceTarget> =
-        setOf(
-            FenceTarget(NAMESPACE, FenceDimension.CLIENT, listOf(CLIENT)),
-            FenceTarget(NAMESPACE, FenceDimension.PRINCIPAL, listOf(subjectId)),
-            FenceTarget(NAMESPACE, FenceDimension.SESSION, listOf(sid.toString())),
-            FenceTarget(NAMESPACE, FenceDimension.GRANT, listOf(grantId)),
-        )
+    ): Set<FenceTarget> = WriteFenceTargets.forAdmission(NAMESPACE, authorityOf(sid, subjectId, grantId))
+
+    /** Admits a write of exactly [authority], linking the fences production derives for it and for [delegatorIds]. */
+    fun admitAs(
+        retryKey: String,
+        authority: WriteAuthorityContext,
+        delegatorIds: Set<String> = emptySet(),
+    ): WriteAdmissionOutcome {
+        val fences = WriteFenceTargets.forAdmission(NAMESPACE, authority, delegatorIds = delegatorIds)
+        store.provisionFences(fences.map(digests::fenceKey))
+        return store.admit(command(retryKey, fences = fences).copy(authority = authority))
+    }
+
+    fun authorityOf(
+        sid: UUID = SID,
+        subjectId: String = "user-1",
+        grantId: String = "grant-1",
+        datasourceId: String = DATASOURCE,
+        contextRevision: Long = 1,
+    ) = WriteAuthorityContext(
+        callerKind = WriteCallerKind.HUMAN,
+        callerId = subjectId,
+        clientId = CLIENT,
+        subjectId = subjectId,
+        subjectKind = WriteSubjectKind.HUMAN,
+        acting = false,
+        actorId = null,
+        channel = WriteChannel.REST,
+        audience = "dp:business:1",
+        scope = WriteScopeKind.TENANT,
+        tenantId = "tenant-1",
+        workspaceId = null,
+        resourceWorkspaceId = "00000000-0000-4000-8000-000000001286",
+        datasourceId = datasourceId,
+        operationId = OPERATION,
+        version = 1,
+        resourceId = RESOURCE,
+        resourceVersion = 1,
+        policyId = "policy-1",
+        policyVersion = 1,
+        roleId = grantId,
+        action = "settings.write",
+        grantRevision = 1,
+        sid = sid,
+        sessionRevision = 1,
+        contextRevision = contextRevision,
+    )
 
     fun switchCommand(
         retryId: String = "switch-1",
@@ -492,6 +555,69 @@ internal class TransitionFixture(
             ORIGINAL_PROOF,
         )
 
+    /** A System administrator, instance-scoped unless [workspaceId] narrows it. */
+    fun systemAdmin(workspaceId: String? = null) =
+        admin().copy(
+            audience = TransitionAudience.SYSTEM,
+            namespace = "system",
+            scope = if (workspaceId == null) WriteScopeKind.SYSTEM else WriteScopeKind.WORKSPACE,
+            workspaceId = workspaceId,
+            activeTargetRef = "system",
+        )
+
+    fun invalidation(
+        retryId: String,
+        closure: ClosureScope.Authority,
+    ) = TransitionCommand(
+        TransitionAction.AUTHORITY_INVALIDATION,
+        retryId,
+        closure,
+        1,
+        "authority:${closure.ids.first()}",
+        TransitionPins(closure.ids.first(), 1, targetId = closure.ids.first()),
+    )
+
+    fun reduction(
+        retryId: String,
+        vararg bindings: ReductionBinding,
+    ) = TransitionCommand(
+        TransitionAction.ACCESS_REDUCTION,
+        retryId,
+        ClosureScope.Reduction(bindings.toSet()),
+        1,
+        "graph:8",
+        TransitionPins(
+            "graph:7",
+            1,
+            targetRevision = 8,
+            grantPins = listOf("grant-1"),
+            operationPins = listOf(OPERATION),
+            approvalId = "ap-1",
+        ),
+    )
+
+    /** An acting start from the operator session [sid], whose approval ends at [expiresAt] on the primary's clock. */
+    fun actingStart(
+        retryId: String,
+        sid: UUID,
+        expiresAt: Instant = databaseNow().plusSeconds(ACTING_SECONDS),
+    ) = TransitionCommand(
+        TransitionAction.ACTING_START,
+        retryId,
+        ClosureScope.Session(sid),
+        1,
+        "principal:user-9",
+        TransitionPins(
+            "operator-1",
+            1,
+            targetId = "user-9",
+            targetRevision = 1,
+            grantPins = listOf("impersonate"),
+            delegationId = "d-1",
+            expiresAt = expiresAt,
+        ),
+    )
+
     fun presenter(
         context: VerifiedTransitionContext,
         proof: Digest32 = context.verifiedProofDigest,
@@ -529,12 +655,32 @@ internal class TransitionFixture(
         val ADMIN_SID: UUID = UUID.fromString("40000000-0000-4000-8000-000000009999")
         val ORIGINAL_PROOF: Digest32 = Digest32.of(ByteArray(32) { 0x5a })
 
-        fun sessionFence(sid: UUID = SID) = FenceTarget(NAMESPACE, FenceDimension.SESSION, listOf(sid.toString()))
+        const val OPERATION = "settings.update"
+        const val RESOURCE = "settings:general"
+        private const val ACTING_SECONDS = 600L
+
+        /** The binding every write of [grantId] admitted by this fixture links. */
+        fun binding(
+            grantId: String = "grant-1",
+            operationId: String = OPERATION,
+            revision: Long = 2,
+        ) = ReductionBinding(grantId, operationId, RESOURCE, revision)
+
+        fun sessionFence(sid: UUID = SID) = WriteFenceTargets.session(NAMESPACE, sid)
+
+        /** The primary's own clock, read outside the request pool. */
+        fun databaseNow(): Instant =
+            requireNotNull(SharedPostgres.ownerJdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime::class.java)).toInstant()
+
+        /** Waits on the primary's clock, never on a sleep the database did not observe. */
+        fun awaitDatabasePast(instant: Instant) {
+            while (!databaseNow().isAfter(instant)) Thread.onSpinWait()
+        }
 
         fun truncateAll() {
             SharedPostgres.ownerJdbc.execute(
-                "TRUNCATE TABLE write_recovery_work, write_transition_decisions, write_transition_fences, write_transitions, " +
-                    "write_admission_fences, write_admissions, write_fences",
+                "TRUNCATE TABLE write_restore_holds, write_recovery_work, write_transition_decisions, write_transition_fences, " +
+                    "write_transitions, write_admission_fences, write_admissions, write_fences",
             )
         }
     }

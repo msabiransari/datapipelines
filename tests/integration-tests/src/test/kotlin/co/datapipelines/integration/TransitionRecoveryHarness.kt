@@ -12,9 +12,8 @@ import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.EligibilityEvidence
 import co.datapipelines.authorization.EligibilityVerdict
-import co.datapipelines.authorization.FenceDimension
-import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.IssuanceGrant
+import co.datapipelines.authorization.ReductionBinding
 import co.datapipelines.authorization.TargetApplyOutcome
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
@@ -26,6 +25,7 @@ import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionRecord
 import co.datapipelines.authorization.WriteCallerKind
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -34,6 +34,7 @@ import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -46,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class TransitionRecoveryHarness : AutoCloseable {
     val base = WriteAdmissionContractHarness()
-    val eligibility = LiveEligibility()
+    val eligibility = LiveEligibility(::databaseNow)
     val issuance = LiveIssuance()
 
     init {
@@ -73,8 +74,8 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         base.metadataAdminConnection().use { conn ->
             conn.createStatement().use {
                 it.execute(
-                    "TRUNCATE TABLE write_recovery_work, write_transition_decisions, write_transition_fences, write_transitions, " +
-                        "write_admission_fences, write_admissions, write_fences, test_live_grants",
+                    "TRUNCATE TABLE write_restore_holds, write_recovery_work, write_transition_decisions, write_transition_fences, " +
+                        "write_transitions, write_admission_fences, write_admissions, write_fences, test_live_grants",
                 )
             }
         }
@@ -211,6 +212,44 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         sid: UUID = WriteAdmissionContractHarness.DEFAULT_SESSION_ID,
     ) = TransitionCommand(TransitionAction.LOGOUT, retryId, ClosureScope.Session(sid), 1, "session:$sid", TransitionPins("tenant-1", 1))
 
+    fun admin() =
+        browser().copy(
+            subjectId = "admin-1",
+            callerId = "admin-1",
+            sid = ADMIN_SESSION_ID,
+            scope = WriteScopeKind.BUSINESS,
+            tenantId = null,
+            activeTargetRef = "graph:7",
+        )
+
+    fun reduction(
+        retryId: String,
+        vararg bindings: ReductionBinding,
+    ) = TransitionCommand(
+        TransitionAction.ACCESS_REDUCTION,
+        retryId,
+        ClosureScope.Reduction(bindings.toSet()),
+        1,
+        "graph:8",
+        TransitionPins(
+            "graph:7",
+            1,
+            targetRevision = 8,
+            grantPins = listOf("grant-1"),
+            operationPins = listOf("settings.update"),
+            approvalId = "ap-1",
+        ),
+    )
+
+    /** The metadata primary's clock: evidence is judged on it, so evidence is stamped with it. */
+    fun databaseNow(): Instant =
+        base.metadataAdminConnection().use { conn ->
+            conn.createStatement().executeQuery("SELECT clock_timestamp()").use { rs ->
+                rs.next()
+                rs.getObject(1, OffsetDateTime::class.java).toInstant()
+            }
+        }
+
     fun metadataCount(
         table: String,
         where: String = "TRUE",
@@ -233,13 +272,17 @@ internal class TransitionRecoveryHarness : AutoCloseable {
     }
 
     /** Controlled domain eligibility (#1300 owns the live hook): eligible unless the test says otherwise. */
-    class LiveEligibility : TransitionEligibility {
+    class LiveEligibility(
+        clock: () -> Instant,
+    ) : TransitionEligibility {
+        private val clock: () -> Instant = clock
+
         @Volatile var eligible = true
 
         override fun gather(
             transition: TransitionView,
             deadline: Instant,
-        ): EligibilityEvidence = EligibilityEvidence.Observed(Instant.now(), eligible, if (eligible) "eligible" else "relationship_expired")
+        ): EligibilityEvidence = EligibilityEvidence.Observed(clock(), eligible, if (eligible) "eligible" else "relationship_expired")
 
         override fun recheck(
             transition: TransitionView,
@@ -258,7 +301,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
             TargetApplyOutcome.Applied(
                 reopen =
                     if (transition.action == TransitionAction.CONTEXT_SWITCH) {
-                        setOf(FenceTarget(transition.namespace, FenceDimension.SESSION, listOf(transition.sid.toString())))
+                        setOf(WriteFenceTargets.session(transition.namespace, requireNotNull(transition.sid)))
                     } else {
                         emptySet()
                     },
@@ -275,6 +318,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
     companion object {
         /** The namespace of [WriteAdmissionContractHarness.defaultFences]. */
         const val NAMESPACE = "business:1"
+        val ADMIN_SESSION_ID: UUID = UUID.fromString("40000000-0000-4000-8000-000000009999")
         const val WORKER_POOL_SIZE = 4
         const val WORKER_CHECKOUT_MS = 2_000L
         val ORIGINAL_PROOF: Digest32 = Digest32.of(ByteArray(32) { 0x33 })
