@@ -26,10 +26,13 @@ import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ExecutorDispatcher
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.typesystem.Dialect
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
@@ -150,6 +153,54 @@ class WriteAdmissionStoreIntegrationTest {
             staleAuthority.set(false)
             authorityUnavailable.set(true)
             store.admit(sampleCommand("unavail-1")).shouldBeInstanceOf<WriteAdmissionOutcome.Unavailable>()
+        }
+    }
+
+    @Test
+    fun `a retry reads progress and closed fences within its deadline, and replays only what may be disclosed`() {
+        createSpringContext().use { appCtx ->
+            val store = appCtx.getBean(WriteAdmissionStore::class.java)
+            val digests = appCtx.getBean(WriteAdmissionRuntimeFactory::class.java).digests
+            store.provisionFences(baseFenceTargets.map(digests::fenceKey))
+            val command = sampleCommand("progress-1")
+            val id =
+                store
+                    .admit(command)
+                    .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                    .record.decisionId
+            val later = Instant.now().plusSeconds(20)
+
+            store.readProgress(id, later)?.let { it.record.decisionId to it.anyFenceClosed } shouldBe (id to false)
+            store.readProgress(UUID.randomUUID(), later) shouldBe null
+            shouldThrow<RuntimeException> { store.readProgress(id, Instant.now()) }
+            disclosureAllowed.set(false)
+            store.admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+
+            store.close(UUID.randomUUID(), mapOf(digests.fenceKey(sessionFence) to 1L)).shouldBeInstanceOf<WriteCloseOutcome.Closed>()
+            store.readProgress(id, later)?.anyFenceClosed shouldBe true
+        }
+    }
+
+    @Test
+    fun `the verifier names what drifted from the installed contract`() {
+        val verifier = WriterSettlementVerifier()
+        for ((sql, reason) in WRITER_DRIFTS) {
+            onWriter(sql)
+            val report = verifier.verifyEndpoint(writerScratch.jdbcUrl, WRITER_RUNTIME_USER, WRITER_RUNTIME_PASSWORD)
+            onWriter("DROP SCHEMA IF EXISTS dp_settlement CASCADE", WriterSettlementPackage.installSql())
+            withClue(sql) {
+                report.compatibility.status shouldBe WriterCompatibilityStatus.INCOMPATIBLE
+                report.compatibility.reason.orEmpty() shouldStartWith reason
+            }
+        }
+        val asOwner = verifier.verifyEndpoint(writerScratch.jdbcUrl, writerScratch.username, writerScratch.password)
+        asOwner.compatibility.reason shouldBe "not_the_runtime_login"
+        verifier.verifyEndpoint(writerScratch.jdbcUrl, WRITER_RUNTIME_USER, WRITER_RUNTIME_PASSWORD).isCompatible.shouldBeTrue()
+    }
+
+    private fun onWriter(vararg statements: String) {
+        DriverManager.getConnection(writerScratch.jdbcUrl, writerScratch.username, writerScratch.password).use { conn ->
+            conn.createStatement().use { stmt -> statements.forEach(stmt::execute) }
         }
     }
 
@@ -522,6 +573,18 @@ class WriteAdmissionStoreIntegrationTest {
         private val grantFence = FenceTarget("business:1", FenceDimension.GRANT, listOf("grant-1"))
         private val bindingFence = FenceTarget("business:1", FenceDimension.OPERATION_BINDING, listOf("grant-1", "settings.update"))
         private val baseFenceTargets = setOf(clientFence, principalFence, sessionFence, grantFence, bindingFence)
+
+        private val WRITER_DRIFTS =
+            listOf(
+                "CREATE TABLE dp_settlement.extra (id INT)" to "relations_mismatch",
+                "CREATE TYPE dp_settlement.extra AS ENUM ('a')" to "unexpected_objects",
+                "GRANT SELECT (outcome) ON dp_settlement.receipts TO $WRITER_RUNTIME_USER" to "columns_mismatch",
+                "ALTER TABLE dp_settlement.receipts DROP CONSTRAINT chk_dp_settlement_receipts_digest_len" to "constraints_mismatch",
+                "ALTER TABLE dp_settlement.receipts DISABLE TRIGGER USER" to "triggers_mismatch",
+                "ALTER FUNCTION dp_settlement.lookup(UUID, BYTEA) SET work_mem = '1MB'" to "routines_meta_mismatch",
+                "GRANT INSERT ON dp_settlement.receipts TO $WRITER_RUNTIME_USER" to "runtime_rights:",
+                "DROP SCHEMA dp_settlement CASCADE" to "schema_missing",
+            )
 
         private val allowAuthority = AtomicBoolean(true)
         private val staleAuthority = AtomicBoolean(false)

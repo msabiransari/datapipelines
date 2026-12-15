@@ -13,11 +13,16 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessResourceFailureException
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Retry, dispatch-time authority and post-commit paths of [SettledLocalWriteExecutor] (#1285 §A.3). */
 class SettledWriteRecoveryTest {
@@ -188,6 +193,35 @@ class SettledWriteRecoveryTest {
             every { writer.connection.commit() } throws java.sql.SQLException("refused", "08006")
             writer.execute(AdmissionSamples.admitted()) { _, _ -> DomainWriteStep.Applied(receipt) } shouldBe
                 SettledWriteExecutionOutcome.OutcomeUnknown(writer.current.decisionId, "commit_refused")
+        }
+    }
+
+    @Test
+    fun `a cancelled caller rolls the write back and sees the cancellation`() {
+        ScriptedWriter().activated().use { writer ->
+            writer.answers("claimed")
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val admitted = AdmissionSamples.admitted()
+            writer.current = admitted.record
+            runBlocking {
+                val running =
+                    async(Dispatchers.IO + SupervisorJob()) {
+                        writer.executor.dispatch(admitted) { _, _ ->
+                            entered.countDown()
+                            check(release.await(5, TimeUnit.SECONDS))
+                            DomainWriteStep.Applied(receipt)
+                        }
+                    }
+                check(entered.await(5, TimeUnit.SECONDS))
+                running.cancel()
+                release.countDown()
+                running.join()
+                running.isCancelled shouldBe true
+            }
+            verify(atLeast = 1) { writer.connection.rollback() }
+            verify(exactly = 0) { writer.connection.commit() }
+            verify(exactly = 0) { writer.store.recordTerminalOutcome(any(), any(), any()) }
         }
     }
 
