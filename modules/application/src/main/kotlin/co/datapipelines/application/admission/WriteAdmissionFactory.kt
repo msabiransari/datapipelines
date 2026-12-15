@@ -1,24 +1,18 @@
 package co.datapipelines.application.admission
 
 import co.datapipelines.authorization.LiveWriteAuthority
-import co.datapipelines.authorization.WriteAdmissionRecord
-import co.datapipelines.datasources.Datasource
+import co.datapipelines.authorization.WriteAdmissionCommand
+import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteAuthorityContext
 import co.datapipelines.datasources.DatasourceRegistry
-import co.datapipelines.datasources.DeleteResult
-import co.datapipelines.datasources.TestResult
-import co.datapipelines.datasources.ValidationResult
-import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.executor.CommitLedger
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ExecutorDispatcher
 import co.datapipelines.executor.ExecutorMetrics
-import co.datapipelines.typesystem.Dialect
 import kotlinx.coroutines.runBlocking
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import java.sql.Connection
-import java.sql.DriverManager
 import java.time.Clock
-import java.util.Properties
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,6 +63,9 @@ data class PostgresWriterFixtureSpec(
     val loseCommitAck: Boolean = false,
     val maxThreads: Int = DEFAULT_FIXTURE_THREADS,
     val sharedLeaseCounter: AtomicInteger = AtomicInteger(0),
+    val activateOnCreate: Boolean = true,
+    val controls: WriterFixtureControls = WriterFixtureControls(),
+    val barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
 ) {
     companion object {
         const val DEFAULT_FIXTURE_THREADS = 24
@@ -98,9 +95,17 @@ class SettledWriteTestFixture internal constructor(
 
     /** Blocking bridge over [SettledLocalWriteExecutor.execute] for non-coroutine callers/tests. */
     fun executeBlocking(
-        admission: WriteAdmissionRecord,
+        admitted: WriteAdmissionOutcome.Admitted,
+        currentAuthority: WriteAuthorityContext = admitted.record.authority,
+        operationDeadline: Instant = admitted.record.deadlineAt,
         operation: SettledDomainOperation,
-    ): SettledWriteExecutionOutcome = runBlocking { executor.execute(admission, operation) }
+    ): SettledWriteExecutionOutcome = runBlocking { executor.execute(admitted, operation, currentAuthority, operationDeadline) }
+
+    /** Blocking bridge over [SettledLocalWriteExecutor.admitAndExecute]. */
+    fun admitAndExecuteBlocking(
+        command: WriteAdmissionCommand,
+        operation: SettledDomainOperation,
+    ): AdmittedWriteResult = runBlocking { executor.admitAndExecute(command, operation) }
 
     override fun close() {
         dispatcher.close()
@@ -134,37 +139,37 @@ object WriteAdmissionFixtureFactory {
         runtimeFactory: WriteAdmissionRuntimeFactory,
         registry: DatasourceRegistry,
         bindings: WriterBindingResolver,
+        barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
     ): PostgresWriterSettlement =
         PostgresWriterSettlement(
             registry = registry,
             bindings = bindings,
             verifier = runtimeFactory.verifier,
             clock = runtimeFactory.clock,
+            barrier = barrier,
         )
 
     /** Creates a [SettledLocalWriteExecutor] wrapping DAG's `LocalWriteTransaction`. */
     fun createExecutor(
         store: WriteAdmissionStore,
         liveAuthority: LiveWriteAuthority,
-        registry: DatasourceRegistry,
-        bindings: WriterBindingResolver,
         settlement: PostgresWriterSettlement,
         metrics: ExecutorMetrics,
         dispatcher: ExecutorDispatcher,
         commitLedger: CommitLedger = CommitLedger.NONE,
         clock: Clock = Clock.systemUTC(),
+        barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
         lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     ): SettledLocalWriteExecutor =
         SettledLocalWriteExecutor(
             admissionStore = store,
             liveAuthority = liveAuthority,
-            registry = registry,
-            bindings = bindings,
             settlement = settlement,
             metrics = metrics,
             dispatcher = dispatcher,
             commitLedger = commitLedger,
             clock = clock,
+            barrier = barrier,
             lateAuditor = lateAuditor,
         )
 
@@ -178,22 +183,12 @@ object WriteAdmissionFixtureFactory {
         liveAuthority: LiveWriteAuthority,
         spec: PostgresWriterFixtureSpec,
     ): SettledWriteTestFixture {
-        val ds =
-            Datasource(
-                name = spec.registrationName,
-                displayName = spec.registrationName,
-                dialect = Dialect.POSTGRES,
-                jdbcUrl = spec.jdbcUrl,
-                username = spec.username,
-                secret = spec.password,
-                queryTimeoutSeconds = DEFAULT_QUERY_TIMEOUT_SECONDS,
-            )
-        val pool = DirectPostgresFixturePool(spec)
-        val registry = SingleWriterDatasourceRegistry(spec.workspaceId, ds, pool)
+        val registry = FixtureWriterRegistry(spec)
         val bindings =
             WriterBindingResolver { dsId ->
                 if (dsId == spec.datasourceId) {
-                    RegisteredWriterBinding(dsId, spec.workspaceId, spec.registrationName, spec.expectedIdentity)
+                    val name = spec.controls.boundRegistrationName ?: spec.registrationName
+                    RegisteredWriterBinding(dsId, spec.workspaceId, name, spec.expectedIdentity)
                 } else {
                     null
                 }
@@ -213,91 +208,20 @@ object WriteAdmissionFixtureFactory {
                 override fun recordResultUnavailable(executionId: UUID): Boolean = true
             }
         val dispatcher = ExecutorDispatcher.forConfig(ExecutorConfig(), maxThreads = spec.maxThreads)
-        val settlement = createSettlement(runtimeFactory, registry, bindings)
+        val settlement = createSettlement(runtimeFactory, registry, bindings, spec.barrier)
+        if (spec.activateOnCreate) settlement.verifyForActivation(spec.datasourceId)
         val executor =
             createExecutor(
                 store = store,
                 liveAuthority = liveAuthority,
-                registry = registry,
-                bindings = bindings,
                 settlement = settlement,
                 metrics = ExecutorMetrics.inMemory(),
                 dispatcher = dispatcher,
                 commitLedger = ledger,
                 clock = runtimeFactory.clock,
+                barrier = spec.barrier,
                 lateAuditor = spec.lateAuditor,
             )
         return SettledWriteTestFixture(settlement, executor, dispatcher, spec.sharedLeaseCounter)
-    }
-
-    private const val DEFAULT_QUERY_TIMEOUT_SECONDS = 5
-
-    private class CommitAckLossConnection(
-        private val delegate: Connection,
-    ) : Connection by delegate {
-        override fun commit() {
-            delegate.commit()
-            throw java.sql.SQLException("Simulated lost commit acknowledgement", "08006")
-        }
-    }
-
-    private class DirectPostgresFixturePool(
-        private val spec: PostgresWriterFixtureSpec,
-    ) : ConnectionPool {
-        override val name: String = spec.registrationName
-
-        override fun leaseConnection(): Connection {
-            spec.sharedLeaseCounter.incrementAndGet()
-            val props =
-                Properties().apply {
-                    setProperty("user", spec.username)
-                    setProperty("password", spec.password)
-                }
-            val raw = DriverManager.getConnection(spec.jdbcUrl, props)
-            return if (spec.loseCommitAck) CommitAckLossConnection(raw) else raw
-        }
-
-        override fun close() = Unit
-    }
-
-    private class SingleWriterDatasourceRegistry(
-        private val workspaceId: UUID,
-        private val datasource: Datasource,
-        private val pool: ConnectionPool,
-    ) : DatasourceRegistry {
-        override fun list(dialect: Dialect?): List<Datasource> =
-            if (dialect == null || dialect == datasource.dialect) listOf(datasource) else emptyList()
-
-        override fun get(name: String): Datasource? = if (name == datasource.name) datasource else null
-
-        override fun getVisible(
-            name: String,
-            workspaceId: UUID,
-        ): Datasource? = if (name == datasource.name && workspaceId == this.workspaceId) datasource else null
-
-        override fun getLive(name: String): Datasource? = get(name)
-
-        override fun getVisibleLive(
-            name: String,
-            workspaceId: UUID,
-        ): Datasource? = getVisible(name, workspaceId)
-
-        override fun isReadonlyLive(name: String): Boolean? = if (name == datasource.name) false else null
-
-        override fun exists(name: String): Boolean = name == datasource.name
-
-        override fun save(
-            datasource: Datasource,
-            actor: UUID,
-        ): Datasource = error("fixture registry is read-only")
-
-        override fun validate(datasource: Datasource): ValidationResult = error("fixture registry does not validate")
-
-        override fun delete(name: String): DeleteResult = error("fixture registry is read-only")
-
-        override fun testConnection(name: String): TestResult? = error("fixture registry does not test")
-
-        override fun poolFor(datasource: Datasource): ConnectionPool =
-            if (datasource.name == this.datasource.name) pool else error("unknown fixture datasource ${datasource.name}")
     }
 }

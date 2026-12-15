@@ -47,7 +47,6 @@ import org.springframework.transaction.annotation.EnableTransactionManagement
 import java.sql.DriverManager
 import java.time.Clock
 import java.time.Instant
-import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -173,35 +172,37 @@ class WriteAdmissionStoreIntegrationTest {
                 val settlement = WriteAdmissionFixtureFactory.createSettlement(runtimeFactory, registry, bindings)
                 settlement.verifyForActivation(DATASOURCE_ID).compatibility.status shouldBe WriterCompatibilityStatus.OK
 
-                val executor = buildExecutor(store, registry, bindings, settlement)
+                val executor = buildExecutor(store, settlement)
 
-                val adm1 = store.admit(sampleCommand("exec-commit")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm1 = store.admit(sampleCommand("exec-commit")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 val receipt1 = UUID.randomUUID()
                 executor
-                    .execute(adm1) { _, _ -> DomainWriteStep.Applied(receipt1) }
+                    .dispatch(adm1) { _, _ -> DomainWriteStep.Applied(receipt1) }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
                     .receiptRef shouldBe receipt1
-                settlement.lookup(adm1.decisionId, adm1.commandDigest, DATASOURCE_ID, fixedNow.plusSeconds(30)) shouldBe
+                settlement.lookup(adm1.record.decisionId, adm1.record.commandDigest, DATASOURCE_ID, Instant.now().plusSeconds(30)) shouldBe
                     WriterLookupOutcome.Found(WriterSettlementOutcome.Committed(receipt1))
 
                 executor
-                    .execute(store.findAdmission(adm1.decisionId)!!) { _, _ -> error("must not re-run") }
+                    .dispatch(
+                        WriteAdmissionOutcome.Admitted(store.findAdmission(adm1.record.decisionId)!!, replayed = true),
+                    ) { _, _ -> error("must not re-run") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
                     .replayed
                     .shouldBeTrue()
 
-                val adm2 = store.admit(sampleCommand("exec-refuse")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm2 = store.admit(sampleCommand("exec-refuse")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 val receipt2 = UUID.randomUUID()
                 executor
-                    .execute(adm2) { _, _ -> DomainWriteStep.Refused(receipt2) }
+                    .dispatch(adm2) { _, _ -> DomainWriteStep.Refused(receipt2) }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Refused>()
                     .receiptRef shouldBe receipt2
 
-                val adm3 = store.admit(sampleCommand("exec-cancel")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
-                settlement.settle(adm3.decisionId, adm3.commandDigest, DATASOURCE_ID, adm3.deadlineAt) shouldBe
+                val adm3 = store.admit(sampleCommand("exec-cancel")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                settlement.settle(adm3.record.decisionId, adm3.record.commandDigest, DATASOURCE_ID, adm3.record.deadlineAt) shouldBe
                     WriterSettlementOutcome.Cancelled
                 executor
-                    .execute(adm3) { _, _ -> error("must not run after cancel") }
+                    .dispatch(adm3) { _, _ -> error("must not run after cancel") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Cancelled>()
             }
         }
@@ -219,25 +220,26 @@ class WriteAdmissionStoreIntegrationTest {
                 val registry = writerDatasourceRegistry()
                 val bindings = WriterBindingResolver { RegisteredWriterBinding(DATASOURCE_ID, workspaceId, "writer_pg") }
                 val settlement = WriteAdmissionFixtureFactory.createSettlement(runtimeFactory, registry, bindings)
-                val executor = buildExecutor(store, registry, bindings, settlement)
+                settlement.verifyForActivation(DATASOURCE_ID).isCompatible.shouldBeTrue()
+                val executor = buildExecutor(store, settlement)
 
-                val adm4 = store.admit(sampleCommand("exec-revoke-late")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm4 = store.admit(sampleCommand("exec-revoke-late")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 val receipt4 = UUID.randomUUID()
                 val res4 =
-                    executor.execute(adm4) { _, _ ->
+                    executor.dispatch(adm4) { _, _ ->
                         disclosureAllowed.set(false)
                         DomainWriteStep.Applied(receipt4)
                     }
                 res4.shouldBeInstanceOf<SettledWriteExecutionOutcome.Denied>().lateCompletionRecorded.shouldBeTrue()
-                lateAudits.single().first shouldBe adm4.decisionId
+                lateAudits.single().first shouldBe adm4.record.decisionId
                 lateAudits.single().third.shouldBeTrue()
 
                 disclosureAllowed.set(true)
-                val adm5 = store.admit(sampleCommand("exec-fail")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm5 = store.admit(sampleCommand("exec-fail")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 executor
-                    .execute(adm5) { _, _ -> throw IllegalStateException("boom") }
+                    .dispatch(adm5) { _, _ -> throw IllegalStateException("boom") }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.FailedRolledBack>()
-                settlement.lookup(adm5.decisionId, adm5.commandDigest, DATASOURCE_ID, fixedNow.plusSeconds(30)) shouldBe
+                settlement.lookup(adm5.record.decisionId, adm5.record.commandDigest, DATASOURCE_ID, Instant.now().plusSeconds(30)) shouldBe
                     WriterLookupOutcome.NotFound
             }
         }
@@ -262,7 +264,7 @@ class WriteAdmissionStoreIntegrationTest {
                 )
             WriteAdmissionFixtureFactory.createPostgresFixture(runtimeFactory, store, stubAuthority, spec).use { fixture ->
                 fixture.resetLeaseCount()
-                val adm = store.admit(sampleCommand("fix-ok")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm = store.admit(sampleCommand("fix-ok")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 val receipt = UUID.randomUUID()
                 fixture
                     .executeBlocking(adm) { _, _ -> DomainWriteStep.Applied(receipt) }
@@ -274,7 +276,7 @@ class WriteAdmissionStoreIntegrationTest {
             WriteAdmissionFixtureFactory
                 .createPostgresFixture(runtimeFactory, store, stubAuthority, spec.copy(loseCommitAck = true))
                 .use { lossy ->
-                    val admLoss = store.admit(sampleCommand("fix-loss")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                    val admLoss = store.admit(sampleCommand("fix-loss")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                     lossy
                         .executeBlocking(admLoss) { _, _ -> DomainWriteStep.Applied(UUID.randomUUID()) }
                         .shouldBeInstanceOf<SettledWriteExecutionOutcome.OutcomeUnknown>()
@@ -293,7 +295,7 @@ class WriteAdmissionStoreIntegrationTest {
                 // Missing fences deny admission; expired deadline returns Unavailable
                 store.admit(sampleCommand("missing-fence")).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
                 store
-                    .admit(sampleCommand("expired-cmd").copy(deadline = fixedNow.minusSeconds(1)))
+                    .admit(sampleCommand("expired-cmd").copy(deadline = Instant.now().minusSeconds(1)))
                     .shouldBeInstanceOf<WriteAdmissionOutcome.Unavailable>()
 
                 // Close validation: empty map / missing fence / stale epoch
@@ -304,25 +306,28 @@ class WriteAdmissionStoreIntegrationTest {
                 store.provisionFences(baseFenceTargets.map(digests::fenceKey))
                 store.close(UUID.randomUUID(), mapOf(sessionKey to 99L)).shouldBeInstanceOf<WriteCloseOutcome.Conflict>()
 
-                val adm = store.admit(sampleCommand("edge-term")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                val adm = store.admit(sampleCommand("edge-term")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
                 val wrongDigest = Digest32.of(ByteArray(32) { 0x55 })
                 store
-                    .recordTerminalOutcome(adm.decisionId, adm.commandDigest, WriterSettlementOutcome.WriterUnavailable("down"))
-                    .shouldBeInstanceOf<TerminalRecordOutcome.StillPending>()
+                    .recordTerminalOutcome(
+                        adm.record.decisionId,
+                        adm.record.commandDigest,
+                        WriterSettlementOutcome.WriterUnavailable("down"),
+                    ).shouldBeInstanceOf<TerminalRecordOutcome.StillPending>()
                 store
-                    .recordTerminalOutcome(adm.decisionId, adm.commandDigest, WriterSettlementOutcome.Quarantined("bad"))
+                    .recordTerminalOutcome(adm.record.decisionId, adm.record.commandDigest, WriterSettlementOutcome.Quarantined("bad"))
                     .shouldBeInstanceOf<TerminalRecordOutcome.Quarantined>()
                 store
-                    .recordTerminalOutcome(adm.decisionId, adm.commandDigest, WriterSettlementOutcome.Cancelled)
+                    .recordTerminalOutcome(adm.record.decisionId, adm.record.commandDigest, WriterSettlementOutcome.Cancelled)
                     .shouldBeInstanceOf<TerminalRecordOutcome.Settled>()
                 store
-                    .recordTerminalOutcome(adm.decisionId, adm.commandDigest, WriterSettlementOutcome.Cancelled)
+                    .recordTerminalOutcome(adm.record.decisionId, adm.record.commandDigest, WriterSettlementOutcome.Cancelled)
                     .shouldBeInstanceOf<TerminalRecordOutcome.AlreadySettled>()
                 store
-                    .recordTerminalOutcome(adm.decisionId, wrongDigest, WriterSettlementOutcome.Cancelled)
+                    .recordTerminalOutcome(adm.record.decisionId, wrongDigest, WriterSettlementOutcome.Cancelled)
                     .shouldBeInstanceOf<TerminalRecordOutcome.Quarantined>()
                 store
-                    .recordTerminalOutcome(UUID.randomUUID(), adm.commandDigest, WriterSettlementOutcome.Cancelled)
+                    .recordTerminalOutcome(UUID.randomUUID(), adm.record.commandDigest, WriterSettlementOutcome.Cancelled)
                     .shouldBeInstanceOf<TerminalRecordOutcome.Quarantined>()
 
                 // Closed fence denies subsequent admit
@@ -346,64 +351,65 @@ class WriteAdmissionStoreIntegrationTest {
                         if (dsId == DATASOURCE_ID) RegisteredWriterBinding(dsId, workspaceId, "writer_pg") else null
                     }
                 val settlement = WriteAdmissionFixtureFactory.createSettlement(runtimeFactory, registry, bindings)
-                val executor = buildExecutor(store, registry, bindings, settlement)
+                val executor = buildExecutor(store, settlement)
 
                 settlement.verifyForActivation("unknown-ds").compatibility.status shouldBe WriterCompatibilityStatus.UNAVAILABLE
+                settlement.verifyForActivation(DATASOURCE_ID).isCompatible.shouldBeTrue()
                 settlement.clearVerifiedCache(DATASOURCE_ID)
-
-                val adm = store.admit(sampleCommand("edge-settle")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
-                val expired = fixedNow.minusSeconds(1)
-                val future = fixedNow.plusSeconds(30)
                 settlement
-                    .settle(adm.decisionId, adm.commandDigest, DATASOURCE_ID, expired)
+                    .lookup(UUID.randomUUID(), Digest32.of(ByteArray(32)), DATASOURCE_ID, Instant.now().plusSeconds(30)) shouldBe
+                    WriterLookupOutcome.WriterUnavailable("writer_pin_missing")
+                settlement.verifyForActivation(DATASOURCE_ID).isCompatible.shouldBeTrue()
+
+                val adm = store.admit(sampleCommand("edge-settle")).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+                val expired = Instant.now().minusSeconds(1)
+                val future = Instant.now().plusSeconds(30)
+                settlement
+                    .settle(adm.record.decisionId, adm.record.commandDigest, DATASOURCE_ID, expired)
                     .shouldBeInstanceOf<WriterSettlementOutcome.WriterUnavailable>()
                 settlement
-                    .lookup(adm.decisionId, adm.commandDigest, DATASOURCE_ID, expired)
+                    .lookup(adm.record.decisionId, adm.record.commandDigest, DATASOURCE_ID, expired)
                     .shouldBeInstanceOf<WriterLookupOutcome.WriterUnavailable>()
                 settlement
-                    .settle(adm.decisionId, adm.commandDigest, "unknown-ds", future)
+                    .settle(adm.record.decisionId, adm.record.commandDigest, "unknown-ds", future)
                     .shouldBeInstanceOf<WriterSettlementOutcome.WriterUnavailable>()
                 settlement
-                    .lookup(adm.decisionId, adm.commandDigest, "unknown-ds", future)
+                    .lookup(adm.record.decisionId, adm.record.commandDigest, "unknown-ds", future)
                     .shouldBeInstanceOf<WriterLookupOutcome.WriterUnavailable>()
 
                 val receipt = UUID.randomUUID()
                 executor
-                    .execute(adm) { _, _ -> DomainWriteStep.Applied(receipt) }
+                    .dispatch(adm) { _, _ -> DomainWriteStep.Applied(receipt) }
                     .shouldBeInstanceOf<SettledWriteExecutionOutcome.Committed>()
                 val wrongDigest = Digest32.of(ByteArray(32) { 0x42 })
                 settlement
-                    .settle(adm.decisionId, wrongDigest, DATASOURCE_ID, future)
+                    .settle(adm.record.decisionId, wrongDigest, DATASOURCE_ID, future)
                     .shouldBeInstanceOf<WriterSettlementOutcome.Quarantined>()
                 settlement
-                    .lookup(adm.decisionId, wrongDigest, DATASOURCE_ID, future)
+                    .lookup(adm.record.decisionId, wrongDigest, DATASOURCE_ID, future)
                     .shouldBeInstanceOf<WriterLookupOutcome.Quarantined>()
-                settlement.settle(adm.decisionId, adm.commandDigest, DATASOURCE_ID, future) shouldBe
+                settlement.settle(adm.record.decisionId, adm.record.commandDigest, DATASOURCE_ID, future) shouldBe
                     WriterSettlementOutcome.Committed(receipt)
 
-                val unknownAdm = adm.copy(authority = adm.authority.copy(datasourceId = "unknown-ds"))
-                executor.execute(unknownAdm) { _, _ -> error("no") }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
-                val expiredAdm = adm.copy(deadlineAt = expired)
-                executor.execute(expiredAdm) { _, _ -> error("no") }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
+                val unknownAdm = adm.copy(record = adm.record.copy(authority = adm.record.authority.copy(datasourceId = "unknown-ds")))
+                executor.dispatch(unknownAdm) { _, _ -> error("no") }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
+                val expiredAdm = adm.copy(record = adm.record.copy(admittedAt = expired.minusSeconds(1), deadlineAt = expired))
+                executor.dispatch(expiredAdm) { _, _ -> error("no") }.shouldBeInstanceOf<SettledWriteExecutionOutcome.Unavailable>()
             }
         }
     }
 
     private fun buildExecutor(
         store: WriteAdmissionStore,
-        registry: DatasourceRegistry,
-        bindings: WriterBindingResolver,
         settlement: PostgresWriterSettlement,
     ): SettledLocalWriteExecutor =
         WriteAdmissionFixtureFactory.createExecutor(
             store = store,
             liveAuthority = stubAuthority,
-            registry = registry,
-            bindings = bindings,
             settlement = settlement,
             metrics = ExecutorMetrics.inMemory(),
             dispatcher = testDispatcher,
-            clock = fixedClock,
+            clock = Clock.systemUTC(),
             lateAuditor = { id, state, suppressed -> lateAudits += Triple(id, state, suppressed) },
         )
 
@@ -413,7 +419,7 @@ class WriteAdmissionStoreIntegrationTest {
         val txManager = DataSourceTransactionManager(ds)
         val digests = WriteAdmissionDigests(ByteArray(32) { (it + 7).toByte() })
         val repo = WriteAdmissionRepository(jdbc)
-        val runtimeFactory = WriteAdmissionRuntimeFactory(jdbc, digests, repo, WriterSettlementVerifier(), fixedClock)
+        val runtimeFactory = WriteAdmissionRuntimeFactory(jdbc, digests, repo, WriterSettlementVerifier(), Clock.systemUTC())
 
         return AnnotationConfigApplicationContext().apply {
             register(TxConfig::class.java)
@@ -454,6 +460,7 @@ class WriteAdmissionStoreIntegrationTest {
             }
         return mockk<DatasourceRegistry>(relaxed = true).also { reg ->
             every { reg.getVisible("writer_pg", workspaceId) } returns ds
+            every { reg.getVisibleLive("writer_pg", workspaceId) } returns ds
             every { reg.get("writer_pg") } returns ds
             every { reg.poolFor(ds) } returns pool
         }
@@ -494,7 +501,7 @@ class WriteAdmissionStoreIntegrationTest {
             method = "PUT",
             concreteTarget = "/settings/general",
             payload = CanonicalValue.Obj(mapOf("theme" to CanonicalValue.Text("light"))),
-            deadline = fixedNow.plusSeconds(30),
+            deadline = Instant.now().plusSeconds(30),
             fenceTargets = baseFenceTargets,
         )
 
@@ -506,8 +513,6 @@ class WriteAdmissionStoreIntegrationTest {
         private const val WRITER_RUNTIME_PASSWORD = "dp_app_writer_rt_pw"
         private const val DATASOURCE_ID = "ds-writer-rev-1"
 
-        private val fixedNow: Instant = Instant.parse("2026-12-15T12:00:00Z")
-        private val fixedClock: Clock = Clock.fixed(fixedNow, ZoneOffset.UTC)
         private val workspaceId = UUID.fromString("00000000-0000-4000-8000-000000000001")
         private val sessionId = UUID.fromString("40000000-0000-4000-8000-000000000001")
 

@@ -1,86 +1,74 @@
 package co.datapipelines.application.admission
 
 import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.WriterCompatibilityStatus
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
-import co.datapipelines.typesystem.Dialect
 import java.sql.Connection
-import java.sql.SQLException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicInteger
 
-/** Resolved registration binding pinning datasource revision and verified database identity. */
-data class RegisteredWriterBinding(
-    val datasourceId: String,
-    val workspaceId: UUID,
-    val registrationName: String,
-    val expectedIdentity: WriterDatabaseIdentity? = null,
-)
+/** Result of acquiring one verified connection for a settled write. */
+internal sealed interface VerifiedLeaseOutcome {
+    data class Leased(
+        val lease: VerifiedWriterLease,
+    ) : VerifiedLeaseOutcome
 
-/** Resolver from immutable `datasource_id` (registration revision binding) to its live writer binding. */
-fun interface WriterBindingResolver {
-    fun resolve(datasourceId: String): RegisteredWriterBinding?
+    data class Refused(
+        val reason: String,
+    ) : VerifiedLeaseOutcome
 }
 
 /**
  * PostgreSQL implementation of [WriterSettlement] (#1285 §A.3).
  *
  * Enforces:
- * - Verified writer contract v1 installation and database identity before any settle or lookup.
- * - Transaction-local `lock_timeout` <= 2 s and `statement_timeout` <= 5 s, each bounded by remaining deadline.
- * - Overall operation deadline spanning connection acquisition, statement execution, and commit.
- * - Never infers cancellation from timeout, lost acknowledgement, or unavailable writer; quarantines digest mismatches.
+ * - An established or explicit registration + database-identity pin before any protected use; a missing,
+ *   closed or drifted pin fails closed and never adopts the writer it finds.
+ * - One leased physical connection per operation: the connection that was verified is the one that settles,
+ *   looks up or is handed to the settled local write.
+ * - One remaining deadline over resolution, pool wait, verification, statements and commit.
+ * - No cancellation inferred from a timeout, a lost acknowledgement or an unavailable writer; a pinned writer
+ *   that answers with another identity, version or digest is quarantined.
  */
 class PostgresWriterSettlement(
     private val registry: DatasourceRegistry,
     private val bindings: WriterBindingResolver,
     private val verifier: WriterSettlementVerifier = WriterSettlementVerifier(),
     private val clock: Clock = Clock.systemUTC(),
+    private val barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
 ) : WriterSettlement {
-    private val verifiedIdentities = ConcurrentHashMap<String, WriterDatabaseIdentity>()
+    private val activations = WriterActivations()
 
-    /** Explicitly verifies and pins a writer registration before activation. */
-    fun verifyForActivation(datasourceId: String): WriterVerificationReport {
-        val binding =
-            bindings.resolve(datasourceId)
-                ?: return WriterVerificationReport(
-                    co.datapipelines.authorization.WriterCompatibilityResult(
-                        co.datapipelines.authorization.WriterCompatibilityStatus.UNAVAILABLE,
-                        reason = "unknown_writer_binding",
-                    ),
-                )
-        val ds =
-            registry.getVisible(binding.registrationName, binding.workspaceId)
-                ?: return WriterVerificationReport(
-                    co.datapipelines.authorization.WriterCompatibilityResult(
-                        co.datapipelines.authorization.WriterCompatibilityStatus.UNAVAILABLE,
-                        reason = "writer_registration_not_visible",
-                    ),
-                )
-        if (ds.dialect != Dialect.POSTGRES) {
-            return WriterVerificationReport(
-                co.datapipelines.authorization.WriterCompatibilityResult(
-                    co.datapipelines.authorization.WriterCompatibilityStatus.INCOMPATIBLE,
-                    reason = "non_postgresql_dialect",
-                ),
-            )
-        }
-        return verifyWithPool(datasourceId, ds, binding.expectedIdentity)
+    /**
+     * Verifies a writer registration and opens its activation, establishing the pin on first success. Any other
+     * result closes the activation and keeps an earlier pin, so a repeated call cannot adopt a swapped database.
+     */
+    fun verifyForActivation(
+        datasourceId: String,
+        timeout: Duration = ACTIVATION_TIMEOUT,
+    ): WriterVerificationReport {
+        val report =
+            WriterOperationSupervisor.run(
+                budget = OperationBudget.ofDuration(clock, timeout),
+                onExpired = { WriterVerificationReport.unavailable("deadline_exceeded") },
+                onFailure = { WriterVerificationReport.unavailable("writer_pool_unavailable") },
+            ) { operation -> activate(operation, datasourceId) }
+        if (!report.isCompatible) activations.close(datasourceId, report.compatibility.reason ?: "writer_incompatible")
+        return report
     }
 
-    /** Clears a cached verified identity (for example after explicit operator restoration). */
+    /**
+     * Forgets the established pin for explicit operator recovery, for example after a reinstall. Protected use
+     * stays refused until [verifyForActivation] establishes the new one.
+     */
     fun clearVerifiedCache(datasourceId: String) {
-        verifiedIdentities.remove(datasourceId)
+        activations.forget(datasourceId)
     }
 
     override fun settle(
@@ -88,272 +76,324 @@ class PostgresWriterSettlement(
         commandDigest: Digest32,
         datasourceId: String,
         deadline: Instant,
-    ): WriterSettlementOutcome {
-        val remainingMs = remainingMillis(deadline)
-        if (remainingMs <= 0L) return WriterSettlementOutcome.WriterUnavailable("deadline_exceeded")
-        val ds =
-            resolveVerifiedDatasource(datasourceId)
-                ?: return WriterSettlementOutcome.WriterUnavailable("writer_incompatible_or_unavailable")
-        return executeBounded(remainingMs, WriterSettlementOutcome.WriterUnavailable("deadline_exceeded")) {
-            settleOnPool(ds, decisionId, commandDigest, deadline)
+    ): WriterSettlementOutcome =
+        WriterOperationSupervisor.run(
+            budget = OperationBudget.until(clock, deadline),
+            onExpired = { committing ->
+                WriterSettlementOutcome.WriterUnavailable(if (committing) "commit_timeout_outcome_unknown" else "deadline_exceeded")
+            },
+            onFailure = { committing ->
+                WriterSettlementOutcome.WriterUnavailable(if (committing) "commit_outcome_unknown" else "writer_unavailable")
+            },
+        ) { operation ->
+            when (val resolved = resolvePinned(datasourceId)) {
+                is PinnedWriter.Refused -> {
+                    WriterSettlementOutcome.WriterUnavailable(resolved.reason)
+                }
+
+                is PinnedWriter.Resolved -> {
+                    onLease(operation, resolved) { conn -> settleOn(operation, conn, resolved, decisionId, commandDigest) }
+                }
+            }
         }
-    }
 
     override fun lookup(
         decisionId: UUID,
         commandDigest: Digest32,
         datasourceId: String,
         deadline: Instant,
-    ): WriterLookupOutcome {
-        val remainingMs = remainingMillis(deadline)
-        if (remainingMs <= 0L) return WriterLookupOutcome.WriterUnavailable("deadline_exceeded")
-        val ds =
-            resolveVerifiedDatasource(datasourceId)
-                ?: return WriterLookupOutcome.WriterUnavailable("writer_incompatible_or_unavailable")
-        return executeBounded(remainingMs, WriterLookupOutcome.WriterUnavailable("deadline_exceeded")) {
-            lookupOnPool(ds, decisionId, commandDigest, deadline)
+    ): WriterLookupOutcome =
+        WriterOperationSupervisor.run(
+            budget = OperationBudget.until(clock, deadline),
+            onExpired = { WriterLookupOutcome.WriterUnavailable("deadline_exceeded") },
+            onFailure = { WriterLookupOutcome.WriterUnavailable("writer_unavailable") },
+        ) { operation ->
+            when (val resolved = resolvePinned(datasourceId)) {
+                is PinnedWriter.Refused -> {
+                    WriterLookupOutcome.WriterUnavailable(resolved.reason)
+                }
+
+                is PinnedWriter.Resolved -> {
+                    onLease(operation, resolved) { conn -> lookupOn(operation, conn, resolved, decisionId, commandDigest) }
+                }
+            }
+        }
+
+    /** Leases and verifies the one connection a settled write will run on, inside the remaining [deadline]. */
+    internal fun acquireVerifiedLease(
+        datasourceId: String,
+        resourceWorkspaceId: String,
+        deadline: Instant,
+    ): VerifiedLeaseOutcome =
+        WriterOperationSupervisor.run(
+            budget = OperationBudget.until(clock, deadline),
+            onExpired = { VerifiedLeaseOutcome.Refused("deadline_exceeded") },
+            onFailure = { VerifiedLeaseOutcome.Refused("writer_unavailable") },
+        ) { operation ->
+            when (val resolved = resolvePinned(datasourceId)) {
+                is PinnedWriter.Refused -> {
+                    VerifiedLeaseOutcome.Refused(resolved.reason)
+                }
+
+                is PinnedWriter.Resolved -> {
+                    if (resolved.binding.workspaceId.toString() != resourceWorkspaceId) {
+                        VerifiedLeaseOutcome.Refused("writer_workspace_mismatch")
+                    } else {
+                        leaseVerified(operation, resolved)
+                    }
+                }
+            }
+        }
+
+    /** True while the live binding and registration still match what [lease] was verified under. */
+    internal fun isRegistrationCurrent(lease: VerifiedWriterLease): Boolean = isCurrent(lease.binding, lease.pin.registration)
+
+    /** Re-reads the version and identity on the verified connection right before it is used. */
+    internal fun identityProblem(
+        operation: WriterOperation,
+        conn: Connection,
+        pin: VerifiedWriterPin,
+    ): String? {
+        val observed = verifier.readVersionAndIdentity(operation, conn)
+        return when {
+            observed == null -> WriterSettlementVerifier.REASON_VERSION_MISMATCH
+            observed.first != WriterSettlementPackage.EXPECTED_WRITER_CONTRACT_VERSION -> WriterSettlementVerifier.REASON_VERSION_MISMATCH
+            observed.second != pin.identity -> WriterSettlementVerifier.REASON_IDENTITY_CHANGED
+            else -> null
         }
     }
 
-    private fun resolveVerifiedDatasource(datasourceId: String): Datasource? {
-        val binding = bindings.resolve(datasourceId) ?: return null
-        val ds = registry.getVisible(binding.registrationName, binding.workspaceId) ?: return null
-        if (ds.dialect != Dialect.POSTGRES) return null
-        val expected = binding.expectedIdentity ?: verifiedIdentities[datasourceId]
-        val report = verifyWithPool(datasourceId, ds, expected)
-        return if (report.isCompatible) ds else null
-    }
-
-    private fun verifyWithPool(
+    private fun activate(
+        operation: WriterOperation,
         datasourceId: String,
-        ds: Datasource,
-        expected: WriterDatabaseIdentity?,
-    ): WriterVerificationReport =
-        try {
-            registry.poolFor(ds).leaseConnection().use { conn ->
-                val report = verifier.verifyConnection(conn, expected)
-                if (report.isCompatible && report.identity != null) {
-                    verifiedIdentities.putIfAbsent(datasourceId, report.identity)
-                }
+    ): WriterVerificationReport {
+        val candidate =
+            when (val resolved = resolveRegistration(datasourceId)) {
+                is RegistrationLookup.Missing -> return WriterVerificationReport.unavailable(resolved.reason)
+                is RegistrationLookup.Found -> resolved
+            }
+        val established = activations.establishedPin(datasourceId)
+        val problem = candidate.registration.shapeProblem() ?: pinProblem(candidate, established)
+        if (problem != null) return WriterVerificationReport.incompatible(problem)
+
+        val report =
+            verifyAndRelease(operation, candidate.datasource, candidate.binding.expectedIdentity ?: established?.identity)
+        val identity = report.identity
+        return when {
+            !report.isCompatible || identity == null -> {
                 report
             }
-        } catch (_: SQLException) {
-            WriterVerificationReport(
-                co.datapipelines.authorization.WriterCompatibilityResult(
-                    co.datapipelines.authorization.WriterCompatibilityStatus.UNAVAILABLE,
-                    reason = "writer_pool_unavailable",
-                ),
-            )
-        } catch (_: RuntimeException) {
-            WriterVerificationReport(
-                co.datapipelines.authorization.WriterCompatibilityResult(
-                    co.datapipelines.authorization.WriterCompatibilityStatus.UNAVAILABLE,
-                    reason = "writer_pool_unavailable",
-                ),
-            )
-        }
 
-    private fun settleOnPool(
-        ds: Datasource,
-        decisionId: UUID,
-        commandDigest: Digest32,
-        deadline: Instant,
-    ): WriterSettlementOutcome =
-        try {
-            registry.poolFor(ds).leaseConnection().use { conn ->
-                runSettleTransaction(conn, decisionId, commandDigest, deadline)
-            }
-        } catch (_: SQLException) {
-            WriterSettlementOutcome.WriterUnavailable("writer_sql_error")
-        } catch (_: RuntimeException) {
-            WriterSettlementOutcome.WriterUnavailable("writer_unavailable")
-        }
-
-    private fun runSettleTransaction(
-        conn: Connection,
-        decisionId: UUID,
-        commandDigest: Digest32,
-        deadline: Instant,
-    ): WriterSettlementOutcome {
-        val initialRemaining = remainingMillis(deadline)
-        if (initialRemaining <= 0L) return WriterSettlementOutcome.WriterUnavailable("deadline_exceeded")
-        val previousAutoCommit = conn.autoCommit
-        conn.autoCommit = false
-        try {
-            applyLocalTimeouts(conn, initialRemaining)
-            val result = callCancel(conn, decisionId, commandDigest)
-            if (remainingMillis(deadline) <= 0L) {
-                rollbackQuietly(conn)
-                return WriterSettlementOutcome.WriterUnavailable("deadline_exceeded_before_commit")
-            }
-            conn.commit()
-            return result
-        } catch (_: SQLException) {
-            rollbackQuietly(conn)
-            return WriterSettlementOutcome.WriterUnavailable("cancel_failed_or_timed_out")
-        } finally {
-            runCatching { conn.autoCommit = previousAutoCommit }
-        }
-    }
-
-    private fun callCancel(
-        conn: Connection,
-        decisionId: UUID,
-        commandDigest: Digest32,
-    ): WriterSettlementOutcome =
-        conn.prepareStatement("SELECT status, outcome, receipt_ref FROM dp_settlement.cancel(?, ?)").use { stmt ->
-            stmt.setObject(1, decisionId)
-            stmt.setBytes(2, commandDigest.bytes())
-            stmt.executeQuery().use { rs ->
-                if (!rs.next()) return WriterSettlementOutcome.Quarantined("empty_cancel_response")
-                mapSettlementRow(
-                    status = rs.getString("status"),
-                    outcome = rs.getString("outcome"),
-                    receiptRef = rs.getObject("receipt_ref", UUID::class.java),
-                )
-            }
-        }
-
-    private fun lookupOnPool(
-        ds: Datasource,
-        decisionId: UUID,
-        commandDigest: Digest32,
-        deadline: Instant,
-    ): WriterLookupOutcome =
-        try {
-            registry.poolFor(ds).leaseConnection().use { conn ->
-                val remaining = remainingMillis(deadline)
-                if (remaining <= 0L) return WriterLookupOutcome.WriterUnavailable("deadline_exceeded")
-                val prevAuto = conn.autoCommit
-                conn.autoCommit = false
-                try {
-                    applyLocalTimeouts(conn, remaining)
-                    val found = callLookup(conn, decisionId, commandDigest)
-                    conn.rollback()
-                    found
-                } finally {
-                    runCatching { conn.autoCommit = prevAuto }
-                }
-            }
-        } catch (_: SQLException) {
-            WriterLookupOutcome.WriterUnavailable("lookup_failed")
-        } catch (_: RuntimeException) {
-            WriterLookupOutcome.WriterUnavailable("writer_unavailable")
-        }
-
-    private fun callLookup(
-        conn: Connection,
-        decisionId: UUID,
-        commandDigest: Digest32,
-    ): WriterLookupOutcome =
-        conn.prepareStatement("SELECT status, outcome, receipt_ref FROM dp_settlement.lookup(?, ?)").use { stmt ->
-            stmt.setObject(1, decisionId)
-            stmt.setBytes(2, commandDigest.bytes())
-            stmt.executeQuery().use(::mapLookupResult)
-        }
-
-    private fun mapLookupResult(rs: java.sql.ResultSet): WriterLookupOutcome {
-        if (!rs.next()) return WriterLookupOutcome.Quarantined("empty_lookup_response")
-        return when (rs.getString("status")) {
-            "not_found" -> WriterLookupOutcome.NotFound
-            "digest_mismatch" -> WriterLookupOutcome.Quarantined("command_digest_mismatch")
-            "found" -> mapFoundLookup(rs.getString("outcome"), rs.getObject("receipt_ref", UUID::class.java))
-            else -> WriterLookupOutcome.Quarantined("unexpected_lookup_status")
-        }
-    }
-
-    private fun mapFoundLookup(
-        outcome: String?,
-        receiptRef: UUID?,
-    ): WriterLookupOutcome {
-        val mapped = mapSettlementRow(status = "existing", outcome = outcome, receiptRef = receiptRef)
-        return if (mapped is WriterSettlementOutcome.Quarantined) {
-            WriterLookupOutcome.Quarantined(mapped.reason)
-        } else {
-            WriterLookupOutcome.Found(mapped)
-        }
-    }
-
-    private fun mapSettlementRow(
-        status: String?,
-        outcome: String?,
-        receiptRef: UUID?,
-    ): WriterSettlementOutcome {
-        if (status == "digest_mismatch") return WriterSettlementOutcome.Quarantined("command_digest_mismatch")
-        return when (outcome) {
-            "committed" -> {
-                receiptRef?.let(WriterSettlementOutcome::Committed)
-                    ?: WriterSettlementOutcome.Quarantined("missing_committed_receipt_ref")
-            }
-
-            "refused" -> {
-                receiptRef?.let(WriterSettlementOutcome::Refused)
-                    ?: WriterSettlementOutcome.Quarantined("missing_refused_receipt_ref")
-            }
-
-            "cancelled" -> {
-                if (receiptRef == null) {
-                    WriterSettlementOutcome.Cancelled
-                } else {
-                    WriterSettlementOutcome.Quarantined("unexpected_cancelled_receipt_ref")
-                }
+            !activations.open(datasourceId, VerifiedWriterPin(candidate.registration, identity)) -> {
+                WriterVerificationReport.incompatible("writer_identity_pin_conflict")
             }
 
             else -> {
-                WriterSettlementOutcome.Quarantined("unexpected_settlement_outcome")
+                report
             }
         }
     }
 
-    private fun applyLocalTimeouts(
-        conn: Connection,
-        remainingMs: Long,
-    ) {
-        val lockMs = minOf(MAX_LOCK_TIMEOUT_MS, remainingMs).coerceAtLeast(1L)
-        val stmtMs = minOf(MAX_STATEMENT_TIMEOUT_MS, remainingMs).coerceAtLeast(1L)
-        conn
-            .prepareStatement("SELECT pg_catalog.set_config('lock_timeout', ?, true), pg_catalog.set_config('statement_timeout', ?, true)")
-            .use { stmt ->
-                stmt.setString(1, "${lockMs}ms")
-                stmt.setString(2, "${stmtMs}ms")
-                stmt.executeQuery().close()
-            }
+    private fun verifyAndRelease(
+        operation: WriterOperation,
+        datasource: Datasource,
+        expectedIdentity: WriterDatabaseIdentity?,
+    ): WriterVerificationReport {
+        val conn = operation.lease(registry.poolFor(datasource))
+        var healthy = false
+        try {
+            return verifier.verifyReadOnly(operation, conn, expectedIdentity).also { healthy = it.connectionAnswered }
+        } finally {
+            operation.release(conn, healthy)
+        }
     }
 
-    private fun <T> executeBounded(
-        timeoutMs: Long,
-        onTimeout: T,
-        block: () -> T,
+    private fun resolvePinned(datasourceId: String): PinnedWriter {
+        val candidate =
+            when (val resolved = resolveRegistration(datasourceId)) {
+                is RegistrationLookup.Missing -> return PinnedWriter.Refused(resolved.reason)
+                is RegistrationLookup.Found -> resolved
+            }
+        val established = activations.establishedPin(datasourceId)
+        val identity = candidate.binding.expectedIdentity ?: established?.identity
+        val problem =
+            when {
+                activations.isClosed(datasourceId) -> "writer_activation_closed"
+                identity == null -> "writer_pin_missing"
+                else -> candidate.registration.shapeProblem() ?: pinProblem(candidate, established)
+            }
+        return if (problem != null || identity == null) {
+            PinnedWriter.Refused(problem ?: "writer_pin_missing")
+        } else {
+            PinnedWriter.Resolved(candidate.binding, candidate.datasource, VerifiedWriterPin(candidate.registration, identity))
+        }
+    }
+
+    private fun resolveRegistration(datasourceId: String): RegistrationLookup {
+        val binding = bindings.resolve(datasourceId) ?: return RegistrationLookup.Missing("unknown_writer_binding")
+        if (binding.datasourceId != datasourceId) return RegistrationLookup.Missing("writer_binding_mismatch")
+        val ds =
+            registry.getVisible(binding.registrationName, binding.workspaceId)
+                ?: return RegistrationLookup.Missing("writer_registration_not_visible")
+        return RegistrationLookup.Found(binding, ds, WriterRegistrationPin.capture(binding.workspaceId, ds))
+    }
+
+    private fun pinProblem(
+        candidate: RegistrationLookup.Found,
+        established: VerifiedWriterPin?,
+    ): String? {
+        val registrationPins = listOfNotNull(candidate.binding.expectedRegistration, established?.registration)
+        val identityPins = listOfNotNull(candidate.binding.expectedIdentity, established?.identity)
+        return when {
+            registrationPins.any { it != candidate.registration } -> REASON_REGISTRATION_CHANGED
+            identityPins.distinct().size > 1 -> "writer_identity_pin_conflict"
+            else -> null
+        }
+    }
+
+    /** Reads the registration live, past any registry cache: a repoint must be seen before the next statement. */
+    private fun isCurrent(
+        binding: RegisteredWriterBinding,
+        registration: WriterRegistrationPin,
+    ): Boolean {
+        if (activations.isClosed(binding.datasourceId) || bindings.resolve(binding.datasourceId) != binding) return false
+        val live = registry.getVisibleLive(binding.registrationName, binding.workspaceId) ?: return false
+        return WriterRegistrationPin.capture(binding.workspaceId, live) == registration
+    }
+
+    /** Leases the operation's one connection for [block]; a connection whose work failed never returns to the pool. */
+    private fun <T> onLease(
+        operation: WriterOperation,
+        writer: PinnedWriter.Resolved,
+        block: (Connection) -> T,
     ): T {
-        val future = SETTLE_THREADS.submit<T> { block() }
-        return try {
-            future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-        } catch (_: TimeoutException) {
-            future.cancel(true)
-            onTimeout
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            future.cancel(true)
-            onTimeout
-        } catch (_: Exception) {
-            onTimeout
+        val conn = operation.lease(registry.poolFor(writer.datasource))
+        var healthy = false
+        try {
+            return block(conn).also { healthy = true }
+        } finally {
+            operation.release(conn, healthy)
         }
     }
 
-    private fun remainingMillis(deadline: Instant): Long = Duration.between(clock.instant(), deadline).toMillis()
+    private fun leaseVerified(
+        operation: WriterOperation,
+        writer: PinnedWriter.Resolved,
+    ): VerifiedLeaseOutcome {
+        val pool = registry.poolFor(writer.datasource)
+        val conn = operation.lease(pool)
+        var healthy = false
+        try {
+            val report = verifier.verifyReadOnly(operation, conn, writer.pin.identity)
+            healthy = report.connectionAnswered
+            if (!report.isCompatible) return VerifiedLeaseOutcome.Refused(report.compatibility.reason ?: "writer_incompatible")
+            barrier.afterVerification(writer.binding.datasourceId)
+            operation.detach(conn)
+            return VerifiedLeaseOutcome.Leased(VerifiedWriterLease(writer.binding, writer.datasource, writer.pin, conn, pool))
+        } finally {
+            // A detached connection is no longer the operation's, so this releases only what was not handed over.
+            operation.release(conn, healthy)
+        }
+    }
 
-    private fun rollbackQuietly(conn: Connection) {
-        runCatching { conn.rollback() }
+    private fun settleOn(
+        operation: WriterOperation,
+        conn: Connection,
+        writer: PinnedWriter.Resolved,
+        decisionId: UUID,
+        commandDigest: Digest32,
+    ): WriterSettlementOutcome {
+        val report = verifier.verifyReadOnly(operation, conn, writer.pin.identity)
+        if (!report.isCompatible) return settlementRefusal(report)
+        barrier.afterVerification(writer.binding.datasourceId)
+
+        val priorAutoCommit = conn.autoCommit
+        conn.autoCommit = false
+        operation.applyLocalTimeouts(conn)
+        val outcome =
+            if (!isCurrent(writer.binding, writer.pin.registration)) {
+                WriterSettlementOutcome.WriterUnavailable(REASON_REGISTRATION_CHANGED)
+            } else {
+                identityProblem(operation, conn, writer.pin)?.let(WriterSettlementOutcome::Quarantined)
+                    ?: WriterStatements.cancel(operation, conn, decisionId, commandDigest)
+            }
+        if (outcome is WriterSettlementOutcome.WriterUnavailable || outcome is WriterSettlementOutcome.Quarantined) {
+            conn.rollback()
+        } else {
+            operation.enterCommit()
+            conn.commit()
+        }
+        conn.autoCommit = priorAutoCommit
+        return outcome
+    }
+
+    private fun lookupOn(
+        operation: WriterOperation,
+        conn: Connection,
+        writer: PinnedWriter.Resolved,
+        decisionId: UUID,
+        commandDigest: Digest32,
+    ): WriterLookupOutcome {
+        val priorAutoCommit = conn.autoCommit
+        conn.autoCommit = false
+        WriterStatements.beginReadOnly(operation, conn)
+        val report = verifier.verifyInTransaction(operation, conn, writer.pin.identity)
+        val outcome =
+            if (report.isCompatible) {
+                barrier.afterVerification(writer.binding.datasourceId)
+                if (isCurrent(writer.binding, writer.pin.registration)) {
+                    WriterStatements.lookup(operation, conn, decisionId, commandDigest)
+                } else {
+                    WriterLookupOutcome.WriterUnavailable(REASON_REGISTRATION_CHANGED)
+                }
+            } else {
+                when (val refusal = settlementRefusal(report)) {
+                    is WriterSettlementOutcome.Quarantined -> WriterLookupOutcome.Quarantined(refusal.reason)
+                    else -> WriterLookupOutcome.WriterUnavailable(report.compatibility.reason ?: "writer_incompatible")
+                }
+            }
+        conn.rollback()
+        conn.autoCommit = priorAutoCommit
+        return outcome
+    }
+
+    /** A pinned writer that answers as another database or version needs an operator; other drift may be repaired. */
+    private fun settlementRefusal(report: WriterVerificationReport): WriterSettlementOutcome {
+        val reason = report.compatibility.reason ?: "writer_incompatible"
+        val quarantine = report.compatibility.status == WriterCompatibilityStatus.INCOMPATIBLE && reason in QUARANTINE_REASONS
+        return if (quarantine) WriterSettlementOutcome.Quarantined(reason) else WriterSettlementOutcome.WriterUnavailable(reason)
+    }
+
+    private sealed interface RegistrationLookup {
+        data class Found(
+            val binding: RegisteredWriterBinding,
+            val datasource: Datasource,
+            val registration: WriterRegistrationPin,
+        ) : RegistrationLookup
+
+        data class Missing(
+            val reason: String,
+        ) : RegistrationLookup
+    }
+
+    private sealed interface PinnedWriter {
+        data class Resolved(
+            val binding: RegisteredWriterBinding,
+            val datasource: Datasource,
+            val pin: VerifiedWriterPin,
+        ) : PinnedWriter
+
+        data class Refused(
+            val reason: String,
+        ) : PinnedWriter
     }
 
     companion object {
-        const val MAX_LOCK_TIMEOUT_MS = 2_000L
-        const val MAX_STATEMENT_TIMEOUT_MS = 5_000L
-
-        private val SETTLE_THREADS =
-            Executors.newCachedThreadPool { runnable ->
-                Thread(runnable, "write-settlement-${THREAD_SEQ.incrementAndGet()}").apply { isDaemon = true }
-            }
-        private val THREAD_SEQ = AtomicInteger()
+        const val MAX_LOCK_TIMEOUT_MS = OperationBudget.MAX_LOCK_TIMEOUT_MS
+        const val MAX_STATEMENT_TIMEOUT_MS = OperationBudget.MAX_STATEMENT_TIMEOUT_MS
+        val ACTIVATION_TIMEOUT: Duration = Duration.ofSeconds(WriterSettlement.DEFAULT_SETTLE_DEADLINE_SECONDS)
+        internal const val REASON_REGISTRATION_CHANGED = "writer_registration_changed"
+        private val QUARANTINE_REASONS =
+            setOf(WriterSettlementVerifier.REASON_VERSION_MISMATCH, WriterSettlementVerifier.REASON_IDENTITY_CHANGED)
     }
 }

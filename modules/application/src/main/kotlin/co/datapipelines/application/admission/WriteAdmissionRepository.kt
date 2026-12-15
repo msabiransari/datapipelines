@@ -12,6 +12,8 @@ import co.datapipelines.authorization.WriteSubjectKind
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.ConnectionHolder
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.ResultSet
 import java.sql.Timestamp
 import java.sql.Types
@@ -32,20 +34,30 @@ import java.util.UUID
 class WriteAdmissionRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
-    /** Sets transaction-local `lock_timeout` in milliseconds (reverts automatically on commit/rollback). */
-    fun setLocalLockTimeout(timeoutMs: Long) {
-        val bounded = timeoutMs.coerceAtLeast(1L)
+    /**
+     * Bounds the rest of the current transaction by [remainingMs]: transaction-local `lock_timeout` and
+     * `statement_timeout` on the server, and the JDBC query timeout of every statement on this connection.
+     */
+    fun applyLocalBudget(remainingMs: Long) {
+        boundConnection()?.setTimeoutInMillis(remainingMs.coerceAtLeast(1L))
         jdbc.queryForObject(
-            "SELECT set_config('lock_timeout', :timeout, true)",
-            mapOf("timeout" to "${bounded}ms"),
+            "SELECT pg_catalog.set_config('lock_timeout', :lock, true) || pg_catalog.set_config('statement_timeout', :statement, true)",
+            mapOf(
+                "lock" to "${OperationBudget.lockTimeoutMs(remainingMs)}ms",
+                "statement" to "${OperationBudget.statementTimeoutMs(remainingMs)}ms",
+            ),
             String::class.java,
         )
     }
 
-    /** Reads the primary database clock. */
+    /** The transaction's connection holder; Spring derives each statement's query timeout from its deadline. */
+    private fun boundConnection(): ConnectionHolder? =
+        jdbc.jdbcTemplate.dataSource?.let { TransactionSynchronizationManager.getResource(it) as? ConnectionHolder }
+
+    /** Reads the primary's wall clock. `now()` would return the transaction's start, however long it has waited. */
     fun currentDatabaseTime(): Instant =
         requireNotNull(
-            jdbc.queryForObject("SELECT NOW()", emptyMap<String, Any>(), OffsetDateTime::class.java),
+            jdbc.queryForObject("SELECT pg_catalog.clock_timestamp()", emptyMap<String, Any>(), OffsetDateTime::class.java),
         ).toInstant()
 
     /** Provisions a fence at initial epoch 1 inside a trusted provisioning transaction. */
@@ -175,6 +187,24 @@ class WriteAdmissionRepository(
         return row.withFences(findFenceEpochs(row.decisionId))
     }
 
+    /** True when any fence [decisionId] was admitted under has been closed since. */
+    fun hasAnyClosedFence(decisionId: UUID): Boolean =
+        requireNotNull(
+            jdbc.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM write_admission_fences l
+                      JOIN write_fences f ON f.fence_key = l.fence_key
+                     WHERE l.decision_id = :decisionId
+                       AND (f.closed OR f.epoch <> l.epoch)
+                )
+                """.trimIndent(),
+                mapOf("decisionId" to decisionId),
+                Boolean::class.java,
+            ),
+        )
+
     /** Returns all unsettled (`state = 'admitted'`) decision IDs linked to any key in [fenceKeys]. */
     fun findAdmittedDecisionIdsForFences(fenceKeys: List<Digest32>): Set<UUID> {
         if (fenceKeys.isEmpty()) return emptySet()
@@ -212,7 +242,7 @@ class WriteAdmissionRepository(
             UPDATE write_admissions
                SET state = :state,
                    receipt_ref = :receiptRef,
-                   settled_at = NOW()
+                   settled_at = pg_catalog.clock_timestamp()
              WHERE decision_id = :decisionId
                AND command_digest = :commandDigest
                AND state = 'admitted'
@@ -324,7 +354,7 @@ class WriteAdmissionRepository(
                 sid, session_revision, context_revision
             )
             VALUES (
-                :decisionId, :commandId, :commandDigest, NOW(), :deadlineAt, 'admitted', NULL, NULL,
+                :decisionId, :commandId, :commandDigest, pg_catalog.clock_timestamp(), :deadlineAt, 'admitted', NULL, NULL,
                 :callerKind, :callerId, :clientId, :subjectId, :subjectKind, :acting, :actorId, :channel, :audience,
                 :scope, :tenantId, :workspaceId, :resourceWorkspaceId, :datasourceId, :operationId, :resourceId,
                 :policyId, :roleId, :action, :version, :resourceVersion, :policyVersion, :grantRevision,

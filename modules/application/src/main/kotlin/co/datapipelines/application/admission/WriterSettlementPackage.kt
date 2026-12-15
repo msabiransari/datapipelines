@@ -19,7 +19,7 @@ object WriterSettlementPackage {
     const val EXPECTED_INSTALL_SHA256 = "89c42bbfbb7c2d93784ed9e775a717526732697dc6d05aedc93a42273dfb5d06"
 
     /** Exact SHA-256 of shipped `write-settlement/v1/verify.sql` bytes. */
-    const val EXPECTED_VERIFY_SHA256 = "d94648fba69ee9c9edcdd16480a271158a8e3b1fa364efea6e0763f85466f24d"
+    const val EXPECTED_VERIFY_SHA256 = "24174e088d21c5e9d87cf9a76f8225c0bb35f4ca9daa62601a23cc4e1ca9e5ea"
 
     private val DOLLAR_ROUTINE_REGEX =
         Regex(
@@ -78,6 +78,14 @@ object WriterSettlementPackage {
             .associate { match ->
                 match.groupValues[ROUTINE_NAME_GROUP].lowercase() to match.groupValues[ROUTINE_BODY_GROUP].trim()
             }
+
+    /** `<name>:<sha256 of the trimmed body>` for each packaged routine, in name order, as the catalog query returns them. */
+    fun expectedRoutineBodyDigests(): List<String> =
+        expectedRoutineBodies()
+            .map { (name, body) ->
+                val normalized = body.replace("\r\n", "\n").toByteArray(StandardCharsets.UTF_8)
+                "${name.substringAfter('.')}:${sha256Hex(normalized)}"
+            }.sorted()
 
     private const val ROUTINE_NAME_GROUP = 1
     private const val ROUTINE_BODY_GROUP = 3

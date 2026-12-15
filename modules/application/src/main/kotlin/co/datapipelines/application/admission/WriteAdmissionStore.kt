@@ -11,6 +11,7 @@ import co.datapipelines.authorization.WriteCloseOutcome
 import co.datapipelines.authorization.WriteFence
 import co.datapipelines.authorization.WriterSettlementOutcome
 import org.springframework.dao.DataAccessException
+import org.springframework.transaction.TransactionTimedOutException
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.interceptor.TransactionAspectSupport
@@ -82,15 +83,10 @@ open class WriteAdmissionStore(
      */
     @Transactional("metadataTransactionManager", isolation = Isolation.READ_COMMITTED)
     open fun admit(command: WriteAdmissionCommand): WriteAdmissionOutcome {
-        val remainingMs = Duration.between(clock.instant(), command.deadline).toMillis()
-        if (remainingMs <= 0L) {
-            return WriteAdmissionOutcome.Unavailable(reason = "deadline_exceeded")
-        }
-        return runMetadataOperation(
-            onLockTimeout = { WriteAdmissionOutcome.Unavailable(reason = "lock_timeout") },
-            onUnavailable = { WriteAdmissionOutcome.Unavailable(reason = "metadata_unavailable") },
-        ) {
-            admitUnderTransaction(command, minOf(MAX_LOCK_TIMEOUT_MS, remainingMs))
+        val budget = OperationBudget.until(clock, command.deadline)
+        return runMetadataOperation(budget, { WriteAdmissionOutcome.Unavailable(reason = it) }) {
+            applyBudget(budget)
+            admitUnderTransaction(command, budget).also { requireOpenDeadline(command, budget) }
         }
     }
 
@@ -123,6 +119,18 @@ open class WriteAdmissionStore(
      */
     @Transactional("metadataTransactionManager", isolation = Isolation.READ_COMMITTED)
     open fun recordTerminalOutcome(
+        decisionId: UUID,
+        commandDigest: Digest32,
+        outcome: WriterSettlementOutcome,
+    ): TerminalRecordOutcome {
+        val budget = OperationBudget.ofDuration(clock, TERMINAL_RECORD_TIMEOUT)
+        return runMetadataOperation(budget, { TerminalRecordOutcome.StillPending(it) }) {
+            applyBudget(budget)
+            applyTerminalOutcome(decisionId, commandDigest, outcome)
+        }
+    }
+
+    private fun applyTerminalOutcome(
         decisionId: UUID,
         commandDigest: Digest32,
         outcome: WriterSettlementOutcome,
@@ -180,17 +188,21 @@ open class WriteAdmissionStore(
     @Transactional("metadataTransactionManager", readOnly = true)
     open fun findAdmission(decisionId: UUID): WriteAdmissionRecord? = repository.findByDecisionId(decisionId)
 
+    /** True when any fence of [decisionId] was closed, so its first dispatch can no longer be authorized. */
+    @Transactional("metadataTransactionManager", readOnly = true)
+    open fun hasAnyClosedFence(decisionId: UUID): Boolean = repository.hasAnyClosedFence(decisionId)
+
     private fun admitUnderTransaction(
         command: WriteAdmissionCommand,
-        lockTimeoutMs: Long,
+        budget: OperationBudget,
     ): WriteAdmissionOutcome {
-        repository.setLocalLockTimeout(lockTimeoutMs)
         val sortedKeys =
             command.fenceTargets
                 .map(digests::fenceKey)
                 .distinct()
                 .sorted()
         val locked = repository.lockFencesForShare(sortedKeys)
+        applyBudget(budget)
         val fenceProblem = checkAdmitFences(sortedKeys, locked)
         if (fenceProblem != null) return fenceProblem
 
@@ -201,10 +213,7 @@ open class WriteAdmissionStore(
         val authorityProblem = verifyLiveAuthorityForAdmit(command, sortedKeys.toSet(), lockedEpochs)
         if (authorityProblem != null) return authorityProblem
 
-        val dbNow = repository.currentDatabaseTime()
-        if (!command.deadline.isAfter(dbNow)) {
-            return WriteAdmissionOutcome.Unavailable(reason = "deadline_exceeded")
-        }
+        requireOpenDeadline(command, budget)
         val commandId = digests.commandId(command)
         val commandDigest = digests.commandDigest(commandId, command)
         val decisionId = UUID.randomUUID()
@@ -311,18 +320,16 @@ open class WriteAdmissionStore(
         if (expectedEpochs.isEmpty()) {
             return WriteCloseOutcome.Conflict(reason = "empty_fence_set")
         }
-        val lockTimeoutMs = minOf(MAX_LOCK_TIMEOUT_MS, timeout.toMillis().coerceAtLeast(1L))
-        return runMetadataOperation(
-            onLockTimeout = { WriteCloseOutcome.Unavailable(reason = "lock_timeout") },
-            onUnavailable = { WriteCloseOutcome.Unavailable(reason = "metadata_unavailable") },
-        ) {
-            repository.setLocalLockTimeout(lockTimeoutMs)
+        val budget = OperationBudget.ofDuration(clock, timeout)
+        return runMetadataOperation(budget, { WriteCloseOutcome.Unavailable(reason = it) }) {
+            applyBudget(budget)
             val sortedKeys = expectedEpochs.keys.sorted()
             val locked = repository.lockFencesForUpdate(sortedKeys)
             if (locked.size != sortedKeys.size) {
                 return@runMetadataOperation WriteCloseOutcome.Denied(reason = "fence_missing")
             }
-            classifyAndApplyClose(transitionId, sortedKeys, expectedEpochs, locked, onClosed)
+            applyBudget(budget)
+            classifyAndApplyClose(transitionId, sortedKeys, expectedEpochs, locked, onClosed).also { requireBudget(budget) }
         }
     }
 
@@ -368,16 +375,48 @@ open class WriteAdmissionStore(
         return closed
     }
 
+    /** Re-bounds the transaction by what is left now: the wait for fence locks has already spent some of it. */
+    private fun applyBudget(budget: OperationBudget) {
+        requireBudget(budget)
+        repository.applyLocalBudget(budget.remainingMs())
+    }
+
+    private fun requireBudget(budget: OperationBudget) {
+        if (budget.expired) throw MetadataDeadlineExceededException()
+    }
+
+    /** The deadline must be ahead by this process's clock and by the primary's own wall clock. */
+    private fun requireOpenDeadline(
+        command: WriteAdmissionCommand,
+        budget: OperationBudget,
+    ) {
+        requireBudget(budget)
+        if (!command.deadline.isAfter(repository.currentDatabaseTime())) throw MetadataDeadlineExceededException()
+    }
+
+    /** Maps every metadata failure to an unavailable outcome with its reason, and rolls the transaction back. */
     private fun <T> runMetadataOperation(
-        onLockTimeout: () -> T,
-        onUnavailable: () -> T,
+        budget: OperationBudget,
+        unavailable: (String) -> T,
         block: () -> T,
     ): T =
         try {
             block()
+        } catch (_: MetadataDeadlineExceededException) {
+            markRollbackOnly()
+            unavailable(REASON_DEADLINE)
+        } catch (_: TransactionTimedOutException) {
+            markRollbackOnly()
+            unavailable(REASON_DEADLINE)
         } catch (e: DataAccessException) {
             markRollbackOnly()
-            if (isLockTimeout(e)) onLockTimeout() else onUnavailable()
+            unavailable(
+                when {
+                    budget.expired -> REASON_DEADLINE
+                    isLockTimeout(e) -> "lock_timeout"
+                    else -> "metadata_unavailable"
+                },
+            )
         }
 
     private fun isLockTimeout(failure: Throwable): Boolean {
@@ -395,9 +434,14 @@ open class WriteAdmissionStore(
         runCatching { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly() }
     }
 
+    /** Unwinds an operation whose budget ran out; never leaves the store. */
+    private class MetadataDeadlineExceededException : RuntimeException()
+
     companion object {
-        const val MAX_LOCK_TIMEOUT_MS = 2_000L
+        const val MAX_LOCK_TIMEOUT_MS = OperationBudget.MAX_LOCK_TIMEOUT_MS
         val MAX_LOCK_TIMEOUT: Duration = Duration.ofMillis(MAX_LOCK_TIMEOUT_MS)
+        private val TERMINAL_RECORD_TIMEOUT: Duration = Duration.ofMillis(OperationBudget.MAX_STATEMENT_TIMEOUT_MS)
+        private const val REASON_DEADLINE = "deadline_exceeded"
         private const val PG_LOCK_NOT_AVAILABLE = "55P03"
         private const val MAX_CAUSE_DEPTH = 16
     }

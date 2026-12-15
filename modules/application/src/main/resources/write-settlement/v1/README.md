@@ -33,6 +33,8 @@ user-authored SQL logins.
      GRANT CONNECT ON DATABASE <writer_db> TO writer_runtime;
      GRANT dp_settlement_runtime TO writer_runtime;
      ```
+   Grant `dp_settlement_runtime` to this login alone, without `ADMIN OPTION`, and do it before running
+   `verify.sql`: verification refuses a missing or a second member.
 2. Verify `writer_runtime` has no ownership of `dp_settlement` or its objects, no `CREATE` or
    `TEMPORARY` on the database/schema, no raw DML on `dp_settlement.receipts`, no elevated
    memberships, and no access to the DP metadata database.
@@ -62,7 +64,8 @@ DP_WRITER_PASSWORD="<managed-secret>" \
 
 Expected outcomes:
 - Exit `0`: stdout `OK writer_contract_version=1`, empty stderr.
-- Exit `1`: empty stdout, stderr `INCOMPATIBLE` (missing schema, version drift, modified routine/trigger/constraint, or privilege drift). Activation remains closed (`application.unavailable`).
+- Exit `1`: empty stdout, stderr `INCOMPATIBLE` (missing schema, version drift, modified or disabled routine/trigger/constraint, or any
+  table, column, inherited, `PUBLIC` or default-privilege drift). Activation remains closed (`application.unavailable`).
 - Exit `2`: empty stdout, stderr `UNAVAILABLE` (missing jar, missing/invalid environment settings, credentials embedded in URL, or unreachable database). Activation remains closed (`application.unavailable`).
 
 ## Recovery and Reversal
@@ -75,3 +78,6 @@ Expected outcomes:
    remain referenced. To restore after drift, reinstall only on a clean isolated database or restore
    a verified checkpoint, then re-run `verify.sql` and `scripts/check-write-settlement.sh` before
    reactivating traffic.
+
+A reinstall gives the contract a new identity (`contract.installed_at`), so a server that had already
+activated this writer keeps refusing it until the operator clears the old pin and activates again.
