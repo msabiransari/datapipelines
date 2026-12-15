@@ -84,6 +84,17 @@ class ResultPropertiesBindingTest {
     }
 
     @Test
+    fun `stock limits are a 1000-row page, a 100000-row page ceiling and a 104857600-byte result`() {
+        val config = ResultProperties().toResultConfig()
+
+        config.pageSizeRows shouldBe 1_000
+        config.pageMaxRows shouldBe 100_000
+        config.maxSizeBytes shouldBe 104_857_600L
+        config.effectiveLimit(null) shouldBe 1_000
+        config.effectiveLimit(250_000) shouldBe 100_000
+    }
+
+    @Test
     fun `non-increasing retention durations are rejected`() {
         shouldThrow<Exception> {
             bind(
