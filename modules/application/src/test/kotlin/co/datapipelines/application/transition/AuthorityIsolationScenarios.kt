@@ -9,6 +9,7 @@ import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteCallerKind
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -103,6 +104,26 @@ internal object AuthorityIsolationScenarios {
                 }
             }
             f.admitAs("after-other", delegated).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        }
+    }
+
+    /** Closing the shared trust in a provider stops the Business writes that rely on it, and no write of another provider. */
+    fun sharedUpstreamProvider() {
+        onCleanFixture { f ->
+            val closed = WriteFenceTargets.upstreamAuthority(TransitionAuthorityRules.SHARED_NAMESPACE, "idp-1")
+            val other = WriteFenceTargets.upstreamAuthority(TransitionAuthorityRules.SHARED_NAMESPACE, "idp-2")
+            val decision = f.admit("before", extraFences = setOf(closed)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+            val closure = ClosureScope.Authority(TransitionAuthorityRules.SHARED_NAMESPACE, AuthorityKind.UPSTREAM, "idp-1")
+            f.transitions.begin(f.invalidation("distrust", closure), f.admin()) shouldBe
+                TransitionOutcome.Rejected(TransitionError.NOT_ALLOWED, TransitionCoordinator.REASON_CALLER_REFUSED)
+            val pending =
+                f.transitions.begin(f.invalidation("distrust", closure), f.systemAdmin()).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            f.count(
+                "write_transition_decisions",
+                "transition_id = '${pending.transitionId}' AND decision_id = '${decision.decisionId}'",
+            ) shouldBe 1
+            f.admit("after", extraFences = setOf(closed)) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+            f.admit("other", extraFences = setOf(other)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
         }
     }
 }

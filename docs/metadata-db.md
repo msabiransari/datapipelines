@@ -2684,7 +2684,7 @@ CREATE TABLE public.write_transitions (
     exchanged_at          TIMESTAMPTZ NULL,       -- the single credential exchange of a completed switch or acting start
     provisioned_fence_key BYTEA       NULL REFERENCES public.write_fences(fence_key) ON DELETE RESTRICT,   -- a completed acting start's new session fence
     authority_namespace   TEXT        NULL,       -- the authority a grant.remove or authority.invalidate closed
-    authority_kind        TEXT        NULL,       -- principal | grant | client | binding
+    authority_kind        TEXT        NULL,       -- principal | grant | client | binding | upstream
     authority_id          TEXT        NULL        -- one id; a binding's three ids are length-prefixed
     -- CONSTRAINTs: uq_write_transitions_command_id, uq_write_transitions_proof_digest, chk_write_transitions_digest_len,
     -- _caller_kind, _action, _scope, _scope_targets, _caller_subject, _actor, _proof_kind, _proof_expiry, _pins,
@@ -2790,8 +2790,8 @@ CREATE TABLE public.write_restore_holds (
 ```
 
 **Notes:**
-- While a datasource is held the worker only looks receipts up. An absent receipt is never turned into a cancellation: a missing or earlier snapshot may hide a commit. Each process closes its own writer registration when it places the hold or first reads it.
-- Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, and every outstanding decision — the caller's list and the primary's own `admitted` rows of the datasource — covered by a writer receipt or attested absent. The writer is verified between two short transactions, never inside one; a hold placed again meanwhile wins.
+- While a datasource is held the worker only looks receipts up. An absent receipt is never turned into a cancellation: a missing or earlier snapshot may hide a commit. Each process closes its own writer registration when it places the hold or first reads it, at the latest on its next recovery tick.
+- Release is explicit (`WriteRestoreHolds.reactivate`) and needs the same admission key pin, a writer checkpoint not earlier than the metadata one, and every outstanding decision — the caller's list and the primary's own `admitted` rows of the datasource — covered by a writer receipt or attested absent. The writer is verified between two short transactions, never inside one; a hold placed again meanwhile wins. The release verifies the writer of the process that ran it; every other process keeps its registration closed until it verifies the writer itself, as a restart does.
 - Rows are never deleted. Holding a released datasource again updates its row to `active` and clears the four release columns.
 
 ## 5. Index Strategy Summary

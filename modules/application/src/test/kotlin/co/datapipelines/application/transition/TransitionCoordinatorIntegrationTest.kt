@@ -648,6 +648,7 @@ class TransitionCoordinatorIntegrationTest {
     @Test
     fun `a principal invalidation closes writes where it is only subject, caller, delegator or actor`() {
         AuthorityIsolationScenarios.principalInEveryRole()
+        AuthorityIsolationScenarios.sharedUpstreamProvider()
     }
 
     @Test

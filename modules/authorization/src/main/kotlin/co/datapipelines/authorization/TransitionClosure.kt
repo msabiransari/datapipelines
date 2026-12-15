@@ -10,6 +10,9 @@ enum class AuthorityKind(
     GRANT("grant"),
     CLIENT("client"),
     BINDING("binding"),
+
+    /** An upstream identity provider: every write whose authority was learned from it, whoever the principal is. */
+    UPSTREAM("upstream"),
     ;
 
     companion object {
@@ -50,7 +53,7 @@ data class ClosedAuthority(
 
 /**
  * What a transition closes. A session closes one device; an authority closes every device of that principal, grant,
- * client or binding, including the subject, caller, delegator and actor roles of a principal; a reduction closes the
+ * client, binding or upstream provider, including the subject, caller, delegator and actor roles of a principal; a reduction closes the
  * exact affected bindings. Unaffected sessions, tenants, principals and System access keep working.
  */
 sealed interface ClosureScope {
@@ -108,6 +111,10 @@ sealed interface ClosureScope {
 
                 AuthorityKind.BINDING -> {
                     setOf(WriteFenceTargets.operationBinding(this.namespace, id, ids[1], ids[2]))
+                }
+
+                AuthorityKind.UPSTREAM -> {
+                    setOf(WriteFenceTargets.upstreamAuthority(this.namespace, id))
                 }
             }
         }

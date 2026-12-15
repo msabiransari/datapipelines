@@ -38,7 +38,7 @@ class TransitionContractTest {
         assertEquals("/api/business/v1/transitions/$transitionId", TransitionAudience.BUSINESS.statusUrl(transitionId))
         AuthorityKind.entries.forEach { assertEquals(it, AuthorityKind.fromWire(it.wire)) }
         assertThrows(IllegalArgumentException::class.java) { AuthorityKind.fromWire("role") }
-        assertEquals(AuthorityKind.entries.map { it.wire }.toSet(), setOf("principal", "grant", "client", "binding"))
+        assertEquals(AuthorityKind.entries.map { it.wire }.toSet(), setOf("principal", "grant", "client", "binding", "upstream"))
     }
 
     @Test
@@ -55,6 +55,10 @@ class TransitionContractTest {
         assertTrue(principal.all { it.authorityNamespace == "business:1" && it.stableIds == listOf("user-1") })
         assertEquals(setOf(WriteFenceTargets.grant("ns", "g")), ClosureScope.Authority("ns", AuthorityKind.GRANT, "g").fenceTargets("x"))
         assertEquals(setOf(WriteFenceTargets.client("ns", "c")), ClosureScope.Authority("ns", AuthorityKind.CLIENT, "c").fenceTargets("x"))
+        assertEquals(
+            setOf(WriteFenceTargets.upstreamAuthority("shared", "idp")),
+            ClosureScope.Authority("shared", AuthorityKind.UPSTREAM, "idp").fenceTargets("x"),
+        )
         val reduction = ClosureScope.Reduction(setOf(ReductionBinding("g1", "op", "r1", 2), ReductionBinding("g2", "op", "r1", 3)))
         assertEquals(
             setOf(listOf("g1", "op", "r1"), listOf("g2", "op", "r1")),
