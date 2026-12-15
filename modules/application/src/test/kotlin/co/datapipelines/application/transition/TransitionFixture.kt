@@ -1,5 +1,6 @@
 package co.datapipelines.application.transition
 
+import co.datapipelines.application.MetadataLogins
 import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.admission.LateCompletionAuditor
 import co.datapipelines.application.admission.WriteAdmissionDigests
@@ -9,6 +10,8 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.authorization.AuthorityKind
+import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.CanonicalValue
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.CredentialIssuance
@@ -21,6 +24,8 @@ import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.ProofPresenter
 import co.datapipelines.authorization.ReductionBinding
+import co.datapipelines.authorization.ReductionScopeResolution
+import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.TargetApplyOutcome
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
@@ -30,6 +35,7 @@ import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.TransitionProof
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionTargetApplier
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
@@ -347,6 +353,7 @@ internal class TransitionFixture(
     val authority = ScriptedAuthority()
     val writer = ControlledWriter()
     val eligibility = ScriptedEligibility()
+    val targetResolver = JdbcTargetScopeResolver(jdbc)
     val applier = ScriptedApplier()
     val issuance = CountingIssuance()
     val hook: WriteAdmissionHook = WriteRecoveryAssembly.enqueueHook(runtimeFactory)
@@ -369,6 +376,7 @@ internal class TransitionFixture(
                 metadataTransactionManager = txManager,
                 settlement = writer,
                 eligibility = eligibility,
+                targetResolver = targetResolver,
                 applier = applier,
                 issuance = issuance,
                 holdListener = holdListener,
@@ -380,6 +388,66 @@ internal class TransitionFixture(
         )
     val transitions = assembly.transitions
     val runtime = assembly.runtime
+
+    init {
+        ensureTargetScopesTable()
+        seedDefaultTargetScopes()
+    }
+
+    fun seedAuthorityScope(
+        closure: ClosureScope.Authority,
+        vararg scopes: ResolvedTargetScope,
+    ) {
+        val key = JdbcTargetScopeResolver.authorityKey(closure)
+        SharedPostgres.ownerJdbc.update("DELETE FROM public.test_target_scopes WHERE target_key = ?", key)
+        scopes.forEach { scope -> insertTargetScope(key, scope) }
+    }
+
+    fun seedBindingScope(
+        namespace: String,
+        binding: ReductionBinding,
+        scope: ResolvedTargetScope,
+    ) {
+        val key = JdbcTargetScopeResolver.bindingKey(namespace, binding)
+        SharedPostgres.ownerJdbc.update("DELETE FROM public.test_target_scopes WHERE target_key = ?", key)
+        insertTargetScope(key, scope)
+    }
+
+    private fun seedDefaultTargetScopes() {
+        val tenant1 = ResolvedTargetScope.Tenant(NAMESPACE, "tenant-1")
+        seedAuthorityScope(ClosureScope.Authority(NAMESPACE, AuthorityKind.GRANT, "grant-1"), tenant1)
+        seedAuthorityScope(ClosureScope.Authority(NAMESPACE, AuthorityKind.GRANT, "grant-9"), tenant1)
+        seedAuthorityScope(ClosureScope.Authority.binding(NAMESPACE, "grant-1", OPERATION, RESOURCE), tenant1)
+        seedAuthorityScope(ClosureScope.Authority.binding(NAMESPACE, "grant-1", "op|x", "r"), tenant1)
+        seedAuthorityScope(ClosureScope.Authority(NAMESPACE, AuthorityKind.PRINCIPAL, "user-1"), tenant1)
+        seedAuthorityScope(ClosureScope.Authority(NAMESPACE, AuthorityKind.PRINCIPAL, "person-p"), tenant1)
+        seedAuthorityScope(ClosureScope.Authority(NAMESPACE, AuthorityKind.CLIENT, CLIENT), ResolvedTargetScope.BusinessWide(NAMESPACE))
+        seedAuthorityScope(ClosureScope.Authority("system", AuthorityKind.CLIENT, "c-1"), ResolvedTargetScope.Workspace("ws-1"))
+        seedAuthorityScope(
+            ClosureScope.Authority(TransitionAuthorityRules.SHARED_NAMESPACE, AuthorityKind.UPSTREAM, "idp-1"),
+            ResolvedTargetScope.SharedUpstream("idp-1"),
+        )
+        seedBindingScope(NAMESPACE, binding("grant-1"), tenant1)
+        seedBindingScope(NAMESPACE, binding("grant-1", revision = 1), tenant1)
+        seedBindingScope(NAMESPACE, binding("grant-1", revision = 3), tenant1)
+        seedBindingScope(NAMESPACE, binding("grant-1", operationId = "op-gone"), tenant1)
+        seedBindingScope(NAMESPACE, binding("grant-2"), tenant1)
+    }
+
+    private fun insertTargetScope(
+        key: String,
+        scope: ResolvedTargetScope,
+    ) {
+        val (kind, ns, value) = JdbcTargetScopeResolver.encode(scope)
+        SharedPostgres.ownerJdbc.update(
+            "INSERT INTO public.test_target_scopes (target_key, scope_kind, namespace, scope_value) VALUES (?, ?, ?, ?) " +
+                "ON CONFLICT DO NOTHING",
+            key,
+            kind,
+            ns,
+            value,
+        )
+    }
 
     override fun close() {
         assembly.close()
@@ -677,11 +745,120 @@ internal class TransitionFixture(
             while (!databaseNow().isAfter(instant)) Thread.onSpinWait()
         }
 
-        fun truncateAll() {
+        fun ensureTargetScopesTable() {
             SharedPostgres.ownerJdbc.execute(
-                "TRUNCATE TABLE write_restore_holds, write_recovery_work, write_transition_decisions, write_transition_fences, " +
-                    "write_transitions, write_admission_fences, write_admissions, write_fences",
+                """
+                CREATE TABLE IF NOT EXISTS public.test_target_scopes (
+                    target_key  TEXT NOT NULL,
+                    scope_kind  TEXT NOT NULL,
+                    namespace   TEXT NOT NULL,
+                    scope_value TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (target_key, scope_kind, namespace, scope_value)
+                )
+                """.trimIndent(),
+            )
+            SharedPostgres.ownerJdbc.execute(
+                """GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.test_target_scopes TO "${MetadataLogins.RUNTIME}"""",
             )
         }
+
+        fun truncateAll() {
+            ensureTargetScopesTable()
+            SharedPostgres.ownerJdbc.execute(
+                "TRUNCATE TABLE test_target_scopes, write_hold_permits, write_restore_holds, write_recovery_work, " +
+                    "write_transition_decisions, write_transition_fences, write_transitions, " +
+                    "write_admission_fences, write_admissions, write_fences",
+            )
+        }
+    }
+}
+
+/** Metadata-table-driven [TransitionTargetResolver] querying persisted `test_target_scopes` rows on the active connection. */
+internal class JdbcTargetScopeResolver(
+    private val jdbc: NamedParameterJdbcTemplate,
+) : TransitionTargetResolver {
+    @Volatile var unavailable: Boolean = false
+
+    @Volatile var throwsOnResolve: Boolean = false
+
+    @Volatile var onResolve: (underFenceLocks: Boolean) -> Unit = {}
+
+    override fun resolveAuthority(
+        authority: ClosureScope.Authority,
+        context: VerifiedTransitionContext,
+        underFenceLocks: Boolean,
+    ): AuthorityScopeResolution {
+        onResolve(underFenceLocks)
+        check(!throwsOnResolve) { "target scope store failed" }
+        if (unavailable) return AuthorityScopeResolution.Unavailable("target_store_unavailable")
+        val scopes = queryScopes(authorityKey(authority), underFenceLocks)
+        return if (scopes.isEmpty()) {
+            AuthorityScopeResolution.Unverified("target_not_found")
+        } else {
+            AuthorityScopeResolution.Resolved(scopes)
+        }
+    }
+
+    override fun resolveReduction(
+        reduction: ClosureScope.Reduction,
+        context: VerifiedTransitionContext,
+        underFenceLocks: Boolean,
+    ): ReductionScopeResolution {
+        onResolve(underFenceLocks)
+        check(!throwsOnResolve) { "target scope store failed" }
+        if (unavailable) return ReductionScopeResolution.Unavailable("target_store_unavailable")
+        val resolved = LinkedHashMap<ReductionBinding, ResolvedTargetScope>()
+        for (binding in reduction.bindings) {
+            val scopes = queryScopes(bindingKey(context.namespace, binding), underFenceLocks)
+            if (scopes.size != 1) return ReductionScopeResolution.Unverified("binding_scope_unverified")
+            resolved[binding] = scopes.single()
+        }
+        return ReductionScopeResolution.Resolved(resolved)
+    }
+
+    private fun queryScopes(
+        targetKey: String,
+        underFenceLocks: Boolean,
+    ): Set<ResolvedTargetScope> {
+        val lock = if (underFenceLocks) " FOR SHARE" else ""
+        return jdbc
+            .query(
+                "SELECT scope_kind, namespace, scope_value FROM public.test_target_scopes WHERE target_key = :key$lock",
+                mapOf("key" to targetKey),
+            ) { rs, _ -> decode(rs.getString("scope_kind"), rs.getString("namespace"), rs.getString("scope_value")) }
+            .toSet()
+    }
+
+    companion object {
+        fun authorityKey(closure: ClosureScope.Authority): String =
+            "authority:${closure.namespace}|${closure.kind.wire}|${closure.closed().id}"
+
+        fun bindingKey(
+            namespace: String,
+            binding: ReductionBinding,
+        ): String = "binding:$namespace|${binding.grantId}|${binding.operationId}|${binding.resourceId}"
+
+        fun encode(scope: ResolvedTargetScope): Triple<String, String, String> =
+            when (scope) {
+                ResolvedTargetScope.SystemInstance -> Triple("system_instance", "system", "")
+                is ResolvedTargetScope.SharedUpstream -> Triple("shared_upstream", "shared", scope.providerId)
+                is ResolvedTargetScope.Workspace -> Triple("workspace", "system", scope.workspaceId)
+                is ResolvedTargetScope.BusinessWide -> Triple("business_wide", scope.namespace, "")
+                is ResolvedTargetScope.Tenant -> Triple("tenant", scope.namespace, scope.tenantId)
+            }
+
+        private fun decode(
+            kind: String,
+            namespace: String,
+            value: String,
+        ): ResolvedTargetScope =
+            when (kind) {
+                "system_instance" -> ResolvedTargetScope.SystemInstance
+                "shared_upstream" -> ResolvedTargetScope.SharedUpstream(value)
+                "workspace" -> ResolvedTargetScope.Workspace(value)
+                "business_wide" -> ResolvedTargetScope.BusinessWide(namespace)
+                "tenant" -> ResolvedTargetScope.Tenant(namespace, value)
+                else -> error("Unsupported test target scope kind: $kind")
+            }
     }
 }

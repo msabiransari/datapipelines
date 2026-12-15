@@ -2127,7 +2127,8 @@ class FlywayMigrationIntegrationTest {
         query(
             "SELECT conrelid::regclass::text || '->' || confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
                 "WHERE contype = 'f' AND conrelid IN ('write_transition_fences'::regclass, 'write_transition_decisions'::regclass, " +
-                "'write_recovery_work'::regclass, 'write_transitions'::regclass, 'write_restore_holds'::regclass) ORDER BY 1",
+                "'write_recovery_work'::regclass, 'write_transitions'::regclass, 'write_restore_holds'::regclass, " +
+                "'write_hold_permits'::regclass) ORDER BY 1",
         ) { it.getString(1) } shouldContainExactly
             listOf(
                 "write_recovery_work->write_admissions:r",
@@ -2187,16 +2188,33 @@ class FlywayMigrationIntegrationTest {
                 "authority_kind",
                 "authority_id",
             )
+        assertV73HoldColumns()
+    }
+
+    private fun assertV73HoldColumns() {
         columnsOf("write_restore_holds") shouldContainExactly
             listOf(
                 "active",
                 "datasource_id",
                 "held_at",
+                "hold_epoch",
                 "key_pin_sha256",
                 "metadata_checkpoint_at",
                 "reactivated_at",
                 "reason",
                 "writer_checkpoint_at",
+            )
+        columnsOf("write_hold_permits") shouldContainExactly
+            listOf(
+                "acquired_at",
+                "command_digest",
+                "datasource_id",
+                "deadline_at",
+                "decision_id",
+                "hold_epoch",
+                "operation_kind",
+                "permit_id",
+                "state",
             )
     }
 
@@ -2247,7 +2265,7 @@ class FlywayMigrationIntegrationTest {
         }
     }
 
-    /** The acting-session fence, the closed authority's namespace rules and the restore-hold states, each refused by name. */
+    /** The acting-session fence, closed-authority rules, restore-hold states, and hold-permit CHECKs, each refused by name. */
     private fun assertV73Round2ChecksEnforced() {
         val hold = "INSERT INTO public.write_restore_holds (datasource_id, active, reason, held_at%s) VALUES (%s, %s, %s, now()%s)"
         val released = ", reactivated_at, metadata_checkpoint_at, writer_checkpoint_at, key_pin_sha256"
@@ -2262,9 +2280,15 @@ class FlywayMigrationIntegrationTest {
                 "chk_write_transitions_authority" to adminTransition("system", "system", "business:1"),
                 "chk_write_transitions_authority" to adminTransition("system", "business", "shared"),
                 "chk_write_transitions_authority" to adminTransition("business:1", "business", null),
+                "chk_write_transitions_authority" to adminTransition("system", "system", "shared", authorityKind = "principal"),
+                "chk_write_transitions_authority" to adminTransition("business:1", "business", "business:1", authorityKind = "bogus"),
+                "chk_write_transitions_authority" to
+                    adminTransition("business:1", "tenant", "business:1", authorityKind = "upstream", tenantId = "t-1"),
+                "chk_write_transitions_authority" to
+                    adminTransition("system", "workspace", "system", authorityKind = "upstream", workspaceId = "ws-1"),
                 "chk_write_restore_holds_datasource" to hold.format("", "' '", "TRUE", "'restore'", ""),
+                "chk_write_restore_holds_epoch" to hold.format(", hold_epoch", "'ds'", "TRUE", "'restore'", ", 0"),
                 "chk_write_restore_holds_reason" to hold.format("", "'ds'", "TRUE", "' '", ""),
-                // Released without evidence, held with evidence, and released on an earlier writer checkpoint.
                 "chk_write_restore_holds_state" to hold.format("", "'ds'", "FALSE", "'restore'", ""),
                 "chk_write_restore_holds_state" to
                     hold.format(released, "'ds'", "TRUE", "'restore'", ", now(), now(), now(), $pin"),
@@ -2274,10 +2298,60 @@ class FlywayMigrationIntegrationTest {
         val accepted =
             listOf(
                 adminTransition("business:1", "business", "business:1"),
-                adminTransition("system", "system", "shared"),
+                adminTransition("system", "system", "shared", authorityKind = "upstream"),
                 hold.format("", "'ds-held'", "TRUE", "'restore'", ""),
                 hold.format(released, "'ds-released'", "FALSE", "'restore'", ", now(), now(), now(), $pin"),
             )
+        assertSqlChecks(violations, accepted)
+        assertV73PermitChecksEnforced()
+    }
+
+    private fun assertV73PermitChecksEnforced() {
+        val permit =
+            "INSERT INTO public.write_hold_permits (permit_id, datasource_id, decision_id, command_digest, operation_kind, " +
+                "hold_epoch, state, acquired_at, deadline_at) VALUES (gen_random_uuid(), %s, gen_random_uuid(), %s, %s, %s, %s, " +
+                "now(), %s)"
+        val d32 = "decode(repeat('b1', 32), 'hex')"
+        val violations =
+            listOf(
+                "chk_write_hold_permits_datasource" to
+                    permit.format("' '", d32, "'write'", "0", "'in_flight'", "now() + INTERVAL '5 seconds'"),
+                "chk_write_hold_permits_digest_len" to
+                    permit.format("'ds'", "decode('aa', 'hex')", "'write'", "0", "'in_flight'", "now() + INTERVAL '5 seconds'"),
+                "chk_write_hold_permits_kind" to permit.format("'ds'", d32, "'lookup'", "0", "'in_flight'", "now() + INTERVAL '5 seconds'"),
+                "chk_write_hold_permits_epoch" to
+                    permit.format(
+                        "'ds'",
+                        d32,
+                        "'write'",
+                        "-1",
+                        "'in_flight'",
+                        "now() + INTERVAL '5 seconds'",
+                    ),
+                "chk_write_hold_permits_state" to
+                    permit.format(
+                        "'ds'",
+                        d32,
+                        "'write'",
+                        "0",
+                        "'expired'",
+                        "now() + INTERVAL '5 seconds'",
+                    ),
+                "chk_write_hold_permits_window" to
+                    permit.format("'ds'", d32, "'write'", "0", "'in_flight'", "now() + INTERVAL '31 seconds'"),
+            )
+        val accepted =
+            listOf(
+                permit.format("'ds-1'", d32, "'write'", "0", "'in_flight'", "now() + INTERVAL '5 seconds'"),
+                permit.format("'ds-1'", d32, "'cancel'", "2", "'uncertain'", "now() + INTERVAL '5 seconds'"),
+            )
+        assertSqlChecks(violations, accepted)
+    }
+
+    private fun assertSqlChecks(
+        violations: List<Pair<String, String>>,
+        accepted: List<String>,
+    ) {
         dataSource.connection.use { conn ->
             violations.forEach { (constraint, sql) ->
                 conn.createStatement().use { stmt ->
@@ -2300,17 +2374,22 @@ class FlywayMigrationIntegrationTest {
         val activeRevision: Int = 1,
         val completedAt: String = "NULL",
         val authorityNamespace: String? = null,
+        val authorityKind: String = "principal",
+        val tenantId: String? = null,
+        val workspaceId: String? = null,
     ) {
         fun insert(): String {
             val digests = List(4) { "sha256(gen_random_uuid()::text::bytea)" }.joinToString(", ")
-            val authority = authorityNamespace?.let { "'$it', 'principal', 'p-1'" } ?: "NULL, NULL, NULL"
+            val authority = authorityNamespace?.let { "'$it', '$authorityKind', 'p-1'" } ?: "NULL, NULL, NULL"
+            val tenant = tenantId?.let { "'$it'" } ?: "NULL"
+            val workspace = workspaceId?.let { "'$it'" } ?: "NULL"
             return "INSERT INTO public.write_transitions (transition_id, caller_kind, caller_id, client_id, subject_id, action, " +
-                "namespace, scope, target_ref, sid, target_pins_json, command_id, command_digest, original_proof_digest, " +
-                "proof_digest, proof_kind, proof_expires_at, expected_revision, pending_revision, active_revision, state, " +
-                "created_at, completed_at, authority_namespace, authority_kind, authority_id) VALUES (gen_random_uuid(), 'human', " +
-                "'u', 'c', 'u', '$action', '$namespace', '$scope', 't', gen_random_uuid(), " +
-                "jsonb_build_object('v', '1', 'action', '$action'), $digests, '$proofKind', now() + INTERVAL '4 minutes', 1, 2, " +
-                "$activeRevision, '$state', now(), $completedAt, $authority)"
+                "namespace, scope, tenant_id, workspace_id, target_ref, sid, target_pins_json, command_id, command_digest, " +
+                "original_proof_digest, proof_digest, proof_kind, proof_expires_at, expected_revision, pending_revision, " +
+                "active_revision, state, created_at, completed_at, authority_namespace, authority_kind, authority_id) VALUES " +
+                "(gen_random_uuid(), 'human', 'u', 'c', 'u', '$action', '$namespace', '$scope', $tenant, $workspace, 't', " +
+                "gen_random_uuid(), jsonb_build_object('v', '1', 'action', '$action'), $digests, '$proofKind', " +
+                "now() + INTERVAL '4 minutes', 1, 2, $activeRevision, '$state', now(), $completedAt, $authority)"
         }
     }
 
@@ -2318,7 +2397,20 @@ class FlywayMigrationIntegrationTest {
         namespace: String,
         scope: String,
         authorityNamespace: String?,
-    ): String = V73Row("authority.invalidate", namespace, scope, "admin", authorityNamespace = authorityNamespace).insert()
+        authorityKind: String = "principal",
+        tenantId: String? = null,
+        workspaceId: String? = null,
+    ): String =
+        V73Row(
+            action = "authority.invalidate",
+            namespace = namespace,
+            scope = scope,
+            proofKind = "admin",
+            authorityNamespace = authorityNamespace,
+            authorityKind = authorityKind,
+            tenantId = tenantId,
+            workspaceId = workspaceId,
+        ).insert()
 
     @Test
     fun `V8 adds the typed-template column and relaxes dialect to nullable`() {
@@ -2457,7 +2549,8 @@ class FlywayMigrationIntegrationTest {
                 "write_admission_fences",
                 "write_admissions",
                 "write_fences",
-                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.72, §5A environment-local).
+                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.73, §5A environment-local).
+                "write_hold_permits",
                 "write_recovery_work",
                 "write_restore_holds",
                 "write_transition_decisions",
@@ -2727,7 +2820,9 @@ class FlywayMigrationIntegrationTest {
                 "write_admissions.uq_write_admissions_command_id",
                 "write_admissions.write_admissions_pkey",
                 "write_fences.write_fences_pkey",
-                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.72, §5).
+                // #1286 (V73) — write recovery and access transitions (metadata-db §4.68–§4.73, §5).
+                "write_hold_permits.idx_write_hold_permits_datasource",
+                "write_hold_permits.write_hold_permits_pkey",
                 "write_recovery_work.idx_write_recovery_work_due",
                 "write_recovery_work.write_recovery_work_pkey",
                 "write_restore_holds.write_restore_holds_pkey",
@@ -3059,11 +3154,18 @@ class FlywayMigrationIntegrationTest {
                 "chk_write_fences_closed_transition",
                 "chk_write_fences_epoch",
                 "chk_write_fences_key_len",
-                // #1286 (V73) — write recovery and access transition CHECKs (metadata-db §4.68–§4.72).
+                // #1286 (V73) — write recovery and access transition CHECKs (metadata-db §4.68–§4.73).
+                "chk_write_hold_permits_datasource",
+                "chk_write_hold_permits_digest_len",
+                "chk_write_hold_permits_epoch",
+                "chk_write_hold_permits_kind",
+                "chk_write_hold_permits_state",
+                "chk_write_hold_permits_window",
                 "chk_write_recovery_work_attempts",
                 "chk_write_recovery_work_datasource",
                 "chk_write_recovery_work_lease",
                 "chk_write_restore_holds_datasource",
+                "chk_write_restore_holds_epoch",
                 "chk_write_restore_holds_reason",
                 "chk_write_restore_holds_state",
                 "chk_write_transition_fences_epoch",

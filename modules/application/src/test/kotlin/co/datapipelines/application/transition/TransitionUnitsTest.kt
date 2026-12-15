@@ -9,6 +9,7 @@ import co.datapipelines.authorization.EligibilityVerdict
 import co.datapipelines.authorization.FenceDimension
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.ProofPresenter
+import co.datapipelines.authorization.ReductionBinding
 import co.datapipelines.authorization.TargetApplyOutcome
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
@@ -330,6 +331,26 @@ class TransitionUnitsTest {
                 digests.commandDigest(id, command, context(), keys)
             }.toSet()
             .size shouldBe closures.size
+
+        // Reduction binding scope pins are bound deterministically into commandDigest (#1286 D2).
+        val redBase = ReductionBinding("g-1", "op", "r", 1)
+        val redTenant1 = redBase.copy(scope = WriteScopeKind.TENANT, tenantId = "tenant-1")
+        val redTenant2 = redBase.copy(scope = WriteScopeKind.TENANT, tenantId = "tenant-2")
+        val redBusiness = redBase.copy(scope = WriteScopeKind.BUSINESS)
+        listOf(redBase, redTenant1, redTenant2, redBusiness)
+            .map { binding ->
+                val cmd =
+                    TransitionCommand(
+                        TransitionAction.ACCESS_REDUCTION,
+                        "r",
+                        ClosureScope.Reduction(setOf(binding)),
+                        1,
+                        "t",
+                        TransitionPins("p", 1, targetRevision = 2, operationPins = listOf("op"), approvalId = "a"),
+                    )
+                digests.commandDigest(id, cmd, context(), keys)
+            }.toSet()
+            .size shouldBe 4
     }
 
     @Test

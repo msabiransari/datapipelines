@@ -10,20 +10,23 @@ import java.io.File
 
 /**
  * Append-only and guarded-write guard for V73's tables across all production SQL in `modules/application/src/main/kotlin`
- * (#1286 §A.1; the sibling of `WriteAdmissionSqlAppendOnlyTest`). The runtime login keeps V70's full table DML, so this
- * build-time scan is what holds:
+ * (#1286 §A.1, D1; the sibling of `WriteAdmissionSqlAppendOnlyTest`). The runtime login keeps V70's full table DML, so
+ * this build-time scan is what holds:
  *
  * - `write_transitions`, `write_transition_fences`, `write_transition_decisions`: never deleted or truncated; fences and
  *   decisions never updated; a transition updated only from `pending` (state, active revision, completion time) or once
  *   from `exchanged_at IS NULL` on a completed one.
  * - `write_recovery_work`: deleted only under the claim's lease token; every update carries the lease token, the
  *   unleased-or-expired predicate, or is the `SKIP LOCKED` claim.
- * - `write_restore_holds`: never deleted or truncated; upserted to active with every release column cleared, or released
- *   once from `active = TRUE` together with its checkpoints and key pin.
+ * - `write_restore_holds`: never deleted or truncated; upserted to active advancing `hold_epoch` with every release
+ *   column cleared, or released once from `active = TRUE AND hold_epoch = :expectedEpoch` with checkpoints and key pin.
+ * - `write_hold_permits`: never truncated; updated only to `state = 'uncertain'` guarded by
+ *   `permit_id = :permitId AND datasource_id = :ds AND hold_epoch = :holdEpoch`; deleted only by that exact single-permit
+ *   guard or by `datasource_id = :ds AND permit_id IN (:permitIds)` during paired-checkpoint release (never by clock time).
  */
 class WriteTransitionSqlAppendOnlyTest {
     @Test
-    fun `production SQL obeys the transition and work-queue write rules at every expected site`() {
+    fun `production SQL obeys the transition, work-queue, hold and permit write rules at every expected site`() {
         val sources =
             File(TestRepoFiles.root, "modules/application/src/main/kotlin")
                 .walkTopDown()
@@ -36,6 +39,8 @@ class WriteTransitionSqlAppendOnlyTest {
                 mapOf(
                     "hold_place" to 1,
                     "hold_release" to 1,
+                    "permit_delete" to 2,
+                    "permit_uncertain" to 1,
                     "transition_finish" to 1,
                     "transition_exchange" to 1,
                     "work_delete" to 1,
@@ -45,7 +50,7 @@ class WriteTransitionSqlAppendOnlyTest {
     }
 
     @Test
-    fun `positive controls reject a planted delete, an unguarded transition update and a work update without a lease`() {
+    fun `positive controls reject planted deletes, unguarded updates, missing hold_epoch guards and timer-based permit deletes`() {
         val planted =
             listOf(
                 "\"DELETE FROM write_transitions WHERE transition_id = :id\"",
@@ -63,9 +68,15 @@ class WriteTransitionSqlAppendOnlyTest {
                 "\"TRUNCATE TABLE public.write_restore_holds\"",
                 "\"UPDATE write_restore_holds SET active = FALSE WHERE datasource_id = :ds AND active = TRUE\"",
                 "\"UPDATE write_restore_holds SET active = FALSE, reactivated_at = now(), metadata_checkpoint_at = :m, \" + " +
-                    "\"writer_checkpoint_at = :w, key_pin_sha256 = :k WHERE datasource_id = :ds\"",
+                    "\"writer_checkpoint_at = :w, key_pin_sha256 = :k WHERE datasource_id = :ds AND active = TRUE\"",
                 "\"INSERT INTO write_restore_holds (datasource_id, reason) VALUES (:ds, :r) \" + " +
-                    "\"ON CONFLICT (datasource_id) DO UPDATE SET active = TRUE\"",
+                    "\"ON CONFLICT (datasource_id) DO UPDATE SET active = TRUE, reactivated_at = NULL, \" + " +
+                    "\"metadata_checkpoint_at = NULL, writer_checkpoint_at = NULL, key_pin_sha256 = NULL\"",
+                "\"TRUNCATE TABLE public.write_hold_permits\"",
+                "\"DELETE FROM write_hold_permits WHERE datasource_id = :ds\"",
+                "\"DELETE FROM write_hold_permits WHERE datasource_id = :ds AND deadline_at <= pg_catalog.clock_timestamp()\"",
+                "\"UPDATE write_hold_permits SET state = 'in_flight' WHERE permit_id = :permitId AND datasource_id = :ds\"",
+                "\"UPDATE write_hold_permits SET state = 'uncertain' WHERE datasource_id = :ds\"",
             )
         planted.forEach { sql ->
             withClue(sql) { audit(mapOf("Planted.kt" to "val sql = $sql")).violations.shouldNotBeEmpty() }
@@ -105,14 +116,15 @@ class WriteTransitionSqlAppendOnlyTest {
     /** The guarded-write kind of one SQL literal, `!reason` for a violation, or null when it writes none of these tables. */
     private fun classify(sql: String): String? {
         val transitionUpdate = TRANSITION_UPDATE.find(sql)?.value
-        val workUpdate = WORK_UPDATE.find(sql) != null
-        val workDelete = WORK_DELETE.find(sql) != null
         val holdUpdate = HOLD_UPDATE.find(sql)?.value
+        val permitUpdate = PERMIT_UPDATE.find(sql)?.value
         return when {
             transitionUpdate != null -> classifyTransition(transitionUpdate)
             holdUpdate != null -> classifyHold(holdUpdate)
-            workDelete -> if (sql.contains("AND lease_id = :lease")) "work_delete" else "!work delete without the lease token"
-            workUpdate -> if (workUpdateGuarded(sql)) "work_update" else "!work update without lease or claim guard"
+            permitUpdate != null -> classifyPermitUpdate(permitUpdate)
+            PERMIT_DELETE.find(sql) != null -> classifyPermitDelete(sql)
+            WORK_DELETE.find(sql) != null -> if (sql.contains("AND lease_id = :lease")) "work_delete" else "!work delete without lease"
+            WORK_UPDATE.find(sql) != null -> if (workUpdateGuarded(sql)) "work_update" else "!work update without lease or claim guard"
             else -> null
         }
     }
@@ -126,17 +138,43 @@ class WriteTransitionSqlAppendOnlyTest {
             .toSet()
 
     private fun classifyHold(stmt: String): String {
-        val placed = stmt.contains("SET active = TRUE") && RELEASE_COLUMNS.all { stmt.contains("$it = NULL") }
+        val placed =
+            stmt.contains("SET active = TRUE") &&
+                stmt.contains("hold_epoch = write_restore_holds.hold_epoch + 1") &&
+                RELEASE_COLUMNS.all { stmt.contains("$it = NULL") }
         val where = stmt.substringAfter(" WHERE ", "")
         val released =
             stmt.contains("SET active = FALSE") &&
                 assignedColumns(stmt) == RELEASE_COLUMNS + "active" &&
                 where.contains("datasource_id = :ds") &&
-                where.contains("active = TRUE")
+                where.contains("active = TRUE") &&
+                where.contains("AND hold_epoch = :expectedEpoch")
         return when {
             placed && !stmt.contains(" WHERE ") -> "hold_place"
             released -> "hold_release"
             else -> "!unguarded write_restore_holds write"
+        }
+    }
+
+    private fun classifyPermitUpdate(stmt: String): String {
+        val set = assignedColumns(stmt)
+        val where = stmt.substringAfter(" WHERE ", "")
+        val valid =
+            set == setOf("state") &&
+                stmt.contains("SET state = 'uncertain'") &&
+                SINGLE_PERMIT_GUARDS.all(where::contains)
+        return if (valid) "permit_uncertain" else "!unguarded write_hold_permits update"
+    }
+
+    private fun classifyPermitDelete(sql: String): String {
+        val where = sql.substringAfter(" WHERE ", "")
+        val singleGuarded = SINGLE_PERMIT_GUARDS.all(where::contains)
+        val batchGuarded = where.contains("datasource_id = :ds") && where.contains("permit_id IN (:permitIds)")
+        val timerBased = where.contains("deadline_at") || where.contains("clock_timestamp")
+        return if (!timerBased && (singleGuarded || batchGuarded)) {
+            "permit_delete"
+        } else {
+            "!unguarded or timer-based write_hold_permits delete"
         }
     }
 
@@ -169,17 +207,21 @@ class WriteTransitionSqlAppendOnlyTest {
         val FORBIDDEN =
             Regex(
                 "(?i)(DELETE\\s+FROM\\s+(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|restore_holds)\\b" +
-                    "|TRUNCATE\\s+(?:TABLE\\s+)?(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)|recovery_work|restore_holds)\\b" +
+                    "|TRUNCATE\\s+(?:TABLE\\s+)?(?:public\\.)?write_(?:transition(?:s|_fences|_decisions)" +
+                    "|recovery_work|restore_holds|hold_permits)\\b" +
                     "|UPDATE\\s+(?:public\\.)?write_transition_(?:fences|decisions)\\b)",
             )
         val TRANSITION_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_transitions\\s+SET\\b.*")
         val WORK_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_recovery_work\\b")
         val WORK_DELETE = Regex("(?i)DELETE\\s+FROM\\s+(?:public\\.)?write_recovery_work\\b")
+        val PERMIT_UPDATE = Regex("(?i)UPDATE\\s+(?:public\\.)?write_hold_permits\\s+SET\\b.*")
+        val PERMIT_DELETE = Regex("(?i)DELETE\\s+FROM\\s+(?:public\\.)?write_hold_permits\\b")
         val FINISH_SET = setOf("state", "active_revision", "completed_at", "provisioned_fence_key")
         val EXCHANGE_SET = setOf("exchanged_at")
         val EXCHANGE_GUARDS = listOf("exchanged_at IS NULL", "state = 'completed'", "pg_catalog.clock_timestamp() < proof_expires_at")
         val HOLD_UPDATE =
             Regex("(?i)(UPDATE\\s+(?:public\\.)?write_restore_holds\\s+SET\\b|INSERT\\s+INTO\\s+(?:public\\.)?write_restore_holds\\b).*")
         val RELEASE_COLUMNS = setOf("reactivated_at", "metadata_checkpoint_at", "writer_checkpoint_at", "key_pin_sha256")
+        val SINGLE_PERMIT_GUARDS = listOf("permit_id = :permitId", "datasource_id = :ds", "hold_epoch = :holdEpoch")
     }
 }

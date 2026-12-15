@@ -3,10 +3,13 @@ package co.datapipelines.integration
 import co.datapipelines.application.admission.SettledWriteTestFixture
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriterFixtureControls
+import co.datapipelines.application.admission.WriterHandoffBarrier
 import co.datapipelines.application.transition.RestoreHoldListener
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoveryLimits
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.authorization.AuthorityKind
+import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
@@ -14,6 +17,8 @@ import co.datapipelines.authorization.EligibilityEvidence
 import co.datapipelines.authorization.EligibilityVerdict
 import co.datapipelines.authorization.IssuanceGrant
 import co.datapipelines.authorization.ReductionBinding
+import co.datapipelines.authorization.ReductionScopeResolution
+import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.TargetApplyOutcome
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
@@ -21,6 +26,7 @@ import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.TransitionTargetApplier
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionRecord
@@ -29,6 +35,7 @@ import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import java.io.File
 import java.sql.Connection
@@ -55,7 +62,26 @@ internal class TransitionRecoveryHarness : AutoCloseable {
             File(repoRoot(), "modules/app/src/main/resources/db/migration/V73__write_recovery.sql")
                 .readText()
                 .replace("\${runtimeRole}", WriteAdmissionContractHarness.META_RUNTIME_USER)
-        migrator().use { conn -> conn.createStatement().use { it.execute(v73) } }
+        migrator().use { conn ->
+            conn.createStatement().use {
+                it.execute(v73)
+                it.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS public.test_target_scopes (
+                        target_key  TEXT NOT NULL,
+                        scope_kind  TEXT NOT NULL,
+                        namespace   TEXT NOT NULL,
+                        scope_value TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY (target_key, scope_kind, namespace, scope_value)
+                    )
+                    """.trimIndent(),
+                )
+                it.execute(
+                    "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.test_target_scopes TO " +
+                        WriteAdmissionContractHarness.META_RUNTIME_USER,
+                )
+            }
+        }
     }
 
     override fun close() {
@@ -74,15 +100,18 @@ internal class TransitionRecoveryHarness : AutoCloseable {
         base.metadataAdminConnection().use { conn ->
             conn.createStatement().use {
                 it.execute(
-                    "TRUNCATE TABLE write_restore_holds, write_recovery_work, write_transition_decisions, write_transition_fences, " +
-                        "write_transitions, write_admission_fences, write_admissions, write_fences, test_live_grants",
+                    "TRUNCATE TABLE test_target_scopes, write_hold_permits, write_restore_holds, write_recovery_work, " +
+                        "write_transition_decisions, write_transition_fences, write_transitions, " +
+                        "write_admission_fences, write_admissions, write_fences, test_live_grants",
                 )
             }
         }
-        base.writerAdminConnection().use { conn ->
-            conn.createStatement().use {
-                it.execute("TRUNCATE TABLE domain_audit, app_settings")
-                it.execute("TRUNCATE TABLE dp_settlement.receipts")
+        listOf(base.writerContainer, base.altWriterContainer).forEach { container ->
+            DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { conn ->
+                conn.createStatement().use {
+                    it.execute("TRUNCATE TABLE domain_audit, app_settings")
+                    it.execute("TRUNCATE TABLE dp_settlement.receipts")
+                }
             }
         }
         base.leaseCounter.set(0)
@@ -107,7 +136,88 @@ internal class TransitionRecoveryHarness : AutoCloseable {
 
     fun seedDefaultGrant(sid: UUID = WriteAdmissionContractHarness.DEFAULT_SESSION_ID) {
         base.seedLiveGrant(grantId = "grant-1", subjectId = "user-1", sessionId = sid, fenceTargets = base.defaultFences(sessionId = sid))
+        seedBindingScope(
+            NAMESPACE,
+            ReductionBinding("grant-1", "settings.update", "settings:general", 1),
+            ResolvedTargetScope.Tenant(NAMESPACE, "tenant-1"),
+        )
     }
+
+    fun seedAuthorityScope(
+        closure: ClosureScope.Authority,
+        vararg scopes: ResolvedTargetScope,
+    ) {
+        val key = LiveTargetScopeResolver.authorityKey(closure)
+        base.metadataAdminConnection().use { conn ->
+            conn.prepareStatement("DELETE FROM public.test_target_scopes WHERE target_key = ?").use { ps ->
+                ps.setString(1, key)
+                ps.executeUpdate()
+            }
+            scopes.forEach { scope -> insertTargetScope(conn, key, scope) }
+        }
+    }
+
+    fun seedBindingScope(
+        namespace: String,
+        binding: ReductionBinding,
+        scope: ResolvedTargetScope,
+    ) {
+        val key = LiveTargetScopeResolver.bindingKey(namespace, binding)
+        base.metadataAdminConnection().use { conn ->
+            conn.prepareStatement("DELETE FROM public.test_target_scopes WHERE target_key = ?").use { ps ->
+                ps.setString(1, key)
+                ps.executeUpdate()
+            }
+            insertTargetScope(conn, key, scope)
+        }
+    }
+
+    private fun insertTargetScope(
+        conn: Connection,
+        key: String,
+        scope: ResolvedTargetScope,
+    ) {
+        val (kind, ns, value) = LiveTargetScopeResolver.encode(scope)
+        conn
+            .prepareStatement(
+                "INSERT INTO public.test_target_scopes (target_key, scope_kind, namespace, scope_value) VALUES (?, ?, ?, ?) " +
+                    "ON CONFLICT DO NOTHING",
+            ).use { ps ->
+                ps.setString(1, key)
+                ps.setString(2, kind)
+                ps.setString(3, ns)
+                ps.setString(4, value)
+                ps.executeUpdate()
+            }
+    }
+
+    /** Creates an unrelated second writer fixture on `altWriterContainer` governed by [instance]'s durable hold gate. */
+    fun createAltWriter(
+        instance: TransitionInstance,
+        datasourceId: String = ALT_DATASOURCE_ID,
+    ): SettledWriteTestFixture =
+        base
+            .createWriterFixture(
+                spring = instance.spring,
+                targetContainer = base.altWriterContainer,
+                datasourceId = datasourceId,
+                registrationName = "writer_alt_pg",
+            ).also { alt -> instance.assembly.holds.govern(alt.settlement) }
+
+    fun countAltWriterTable(
+        table: String,
+        where: String = "TRUE",
+    ): Long =
+        DriverManager
+            .getConnection(base.altWriterContainer.jdbcUrl, base.altWriterContainer.username, base.altWriterContainer.password)
+            .use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT COUNT(*) FROM $table WHERE $where").use { rs ->
+                        rs.next()
+                        rs.getLong(1)
+                    }
+                }
+            }
 
     /** A fresh application instance over the same stores: proxy, admission store, writer and recovery worker. */
     fun instance(
@@ -120,10 +230,11 @@ internal class TransitionRecoveryHarness : AutoCloseable {
             (
                 UUID,
                 Map<Digest32, Long>,
-                org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate,
+                NamedParameterJdbcTemplate,
             ) -> Unit
         )? = null,
         isolatedWorkerPool: Boolean = true,
+        barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
     ): TransitionInstance {
         val hookRef = AtomicReference<WriteAdmissionHook>()
         val spring =
@@ -134,7 +245,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
                 onCloseInvalidate = onCloseInvalidate,
             )
         hookRef.set(WriteRecoveryAssembly.enqueueHook(spring.runtimeFactory))
-        val writer = base.createWriterFixture(spring, loseCommitAck = loseCommitAck, controls = writerControls)
+        val writer = base.createWriterFixture(spring, loseCommitAck = loseCommitAck, controls = writerControls, barrier = barrier)
         val pool = if (isolatedWorkerPool) workerPool() else null
         val assembly =
             WriteRecoveryAssembly.create(
@@ -148,6 +259,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
                         ),
                     settlement = writer.settlement,
                     eligibility = eligibility,
+                    targetResolver = LiveTargetScopeResolver(spring.jdbc),
                     applier = LiveApplier,
                     issuance = issuance,
                     holdListener = holdListener?.invoke(writer),
@@ -318,10 +430,89 @@ internal class TransitionRecoveryHarness : AutoCloseable {
     companion object {
         /** The namespace of [WriteAdmissionContractHarness.defaultFences]. */
         const val NAMESPACE = "business:1"
+        const val ALT_DATASOURCE_ID = "ds-writer-alt-1286"
         val ADMIN_SESSION_ID: UUID = UUID.fromString("40000000-0000-4000-8000-000000009999")
         const val WORKER_POOL_SIZE = 4
         const val WORKER_CHECKOUT_MS = 2_000L
         val ORIGINAL_PROOF: Digest32 = Digest32.of(ByteArray(32) { 0x33 })
+    }
+}
+
+/** Metadata-table-driven [TransitionTargetResolver] over `public.test_target_scopes` on the active connection. */
+internal class LiveTargetScopeResolver(
+    private val jdbc: NamedParameterJdbcTemplate,
+) : TransitionTargetResolver {
+    override fun resolveAuthority(
+        authority: ClosureScope.Authority,
+        context: VerifiedTransitionContext,
+        underFenceLocks: Boolean,
+    ): AuthorityScopeResolution {
+        val scopes = queryScopes(authorityKey(authority), underFenceLocks)
+        return if (scopes.isEmpty()) {
+            AuthorityScopeResolution.Unverified("target_not_found")
+        } else {
+            AuthorityScopeResolution.Resolved(scopes)
+        }
+    }
+
+    override fun resolveReduction(
+        reduction: ClosureScope.Reduction,
+        context: VerifiedTransitionContext,
+        underFenceLocks: Boolean,
+    ): ReductionScopeResolution {
+        val resolved = LinkedHashMap<ReductionBinding, ResolvedTargetScope>()
+        for (binding in reduction.bindings) {
+            val scopes = queryScopes(bindingKey(context.namespace, binding), underFenceLocks)
+            if (scopes.size != 1) return ReductionScopeResolution.Unverified("binding_scope_unverified")
+            resolved[binding] = scopes.single()
+        }
+        return ReductionScopeResolution.Resolved(resolved)
+    }
+
+    private fun queryScopes(
+        targetKey: String,
+        underFenceLocks: Boolean,
+    ): Set<ResolvedTargetScope> {
+        val lock = if (underFenceLocks) " FOR SHARE" else ""
+        return jdbc
+            .query(
+                "SELECT scope_kind, namespace, scope_value FROM public.test_target_scopes WHERE target_key = :key$lock",
+                mapOf("key" to targetKey),
+            ) { rs, _ -> decode(rs.getString("scope_kind"), rs.getString("namespace"), rs.getString("scope_value")) }
+            .toSet()
+    }
+
+    companion object {
+        fun authorityKey(closure: ClosureScope.Authority): String =
+            "authority:${closure.namespace}|${closure.kind.wire}|${closure.closed().id}"
+
+        fun bindingKey(
+            namespace: String,
+            binding: ReductionBinding,
+        ): String = "binding:$namespace|${binding.grantId}|${binding.operationId}|${binding.resourceId}"
+
+        fun encode(scope: ResolvedTargetScope): Triple<String, String, String> =
+            when (scope) {
+                ResolvedTargetScope.SystemInstance -> Triple("system_instance", "system", "")
+                is ResolvedTargetScope.SharedUpstream -> Triple("shared_upstream", "shared", scope.providerId)
+                is ResolvedTargetScope.Workspace -> Triple("workspace", "system", scope.workspaceId)
+                is ResolvedTargetScope.BusinessWide -> Triple("business_wide", scope.namespace, "")
+                is ResolvedTargetScope.Tenant -> Triple("tenant", scope.namespace, scope.tenantId)
+            }
+
+        private fun decode(
+            kind: String,
+            namespace: String,
+            value: String,
+        ): ResolvedTargetScope =
+            when (kind) {
+                "system_instance" -> ResolvedTargetScope.SystemInstance
+                "shared_upstream" -> ResolvedTargetScope.SharedUpstream(value)
+                "workspace" -> ResolvedTargetScope.Workspace(value)
+                "business_wide" -> ResolvedTargetScope.BusinessWide(namespace)
+                "tenant" -> ResolvedTargetScope.Tenant(namespace, value)
+                else -> error("Unsupported scope kind: $kind")
+            }
     }
 }
 

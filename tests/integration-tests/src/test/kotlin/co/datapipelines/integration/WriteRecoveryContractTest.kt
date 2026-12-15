@@ -442,12 +442,17 @@ class WriteRecoveryContractTest {
     @Test
     fun `a restore hold outlives the process that placed it, and the next replica releases it only with paired evidence`() {
         WriteRecoveryLiveScenarios.restoreHoldSurvivesARestart(harness)
+        WriteRecoveryRound4Scenarios.twoReplicaEnforcementFailedReactivationAndIsolation(harness)
+        WriteRecoveryRound4Scenarios.stage1PrePermitRollbackOnWriteAndCancel(harness)
+        WriteRecoveryRound4Scenarios.stage2PostPermitPauseExpirySecondHoldAndDrain(harness)
+        WriteRecoveryRound4Scenarios.lostAckCommittedResolvesAndAbsentRequiresReconciledPermits(harness)
     }
 
     @Test
     fun `a reduction of the exact binding waits for the write admitted on it and leaves another grant working`() {
         WriteRecoveryLiveScenarios.admissionFencesComeFromTheProductionDefinition(harness)
         WriteRecoveryLiveScenarios.reductionMeetsTheAdmittedWrite(harness)
+        WriteRecoveryTargetScopeScenarios.targetScopeAuthorizationLive(harness)
     }
 
     @Test
@@ -534,6 +539,7 @@ class WriteRecoveryContractTest {
                 "write_recovery_work",
                 "write_admissions",
                 "write_restore_holds",
+                "write_hold_permits",
             ).forEach { table ->
                 conn.createStatement().executeQuery("SELECT count(*) FROM $table t WHERE t::text LIKE '%' || '$secret' || '%'").use { rs ->
                     rs.next()

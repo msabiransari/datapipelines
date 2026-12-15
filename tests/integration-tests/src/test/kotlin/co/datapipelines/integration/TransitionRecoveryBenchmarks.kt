@@ -196,8 +196,8 @@ internal class TransitionRecoveryBenchmarks(
                 stmt
                     .executeQuery(
                         "SELECT sum(pg_total_relation_size(t::regclass)) FROM unnest(" +
-                            "ARRAY['write_transitions', 'write_transition_fences', " +
-                            "'write_transition_decisions', 'write_recovery_work', 'write_restore_holds']) t",
+                            "ARRAY['write_transitions', 'write_transition_fences', 'write_transition_decisions', " +
+                            "'write_recovery_work', 'write_restore_holds', 'write_hold_permits']) t",
                     ).use { rs ->
                         rs.next()
                         rs.getLong(1)

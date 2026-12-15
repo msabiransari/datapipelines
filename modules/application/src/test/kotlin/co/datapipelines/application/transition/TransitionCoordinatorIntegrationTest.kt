@@ -643,6 +643,9 @@ class TransitionCoordinatorIntegrationTest {
     fun `an administrator closes authorities only in their own namespace, and the closed authority is persisted`() {
         AuthorityIsolationScenarios.refusals()
         AuthorityIsolationScenarios.permittedAndPersisted()
+        TargetScopeScenarios.tenantScopeIsolation()
+        TargetScopeScenarios.workspaceScopeIsolation()
+        TargetScopeScenarios.twoPhaseResolutionAndDriftRollback()
     }
 
     @Test

@@ -123,11 +123,16 @@ internal object WriteRecoveryLiveScenarios {
         holds.isHeld(DS) shouldBe false
     }
 
-    /** A real writer registration: a hold closes its activation and a reactivation verifies the writer afresh. */
+    /** A real writer registration: closed on hold, verified read-only while closed, and opened only after primary release. */
     fun registrationOf(writer: SettledWriteTestFixture): RestoreHoldListener =
         object : RestoreHoldListener {
-            override fun onHold(datasourceId: String) = writer.settlement.closeActivation(datasourceId, "restore_hold")
+            override fun onHold(datasourceId: String) = writer.settlement.markRestoreHeld(datasourceId)
 
-            override fun onReactivate(datasourceId: String): Boolean = writer.settlement.verifyForActivation(datasourceId).isCompatible
+            override fun verifyWriter(datasourceId: String): Boolean = writer.settlement.verifyForHoldRelease(datasourceId).isCompatible
+
+            override fun onReleased(
+                datasourceId: String,
+                holdEpoch: Long,
+            ) = writer.settlement.releaseRestoreHold(datasourceId, holdEpoch)
         }
 }

@@ -229,7 +229,14 @@ class WriteRecoverySweepIntegrationTest {
                     events += "hold:$datasourceId"
                 }
 
-                override fun onReactivate(datasourceId: String): Boolean = verify.get().also { events += "verify:$datasourceId" }
+                override fun verifyWriter(datasourceId: String): Boolean = verify.get().also { events += "verify:$datasourceId" }
+
+                override fun onReleased(
+                    datasourceId: String,
+                    holdEpoch: Long,
+                ) {
+                    events += "release:$datasourceId:$holdEpoch"
+                }
             }
         TransitionFixture(holdListener = listener).use { f ->
             val decision = f.admit("w-1").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
@@ -269,9 +276,9 @@ class WriteRecoverySweepIntegrationTest {
             ) shouldBe
                 ReactivationOutcome.Reactivated
             holds.isHeld(TransitionFixture.DATASOURCE) shouldBe false
-            // Placed; seen by the tick and again before settling; verification refused, so closed again; read as held; released.
+            // Placed; seen by tick and before settle; verify refused so closed again; read held; verified and released.
             events.map { it.substringBefore(':') } shouldContainExactly
-                listOf("hold", "hold", "hold", "verify", "hold", "hold", "verify")
+                listOf("hold", "hold", "hold", "verify", "hold", "hold", "verify", "release")
             f.count(
                 "write_restore_holds",
                 "NOT active AND reactivated_at >= held_at AND writer_checkpoint_at > metadata_checkpoint_at AND key_pin_sha256 = '$pin'",

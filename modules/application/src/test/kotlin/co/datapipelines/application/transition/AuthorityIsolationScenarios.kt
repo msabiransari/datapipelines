@@ -33,6 +33,7 @@ internal object AuthorityIsolationScenarios {
                     Triple("business audience, system scope", business.copy(scope = WriteScopeKind.SYSTEM), "business:1"),
                     Triple("system audience in business", business.copy(audience = TransitionAudience.SYSTEM), "business:1"),
                     Triple("system audience, business scope", f.systemAdmin().copy(scope = WriteScopeKind.BUSINESS), "system"),
+                    Triple("shared non-upstream principal", f.systemAdmin(), "shared"),
                 )
             cases.forEach { (case, context, namespace) ->
                 withClue(case) {
@@ -55,7 +56,7 @@ internal object AuthorityIsolationScenarios {
                     Triple(f.admin(), grant, "business:1/grant/grant-1"),
                     Triple(f.admin(), binding, "business:1/binding/7:grant-1|4:op|x|1:r"),
                     Triple(f.systemAdmin("ws-1"), ClosureScope.Authority("system", AuthorityKind.CLIENT, "c-1"), "system/client/c-1"),
-                    Triple(f.systemAdmin(), ClosureScope.Authority("shared", AuthorityKind.PRINCIPAL, "p-1"), "shared/principal/p-1"),
+                    Triple(f.systemAdmin(), ClosureScope.Authority("shared", AuthorityKind.UPSTREAM, "idp-1"), "shared/upstream/idp-1"),
                 )
             cases.forEachIndexed { index, (context, closure, persisted) ->
                 val done =
