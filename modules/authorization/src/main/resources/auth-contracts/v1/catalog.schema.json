@@ -1,0 +1,338 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapipelines.co/auth-contracts/v1/catalog.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "writer_contract_version",
+    "mode",
+    "operations"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "writer_contract_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "mode": {
+      "enum": [
+        "standalone",
+        "business"
+      ]
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "caller": {
+      "enum": [
+        "anonymous",
+        "human",
+        "delegated",
+        "service",
+        "automation",
+        "promotion_peer",
+        "scheduler",
+        "maintenance"
+      ]
+    },
+    "channel": {
+      "enum": [
+        "screen",
+        "rest",
+        "mcp",
+        "agent",
+        "job",
+        "peer",
+        "internal",
+        "protocol"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "system",
+        "workspace",
+        "business",
+        "tenant",
+        "none"
+      ]
+    },
+    "purpose": {
+      "enum": [
+        "system_operation",
+        "business_action",
+        "public_content",
+        "health",
+        "protocol",
+        "onboarding",
+        "operator_setup",
+        "rehearsal",
+        "internal_dependency",
+        "promotion_peer",
+        "maintenance"
+      ]
+    },
+    "pre_role": {
+      "enum": [
+        "none",
+        "discovery",
+        "login",
+        "callback",
+        "mfa",
+        "session_open",
+        "bootstrap",
+        "choice",
+        "enrollment",
+        "invitation",
+        "link",
+        "recovery",
+        "logout",
+        "rehearsal"
+      ]
+    },
+    "internal_edge": {
+      "enum": [
+        "none",
+        "parent",
+        "decision",
+        "eligibility",
+        "identity_link",
+        "domain_event",
+        "revocation",
+        "composite_read",
+        "role_reader",
+        "receipt",
+        "settlement"
+      ]
+    },
+    "projection": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "version",
+        "method",
+        "route",
+        "resource_id",
+        "resource_version",
+        "audience",
+        "workspace_id",
+        "purpose",
+        "policy_kind",
+        "policy_id",
+        "policy_version",
+        "action",
+        "caller_kinds",
+        "channels",
+        "scope",
+        "pre_role",
+        "internal_edge",
+        "access",
+        "input_schema",
+        "output_schema",
+        "limits",
+        "retry",
+        "errors",
+        "audit"
+      ],
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^(?:[Gg][Ee][Tt]|[Hh][Ee][Aa][Dd]|[Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee]|INTERNAL)$"
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_id": {
+          "$ref": "#/$defs/id"
+        },
+        "resource_version": {
+          "$ref": "#/$defs/version"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/purpose"
+        },
+        "policy_kind": {
+          "enum": [
+            "system",
+            "business",
+            "internal",
+            "setup"
+          ]
+        },
+        "policy_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_version": {
+          "$ref": "#/$defs/version"
+        },
+        "action": {
+          "$ref": "#/$defs/id"
+        },
+        "caller_kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/caller"
+          }
+        },
+        "channels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/channel"
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "pre_role": {
+          "$ref": "#/$defs/pre_role"
+        },
+        "internal_edge": {
+          "$ref": "#/$defs/internal_edge"
+        },
+        "access": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "input_schema": {
+          "$ref": "#/$defs/projection"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/projection"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_bytes",
+            "timeout_ms"
+          ],
+          "properties": {
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "retry": {
+          "enum": [
+            "never",
+            "read",
+            "idempotent"
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "audit": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "parent_id": {
+          "$ref": "#/$defs/id"
+        },
+        "parent_version": {
+          "$ref": "#/$defs/version"
+        },
+        "aliases": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "resource_workspace_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

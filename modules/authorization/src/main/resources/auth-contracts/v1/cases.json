@@ -1,0 +1,2670 @@
+{
+  "schema_version": 1,
+  "writer_contract_version": 1,
+  "cases": [
+    {
+      "case_id": "anonymous-allowed",
+      "operation_id": "health.read",
+      "version": 1,
+      "resource_id": "dp.system.health",
+      "resource_version": 1,
+      "policy_id": "policy.health.read",
+      "policy_version": 1,
+      "action": "health.read",
+      "audience": "https://auth.example.test",
+      "purpose": "health",
+      "scope": "none",
+      "caller_kind": "anonymous",
+      "caller_id": null,
+      "subject_id": null,
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000100",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000200",
+      "verification": {
+        "actions": [
+          "health.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000200",
+        "operation_id": "health.read",
+        "decision_id": "00000000-0000-4000-8000-000000000100",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "health.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "anonymous-denied",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "anonymous",
+      "caller_id": null,
+      "subject_id": null,
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000101",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000201",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000201",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000101",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "human-allowed",
+      "operation_id": "dashboard.read",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.dashboard.read",
+      "policy_version": 1,
+      "action": "dashboard.read",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "system_operation",
+      "scope": "workspace",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": "ws-example",
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000102",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000202",
+      "verification": {
+        "actions": [
+          "dashboard.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000202",
+        "operation_id": "dashboard.read",
+        "decision_id": "00000000-0000-4000-8000-000000000102",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "dashboard.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "human-denied",
+      "operation_id": "promotion.receive",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.promotion.receive",
+      "policy_version": 1,
+      "action": "promotion.receive",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "promotion_peer",
+      "scope": "system",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "peer",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000103",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000203",
+      "verification": {
+        "actions": [],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000203",
+        "operation_id": "promotion.receive",
+        "decision_id": "00000000-0000-4000-8000-000000000103",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "promotion.receive",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "delegated-allowed",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "delegated",
+      "caller_id": "00000000-0000-4000-8000-000000000014",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000044",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000104",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000204",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000204",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000104",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "delegated-denied",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "delegated",
+      "caller_id": "00000000-0000-4000-8000-000000000015",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000105",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000205",
+      "verification": {
+        "actions": [],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000205",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000105",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "service-allowed",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "service",
+      "caller_id": "00000000-0000-4000-8000-000000000016",
+      "subject_id": "00000000-0000-4000-8000-000000000016",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "service",
+          "sub": "00000000-0000-4000-8000-000000000016",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000046",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000106",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000206",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000206",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000106",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "service-denied",
+      "operation_id": "principal.impersonate",
+      "version": 1,
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.session.principal.impersonate",
+      "policy_version": 1,
+      "action": "principal.impersonate",
+      "audience": "https://auth.example.test/api/business/v1/",
+      "purpose": "business_action",
+      "scope": "business",
+      "caller_kind": "service",
+      "caller_id": "00000000-0000-4000-8000-000000000017",
+      "subject_id": "00000000-0000-4000-8000-000000000017",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/api/business/v1/",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "service",
+          "sub": "00000000-0000-4000-8000-000000000017",
+          "role": "example-reader",
+          "scope": "business",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000107",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000207",
+      "verification": {
+        "actions": [
+          "principal.impersonate"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/business/v1/"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000207",
+        "operation_id": "principal.impersonate",
+        "decision_id": "00000000-0000-4000-8000-000000000107",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "principal.impersonate",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "automation-allowed",
+      "operation_id": "release.inspect",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.release.inspect",
+      "policy_version": 1,
+      "action": "release.inspect",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "system_operation",
+      "scope": "workspace",
+      "caller_kind": "automation",
+      "caller_id": "00000000-0000-4000-8000-000000000018",
+      "subject_id": "00000000-0000-4000-8000-000000000018",
+      "actor_id": null,
+      "channel": "mcp",
+      "workspace_id": "ws-example",
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000108",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000208",
+      "verification": {
+        "actions": [
+          "release.inspect"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000208",
+        "operation_id": "release.inspect",
+        "decision_id": "00000000-0000-4000-8000-000000000108",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "release.inspect",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "automation-denied",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "automation",
+      "caller_id": "00000000-0000-4000-8000-000000000019",
+      "subject_id": "00000000-0000-4000-8000-000000000019",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000019",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000109",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000209",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000209",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000109",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "promotion_peer-allowed",
+      "operation_id": "promotion.receive",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.promotion.receive",
+      "policy_version": 1,
+      "action": "promotion.receive",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "promotion_peer",
+      "scope": "system",
+      "caller_kind": "promotion_peer",
+      "caller_id": "00000000-0000-4000-8000-000000000020",
+      "subject_id": "00000000-0000-4000-8000-000000000020",
+      "actor_id": null,
+      "channel": "peer",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000110",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000210",
+      "verification": {
+        "actions": [
+          "promotion.receive"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000210",
+        "operation_id": "promotion.receive",
+        "decision_id": "00000000-0000-4000-8000-000000000110",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "promotion.receive",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "promotion_peer-denied",
+      "operation_id": "dashboard.read",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.dashboard.read",
+      "policy_version": 1,
+      "action": "dashboard.read",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "system_operation",
+      "scope": "workspace",
+      "caller_kind": "promotion_peer",
+      "caller_id": "00000000-0000-4000-8000-000000000021",
+      "subject_id": "00000000-0000-4000-8000-000000000021",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": "ws-example",
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000111",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000211",
+      "verification": {
+        "actions": [
+          "dashboard.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000211",
+        "operation_id": "dashboard.read",
+        "decision_id": "00000000-0000-4000-8000-000000000111",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "dashboard.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "scheduler-allowed",
+      "operation_id": "schedule.dispatch",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.schedule.dispatch",
+      "policy_version": 1,
+      "action": "schedule.dispatch",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "system_operation",
+      "scope": "system",
+      "caller_kind": "scheduler",
+      "caller_id": "00000000-0000-4000-8000-000000000022",
+      "subject_id": "00000000-0000-4000-8000-000000000022",
+      "actor_id": null,
+      "channel": "job",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000112",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000212",
+      "verification": {
+        "actions": [
+          "schedule.dispatch"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000212",
+        "operation_id": "schedule.dispatch",
+        "decision_id": "00000000-0000-4000-8000-000000000112",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "schedule.dispatch",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "scheduler-denied",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "scheduler",
+      "caller_id": "00000000-0000-4000-8000-000000000023",
+      "subject_id": "00000000-0000-4000-8000-000000000023",
+      "actor_id": null,
+      "channel": "job",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000023",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000113",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000213",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000213",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000113",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "maintenance-allowed",
+      "operation_id": "maintenance.reconcile",
+      "version": 1,
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "policy_id": "policy.maintenance.reconcile",
+      "policy_version": 1,
+      "action": "maintenance.reconcile",
+      "audience": "https://auth.example.test/api/system/v1/",
+      "purpose": "maintenance",
+      "scope": "system",
+      "caller_kind": "maintenance",
+      "caller_id": "00000000-0000-4000-8000-000000000024",
+      "subject_id": "00000000-0000-4000-8000-000000000024",
+      "actor_id": null,
+      "channel": "job",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000114",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000214",
+      "verification": {
+        "actions": [
+          "maintenance.reconcile"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/system/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000214",
+        "operation_id": "maintenance.reconcile",
+        "decision_id": "00000000-0000-4000-8000-000000000114",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "maintenance.reconcile",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "maintenance-denied",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "maintenance",
+      "caller_id": "00000000-0000-4000-8000-000000000025",
+      "subject_id": "00000000-0000-4000-8000-000000000025",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000025",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000115",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000215",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000215",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000115",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "browser-record",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000056",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000116",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000216",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000216",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000116",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "same-version-test-tool",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "delegated",
+      "caller_id": "00000000-0000-4000-8000-000000000027",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "agent",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000057",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000117",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000217",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000217",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000117",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "status-verified",
+      "operation_id": "record.status",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.status",
+      "policy_version": 1,
+      "action": "record.status",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000058",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000118",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000218",
+      "verification": {
+        "actions": [
+          "record.status"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000218",
+        "operation_id": "record.status",
+        "decision_id": "00000000-0000-4000-8000-000000000118",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.status",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "status-missing-page",
+      "operation_id": "record.status",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.status",
+      "policy_version": 1,
+      "action": "record.status",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000119",
+      "outcome": "denied",
+      "status": 400,
+      "denial_code": "application.invalid_input",
+      "correlation_id": "00000000-0000-4000-8000-000000000219",
+      "verification": {
+        "actions": [
+          "record.status"
+        ],
+        "page_proof": "missing",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000219",
+        "operation_id": "record.status",
+        "decision_id": "00000000-0000-4000-8000-000000000119",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.status",
+        "outcome": "denied",
+        "status": 400
+      }
+    },
+    {
+      "case_id": "page-stale-grant",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000120",
+      "outcome": "denied",
+      "status": 409,
+      "denial_code": "application.context_changed",
+      "correlation_id": "00000000-0000-4000-8000-000000000220",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "grant",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000220",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000120",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 409
+      }
+    },
+    {
+      "case_id": "page-stale-context",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000121",
+      "outcome": "denied",
+      "status": 409,
+      "denial_code": "application.context_changed",
+      "correlation_id": "00000000-0000-4000-8000-000000000221",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "context",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000221",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000121",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 409
+      }
+    },
+    {
+      "case_id": "page-stale-session",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000122",
+      "outcome": "denied",
+      "status": 409,
+      "denial_code": "application.context_changed",
+      "correlation_id": "00000000-0000-4000-8000-000000000222",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "session",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000222",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000122",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 409
+      }
+    },
+    {
+      "case_id": "page-stale-policy",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000123",
+      "outcome": "denied",
+      "status": 409,
+      "denial_code": "application.context_changed",
+      "correlation_id": "00000000-0000-4000-8000-000000000223",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "policy",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000223",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000123",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 409
+      }
+    },
+    {
+      "case_id": "page-expired",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000124",
+      "outcome": "denied",
+      "status": 410,
+      "denial_code": "result.expired",
+      "correlation_id": "00000000-0000-4000-8000-000000000224",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": true,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000224",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000124",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 410
+      }
+    },
+    {
+      "case_id": "page-revoked-then-expired",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": false,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000125",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000225",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": true,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000225",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000125",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "page-unavailable",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000126",
+      "outcome": "denied",
+      "status": 503,
+      "denial_code": "application.unavailable",
+      "correlation_id": "00000000-0000-4000-8000-000000000226",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": false,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000226",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000126",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 503
+      }
+    },
+    {
+      "case_id": "page-invalid-token-before-stale-proof",
+      "operation_id": "record.page",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000127",
+      "outcome": "denied",
+      "status": 401,
+      "denial_code": "application.invalid_token",
+      "correlation_id": "00000000-0000-4000-8000-000000000227",
+      "verification": {
+        "actions": [
+          "record.page"
+        ],
+        "page_proof": "stale",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://system.example.test"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000227",
+        "operation_id": "record.page",
+        "decision_id": "00000000-0000-4000-8000-000000000127",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.page",
+        "outcome": "denied",
+        "status": 401
+      }
+    },
+    {
+      "case_id": "acting-start",
+      "operation_id": "principal.impersonate",
+      "version": 1,
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.session.principal.impersonate",
+      "policy_version": 1,
+      "action": "principal.impersonate",
+      "audience": "https://auth.example.test/api/business/v1/",
+      "purpose": "business_action",
+      "scope": "business",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/api/business/v1/",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "business",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000128",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000228",
+      "verification": {
+        "actions": [
+          "principal.impersonate"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/business/v1/"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000228",
+        "operation_id": "principal.impersonate",
+        "decision_id": "00000000-0000-4000-8000-000000000128",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "principal.impersonate",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "acting-use",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000009",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": "00000000-0000-4000-8000-000000000009",
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2,
+          "actor": "00000000-0000-4000-8000-000000000009"
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": {
+        "execution_id": "00000000-0000-4000-8000-000000000069",
+        "fill_id": "00000000-0000-4000-8000-000000000300",
+        "subject_id": "00000000-0000-4000-8000-000000000002"
+      },
+      "decision_id": "00000000-0000-4000-8000-000000000129",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000229",
+      "verification": {
+        "actions": [
+          "record.read"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": true,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000229",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000129",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "system-admin-without-business-action",
+      "operation_id": "record.read",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "business_action",
+      "scope": "tenant",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": "00000000-0000-4000-8000-000000000004",
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/resources/business",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "tenant",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "tenant_id": "00000000-0000-4000-8000-000000000004",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000130",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000230",
+      "verification": {
+        "actions": [
+          "system.admin"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000230",
+        "operation_id": "record.read",
+        "decision_id": "00000000-0000-4000-8000-000000000130",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "record.read",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "system-admin-cannot-act",
+      "operation_id": "principal.impersonate",
+      "version": 1,
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.session.principal.impersonate",
+      "policy_version": 1,
+      "action": "principal.impersonate",
+      "audience": "https://auth.example.test/api/business/v1/",
+      "purpose": "business_action",
+      "scope": "business",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": {
+        "typ": "dp-business+jwt",
+        "claims": {
+          "iss": "https://auth.example.test",
+          "aud": "https://auth.example.test/api/business/v1/",
+          "client_id": "00000000-0000-4000-8000-000000000001",
+          "principal_type": "human",
+          "sub": "00000000-0000-4000-8000-000000000002",
+          "role": "example-reader",
+          "scope": "business",
+          "iat": 1800000000,
+          "exp": 1800000900,
+          "jti": "00000000-0000-4000-8000-000000000003",
+          "sid": "00000000-0000-4000-8000-000000000005",
+          "session_revision": 1,
+          "context_revision": 2
+        }
+      },
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000131",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000231",
+      "verification": {
+        "actions": [
+          "system.admin"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/business/v1/"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000231",
+        "operation_id": "principal.impersonate",
+        "decision_id": "00000000-0000-4000-8000-000000000131",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "principal.impersonate",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "pre-role-unbound",
+      "operation_id": "session.enroll",
+      "version": 1,
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.session.session.enroll",
+      "policy_version": 1,
+      "action": "session.enroll",
+      "audience": "https://auth.example.test/api/business/v1/",
+      "purpose": "onboarding",
+      "scope": "none",
+      "caller_kind": "human",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "screen",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": false,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000132",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000232",
+      "verification": {
+        "actions": [
+          "session.enroll"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/api/business/v1/"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000232",
+        "operation_id": "session.enroll",
+        "decision_id": "00000000-0000-4000-8000-000000000132",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "session.enroll",
+        "outcome": "denied",
+        "status": 403
+      }
+    },
+    {
+      "case_id": "local-operator-setup",
+      "operation_id": "deployment.setup",
+      "version": 1,
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "policy_id": "policy.deployment.setup",
+      "policy_version": 1,
+      "action": "deployment.setup",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "operator_setup",
+      "scope": "none",
+      "caller_kind": "maintenance",
+      "caller_id": "00000000-0000-4000-8000-000000000043",
+      "subject_id": "00000000-0000-4000-8000-000000000043",
+      "actor_id": null,
+      "channel": "job",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000133",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000233",
+      "verification": {
+        "actions": [
+          "deployment.setup"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000233",
+        "operation_id": "deployment.setup",
+        "decision_id": "00000000-0000-4000-8000-000000000133",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "deployment.setup",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "private-service-check",
+      "operation_id": "service.authorize",
+      "version": 1,
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.private.service.authorize",
+      "policy_version": 1,
+      "action": "service.authorize",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "internal_dependency",
+      "scope": "none",
+      "caller_kind": "delegated",
+      "caller_id": "00000000-0000-4000-8000-000000000044",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "internal",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000134",
+      "outcome": "allowed",
+      "status": 200,
+      "denial_code": null,
+      "correlation_id": "00000000-0000-4000-8000-000000000234",
+      "verification": {
+        "actions": [
+          "service.authorize"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": {},
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000234",
+        "operation_id": "service.authorize",
+        "decision_id": "00000000-0000-4000-8000-000000000134",
+        "outcome": "allowed"
+      },
+      "telemetry": {
+        "operation_id": "service.authorize",
+        "outcome": "allowed",
+        "status": 200
+      }
+    },
+    {
+      "case_id": "public-cannot-reach-private",
+      "operation_id": "service.authorize",
+      "version": 1,
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "policy_id": "dp.purpose.dp.business.private.service.authorize",
+      "policy_version": 1,
+      "action": "service.authorize",
+      "audience": "https://auth.example.test/resources/business",
+      "purpose": "internal_dependency",
+      "scope": "none",
+      "caller_kind": "delegated",
+      "caller_id": "00000000-0000-4000-8000-000000000045",
+      "subject_id": "00000000-0000-4000-8000-000000000002",
+      "actor_id": null,
+      "channel": "rest",
+      "workspace_id": null,
+      "tenant_id": null,
+      "claims": null,
+      "inputs": {},
+      "eligibility": true,
+      "result_owner": null,
+      "decision_id": "00000000-0000-4000-8000-000000000135",
+      "outcome": "denied",
+      "status": 403,
+      "denial_code": "application.not_allowed",
+      "correlation_id": "00000000-0000-4000-8000-000000000235",
+      "verification": {
+        "actions": [
+          "service.authorize"
+        ],
+        "page_proof": "current",
+        "revisions": "current",
+        "available": true,
+        "verified": true,
+        "actor_eligible": false,
+        "expired": false,
+        "audience": "https://auth.example.test/resources/business"
+      },
+      "output": null,
+      "effect": false,
+      "audit": {
+        "correlation_id": "00000000-0000-4000-8000-000000000235",
+        "operation_id": "service.authorize",
+        "decision_id": "00000000-0000-4000-8000-000000000135",
+        "outcome": "denied"
+      },
+      "telemetry": {
+        "operation_id": "service.authorize",
+        "outcome": "denied",
+        "status": 403
+      }
+    }
+  ],
+  "events": [
+    {
+      "event_id": "00000000-0000-4000-8000-000000000700",
+      "aggregate": "fixture.aggregate",
+      "source_revision": 1,
+      "event_type": "identity_link.confirmed",
+      "target_refs": [
+        "00000000-0000-4000-8000-000000000002"
+      ]
+    }
+  ],
+  "admissions": [
+    {
+      "decision_id": "00000000-0000-4000-8000-000000000400",
+      "command_id": "command-v1-synthetic",
+      "caller_id": "00000000-0000-4000-8000-000000000002",
+      "scope": "tenant",
+      "context_revision": 2,
+      "grant_revision": 3,
+      "datasource_id": "datasource-example",
+      "operation_id": "record.write",
+      "version": 1,
+      "admitted_at": "2026-12-14T00:00:00Z",
+      "state": "admitted"
+    }
+  ],
+  "settlements": [
+    {
+      "decision_id": "00000000-0000-4000-8000-000000000400",
+      "command_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "outcome": "committed",
+      "receipt_ref": "00000000-0000-4000-8000-000000000500"
+    },
+    {
+      "decision_id": "00000000-0000-4000-8000-000000000401",
+      "command_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "outcome": "refused",
+      "receipt_ref": "00000000-0000-4000-8000-000000000501"
+    },
+    {
+      "decision_id": "00000000-0000-4000-8000-000000000402",
+      "command_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "outcome": "cancelled",
+      "receipt_ref": null
+    }
+  ],
+  "transitions": [
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000600",
+      "operation": "context.select",
+      "state": "pending",
+      "status": 202,
+      "status_url": "/api/business/v1/transitions/00000000-0000-4000-8000-000000000600",
+      "retry_after": 1,
+      "expected_revision": 2,
+      "credential_exchange": false
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000600",
+      "operation": "context.select",
+      "state": "pending",
+      "status": 409,
+      "status_url": "/api/business/v1/transitions/00000000-0000-4000-8000-000000000600",
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": false
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000600",
+      "operation": "transition.status",
+      "state": "completed",
+      "status": 200,
+      "status_url": "/api/business/v1/transitions/00000000-0000-4000-8000-000000000600",
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": false
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000600",
+      "operation": "transition.complete",
+      "state": "completed",
+      "status": 200,
+      "status_url": "/api/business/v1/transitions/00000000-0000-4000-8000-000000000600",
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": true
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000600",
+      "operation": "transition.complete",
+      "state": "completed",
+      "status": 409,
+      "status_url": "/api/business/v1/transitions/00000000-0000-4000-8000-000000000600",
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": false
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000610",
+      "operation": "session.logout",
+      "state": "terminated",
+      "status": 204,
+      "status_url": null,
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": false
+    },
+    {
+      "transition_id": "00000000-0000-4000-8000-000000000611",
+      "operation": "acting.end",
+      "state": "terminated",
+      "status": 204,
+      "status_url": null,
+      "retry_after": null,
+      "expected_revision": 2,
+      "credential_exchange": false
+    }
+  ],
+  "browser": {
+    "session_cookie": "__Host-dpa-<client UUID>",
+    "open_prefix": "dpa_open_",
+    "session_prefix": "dpa_session_",
+    "page_proof_header": "X-Page-Context",
+    "session_scope": "business:session",
+    "expected_revision": "expected_revision",
+    "open_expiry_seconds": 60,
+    "renew_after_bootstrap": true,
+    "open_uses": 1,
+    "session_cookie_attributes": [
+      "Secure",
+      "HttpOnly",
+      "SameSite=Strict",
+      "Path=/"
+    ],
+    "exact_origin": true,
+    "token_requires_same_context": true,
+    "no_store": true
+  },
+  "errors": [
+    {
+      "status": 400,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.invalid_input",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 401,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.invalid_token",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.not_allowed",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.not_found",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 409,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.context_changed",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 409,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.conflict",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 413,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.too_large",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 429,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.rate_limited",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 500,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.internal",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 503,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "application.unavailable",
+          "message": "Request could not be completed.",
+          "user_message": "The operation could not be completed.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    },
+    {
+      "status": 410,
+      "body": {
+        "schema_version": 1,
+        "correlation_id": "00000000-0000-4000-8000-000000000800",
+        "error": {
+          "code": "result.expired",
+          "message": "Result expired.",
+          "user_message": "Run the operation again.",
+          "details": {},
+          "doc_url": "/docs/auth"
+        }
+      }
+    }
+  ]
+}

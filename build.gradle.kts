@@ -148,6 +148,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // datasource/API/schedule identities never get a permanent pipeline-specific home. An entry here is the change
     // a reviewer must refuse; DependencyContractBoundaryTest fences the import side.
     ":modules:dependency-contract" to emptySet(),
+    // #1284 — layer 0, the pure authorization contracts. Only integration test sources consume the baseline.
+    ":modules:authorization" to emptySet(),
     // #985 (js-rendered charts record §5.1, F1) — layer 0: the chart engine, plain JavaScript resources run in
     // Node (its own suite) and in the GraalJS sandbox, plus the one Kotlin object that lists them. No internal edge:
     // the engine is a pure function of its input (record §4.3, R-PURE); an entry here is a reason to stop and ask.
@@ -320,7 +322,7 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
     // identity-statement filter. `typesystem` supplies the supported presentation locale registry at startup.
     ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
-    ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture"),
+    ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture", ":modules:authorization"),
     // #987 — test-only `js-rendered` (module-structure §5.12): the page's engine files compared with the module's own bytes,
     // and Node's emitted results for the identity guard on the page (its `jsRenderedTestData` configuration).
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered"),

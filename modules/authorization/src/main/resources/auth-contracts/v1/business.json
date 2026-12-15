@@ -1,0 +1,2881 @@
+{
+  "schema_version": 1,
+  "writer_contract_version": 1,
+  "mode": "business",
+  "operations": [
+    {
+      "operation_id": "dashboard.read",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/system/v1/dashboards/v1/summary",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": "ws-example",
+      "resource_workspace_id": "ws-example",
+      "purpose": "system_operation",
+      "policy_kind": "system",
+      "policy_id": "policy.dashboard.read",
+      "policy_version": 1,
+      "action": "dashboard.read",
+      "caller_kinds": [
+        "human",
+        "service"
+      ],
+      "channels": [
+        "screen",
+        "rest"
+      ],
+      "scope": "workspace",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "release.inspect",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/system/v1/releases/v1/info",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": "ws-example",
+      "resource_workspace_id": "ws-example",
+      "purpose": "system_operation",
+      "policy_kind": "system",
+      "policy_id": "policy.release.inspect",
+      "policy_version": 1,
+      "action": "release.inspect",
+      "caller_kinds": [
+        "automation"
+      ],
+      "channels": [
+        "mcp"
+      ],
+      "scope": "workspace",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "promotion.receive",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/system/v1/promotion/v1/receive",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": null,
+      "purpose": "promotion_peer",
+      "policy_kind": "system",
+      "policy_id": "policy.promotion.receive",
+      "policy_version": 1,
+      "action": "promotion.receive",
+      "caller_kinds": [
+        "promotion_peer"
+      ],
+      "channels": [
+        "peer"
+      ],
+      "scope": "system",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "schedule.dispatch",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/system/v1/schedules/v1/dispatch",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": null,
+      "purpose": "system_operation",
+      "policy_kind": "system",
+      "policy_id": "policy.schedule.dispatch",
+      "policy_version": 1,
+      "action": "schedule.dispatch",
+      "caller_kinds": [
+        "scheduler"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "maintenance.reconcile",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/system/v1/maintenance/v1/reconcile",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": null,
+      "purpose": "maintenance",
+      "policy_kind": "system",
+      "policy_id": "policy.maintenance.reconcile",
+      "policy_version": 1,
+      "action": "maintenance.reconcile",
+      "caller_kinds": [
+        "maintenance"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "health.read",
+      "version": 1,
+      "method": "GET",
+      "route": "/health",
+      "resource_id": "dp.system.health",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "health",
+      "policy_kind": "setup",
+      "policy_id": "policy.health.read",
+      "policy_version": 1,
+      "action": "health.read",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "system.transition.status",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/system/v1/transitions/{id}",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": null,
+      "purpose": "system_operation",
+      "policy_kind": "system",
+      "policy_id": "dp.purpose.dp.system.api.transition.status",
+      "policy_version": 1,
+      "action": "transition.status",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "pipeline.cache.inspect",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/system/v1/pipelines/{id}/cache",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": "ws-example",
+      "resource_workspace_id": "ws-example",
+      "purpose": "maintenance",
+      "policy_kind": "system",
+      "policy_id": "dp.purpose.dp.system.api.pipeline.cache.inspect",
+      "policy_version": 1,
+      "action": "pipeline.cache.inspect",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "pipeline.cache.invalidate",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/system/v1/pipelines/{id}/cache/invalidate",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": "ws-example",
+      "resource_workspace_id": "ws-example",
+      "purpose": "maintenance",
+      "policy_kind": "system",
+      "policy_id": "dp.purpose.dp.system.api.pipeline.cache.invalidate",
+      "policy_version": 1,
+      "action": "pipeline.cache.invalidate",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "oauth.authorize",
+      "version": 1,
+      "method": "GET",
+      "route": "/oauth2/authorize",
+      "resource_id": "dp.oauth.issuer",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.oauth.issuer.oauth.authorize",
+      "policy_version": 1,
+      "action": "oauth.authorize",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "login",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "oauth.token",
+      "version": 1,
+      "method": "POST",
+      "route": "/oauth2/token",
+      "resource_id": "dp.oauth.issuer",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.oauth.issuer.oauth.token",
+      "policy_version": 1,
+      "action": "oauth.token",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "session_open",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "oauth.revoke",
+      "version": 1,
+      "method": "POST",
+      "route": "/oauth2/revoke",
+      "resource_id": "dp.oauth.issuer",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.oauth.issuer.oauth.revoke",
+      "policy_version": 1,
+      "action": "oauth.revoke",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "logout",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "session.bootstrap",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.session.bootstrap",
+      "policy_version": 1,
+      "action": "session.bootstrap",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "bootstrap",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "provider.list",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/providers",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.provider.list",
+      "policy_version": 1,
+      "action": "provider.list",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "session.open",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/open",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.session.open",
+      "policy_version": 1,
+      "action": "session.open",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "session_open",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "session.enroll",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/enrollment/{action}",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "onboarding",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.session.enroll",
+      "policy_version": 1,
+      "action": "session.enroll",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "enrollment",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "context.list",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/contexts",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.context.list",
+      "policy_version": 1,
+      "action": "context.list",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "choice",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "context.select",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/context",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.context.select",
+      "policy_version": 1,
+      "action": "context.select",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "choice",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "session.token",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/token",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.session.token",
+      "policy_version": 1,
+      "action": "session.token",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "bootstrap",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "principal.impersonate",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/acting",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.session.principal.impersonate",
+      "policy_version": 1,
+      "action": "principal.impersonate",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "business",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "acting.end",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/acting/end",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.acting.end",
+      "policy_version": 1,
+      "action": "acting.end",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "logout",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "session.logout",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/logout",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.session.logout",
+      "policy_version": 1,
+      "action": "session.logout",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "logout",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "transition.status",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/transitions/{id}",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.transition.status",
+      "policy_version": 1,
+      "action": "transition.status",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "bootstrap",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "transition.complete",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/transitions/{id}/complete",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.transition.complete",
+      "policy_version": 1,
+      "action": "transition.complete",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "bootstrap",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "provider.callback",
+      "version": 1,
+      "method": "GET",
+      "route": "/oauth2/business/callback/{provider}",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.provider.callback",
+      "policy_version": 1,
+      "action": "provider.callback",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "callback",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "resource.metadata",
+      "version": 1,
+      "method": "GET",
+      "route": "/.well-known/oauth-protected-resource/api/business/v1/",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.resource.metadata",
+      "policy_version": 1,
+      "action": "resource.metadata",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "resource.keys",
+      "version": 1,
+      "method": "GET",
+      "route": "/.well-known/business-jwks.json",
+      "resource_id": "dp.business.session",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/business/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.business.session.resource.keys",
+      "policy_version": 1,
+      "action": "resource.keys",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "record.read",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/records/v1/inspect",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.record.read",
+      "policy_version": 1,
+      "action": "record.read",
+      "caller_kinds": [
+        "human",
+        "delegated",
+        "service"
+      ],
+      "channels": [
+        "screen",
+        "rest"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "record.status",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/records/v1/inspect/status/{id}",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.record.status",
+      "policy_version": 1,
+      "action": "record.status",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "record.page",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/records/v1/inspect/pages/{id}",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.record.page",
+      "policy_version": 1,
+      "action": "record.page",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "cache.resolve",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/caches/{binding}/resolve",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.cache.resolve",
+      "policy_version": 1,
+      "action": "cache.resolve",
+      "caller_kinds": [
+        "human",
+        "delegated",
+        "service"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "permission.read_self",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/me/permissions",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.permission.read_self",
+      "policy_version": 1,
+      "action": "permission.read_self",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "role.read",
+      "version": 1,
+      "method": "GET",
+      "route": "/api/business/v1/roles/{id}/permissions",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.role.read",
+      "policy_version": 1,
+      "action": "role.read",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "business",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "role.cache.invalidate",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/roles/{id}/permissions/cache/invalidate",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "maintenance",
+      "policy_kind": "business",
+      "policy_id": "dp.purpose.dp.business.api.role.cache.invalidate",
+      "policy_version": 1,
+      "action": "role.cache.invalidate",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "business",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "deployment.setup",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/setup/v1/first-administrator",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "operator_setup",
+      "policy_kind": "setup",
+      "policy_id": "policy.deployment.setup",
+      "policy_version": 1,
+      "action": "deployment.setup",
+      "caller_kinds": [
+        "maintenance"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "rehearsal.open",
+      "version": 1,
+      "method": "POST",
+      "route": "/api/business/v1/rehearsal/v1/open",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "rehearsal",
+      "policy_kind": "setup",
+      "policy_id": "policy.rehearsal.open",
+      "policy_version": 1,
+      "action": "rehearsal.open",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "none",
+      "pre_role": "rehearsal",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "service.authorize",
+      "version": 1,
+      "method": "POST",
+      "route": "/internal/business/authorize",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.service.authorize",
+      "policy_version": 1,
+      "action": "service.authorize",
+      "caller_kinds": [
+        "delegated"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "decision",
+      "parent_id": "record.read",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "service.manifest",
+      "version": 1,
+      "method": "GET",
+      "route": "/internal/business/manifest",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.service.manifest",
+      "policy_version": 1,
+      "action": "service.manifest",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "parent",
+      "parent_id": "record.read",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "service.execute",
+      "version": 1,
+      "method": "POST",
+      "route": "/internal/business/execute",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.service.execute",
+      "policy_version": 1,
+      "action": "service.execute",
+      "caller_kinds": [
+        "delegated"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "parent",
+      "parent_id": "record.read",
+      "parent_version": 1,
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "eligibility.check",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "eligibility.check",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.eligibility.check",
+      "policy_version": 1,
+      "action": "eligibility.check",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "eligibility",
+      "parent_id": "context.select",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "identity.link.check",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "identity.link.check",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.identity.link.check",
+      "policy_version": 1,
+      "action": "identity.link.check",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "identity_link",
+      "parent_id": "session.enroll",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "domain.event.apply",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "domain.event.apply",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.domain.event.apply",
+      "policy_version": 1,
+      "action": "domain.event.apply",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "domain_event",
+      "parent_id": "session.enroll",
+      "parent_version": 1,
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "access.close",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "access.close",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.access.close",
+      "policy_version": 1,
+      "action": "access.close",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "revocation",
+      "parent_id": "session.logout",
+      "parent_version": 1,
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "composite.read",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "composite.read",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.composite.read",
+      "policy_version": 1,
+      "action": "composite.read",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "composite_read",
+      "parent_id": "role.read",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "writer.receipt",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "writer.receipt",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.writer.receipt",
+      "policy_version": 1,
+      "action": "writer.receipt",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "receipt",
+      "parent_id": "service.execute",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "writer.settle",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "writer.settle",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.writer.settle",
+      "policy_version": 1,
+      "action": "writer.settle",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "settlement",
+      "parent_id": "service.execute",
+      "parent_version": 1,
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "never",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "business_auth/read_role_permissions",
+      "version": 1,
+      "method": "INTERNAL",
+      "route": "business_auth/read_role_permissions",
+      "resource_id": "dp.business.private",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "purpose": "internal_dependency",
+      "policy_kind": "internal",
+      "policy_id": "dp.purpose.dp.business.private.role.permissions.read_internal",
+      "policy_version": 1,
+      "action": "role.permissions.read_internal",
+      "caller_kinds": [
+        "service"
+      ],
+      "channels": [
+        "internal"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "role_reader",
+      "parent_id": "service.authorize",
+      "parent_version": 1,
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "record.write",
+      "version": 1,
+      "method": "PUT",
+      "route": "/api/business/v1/records/v1/items/{id}",
+      "resource_id": "dp.business.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/resources/business",
+      "workspace_id": null,
+      "resource_workspace_id": "ws-example",
+      "purpose": "business_action",
+      "policy_kind": "business",
+      "policy_id": "policy.record.write",
+      "policy_version": 1,
+      "action": "record.write",
+      "caller_kinds": [
+        "human",
+        "delegated"
+      ],
+      "channels": [
+        "screen",
+        "rest"
+      ],
+      "scope": "tenant",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "write",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 96
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "idempotent",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    }
+  ]
+}
