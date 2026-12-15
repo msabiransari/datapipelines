@@ -1,31 +1,28 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.comparables.shouldBeBetween
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import org.junit.jupiter.api.AfterAll
+import io.restassured.response.Response
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.core.env.Environment
-import org.springframework.test.annotation.DirtiesContext
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -38,19 +35,39 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
+private const val BINDINGS = "datapipelines.result.retention-bindings.[aaaaaaaa-1287-4000-8000-000000000001]"
+
 /**
  * Full-application black-box E2E verification for #1287 (R01 — Configure result reuse separately
  * from retention) against real PostgreSQL + real Redis (System-only; zero Business tables).
  */
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(
-    classes = [DatapipelinesApplication::class],
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@TestPropertySource(
+    properties = [
+        "management.endpoints.web.exposure.include=health,metrics",
+        "datapipelines.endpoints.mutations-enabled=true",
+        "datapipelines.result.extended-enabled=true",
+        // 2 MiB instead of the stock 100 MB: one context then proves both the 100,000-row page clamp (about 0.7 MB)
+        // and the byte cap (2.5 MB) without streaming 100 MB. The stock value is pinned by ResultPropertiesBindingTest.
+        "datapipelines.result.max-size-bytes=2097152",
+        // #1287 local retention bindings for the startup-bound workspace
+        "$BINDINGS.[test/b_long].data-class=approved",
+        "$BINDINGS.[test/b_long].allowed-profiles[0]=LONG",
+        "$BINDINGS.[test/b_ext].data-class=approved",
+        "$BINDINGS.[test/b_ext].allowed-profiles[0]=EXTENDED",
+        "$BINDINGS.[test/b_rollback].data-class=approved",
+        "$BINDINGS.[test/b_rollback].allowed-profiles[0]=LONG",
+        "$BINDINGS.[test/b_long_slow].data-class=approved",
+        "$BINDINGS.[test/b_long_slow].allowed-profiles[0]=LONG",
+        "$BINDINGS.[test/b_long_write].data-class=approved",
+        "$BINDINGS.[test/b_long_write].allowed-profiles[0]=LONG",
+        "$BINDINGS.[test/b_withdrawn].data-class=approved",
+        "$BINDINGS.[test/b_withdrawn].allowed-profiles[0]=LONG",
+    ],
+)
 @Suppress("TooManyFunctions", "LargeClass")
-class ResultRetentionE2eTest {
+class ResultRetentionE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
@@ -175,7 +192,7 @@ class ResultRetentionE2eTest {
         // Independent row & byte limits stay untouched.
         environment.getProperty("datapipelines.result.page-size-rows") shouldBe "1000"
         environment.getProperty("datapipelines.result.page-max-rows") shouldBe "100000"
-        environment.getProperty("datapipelines.result.max-size-bytes") shouldBe "104857600"
+        environment.getProperty("datapipelines.result.max-size-bytes") shouldBe "2097152"
     }
 
     @Test
@@ -328,6 +345,146 @@ class ResultRetentionE2eTest {
         )
     }
 
+    @Test
+    @Order(7)
+    fun `a published GET answered 202 keeps the stored LONG expiry through status and result`() {
+        registerCustomerDatabase()
+        customerApi().template("test/slow.sql", "SELECT pg_sleep(1.5)::text AS waited, 42 AS n")
+        createReleased("test/b_long_slow", LONG, listOf(customerApi().caller("q", "test/slow.sql")))
+        publishAndReleaseEndpoint(boundSession, "/r01/v1/long-get-slow", "GET", "test/b_long_slow", 1, timeoutSeconds = 1)
+
+        val accepted = endpointGet("/api/r01/v1/long-get-slow", ttlSeconds = 1_800)
+
+        withClue(accepted.asString().take(400)) { accepted.statusCode shouldBe 202 }
+        val executionId = accepted.jsonPath().getString("execution_id")
+        secondsUntil(accepted.jsonPath().getString("expires_at")).shouldBeBetween(86_300L, 86_400L)
+
+        val run = "/api/r01/v1/long-get-slow/executions/$executionId"
+        awaitSuccess(run)
+        val result = endpointGet("$run/result")
+        withClue(result.asString().take(400)) { result.statusCode shouldBe 200 }
+        val data = mapper.readTree(result.asString()).path("data")
+        data.path("rows").toString() shouldBe """[["",42]]"""
+        secondsUntil(data.path("expires_at").asText()).shouldBeBetween(86_300L, 86_400L)
+        redisCli("TTL", "dp:result:$executionId:meta").toLong().shouldBeBetween(86_300L, 86_400L)
+    }
+
+    @Test
+    @Order(8)
+    fun `a published mutation that writes and returns rows honors its explicit LONG and replays without a second write`() {
+        onCustomerDb { it.execute("CREATE TABLE r01_mut_log (id SERIAL PRIMARY KEY, note TEXT NOT NULL)") }
+        val api = customerApi()
+        api.template("test/write.sql", "INSERT INTO r01_mut_log(note) VALUES ('written')")
+        api.template("test/count.sql", "SELECT COUNT(*) AS cnt FROM r01_mut_log")
+        val nodes = listOf(api.deferredWrite("write", "test/write.sql", emptyList()), api.caller("count", "test/count.sql", listOf("write")))
+        createReleased("test/b_long_write", LONG, nodes)
+        val endpointId = publishAndReleaseEndpoint(boundSession, "/r01/v1/long-write", "POST", "test/b_long_write", 1)
+        grantEndpointKey("/r01/v1/long-write", "POST", UUID.fromString(endpointId))
+        val key = "write-${UUID.randomUUID()}"
+
+        val first = endpointPost("/api/r01/v1/long-write", key, ttlSeconds = 1_800)
+        val replay = endpointPost("/api/r01/v1/long-write", key)
+
+        withClue(first.asString().take(400)) { first.statusCode shouldBe 200 }
+        mapper.readTree(first.asString()).path("rows")[0][0].asText() shouldBe "1"
+        val executionId = first.jsonPath().getString("execution_id")
+        secondsUntil(first.jsonPath().getString("expires_at")).shouldBeBetween(86_300L, 86_400L)
+        redisCli("TTL", "dp:result:$executionId:meta").toLong().shouldBeBetween(86_300L, 86_400L)
+        withClue(replay.asString().take(400)) { replay.statusCode shouldBe 200 }
+        replay.jsonPath().getString("execution_id") shouldBe executionId
+        replay.jsonPath().getString("expires_at") shouldBe first.jsonPath().getString("expires_at")
+        writtenRows() shouldBe 1
+    }
+
+    @Test
+    @Order(9)
+    fun `a policy-controlled result keeps the default page, the page clamp and the byte cap`() {
+        val api = customerApi()
+        api.template("test/rows_1200.sql", "SELECT g FROM generate_series(1, 1200) g")
+        api.template("test/rows_100005.sql", "SELECT g FROM generate_series(1, 100005) g")
+        api.template("test/too_big.sql", "SELECT repeat('x', 1024) AS filler FROM generate_series(1, 2500)")
+
+        val default = runSse(boundSession, createPipelineOf("test/b_rows_default", SHORT, listOf(api.caller("q", "test/rows_1200.sql"))).id)
+        val ready = default["data_ready"].shouldNotBeNull()
+        assertPage(ready, rowCount = 1_000, totalRows = 1_200, hasMore = true)
+        val id = ready.path("execution_id").asText()
+        assertPage(resultPage(id, ""), rowCount = 1_000, totalRows = 1_200, hasMore = true)
+        assertPage(resultPage(id, "?offset=1000"), rowCount = 200, totalRows = 1_200, hasMore = false)
+
+        val large = executeSse(boundSession, createPipelineOf("test/b_rows_clamp", SHORT, listOf(api.caller("q", "test/rows_100005.sql"))).id)
+        val clamped = resultPage(large.executionId, "?limit=250000")
+        clamped.path("limit").asInt() shouldBe 100_000
+        assertPage(clamped, rowCount = 100_000, totalRows = 100_005, hasMore = true)
+        assertPage(resultPage(large.executionId, "?offset=100000"), rowCount = 5, totalRows = 100_005, hasMore = false)
+
+        val tooBig = runSse(boundSession, createPipelineOf("test/b_too_big", SHORT, listOf(api.caller("q", "test/too_big.sql"))).id)
+        val failed = tooBig["pipeline_failed"].shouldNotBeNull()
+        failed.path("error").path("code").asText() shouldBe "result.too_large"
+        val failedId = failed.path("execution_id").asText()
+        redisCli("KEYS", "dp:result:$failedId*") shouldBe ""
+        listOf("inflight", "retained").forEach { redisCli("ZSCORE", budgetKey(it), failedId) shouldBe "" }
+        redisCli("ZCARD", budgetKey("inflight")) shouldBe "0"
+        // Non-vacuous: the same index does hold the run that stored its rows.
+        withClue("the stored run is charged") { (redisCli("ZSCORE", budgetKey("retained"), large.executionId) == "") shouldBe false }
+    }
+
+    @Test
+    @Order(10)
+    fun `an MCP replay after the policy was withdrawn returns the first run and a refused fresh start frees its key`() {
+        val draft = createPipeline(boundSession, "test/b_withdrawn", resultJson = LONG)
+        val (replayed, fresh) = List(2) { "mcp-${UUID.randomUUID()}" }
+        val first = mcpExecute(draft.id, replayed)
+        first.path("ttl_seconds").asLong() shouldBe 86_400L
+
+        // The binding approves LONG only, so EXTENDED on the same working version is unapproved here.
+        val withdrawn = updateDraft(boundSession, draft.id, "test/b_withdrawn", draft.hash, """{"retention": "EXTENDED"}""")
+        val replay = mcpExecute(draft.id, replayed)
+        replay.path("execution_id").asText() shouldBe first.path("execution_id").asText()
+        replay.path("status").asText() shouldBe "SUCCESS"
+        replay.path("ttl_seconds").asLong() shouldBe 86_400L
+        mcpErrorCode(mcpExecute(draft.id, fresh)) shouldBe "result.policy_unavailable"
+
+        updateDraft(boundSession, draft.id, "test/b_withdrawn", withdrawn, LONG)
+        val restored = mcpExecute(draft.id, fresh)
+        withClue(restored.toString().take(400)) { restored.path("status").asText() shouldBe "SUCCESS" }
+        restored.path("execution_id").asText() shouldNotBe first.path("execution_id").asText()
+    }
+
+    @Test
+    @Order(11)
+    fun `a budget store that fails refuses every caller with 503 before any run and frees each key`() {
+        val before = executionRows()
+        val written = writtenRows()
+        val (rest, mutation, mcp) = List(3) { "outage-${UUID.randomUUID()}" }
+        val inflight = budgetKey("inflight")
+        // A key of the wrong type makes the reservation script fail inside Redis, the way a broken store answers.
+        redisCli("DEL", inflight)
+        redisCli("SET", inflight, "not-a-sorted-set")
+        try {
+            listOf(
+                restExecute(longPipelineId, rest),
+                endpointGet("/api/r01/v1/long-get"),
+                endpointPost("/api/r01/v1/long-write", mutation),
+            ).forEach { refused ->
+                withClue(refused.asString().take(400)) { refused.statusCode shouldBe 503 }
+                refused.jsonPath().getString("error.code") shouldBe "result.storage_unavailable"
+                refused.asString().contains("WRONGTYPE") shouldBe false
+            }
+            mcpErrorCode(mcpExecute(longPipelineId, mcp)) shouldBe "result.storage_unavailable"
+            executionRows() shouldBe before
+            writtenRows() shouldBe written
+        } finally {
+            redisCli("DEL", inflight)
+        }
+
+        // Each key was released: the same one now starts its run.
+        withClue("REST") { sseEvents(restExecute(longPipelineId, rest).asString()).keys.contains("data_ready").shouldBeTrue() }
+        endpointPost("/api/r01/v1/long-write", mutation).statusCode shouldBe 200
+        mcpExecute(longPipelineId, mcp).path("status").asText() shouldBe "SUCCESS"
+        executionRows() shouldBe before + 3
+        writtenRows() shouldBe written + 1
+    }
+
     private fun readMetricCount(
         name: String,
         tag: String?,
@@ -350,6 +507,157 @@ class ResultRetentionE2eTest {
     // -----------------------------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------------------------
+
+    private fun customerApi() = CommitScenarioApi(port, boundSession, CUSTOMER_SOURCE)
+
+    private fun registerCustomerDatabase() = customerApi().registerDatasource(customerDb.jdbcUrl, customerDb.username, customerDb.password)
+
+    private fun <T> onCustomerDb(block: (java.sql.Statement) -> T): T =
+        DriverManager.getConnection(customerDb.jdbcUrl, customerDb.username, customerDb.password).use { conn ->
+            conn.createStatement().use(block)
+        }
+
+    private fun writtenRows(): Int =
+        onCustomerDb { statement ->
+            statement.executeQuery("SELECT COUNT(*) FROM r01_mut_log").use { rs ->
+                rs.next()
+                rs.getInt(1)
+            }
+        }
+
+    private fun executionRows(): Int =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+            conn.createStatement().use { statement ->
+                statement.executeQuery("SELECT COUNT(*) FROM pipeline_executions").use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            }
+        }
+
+    /** A draft pipeline over [nodes] declaring [resultJson]. */
+    private fun createPipelineOf(
+        name: String,
+        resultJson: String,
+        nodes: List<Map<String, Any?>>,
+    ): CreatedPipeline {
+        val body =
+            mapOf(
+                "schema_version" to 1,
+                "name" to name,
+                "display_name" to name,
+                "description" to "test pipeline",
+                "parameters" to emptyMap<String, Any?>(),
+                "settings" to mapOf("tempdb" to mapOf("engine" to "H2"), "result" to mapper.readTree(resultJson)),
+                "nodes" to nodes,
+            )
+        val resp =
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(boundSession)
+                .body(mapper.writeValueAsString(body))
+                .`when`()
+                .post("/api/v1/pipelines")
+        withClue(resp.asString().take(400)) { resp.statusCode shouldBe 201 }
+        return CreatedPipeline(resp.jsonPath().getString("data.id"), resp.jsonPath().getString("data.body_hash"))
+    }
+
+    private fun createReleased(
+        name: String,
+        resultJson: String,
+        nodes: List<Map<String, Any?>>,
+    ) {
+        val created = createPipelineOf(name, resultJson, nodes)
+        val released = releaseRaw(boundSession, created.id, created.hash)
+        withClue(released.asString().take(400)) { released.statusCode shouldBe 200 }
+    }
+
+    private fun endpointGet(
+        path: String,
+        ttlSeconds: Int? = null,
+    ): Response {
+        val request = given().port(port).header("DP-API-Key", boundEndpointKey.plaintext)
+        ttlSeconds?.let { request.header("DP-Result-TTL-Seconds", it) }
+        return request.`when`().get(path)
+    }
+
+    private fun endpointPost(
+        path: String,
+        idempotencyKey: String,
+        ttlSeconds: Int? = null,
+    ): Response {
+        val request =
+            given()
+                .port(port)
+                .header("DP-API-Key", boundEndpointKey.plaintext)
+                .header("Idempotency-Key", idempotencyKey)
+        ttlSeconds?.let { request.header("DP-Result-TTL-Seconds", it) }
+        return request.`when`().post(path)
+    }
+
+    private fun restExecute(
+        pipelineId: String,
+        idempotencyKey: String,
+    ): Response =
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(boundSession)
+            .header("Idempotency-Key", idempotencyKey)
+            .body("""{"parameters": {}}""")
+            .`when`()
+            .post("/api/v1/pipelines/$pipelineId/execute")
+
+    private fun awaitSuccess(statusPath: String) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+        var status = ""
+        while (status != "SUCCESS" && System.nanoTime() < deadline) {
+            Thread.sleep(200)
+            status = endpointGet(statusPath).jsonPath().getString("data.status").orEmpty()
+        }
+        withClue("status of $statusPath") { status shouldBe "SUCCESS" }
+    }
+
+    /** One page of a stored result over the cursor route, as its `data` object. */
+    private fun resultPage(
+        executionId: String,
+        query: String,
+    ): JsonNode {
+        val resp =
+            given()
+                .port(port)
+                .asSession(boundSession)
+                .`when`()
+                .get("/api/v1/executions/$executionId/result$query")
+        withClue(resp.asString().take(300)) { resp.statusCode shouldBe 200 }
+        return mapper.readTree(resp.asString()).path("data")
+    }
+
+    private fun assertPage(
+        page: JsonNode,
+        rowCount: Int,
+        totalRows: Int,
+        hasMore: Boolean,
+    ) {
+        page.path("rows").size() shouldBe rowCount
+        page.path("row_count").asInt() shouldBe rowCount
+        page.path("total_rows").asInt() shouldBe totalRows
+        page.path("has_more").asBoolean() shouldBe hasMore
+    }
+
+    private fun secondsUntil(instant: String): Long = Duration.between(Instant.now(), Instant.parse(instant)).seconds
+
+    private fun budgetKey(part: String): String = "dp:result:budget:{$boundWorkspaceId}:$part"
+
+    private fun redisCli(vararg command: String): String {
+        val result = SharedE2e.redis.execInContainer("redis-cli", *command)
+        check(result.exitCode == 0) { "redis-cli ${command.first()} failed: ${result.stderr}" }
+        return result.stdout.trim()
+    }
+
+    /** The catalogued code of a refused tool call; null for a run that answered. */
+    private fun mcpErrorCode(payload: JsonNode): String? = (payload.path("error").takeIf { it.isObject } ?: payload).path("code").textValue()
 
     private data class CreatedPipeline(
         val id: String,
@@ -653,11 +961,12 @@ class ResultRetentionE2eTest {
         return resp.statusCode to resp.jsonPath().getString("error.code")
     }
 
-    private fun executeSse(
+    /** Runs [pipelineId] to the end of its stream and returns its events by name. */
+    private fun runSse(
         session: String,
         pipelineId: String,
         ttlHeader: List<String> = emptyList(),
-    ): SseOutcome {
+    ): Map<String, JsonNode> {
         val builder =
             HttpRequest
                 .newBuilder(URI.create("http://localhost:$port/api/v1/pipelines/$pipelineId/execute"))
@@ -671,20 +980,28 @@ class ResultRetentionE2eTest {
         withClue("status=${response.statusCode()} body=${response.body().take(400)}") {
             response.statusCode() shouldBe 200
         }
-        var currentEvent: String? = null
-        var dataReadyJson: JsonNode? = null
-        response.body().lineSequence().forEach { line ->
-            when {
-                line.startsWith("event:") -> {
-                    currentEvent = line.removePrefix("event:").trim()
-                }
+        return sseEvents(response.body())
+    }
 
-                line.startsWith("data:") && currentEvent == "data_ready" -> {
-                    dataReadyJson = mapper.readTree(line.removePrefix("data:").trim())
-                }
+    /** The last payload of each event name in an SSE [body]. */
+    private fun sseEvents(body: String): Map<String, JsonNode> {
+        val events = mutableMapOf<String, JsonNode>()
+        var current: String? = null
+        body.lineSequence().forEach { line ->
+            when {
+                line.startsWith("event:") -> current = line.removePrefix("event:").trim()
+                line.startsWith("data:") -> current?.let { events[it] = mapper.readTree(line.removePrefix("data:").trim()) }
             }
         }
-        val ready = dataReadyJson.shouldNotBeNull()
+        return events
+    }
+
+    private fun executeSse(
+        session: String,
+        pipelineId: String,
+        ttlHeader: List<String> = emptyList(),
+    ): SseOutcome {
+        val ready = runSse(session, pipelineId, ttlHeader)["data_ready"].shouldNotBeNull()
         return SseOutcome(
             executionId = ready.path("execution_id").asText(),
             ttlSeconds = ready.path("ttl_seconds").asLong(),
@@ -698,6 +1015,7 @@ class ResultRetentionE2eTest {
         method: String,
         pipelineName: String,
         version: Int,
+        timeoutSeconds: Int = 30,
     ): String {
         val created =
             given()
@@ -706,7 +1024,7 @@ class ResultRetentionE2eTest {
                 .asSession(session)
                 .body(
                     """{"path": "$path", "method": "$method", "pipeline": "$pipelineName", """ +
-                        """"pipeline_version": $version, "timeout_seconds": 30}""",
+                        """"pipeline_version": $version, "timeout_seconds": $timeoutSeconds}""",
                 ).`when`()
                 .post("/api/v1/endpoints")
         withClue(created.asString().take(400)) { created.statusCode shouldBe 201 }
@@ -809,49 +1127,15 @@ class ResultRetentionE2eTest {
         }
 
     companion object {
+        private const val CUSTOMER_SOURCE = "r01_customer"
+        private const val LONG = """{"retention": "LONG"}"""
+        private const val SHORT = """{"retention": "SHORT"}"""
         private val BOUND_WORKSPACE_ID: UUID = UUID.fromString("aaaaaaaa-1287-4000-8000-000000000001")
         private val postgres get() = SharedE2e.postgres
         private val redis get() = SharedE2e.redis
-        private val oidc = OidcDiscoveryStub()
-        private val JWT_SECRET = E2eSession.newSecret()
-        private val ENCRYPTION_KEY = E2eSession.newSecret()
+        private val JWT_SECRET get() = SharedApp.jwtSecret
 
-        @DynamicPropertySource
-        @JvmStatic
-        fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("management.server.port") { "0" }
-            registry.add("management.endpoints.web.exposure.include") { "health,metrics" }
-            registry.add("spring.datasource.url") { postgres.jdbcUrl }
-            registry.add("spring.datasource.username") { postgres.username }
-            registry.add("spring.datasource.password") { postgres.password }
-            registry.add("datapipelines.redis.password") { "" }
-            registry.add("datapipelines.redis.host") { redis.host }
-            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
-            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
-            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
-            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
-            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
-            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { oidc.issuer }
-            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
-            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
-            registry.add("datapipelines.scheduler.enabled") { "false" }
-            registry.add("datapipelines.endpoints.mutations-enabled") { "true" }
-            // #1287 local retention bindings for the startup-bound workspace
-            registry.add("datapipelines.result.extended-enabled") { "true" }
-            val ws = BOUND_WORKSPACE_ID.toString()
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_long].data-class") { "approved" }
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_long].allowed-profiles[0]") { "LONG" }
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_ext].data-class") { "approved" }
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_ext].allowed-profiles[0]") { "EXTENDED" }
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_rollback].data-class") { "approved" }
-            registry.add("datapipelines.result.retention-bindings.[$ws].[test/b_rollback].allowed-profiles[0]") { "LONG" }
-        }
-
-        @JvmStatic
-        @AfterAll
-        fun tearDown() {
-            oidc.close()
-        }
+        /** The one customer database of this class: the slow read, the write target and the row and byte fixtures. */
+        private val customerDb = SharedE2e.scratchDatabase("r01_result_settings")
     }
 }

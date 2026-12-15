@@ -3,6 +3,7 @@ package co.datapipelines.web.dashboards.runtime
 import co.datapipelines.application.dashboards.SourceLaunch
 import co.datapipelines.application.dashboards.SourceOutcome
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
+import co.datapipelines.executor.BudgetReservationOutcome
 import co.datapipelines.executor.DirectResultSink
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutedByKeyKind
@@ -17,7 +18,9 @@ import co.datapipelines.executor.InMemoryCancellationRegistry
 import co.datapipelines.executor.RedisCancellationFlags
 import co.datapipelines.executor.RedisResultBudgetTracker
 import co.datapipelines.executor.RedisResultStore
+import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.WorkspaceResultBudget
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -46,7 +49,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * #1287 — a dashboard source whose pipeline declares `settings.result` still delivers directly: its rows reach the
@@ -56,7 +61,23 @@ import java.util.UUID
 class DashboardSourceResultStorageTest {
     private val redis = TestRedis.template().also(TestRedis::flush)
     private val config = ExecutorConfig()
-    private val tracker = RedisResultBudgetTracker(redis)
+    private val redisTracker = RedisResultBudgetTracker(redis)
+    private val reservations = AtomicInteger()
+
+    /** Counts what it is asked to reserve: a reservation taken and released again leaves nothing in Redis to see. */
+    private val tracker =
+        object : ResultBudgetTracker by redisTracker {
+            override fun reserve(
+                workspaceId: UUID,
+                executionId: UUID,
+                reservedBytes: Long,
+                budget: WorkspaceResultBudget,
+                leaseExpiresAt: Instant,
+            ): BudgetReservationOutcome {
+                reservations.incrementAndGet()
+                return redisTracker.reserve(workspaceId, executionId, reservedBytes, budget, leaseExpiresAt)
+            }
+        }
     private val slots = ExecutionSlots(maxPerUser = 5, maxPerInstance = 10)
     private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 4)
     private val workspaceId = UUID.randomUUID()
@@ -131,6 +152,7 @@ class DashboardSourceResultStorageTest {
         delivered.map { row -> row.map { (it as Number).toInt() } } shouldContainExactly listOf(listOf(7))
         resultKeys().shouldBeEmpty()
         tracker.trackedWorkspaces(10).shouldBeEmpty()
+        reservations.get() shouldBe 0
 
         // The control: without a sink the same declaration stores its rows and charges the workspace.
         val stored =
@@ -138,6 +160,7 @@ class DashboardSourceResultStorageTest {
                 runner.run(ExecuteRequest(UUID.randomUUID(), 1, pipeline, userId, workspaceId), workspaceId, ExecutionTrigger.MCP)
             }
         stored.status shouldBe ExecutionStatus.SUCCESS
+        reservations.get() shouldBe 1
         tracker.retainedExecutions(workspaceId, 10) shouldContainExactly listOf(stored.executionId)
         redis.hasKey("dp:result:${stored.executionId}:meta") shouldBe true
     }
