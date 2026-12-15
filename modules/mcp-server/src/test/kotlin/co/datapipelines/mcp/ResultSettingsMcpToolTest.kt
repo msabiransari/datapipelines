@@ -190,17 +190,17 @@ class ResultSettingsMcpToolTest {
 
     private fun executionRecord(execId: UUID): ExecutionRecord =
         ExecutionRecord(
-            execId,
-            pipelineId,
-            1,
-            ExecutionStatus.SUCCESS,
-            ExecutionTrigger.MCP,
-            userId,
-            "{}",
-            Instant.EPOCH,
-            Instant.EPOCH,
-            5L,
-            1L,
-            12L,
+            executionId = execId,
+            pipelineId = pipelineId,
+            pipelineVersion = 1,
+            status = ExecutionStatus.SUCCESS,
+            triggeredVia = ExecutionTrigger.MCP,
+            executedBy = userId,
+            parametersJson = "{}",
+            startedAt = Instant.EPOCH,
+            completedAt = Instant.EPOCH,
+            durationMs = 5L,
+            resultRowCount = 1L,
+            resultSizeBytes = 12L,
         )
 }

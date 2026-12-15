@@ -114,7 +114,7 @@ class PublishedMutationService(
 
     private fun resolveMutationRetention(
         call: MutationCall,
-        current: MutationPins.Current,
+        current: MutationPin,
         callerTtlSeconds: Long?,
     ): MutationRetentionResolution =
         try {
