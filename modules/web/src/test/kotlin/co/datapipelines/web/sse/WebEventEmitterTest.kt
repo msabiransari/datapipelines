@@ -15,6 +15,7 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.MappedError
 import co.datapipelines.web.config.SseProperties
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -24,13 +25,6 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.slot
 import io.mockk.verify
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.runTest
-import org.junit.jupiter.api.Test
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -38,6 +32,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Test
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 
 /**
  * The emitter hub (dag-executor §10) over mocked persistence: row creation on `execution_started`,
@@ -839,6 +840,45 @@ class WebEventEmitterTest {
             hookedEmitter(onRecorded = { recorded = true }).emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW))
 
             recorded shouldBe false
+        }
+
+    /**
+     * #1288: a run that stores a caller result stops on EVERY surface when its record cannot be written — its success
+     * is committed on that row, so it could compute and never deliver. The stream is told nothing: nothing started.
+     */
+    @Test
+    fun `an unwritable RUNNING row stops an interactive run that stores a caller result, before anything is sent`() =
+        runTest {
+            every { executionRepository.create(any()) } throws RuntimeException("db down")
+            every { eventLog.append(any(), any()) } just runs
+
+            val thrown =
+                shouldThrow<ExecutionRecordUnwritableException> {
+                    hookedEmitter()
+                        .emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW, storesCallerResult = true))
+                }
+
+            thrown.code shouldBe "result.storage_unavailable"
+            thrown.details["reason"] shouldBe "execution_unrecorded"
+            verify(exactly = 0) { eventRepository.append(any<UUID>(), any(), any(), any(), any()) }
+            verify(exactly = 0) { eventLog.append(any(), any()) }
+        }
+
+    /** #1288: the mark on the row is what keeps a missing binding from ever being read as a legacy result. */
+    @Test
+    fun `the RUNNING row says whether the run's result needs a reference`() =
+        runTest {
+            val rows = mutableListOf<ExecutionRecord>()
+            every { executionRepository.create(capture(rows)) } answers { firstArg() }
+            every { eventRepository.append(any<UUID>(), any(), any(), any(), any()) } just runs
+            every { eventLog.append(any(), any()) } just runs
+
+            listOf(true, false).forEach { stores ->
+                hookedEmitter()
+                    .emit(ExecutionStarted(UUID.randomUUID(), pipelineId, 3, emptyMap(), startedAt = NOW, storesCallerResult = stores))
+            }
+
+            rows.map { it.resultReferenceRequired } shouldBe listOf(true, false)
         }
 
     /**

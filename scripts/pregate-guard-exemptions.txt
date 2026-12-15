@@ -168,6 +168,7 @@ waived-for-cost co.datapipelines.datasources.DatasourceIdentityIntegrationTest  
 waived-for-cost co.datapipelines.executor.BoundedJdbcPostgresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ExecutionEventRetentionTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ExecutionRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.executor.ExecutionResultReferenceRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.LocalTransactionDialectQualificationTest  starts a container or context: MSSQLServerContainer,MySQLContainer,PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.LocalWriteTransactionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ParameterBindingIntegrationTest  starts a container or context: PostgreSQLContainer

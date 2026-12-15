@@ -7,6 +7,7 @@ import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.KeyRetentionPurge
 import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.ExecutionEventRetention
+import co.datapipelines.executor.ResultReferenceRetention
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.web.dashboards.runtime.DashboardRefreshRetention
@@ -122,6 +123,33 @@ class ExecutionEventRetentionSchedulerTest {
         verify(exactly = 1) { keys.purgeOnce() }
         verify(exactly = 1) { audit.purgeOnce() }
         lines.single { it.level == Level.ERROR }.formattedMessage shouldContain "event=retention.step_failed step=capture_detail"
+    }
+
+    /** #1288: bindings go after the event record they guard, and their failure stops no later step. */
+    @Test
+    fun `result bindings are purged after the execution events, and a failure there does not stop the purges after it`() {
+        val references = mockk<ResultReferenceRetention>()
+        every { references.purgeOnce() } throws DataAccessResourceFailureException("metadata database unreachable")
+        val withReferences =
+            ExecutionEventRetentionScheduler(
+                events,
+                keys,
+                audit,
+                dashboards,
+                evaluationSweeper,
+                evaluations,
+                resultReferenceRetention = references,
+            )
+
+        val lines = captured { withReferences.retain() }
+
+        verifyOrder {
+            events.retainOnce()
+            references.purgeOnce()
+            keys.purgeOnce()
+            audit.purgeOnce()
+        }
+        lines.single { it.level == Level.ERROR }.formattedMessage shouldContain "event=retention.step_failed step=result_references"
     }
 
     /** A direct construction without the capture step (the other suites' shape) still runs the six others. */

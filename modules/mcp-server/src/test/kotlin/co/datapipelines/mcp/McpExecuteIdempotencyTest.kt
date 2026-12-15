@@ -5,11 +5,22 @@ import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionResult
+import co.datapipelines.executor.ExecutionResultBinding
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.IdempotencyOutcome
 import co.datapipelines.executor.IdempotencyStore
+import co.datapipelines.executor.PinnedResource
 import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAttribution
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultLocation
+import co.datapipelines.executor.ResultReference
+import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -21,14 +32,17 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldNotContain
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import java.time.Instant
+import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.springframework.mock.web.MockHttpServletRequest
-import java.time.Instant
-import java.util.UUID
 
 /**
  * **ARCH-AUDIT-2026-08 D6, the behavioural half** — the one item on the eight-entry web↔MCP drift
@@ -71,12 +85,15 @@ class McpExecuteIdempotencyTest {
             ),
         )
 
-    private fun tool(launcher: ExecutionLauncher?) =
+    private fun tool(
+        launcher: ExecutionLauncher?,
+        results: ExecutionResults = ownedResults(resultStore),
+    ) =
         PipelineExecuteTool(
             pipelines = service,
             executor = executor,
             executions = executions,
-            results = ownedResults(resultStore),
+            results = results,
             resultUrls = resultUrls,
             launcher = launcher,
         )
@@ -115,6 +132,52 @@ class McpExecuteIdempotencyTest {
             { retry["status"] shouldBe ExecutionStatus.SUCCESS.name },
         )
     }
+
+    /**
+     * #1288: the retry of a run bound to shared content is a read of that content, so today's access decision comes
+     * first — and this build's decision grants nothing. Neither the run's facts nor the store's state gets out.
+     */
+    @Test
+    fun `a repeated key is refused as not found when the run's result may no longer be read`() {
+        storedPipeline()
+        val ctx = McpFixtures.ctx(idempotencyKey = "retry-1")
+
+        @Suppress("UNCHECKED_CAST")
+        val first = tool(launcher()).call(args, ctx) as Map<String, Any?>
+        val executionId = UUID.fromString(first["execution_id"] as String)
+        every { executions.findById(McpFixtures.WORKSPACE_ID, executionId) } returns record(executionId)
+        val bindings = mockk<ResultBindings>()
+        every { bindings.locate(executionId) } returns ResultLocation.Bound(sharedBinding(executionId))
+        val bound = ExecutionResults(resultStore, bindings, ResultRetentionPolicy(ResultConfig()))
+        clearMocks(resultStore, answers = false)
+
+        val refusal = shouldThrow<DatapipelinesException> { tool(launcher(), bound).call(args, ctx) }
+
+        refusal.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        refusal.toString() shouldNotContain "dp:cache"
+        executed.size shouldBe 1
+        verify(exactly = 0) { resultStore.describe(any(), any()) }
+    }
+
+    private fun sharedBinding(executionId: UUID) =
+        ExecutionResultBinding(
+            executionId = executionId,
+            reference = ResultReference.parse("dp:cache:{${"a1".repeat(32)}}:${UUID.randomUUID()}"),
+            pins =
+                ResultAccessPins(
+                    callerId = McpFixtures.PIPELINE_ID,
+                    actorId = McpFixtures.PIPELINE_ID,
+                    workspaceId = McpFixtures.WORKSPACE_ID,
+                    audience = ResultAudience.WORKSPACE,
+                    method = "MCP",
+                    normalizedRoute = "/pipelines/{id}/execute",
+                    operationId = "pipeline",
+                    operationVersion = 1,
+                ),
+            resource = PinnedResource(McpFixtures.PIPELINE_ID, 1),
+            attribution = ResultAttribution(triggeredVia = "MCP"),
+            expiresAt = Instant.now().plusSeconds(TTL_SECONDS),
+        )
 
     @Test
     fun `the pre-056 tool - no launcher - runs the same key twice`() {
