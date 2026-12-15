@@ -5,8 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.TestPropertySource
 import java.net.URI
@@ -23,7 +23,6 @@ private const val PROMOTION_KEY = "r01-promo-server-key-0123456789abcdef"
  * refused 409 over the real push route, and neither the pipeline nor an accepted audit row is stored. The same step with
  * no retention declared lands, so the refusal is the policy's and not a malformed step's.
  */
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestPropertySource(
     properties = [
         "datapipelines.deployment.authoring-enabled=false",
@@ -40,7 +39,7 @@ class ResultRetentionPromotionReceiverE2eTest : SharedOneProviderOidcE2eBase() {
 
     @Test
     fun `a promoted pipeline with unapproved LONG is refused 409 and stores nothing, the same one without it lands`() {
-        // No E2eClean: a configured push acts as the System account this context seeded at boot, and every id is new.
+        // No clean here: a configured push acts as the System account this context seeded at boot, and every id is new.
         val (templateStatus, template) = push(literal("/promotion-step/template-step.json"))
         withClue("the template step: $template") { templateStatus shouldBe 200 }
         val accepted = acceptedRows()
@@ -116,5 +115,15 @@ class ResultRetentionPromotionReceiverE2eTest : SharedOneProviderOidcE2eBase() {
                 }
             }
         }
+    }
+
+    companion object {
+        /**
+         * A receiver refuses to boot while the database holds drafts, and other suites leave theirs in the shared one,
+         * so it is cleared BEFORE this context starts. The default per-method lifecycle is what makes that the order.
+         */
+        @BeforeAll
+        @JvmStatic
+        fun clearDraftsBeforeTheReceiverBoots() = E2eClean.beforeContext()
     }
 }
