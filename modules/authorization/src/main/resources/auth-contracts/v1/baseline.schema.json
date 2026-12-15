@@ -1,0 +1,393 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapipelines.co/auth-contracts/v1/baseline.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "source_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "permissions": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "member_roles": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "viewer": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "author": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "promoter": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "workspace_admin": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "super_admin": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              }
+            },
+            "required": [
+              "viewer",
+              "author",
+              "promoter",
+              "workspace_admin",
+              "super_admin"
+            ]
+          },
+          "key_roles": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "api_caller": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "promotion_receiver": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "mcp:author": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "mcp:promoter": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "mcp:ws_admin": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              },
+              "dashboard_viewer": {
+                "enum": [
+                  "✓",
+                  "✗",
+                  "own",
+                  "all",
+                  "lens",
+                  "bound",
+                  "fenced"
+                ]
+              }
+            },
+            "required": [
+              "api_caller",
+              "promotion_receiver",
+              "mcp:author",
+              "mcp:promoter",
+              "mcp:ws_admin",
+              "dashboard_viewer"
+            ]
+          },
+          "restriction": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "member_roles",
+          "key_roles",
+          "restriction"
+        ]
+      }
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "family": {
+            "enum": [
+              "handler",
+              "tool",
+              "stream",
+              "port",
+              "actuator",
+              "filter",
+              "handler-mapping",
+              "scheduler-task",
+              "scheduled",
+              "security-chain",
+              "servlet",
+              "public-boundary",
+              "key",
+              "promotion-config",
+              "ui",
+              "internal",
+              "pre-role"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "discovery": {
+            "type": "string",
+            "minLength": 1
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "edge": {
+            "type": "string",
+            "minLength": 1
+          },
+          "audience": {
+            "type": "string",
+            "minLength": 1
+          },
+          "caller_kinds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "scope": {
+            "enum": [
+              "system",
+              "workspace",
+              "none"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pre_role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "permission": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource_pin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy_pin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access": {
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "limits": {
+            "type": "string",
+            "minLength": 1
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "safe_audit_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "denial": {
+            "type": "string",
+            "minLength": 1
+          },
+          "replacement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "inapplicable": {
+            "type": "string",
+            "minLength": 1
+          },
+          "marker": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issuance": {
+            "type": "string",
+            "minLength": 1
+          },
+          "consumers": {
+            "type": "string",
+            "minLength": 1
+          },
+          "removal_targets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "source",
+          "discovery",
+          "owner",
+          "edge",
+          "audience",
+          "caller_kinds",
+          "channels",
+          "scope",
+          "purpose",
+          "pre_role",
+          "permission",
+          "resource_pin",
+          "policy_pin",
+          "access",
+          "limits",
+          "errors",
+          "safe_audit_fields",
+          "denial",
+          "replacement",
+          "inapplicable"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "source_revision",
+    "permissions",
+    "rows"
+  ]
+}

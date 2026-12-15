@@ -1,0 +1,1307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapipelines.co/auth-contracts/v1/fixtures.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "writer_contract_version",
+    "cases",
+    "events",
+    "admissions",
+    "settlements",
+    "transitions",
+    "browser",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "writer_contract_version": {
+      "const": 1
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/event"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "admissions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/admission"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "settlements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/settlement"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transition"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "browser": {
+      "$ref": "#/$defs/browser"
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/error"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "caller": {
+      "enum": [
+        "anonymous",
+        "human",
+        "delegated",
+        "service",
+        "automation",
+        "promotion_peer",
+        "scheduler",
+        "maintenance"
+      ]
+    },
+    "channel": {
+      "enum": [
+        "screen",
+        "rest",
+        "mcp",
+        "agent",
+        "job",
+        "peer",
+        "internal",
+        "protocol"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "system",
+        "workspace",
+        "business",
+        "tenant",
+        "none"
+      ]
+    },
+    "purpose": {
+      "enum": [
+        "system_operation",
+        "business_action",
+        "public_content",
+        "health",
+        "protocol",
+        "onboarding",
+        "operator_setup",
+        "rehearsal",
+        "internal_dependency",
+        "promotion_peer",
+        "maintenance"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "token": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iss",
+        "aud",
+        "client_id",
+        "principal_type",
+        "sub",
+        "role",
+        "scope",
+        "iat",
+        "exp",
+        "jti"
+      ],
+      "properties": {
+        "iss": {
+          "type": "string",
+          "minLength": 1
+        },
+        "aud": {
+          "type": "string",
+          "minLength": 1
+        },
+        "client_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "principal_type": {
+          "enum": [
+            "human",
+            "service"
+          ]
+        },
+        "sub": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "scope": {
+          "enum": [
+            "tenant",
+            "business"
+          ]
+        },
+        "iat": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exp": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "jti": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "tenant_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "sid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "session_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "context_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "actor": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "tenant"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "tenant_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "tenant_id"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "principal_type": {
+                "const": "human"
+              }
+            },
+            "required": [
+              "principal_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "sid",
+              "session_revision",
+              "context_revision"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sid"
+                  ]
+                },
+                {
+                  "required": [
+                    "session_revision"
+                  ]
+                },
+                {
+                  "required": [
+                    "context_revision"
+                  ]
+                },
+                {
+                  "required": [
+                    "actor"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "disposition": {
+      "enum": [
+        "allowed",
+        "denied"
+      ]
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ],
+      "properties": {
+        "correlation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "decision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "outcome": {
+          "$ref": "#/$defs/disposition"
+        }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "outcome",
+        "status"
+      ],
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "outcome": {
+          "$ref": "#/$defs/disposition"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "operation_id",
+        "version",
+        "resource_id",
+        "resource_version",
+        "policy_id",
+        "policy_version",
+        "action",
+        "audience",
+        "purpose",
+        "scope",
+        "caller_kind",
+        "caller_id",
+        "subject_id",
+        "actor_id",
+        "channel",
+        "workspace_id",
+        "tenant_id",
+        "claims",
+        "inputs",
+        "eligibility",
+        "result_owner",
+        "decision_id",
+        "outcome",
+        "status",
+        "denial_code",
+        "correlation_id",
+        "verification",
+        "output",
+        "effect",
+        "audit",
+        "telemetry"
+      ],
+      "properties": {
+        "case_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "resource_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "resource_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "policy_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "policy_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "purpose": {
+          "enum": [
+            "system_operation",
+            "business_action",
+            "public_content",
+            "health",
+            "protocol",
+            "onboarding",
+            "operator_setup",
+            "rehearsal",
+            "internal_dependency",
+            "promotion_peer",
+            "maintenance"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "system",
+            "workspace",
+            "business",
+            "tenant",
+            "none"
+          ]
+        },
+        "caller_kind": {
+          "enum": [
+            "anonymous",
+            "human",
+            "delegated",
+            "service",
+            "automation",
+            "promotion_peer",
+            "scheduler",
+            "maintenance"
+          ]
+        },
+        "caller_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subject_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actor_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "channel": {
+          "enum": [
+            "screen",
+            "rest",
+            "mcp",
+            "agent",
+            "job",
+            "peer",
+            "internal",
+            "protocol"
+          ]
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tenant_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "claims": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "typ",
+                "claims"
+              ],
+              "properties": {
+                "typ": {
+                  "const": "dp-business+jwt"
+                },
+                "claims": {
+                  "$ref": "#/$defs/token"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputs": {
+          "type": "object"
+        },
+        "eligibility": {
+          "type": "boolean"
+        },
+        "result_owner": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "execution_id",
+                "fill_id",
+                "subject_id"
+              ],
+              "properties": {
+                "execution_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "fill_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "subject_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "outcome": {
+          "$ref": "#/$defs/disposition"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "denial_code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "correlation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "actions",
+            "page_proof",
+            "revisions",
+            "available",
+            "verified",
+            "actor_eligible",
+            "expired",
+            "audience"
+          ],
+          "properties": {
+            "actions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "page_proof": {
+              "enum": [
+                "current",
+                "stale",
+                "missing"
+              ]
+            },
+            "revisions": {
+              "enum": [
+                "current",
+                "session",
+                "context",
+                "grant",
+                "policy"
+              ]
+            },
+            "available": {
+              "type": "boolean"
+            },
+            "verified": {
+              "type": "boolean"
+            },
+            "actor_eligible": {
+              "type": "boolean"
+            },
+            "expired": {
+              "type": "boolean"
+            },
+            "audience": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effect": {
+          "type": "boolean"
+        },
+        "audit": {
+          "$ref": "#/$defs/audit"
+        },
+        "telemetry": {
+          "$ref": "#/$defs/telemetry"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "allowed"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "denial_code": {
+                "const": null
+              },
+              "output": {
+                "type": "object"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "denial_code": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+              },
+              "output": {
+                "const": null
+              },
+              "effect": {
+                "const": false
+              },
+              "result_owner": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "workspace"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "properties": {
+              "workspace_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "workspace_id": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "tenant"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tenant_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "tenant_id": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "caller_kind": {
+                "const": "anonymous"
+              }
+            },
+            "required": [
+              "caller_kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "caller_id": {
+                "const": null
+              },
+              "subject_id": {
+                "const": null
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "caller_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "aggregate",
+        "source_revision",
+        "event_type",
+        "target_refs"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "aggregate": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "source_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "event_type": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "target_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "command_id",
+        "caller_id",
+        "scope",
+        "context_revision",
+        "grant_revision",
+        "datasource_id",
+        "operation_id",
+        "version",
+        "admitted_at",
+        "state"
+      ],
+      "properties": {
+        "decision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "command_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "caller_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "scope": {
+          "enum": [
+            "system",
+            "workspace",
+            "business",
+            "tenant"
+          ]
+        },
+        "context_revision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grant_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "datasource_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "admitted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "enum": [
+            "admitted",
+            "committed",
+            "refused",
+            "cancelled"
+          ]
+        }
+      }
+    },
+    "settlement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "command_digest",
+        "outcome",
+        "receipt_ref"
+      ],
+      "properties": {
+        "decision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "command_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "outcome": {
+          "enum": [
+            "committed",
+            "refused",
+            "cancelled"
+          ]
+        },
+        "receipt_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "cancelled"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "receipt_ref": {
+                "const": null
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "receipt_ref": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transition_id",
+        "operation",
+        "state",
+        "status",
+        "status_url",
+        "retry_after",
+        "expected_revision",
+        "credential_exchange"
+      ],
+      "properties": {
+        "transition_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "completed",
+            "terminated"
+          ]
+        },
+        "status": {
+          "enum": [
+            200,
+            202,
+            204,
+            409
+          ]
+        },
+        "status_url": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_after": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "credential_exchange": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": 202
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "pending"
+              },
+              "status_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "retry_after": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "credential_exchange": {
+                "const": false
+              }
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": 204
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "terminated"
+              },
+              "status_url": {
+                "const": null
+              },
+              "retry_after": {
+                "const": null
+              },
+              "credential_exchange": {
+                "const": false
+              }
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "credential_exchange": {
+                "const": true
+              }
+            },
+            "required": [
+              "credential_exchange"
+            ]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "const": "transition.complete"
+              },
+              "status": {
+                "const": 200
+              },
+              "state": {
+                "const": "completed"
+              }
+            }
+          },
+          "else": {}
+        }
+      ]
+    },
+    "browser": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_cookie",
+        "open_prefix",
+        "session_prefix",
+        "page_proof_header",
+        "session_scope",
+        "expected_revision",
+        "open_expiry_seconds",
+        "renew_after_bootstrap",
+        "open_uses",
+        "session_cookie_attributes",
+        "exact_origin",
+        "token_requires_same_context",
+        "no_store"
+      ],
+      "properties": {
+        "session_cookie": {
+          "const": "__Host-dpa-<client UUID>"
+        },
+        "open_prefix": {
+          "const": "dpa_open_"
+        },
+        "session_prefix": {
+          "const": "dpa_session_"
+        },
+        "page_proof_header": {
+          "const": "X-Page-Context"
+        },
+        "session_scope": {
+          "const": "business:session"
+        },
+        "expected_revision": {
+          "const": "expected_revision"
+        },
+        "open_expiry_seconds": {
+          "const": 60
+        },
+        "renew_after_bootstrap": {
+          "const": true
+        },
+        "open_uses": {
+          "const": 1
+        },
+        "session_cookie_attributes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "exact_origin": {
+          "const": true
+        },
+        "token_requires_same_context": {
+          "const": true
+        },
+        "no_store": {
+          "const": true
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "body"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            400,
+            401,
+            403,
+            404,
+            409,
+            410,
+            413,
+            429,
+            500,
+            503
+          ]
+        },
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "correlation_id",
+            "error"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "correlation_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "error": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "message",
+                "user_message",
+                "details",
+                "doc_url"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$"
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "user_message": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "details": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [],
+                  "properties": {}
+                },
+                "doc_url": {
+                  "const": "/docs/auth"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

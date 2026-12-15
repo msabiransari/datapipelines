@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "writer_contract_version": 1,
+  "mode": "standalone",
+  "operations": [
+    {
+      "operation_id": "health.read",
+      "version": 1,
+      "method": "GET",
+      "route": "/health",
+      "resource_id": "dp.system.health",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": "ws-example",
+      "purpose": "health",
+      "policy_kind": "setup",
+      "policy_id": "policy.health.read",
+      "policy_version": 1,
+      "action": "health.read",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "pre_role": "none",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    }
+  ]
+}

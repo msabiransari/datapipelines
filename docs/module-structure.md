@@ -46,6 +46,7 @@ datapipelines/
 │   ├── typesystem/                      # [Type System spec]
 │   ├── graph/                           # the generic Dag<T> primitive, layer 0 (§5.17)
 │   ├── dependency-contract/             # the neutral business-object dependency contract, layer 0, #868 (§5.22)
+│   ├── authorization/                   # versioned authorization contracts, layer 0, #1284 (§5.26)
 │   ├── persistence/                     # the generic batching writer — ordered group commit, layer 0 (§5.19)
 │   ├── log-capture/                     # the shared test log capture — TEST-ONLY, layer 0, #756 (§5.23)
 │   ├── js-rendered/                     # the chart engine — the product's own JavaScript, layer 0, #985 (§5.24)
@@ -79,6 +80,7 @@ datapipelines/
 | `typesystem` | [type-system.md](type-system.md) | The 11 canonical types, per-dialect mappers, H2 mapping, schema envelope. Foundation. | — (no persistence) |
 | `graph` | [dag-executor.md §3](dag-executor.md#3-dag-data-structure) (this spec, §5.17) | The generic DAG primitive — `Dag<T>`, `DagBuilder<T>` (topological order, cycle detection, reverse index). Stdlib only, no internal dependencies: moved out of `dag` (#194) so a module below the executor can build a graph without inheriting the executor's dependency set. Package `co.datapipelines.dag`, kept on purpose. | — (no persistence) |
 | `dependency-contract` | (this spec, §5.22; the dependency-graph design record) | The neutral business-object dependency contract (#868 G1): immutable graph types (`ObjectRequest`, `Node`, `Edge`, `GraphSnapshot`), the closed §11.1 vocabularies, the provider contract and its conformance harness, the DI-assembled `FamilyRegistry`, the bounded `DependencyWalker` and its internal fingerprint, `GraphLimits` and `Deadline`; the §11.1 wire schema and payload goldens as main resources. Kotlin/JDK only, no internal dependencies. | — (no persistence; providers read through their families' repositories in `application/dependencies`) |
+| `authorization` | (this spec, §5.26) | Versioned authorization contracts, fixture validation and the frozen System surface inventory (#1284). Kotlin/JDK only, no internal dependencies. | — (no persistence) |
 | `persistence` | [DAG Executor §10](dag-executor.md#10-sse-event-integration), [Auth §10](auth.md) (this spec, §5.19) | The generic batching writer (#266) — `BatchingWriter<T>`: an ordered, bounded, partitioned group commit in front of ONE store, with a bounded wait that falls back to the caller's own write, a singles retry that isolates a poison row, and a bounded shutdown drain. Knows no store: each supplies a `BatchSink`. Stdlib, coroutines and slf4j only. | — (writes whatever its sinks write; owns no table) |
 | `log-capture` | (this spec, §5.23) | TEST-ONLY (#756): the one shared Logback snapshot capture — `SnapshotListAppender` (appends and snapshot reads under the list's own monitor, #362/#391), `capturingLogEvents(logger, …)` and the root-logger `capturingLogs(…)`. Consumed by `testImplementation` alone; `verifyModuleDependencies` refuses any other edge into it. Logback only, no internal dependencies. | — (no persistence) |
 | `js-rendered` | the js-rendered charts design record (this spec, §5.24) | The chart engine (#985, F1): the product's own JavaScript that turns a chart document plus its rows into primitives (`rect`, `line`, `path`, `circle`, `text`, `group`), never markup — classic script files on one namespace, `JsRendered`, in the fixed order of `LOAD-ORDER.txt`, run unchanged in a browser page and in the server's GraalJS sandbox; one template per chart type (`types/bar.js`). `JsRenderedEngineFiles` lists and concatenates the files for a JVM caller. No internal and no external dependency, no bundler, no npm. | — (no persistence) |
@@ -121,6 +123,9 @@ layer 0 — no internal deps
 ┌──────────────┐ ┌─────────┐ ┌───────────────┐ ┌─────────────────────┐
 │  typesystem  │ │  graph  │ │  persistence  │ │ dependency-contract │
 └──────────────┘ └─────────┘ └───────────────┘ └─────────────────────┘
+┌───────────────┐
+│ authorization │  ← tests/integration-tests (test resources only)
+└───────────────┘
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
 └───────────────┘               lake, web, app, tests/integration-tests — never a runtime edge (§5.23)
@@ -189,7 +194,8 @@ layer 9
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
-│ tests/integration-tests │ │ tests/browser-tests │  ← app (browser-tests: + web, js-rendered)
+│ tests/integration-tests │ │ tests/browser-tests │  ← app (integration-tests: + log-capture, authorization;
+│                         │ │                     │         browser-tests: + web, js-rendered)
 └─────────────────────────┘ └─────────────────────┘
 ```
 
@@ -204,6 +210,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `typesystem` | *(none)* |
 | `graph` | *(none)* |
 | `dependency-contract` | *(none)* |
+| `authorization` | *(none)* |
 | `log-capture` | *(none)* |
 | `js-rendered` | *(none)* |
 | `persistence` | `log-capture` |
@@ -224,7 +231,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `log-capture` |
+| `tests/integration-tests` | `app`, `log-capture`, `authorization` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered` |
 
 Notes on the shape (explanatory, not additional rules):
@@ -564,7 +571,8 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 
 ### 5.11 `tests/integration-tests`
 
-**Dependencies (internal):** `app` (full app context for end-to-end tests).
+**Dependencies (internal):** `app` (full app context for end-to-end tests), `log-capture` (log assertions),
+and `authorization` (the frozen System inventory).
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter-test`
@@ -917,6 +925,17 @@ build's `allowedInternalDependencies` map carries the same closed set).
 **The check.** `LocalePacks` refuses a missing or unexpected file, invalid UTF-8 or JSON, a duplicate member, a key that a pack lacks or the manifest does not declare, the wrong shape, a missing or unused plural category, a stray brace, an undeclared placeholder and an unused argument, and reports everything it found at once. The `validateLocalePacks` task runs it over `src/main/resources`; `jar` and `check` depend on that task, so a broken pack is never packaged. The running product checks the packs it was shipped with again, when it first loads them.
 
 **Tests:** unit tests over synthetic plural packs (test resources only, because the shipped packs hold only keys a consumer prints), in a JVM whose defaults are `ar-EG` and `Pacific/Kiritimati`; and `packagedCatalogTest`, a consumer of the built JAR with its own source set (`src/test/packaged/kotlin`) and none of the module's own class or resource directories on its classpath. That suite holds what every type displays in both languages (`PresentationGoldens`), as hand-written text compared code point by code point, and runs it again on eight threads.
+
+### 5.26 `authorization`
+
+**Dependencies (internal):** none. The Kotlin and JDK contract types and semantic checks have no production consumer.
+
+**Resources.** The `auth-contracts/v1` directory holds the offline catalog and writer contracts, synthetic fixtures,
+and the independent expected inventory for the current System application. No declaration in this module registers a
+live route, grants authority, or configures an installation.
+
+**Tests.** The unit suite validates fixtures with the catalog-pinned JSON Schema validator and Jackson BOM.
+The integration suite compares the running System application and source inventory with the frozen baseline.
 
 ## 6. Version Catalog
 
@@ -1426,6 +1445,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.NEXT | #1284 | **§§3, 3.1, 4.1, 4.2, 5.11 and 5.26.** Add the layer-zero `authorization` module with offline contracts and a test-only System inventory consumer. |
 | 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |
 | 2026-12-11 | v1.36 | 1236 (#1236) — renumbered at sync after #1248's v1.35 | **§3.1 rule 2, §5.10:** the application's database login cannot alter the schema; `app` compiles against `flyway-core`. |
 | 2026-12-11 | v1.35 | 1248 (#1248, DP Locale typed presentation) | **§5.25:** `locale` gains the typed display — `SitePresentations`, its field descriptors, values and errors. `typesystem` becomes an `api` dependency, because a descriptor names a `LogicalType`. No new module or edge. |
