@@ -154,12 +154,14 @@ data class RetentionBindingProperties(
         val rawProfiles = allowedProfiles
         require(!rawProfiles.isNullOrEmpty()) { "$prefix.allowed-profiles is required and must be nonempty" }
         val profiles =
-            rawProfiles.map { raw ->
-                ResultRetentionProfile.fromWireOrNull(raw)
-                    ?: throw IllegalArgumentException(
-                        "$prefix.allowed-profiles contains unknown or wrong-case profile; allowed: ${ResultRetentionProfile.WIRE_VALUES}",
-                    )
-            }.toSet()
+            rawProfiles
+                .map { raw ->
+                    ResultRetentionProfile.fromWireOrNull(raw)
+                        ?: throw IllegalArgumentException(
+                            "$prefix.allowed-profiles contains unknown or wrong-case profile; " +
+                                "allowed: ${ResultRetentionProfile.WIRE_VALUES}",
+                        )
+                }.toSet()
         val pin =
             bodyHash?.let { hash ->
                 require(hash.isNotBlank()) { "$prefix.body-hash must be nonblank when supplied" }
@@ -189,11 +191,21 @@ object ResultRetentionBounds {
             val seconds = retention[profile]
             val key = "datapipelines.result.retention.${profile.wire.lowercase()}"
             when {
-                seconds == null -> violations += "$key must be set"
-                seconds <= 0L -> violations += "$key must be > 0; got $seconds"
-                seconds > MAX_SAFE_DURATION_SECONDS -> violations += "$key exceeds safe time arithmetic bound"
-                runCatching { now.plusSeconds(seconds) }.getOrNull()?.let { !it.isAfter(MAX_DEADLINE) } != true ->
+                seconds == null -> {
+                    violations += "$key must be set"
+                }
+
+                seconds <= 0L -> {
+                    violations += "$key must be > 0; got $seconds"
+                }
+
+                seconds > MAX_SAFE_DURATION_SECONDS -> {
+                    violations += "$key exceeds safe time arithmetic bound"
+                }
+
+                runCatching { now.plusSeconds(seconds) }.getOrNull()?.let { !it.isAfter(MAX_DEADLINE) } != true -> {
                     violations += "$key produces a deadline beyond safe UTC bounds"
+                }
             }
         }
         if (violations.isEmpty()) {
@@ -245,8 +257,7 @@ object ResultRetentionBounds {
         return violations
     }
 
-    fun isValidWorkspaceKey(key: String): Boolean =
-        key == ResultConfig.DEFAULT_BUDGET_KEY || runCatching { UUID.fromString(key) }.isSuccess
+    fun isValidWorkspaceKey(key: String): Boolean = key == ResultConfig.DEFAULT_BUDGET_KEY || runCatching { UUID.fromString(key) }.isSuccess
 }
 
 /**

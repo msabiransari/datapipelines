@@ -178,8 +178,7 @@ internal object ResultRetentionRules {
         camel: String,
     ): Any? = map[kebab] ?: map[camel]
 
-    private fun stringMap(raw: Map<*, *>): Map<String, String?> =
-        raw.entries.associate { (k, v) -> k.toString() to v?.toString() }
+    private fun stringMap(raw: Map<*, *>): Map<String, String?> = raw.entries.associate { (k, v) -> k.toString() to v?.toString() }
 
     private fun nestedBindingMap(raw: Map<*, *>): Map<String, Map<String, Any?>> =
         raw.entries.associate { (pipelineKey, bindingValue) ->
@@ -189,9 +188,24 @@ internal object ResultRetentionRules {
 
     private fun extractStringList(raw: Any?): List<String> =
         when (raw) {
-            null -> emptyList()
-            is Collection<*> -> raw.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
-            is Map<*, *> -> raw.values.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
-            else -> raw.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            null -> {
+                emptyList()
+            }
+
+            is Collection<*> -> {
+                raw.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
+            }
+
+            is Map<*, *> -> {
+                raw.values.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
+            }
+
+            else -> {
+                raw
+                    .toString()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            }
         }
 }

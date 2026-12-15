@@ -90,7 +90,13 @@ class RedisResultBudgetTrackerIntegrationTest {
         // Cleanup after expired lease frees capacity without manual release.
         val expiredNow = now.plusSeconds(600)
         val laterTracker = RedisResultBudgetTracker(redis, Clock.fixed(expiredNow, ZoneOffset.UTC))
-        laterTracker.reserve(workspaceId, tooHeavy, reservedBytes = 950L, budget = budget, leaseExpiresAt = expiredNow.plusSeconds(60)) shouldBe
+        laterTracker.reserve(
+            workspaceId,
+            tooHeavy,
+            reservedBytes = 950L,
+            budget = budget,
+            leaseExpiresAt = expiredNow.plusSeconds(60),
+        ) shouldBe
             BudgetReservationOutcome.Admitted
     }
 
@@ -100,43 +106,36 @@ class RedisResultBudgetTrackerIntegrationTest {
             val baseTime = Instant.now()
             val clockRef = AtomicReference(baseTime)
             val mutableClock = MutableClock(clockRef)
-            val workspaceId = UUID.randomUUID()
-            val config = ResultConfig()
             val tracker = RedisResultBudgetTracker(redis, mutableClock)
-            val store = RedisResultStore(redis, config, clock = mutableClock, budgetTracker = tracker)
-
+            val store = RedisResultStore(redis, ResultConfig(), clock = mutableClock, budgetTracker = tracker)
             val retention =
                 ResolvedResultRetention(
-                    ttlSeconds = 60L,
-                    profile = ResultRetentionProfile.SHORT,
-                    workspaceId = workspaceId,
+                    60L,
+                    ResultRetentionProfile.SHORT,
+                    workspaceId = UUID.randomUUID(),
                     pipelineName = "p_slow",
                     bodyHash = "h_slow",
                 )
 
-            // Slow write: 10 seconds elapse while pulling rows -> expiry remains baseTime + 60s (NOT baseTime + 70s!).
-            val execSlow = UUID.randomUUID()
+            // Slow write: 10 seconds elapse while pulling rows -> expiry remains baseTime + 60s.
             val slowRows =
                 sequence {
                     yield(listOf(1, "first"))
                     clockRef.set(baseTime.plusSeconds(10))
                     yield(listOf(2, "second"))
                 }
-            val storedSlow = store.materializeRows(execSlow, schema, slowRows, ttlSeconds = 60L, observer = OperationObserver.NONE, retention = retention)
+            val storedSlow = store.materializeRows(UUID.randomUUID(), schema, slowRows, 60L, OperationObserver.NONE, retention)
             storedSlow.expiresAt shouldBe baseTime.plusSeconds(60)
-            val viewSlow = store.describe(storedSlow.key).shouldNotBeNull()
-            viewSlow.expiresAt shouldBe baseTime.plusSeconds(60)
+            store.describe(storedSlow.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(60)
 
             // Verified empty output gets first-write expiry and is readable with 0 rows.
             clockRef.set(baseTime)
-            val execEmpty = UUID.randomUUID()
-            val storedEmpty = store.materializeRows(execEmpty, schema, emptySequence(), ttlSeconds = 60L, observer = OperationObserver.NONE, retention = retention)
+            val storedEmpty = store.materializeRows(UUID.randomUUID(), schema, emptySequence(), 60L, OperationObserver.NONE, retention)
             storedEmpty.totalRows shouldBe 0
             storedEmpty.expiresAt shouldBe baseTime.plusSeconds(60)
             store.describe(storedEmpty.key).shouldNotBeNull().totalRows shouldBe 0
 
-            // Deadline crossed during write -> fails result.expired and discards partial state!
-            val boundedRetention = retention.copy(deadline = baseTime.plusSeconds(5))
+            // Deadline crossed during write -> fails and discards partial state.
             val execExpired = UUID.randomUUID()
             val crossingRows =
                 sequence {
@@ -146,7 +145,14 @@ class RedisResultBudgetTrackerIntegrationTest {
                 }
             val ex =
                 shouldThrow<DatapipelinesException> {
-                    store.materializeRows(execExpired, schema, crossingRows, ttlSeconds = 60L, observer = OperationObserver.NONE, retention = boundedRetention)
+                    store.materializeRows(
+                        execExpired,
+                        schema,
+                        crossingRows,
+                        60L,
+                        OperationObserver.NONE,
+                        retention.copy(deadline = baseTime.plusSeconds(5)),
+                    )
                 }
             ex.code shouldBe PipelineErrorCodes.Result.POLICY_UNAVAILABLE
             ex.details["reason"] shouldBe ResultPolicyReasons.DEADLINE
@@ -157,80 +163,87 @@ class RedisResultBudgetTrackerIntegrationTest {
     fun `tightening, disabling, relaxation, legacy meta read, and cleanup sweep behave safely against Redis`() =
         runBlocking<Unit> {
             val baseTime = Instant.now()
-            val clockRef = AtomicReference(baseTime)
-            val mutableClock = MutableClock(clockRef)
+            val mutableClock = MutableClock(AtomicReference(baseTime))
             val workspaceId = UUID.randomUUID()
             val binding = RetentionBinding("approved", setOf(ResultRetentionProfile.LONG, ResultRetentionProfile.EXTENDED))
-            val initialConfig =
-                ResultConfig(
-                    extendedEnabled = true,
-                    retentionBindings = mapOf(workspaceId to mapOf("p_long" to binding)),
-                )
+            val initialConfig = ResultConfig(extendedEnabled = true, retentionBindings = mapOf(workspaceId to mapOf("p_long" to binding)))
             val tracker = RedisResultBudgetTracker(redis, mutableClock)
             val store1 = RedisResultStore(redis, initialConfig, clock = mutableClock, budgetTracker = tracker)
-
-            val execLong = UUID.randomUUID()
-            val execExt = UUID.randomUUID()
-            val longRetention =
+            val longRet =
                 ResolvedResultRetention(
-                    ttlSeconds = 86_400L,
-                    profile = ResultRetentionProfile.LONG,
+                    86_400L,
+                    ResultRetentionProfile.LONG,
                     workspaceId = workspaceId,
                     pipelineName = "p_long",
                     bodyHash = "h1",
                 )
-            val extRetention = longRetention.copy(profile = ResultRetentionProfile.EXTENDED, ttlSeconds = 604_800L)
-
-            val storedLong = store1.materializeRows(execLong, schema, sequenceOf(listOf(1, "a")), 86_400L, OperationObserver.NONE, longRetention)
-            val storedExt = store1.materializeRows(execExt, schema, sequenceOf(listOf(2, "b")), 604_800L, OperationObserver.NONE, extRetention)
+            val storedLong =
+                store1.materializeRows(
+                    UUID.randomUUID(),
+                    schema,
+                    sequenceOf(listOf(1, "a")),
+                    86_400L,
+                    OperationObserver.NONE,
+                    longRet,
+                )
+            val storedExt =
+                store1.materializeRows(
+                    UUID.randomUUID(),
+                    schema,
+                    sequenceOf(listOf(2, "b")),
+                    604_800L,
+                    OperationObserver.NONE,
+                    longRet.copy(profile = ResultRetentionProfile.EXTENDED, ttlSeconds = 604_800L),
+                )
             tracker.trackedWorkspaces(100) shouldContain workspaceId
 
-            // Tighten LONG to 1800s and disable EXTENDED.
-            val tighterConfig =
-                initialConfig.copy(
-                    extendedEnabled = false,
-                    retentionDurations =
-                        mapOf(
-                            ResultRetentionProfile.SHORT to 300L,
-                            ResultRetentionProfile.STANDARD to 900L,
-                            ResultRetentionProfile.LONG to 1800L,
-                            ResultRetentionProfile.EXTENDED to 7200L,
-                        ),
-                )
-            val store2 = RedisResultStore(redis, tighterConfig, clock = mutableClock, budgetTracker = tracker)
-            val cleanup = ResultRetentionCleanup(store2, tracker)
-            val processed = cleanup.sweepOnce()
-
-            (processed >= 2) shouldBe true
+            val store2 = RedisResultStore(redis, tightenedConfig(initialConfig), clock = mutableClock, budgetTracker = tracker)
+            (ResultRetentionCleanup(store2, tracker).sweepOnce() >= 2) shouldBe true
             store2.describe(storedExt.key).shouldBeNull()
             store2.describe(storedLong.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
 
-            // Subsequent relaxation to 172800s NEVER extends past originalExpiresAt (86400s), nor resurrects deleted EXTENDED!
-            val relaxedConfig =
-                initialConfig.copy(
-                    retentionDurations =
-                        mapOf(
-                            ResultRetentionProfile.SHORT to 900L,
-                            ResultRetentionProfile.STANDARD to 3600L,
-                            ResultRetentionProfile.LONG to 172_800L,
-                            ResultRetentionProfile.EXTENDED to 604_800L,
-                        ),
-                )
-            val store3 = RedisResultStore(redis, relaxedConfig, clock = mutableClock, budgetTracker = tracker)
+            val store3 = RedisResultStore(redis, relaxedConfig(initialConfig), clock = mutableClock, budgetTracker = tracker)
             store3.describe(storedExt.key).shouldBeNull()
-            // Tightened expiry in meta is now 1800s (cannot be extended back out!).
             store3.describe(storedLong.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
-
-            // Legacy meta without #1287 fields remains readable cleanly.
-            val legacyId = UUID.randomUUID()
-            val legacyKey = store3.keyFor(legacyId)
-            val legacyMeta =
-                """{"executionId":"$legacyId","schema":[{"name":"id","type":"INTEGER","nullable":true,"rawType":null}],""" +
-                    """"totalRows":1,"warnings":[],"bytes":10,"expiresAt":"${baseTime.plusSeconds(300)}"}"""
-            redis.opsForList().rightPush("$legacyKey:rows", "[1]")
-            redis.opsForValue().set("$legacyKey:meta", legacyMeta)
-            store3.describe(legacyKey).shouldNotBeNull().totalRows shouldBe 1
+            verifyLegacyMetaReadable(store3, baseTime)
         }
+
+    private fun tightenedConfig(base: ResultConfig): ResultConfig =
+        base.copy(
+            extendedEnabled = false,
+            retentionDurations =
+                mapOf(
+                    ResultRetentionProfile.SHORT to 300L,
+                    ResultRetentionProfile.STANDARD to 900L,
+                    ResultRetentionProfile.LONG to 1800L,
+                    ResultRetentionProfile.EXTENDED to 7200L,
+                ),
+        )
+
+    private fun relaxedConfig(base: ResultConfig): ResultConfig =
+        base.copy(
+            retentionDurations =
+                mapOf(
+                    ResultRetentionProfile.SHORT to 900L,
+                    ResultRetentionProfile.STANDARD to 3600L,
+                    ResultRetentionProfile.LONG to 172_800L,
+                    ResultRetentionProfile.EXTENDED to 604_800L,
+                ),
+        )
+
+    private fun verifyLegacyMetaReadable(
+        store: RedisResultStore,
+        baseTime: Instant,
+    ) {
+        val legacyId = UUID.randomUUID()
+        val legacyKey = store.keyFor(legacyId)
+        val legacyMeta =
+            """{"executionId":"$legacyId","schema":[{"name":"id","type":"INTEGER","nullable":true,"rawType":null}],""" +
+                """"totalRows":1,"warnings":[],"bytes":10,"expiresAt":"${baseTime.plusSeconds(300)}"}"""
+        redis.opsForList().rightPush("$legacyKey:rows", "[1]")
+        redis.opsForValue().set("$legacyKey:meta", legacyMeta)
+        store.describe(legacyKey).shouldNotBeNull().totalRows shouldBe 1
+    }
 
     private class MutableClock(
         private val current: AtomicReference<Instant>,

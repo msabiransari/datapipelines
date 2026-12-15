@@ -58,6 +58,7 @@ import java.util.concurrent.Executors
  * not.
  */
 @Configuration
+@Suppress("TooManyFunctions")
 class EngineConfiguration {
     @Bean
     fun executionRepository(

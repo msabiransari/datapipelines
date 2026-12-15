@@ -325,9 +325,7 @@ class PipelineExecutor(
                 abortStructurally(run, e)
             }
         } finally {
-            if (reservedBudgetWorkspace != null && !run.resultCommitted.get()) {
-                releaseUncommittedBudget(reservedBudgetWorkspace, executionId)
-            }
+            releaseUncommittedBudget(reservedBudgetWorkspace, run)
             cleanup(executionId, staging, lakeSession, localWrite, request.endUserIdentity)
         }
     }
@@ -1553,12 +1551,19 @@ class PipelineExecutor(
     }
 
     private suspend fun releaseUncommittedBudget(
-        workspaceId: UUID,
-        executionId: UUID,
+        workspaceId: UUID?,
+        run: ExecutionRun,
     ) {
+        if (workspaceId == null || run.resultCommitted.get()) return
         withContext(NonCancellable + dispatcher.context) {
-            runCatching { resultBudgetTracker.release(workspaceId, executionId) }
-                .onFailure { LOG.warn("Failed to release result budget reservation for execution {} ({})", executionId, it.javaClass.simpleName) }
+            runCatching { resultBudgetTracker.release(workspaceId, run.executionId) }
+                .onFailure {
+                    LOG.warn(
+                        "Failed to release result budget reservation for execution {} ({})",
+                        run.executionId,
+                        it.javaClass.simpleName,
+                    )
+                }
         }
     }
 

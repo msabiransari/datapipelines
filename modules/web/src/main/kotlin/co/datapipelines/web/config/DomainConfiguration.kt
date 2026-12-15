@@ -661,6 +661,7 @@ class DomainConfiguration {
      * these as collaborators.
      */
     @Bean
+    @Suppress("LongParameterList") // #1287 added local result retention policy collaborator
     fun pipelineImportService(
         pipelines: PipelineRepository,
         validator: PipelineValidator,

@@ -36,7 +36,12 @@ object WebHeaders {
  * multiple conflicting header values were sent (#1287).
  */
 fun HttpServletRequest.singleResultTtlHeader(): String? {
-    val values = getHeaders(WebHeaders.RESULT_TTL)?.toList()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    val values =
+        getHeaders(WebHeaders.RESULT_TTL)
+            ?.toList()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
     if (values.isEmpty()) return null
     val distinct = values.distinct()
     return if (distinct.size == 1) distinct.single() else null

@@ -95,7 +95,14 @@ class ResultSettingsBrowserTest : BrowserSuite() {
         assertThat(page.locator("[data-pe-result-retention]")).hasText("STANDARD (explicit)")
         page.locator("#pe-pane-overview input, #pe-pane-overview select, #pe-pane-overview textarea").count() shouldBe 0
 
-        // Viewer role visibility: viewer sees released v2 read-only, cannot see draft v4, and has zero edit controls.
+        verifyViewerRoleReadOnly(ws, id)
+        errors.shouldBeEmpty()
+    }
+
+    private fun verifyViewerRoleReadOnly(
+        ws: String,
+        pipelineId: String,
+    ) {
         val viewer =
             seedLocalUser(
                 uniqueEmail("r01v" + generatedPassword("v").take(8)),
@@ -110,7 +117,7 @@ class ResultSettingsBrowserTest : BrowserSuite() {
             login(viewerSession.page, viewer.email, viewer.oneTimePassword)
             viewerSession.page.waitForURL("**/dashboard")
             enterWorkspace(viewerSession.page, ws)
-            viewerSession.page.navigate("$baseUrl/pipelines/$id?version=2&tab=overview")
+            viewerSession.page.navigate("$baseUrl/pipelines/$pipelineId?version=2&tab=overview")
             assertThat(viewerSession.page.locator("[data-pe-result-reuse]")).hasText("Declared (reuse inactive in R01)")
             assertThat(viewerSession.page.locator("[data-pe-result-retention]")).hasText("SHORT (default for reuse)")
             viewerSession.page.locator("[data-role-note='read-only']").count() shouldBe 1
@@ -118,13 +125,10 @@ class ResultSettingsBrowserTest : BrowserSuite() {
             viewerSession.page
                 .locator("#pe-pane-overview input, #pe-pane-overview select, #pe-pane-overview textarea")
                 .count() shouldBe 0
-            // Escaped display: rendered nodes contain plain text only, zero child elements.
             viewerSession.page.locator("[data-pe-result-reuse] *, [data-pe-result-retention] *").count() shouldBe 0
         } finally {
             viewerSession.close()
         }
-
-        errors.shouldBeEmpty()
     }
 
     private fun selectVersionInPage(version: Int) {

@@ -367,59 +367,102 @@ class PipelineJobExecutor(
                 "The run's frozen snapshot carries no resolved parameters for a schedule with bindings.",
             )
         }
-        val resultSettings = executable.pipeline.settings.result
         val resolvedRetention =
-            if (resultRetentionPolicy == null && resultSettings?.isPolicyControlled != true) {
-                null
-            } else {
-                try {
-                    val policy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result)
-                    policy.resolveForExecution(
-                        workspaceId = workspace.id,
-                        pipelineName = record.name,
-                        bodyHash = executable.bodyHash,
-                        resultSettings = resultSettings,
-                        callerRequestedTtlSeconds = null,
-                        legacyDefaultTtlSeconds = executorConfig.result.ttlMaxSeconds,
-                    )
-                } catch (e: DatapipelinesException) {
-                    if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
-                        executorMetrics?.resultPolicyRefused(
-                            e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
-                        )
-                        return notStarted(
-                            PipelineErrorCodes.Result.POLICY_UNAVAILABLE,
-                            block = false,
-                            e.message ?: "Result retention policy is unavailable.",
-                        )
-                    }
-                    throw e
-                }
+            when (val retentionOutcome = resolveScheduleRetention(workspace.id, record.name, executable)) {
+                is ScheduleRetentionOutcome.Resolved -> retentionOutcome.retention
+                is ScheduleRetentionOutcome.Refused -> return retentionOutcome.outcome
             }
         val request =
-            ExecuteRequest(
-                pipelineId = pipelineId,
-                pipelineVersion = version,
-                pipeline = executable.pipeline,
-                lakeExecutionMetadata = LakeExecutionMetadata.from(executable),
-                lakeAppendGrant = LakeAppendAuthorization.grant(principal, executable.writesManagedLake, Instant.now()),
-                userId = principal.userId,
-                workspaceId = workspace.id,
-                // The map frozen at preparation (R5): what was resolved then is what executes now.
-                // Pre-slice-3 rows (no bindings) keep the raw-parameters fallback (#269).
-                parameters = frozenParameters ?: parametersOf(admission.parameters),
-                // A12/L3: a scheduled run's caller result is inspection material — keep it for the maximum.
-                resultTtlSeconds = executorConfig.result.ttlMaxSeconds,
-                correlationId = admission.runId,
-                triggeredVia = ExecutionTrigger.SCHEDULE,
-                executionId = launch.executionId,
-                slotLease = (launch.capacity as? SlotCapacityLease)?.slot,
-                // A13: the frozen reference travels with the execution — and, through the child
-                // request, with every pipeline it composes.
-                reference = reference,
-                resolvedResultRetention = resolvedRetention,
+            buildScheduledRequest(
+                launch,
+                workspace,
+                principal,
+                pipelineId,
+                version,
+                executable,
+                reference,
+                frozenParameters,
+                resolvedRetention,
             )
         return launchAndAwaitRecord(request, workspace.id)
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildScheduledRequest(
+        launch: Launch,
+        workspace: WorkspaceRecord,
+        principal: AuthenticatedPrincipal,
+        pipelineId: UUID,
+        version: Int,
+        executable: ExecutablePipelineVersion,
+        reference: java.time.ZonedDateTime,
+        frozenParameters: Map<String, JsonNode>?,
+        resolvedRetention: co.datapipelines.executor.ResolvedResultRetention?,
+    ): ExecuteRequest =
+        ExecuteRequest(
+            pipelineId = pipelineId,
+            pipelineVersion = version,
+            pipeline = executable.pipeline,
+            lakeExecutionMetadata = LakeExecutionMetadata.from(executable),
+            lakeAppendGrant = LakeAppendAuthorization.grant(principal, executable.writesManagedLake, Instant.now()),
+            userId = principal.userId,
+            workspaceId = workspace.id,
+            parameters = frozenParameters ?: parametersOf(launch.admission.parameters),
+            resultTtlSeconds = executorConfig.result.ttlMaxSeconds,
+            correlationId = launch.admission.runId,
+            triggeredVia = ExecutionTrigger.SCHEDULE,
+            executionId = launch.executionId,
+            slotLease = (launch.capacity as? SlotCapacityLease)?.slot,
+            reference = reference,
+            resolvedResultRetention = resolvedRetention,
+        )
+
+    private sealed interface ScheduleRetentionOutcome {
+        data class Resolved(
+            val retention: co.datapipelines.executor.ResolvedResultRetention?,
+        ) : ScheduleRetentionOutcome
+
+        data class Refused(
+            val outcome: StartOutcome,
+        ) : ScheduleRetentionOutcome
+    }
+
+    private fun resolveScheduleRetention(
+        workspaceId: UUID,
+        pipelineName: String,
+        executable: ExecutablePipelineVersion,
+    ): ScheduleRetentionOutcome {
+        val resultSettings = executable.pipeline.settings.result
+        if (resultRetentionPolicy == null && resultSettings?.isPolicyControlled != true) {
+            return ScheduleRetentionOutcome.Resolved(null)
+        }
+        return try {
+            val policy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result)
+            val resolved =
+                policy.resolveForExecution(
+                    workspaceId = workspaceId,
+                    pipelineName = pipelineName,
+                    bodyHash = executable.bodyHash,
+                    resultSettings = resultSettings,
+                    callerRequestedTtlSeconds = null,
+                    legacyDefaultTtlSeconds = executorConfig.result.ttlMaxSeconds,
+                )
+            ScheduleRetentionOutcome.Resolved(resolved)
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                executorMetrics?.resultPolicyRefused(
+                    e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                )
+                return ScheduleRetentionOutcome.Refused(
+                    notStarted(
+                        PipelineErrorCodes.Result.POLICY_UNAVAILABLE,
+                        block = false,
+                        e.message ?: "Result retention policy is unavailable.",
+                    ),
+                )
+            }
+            throw e
+        }
     }
 
     /**

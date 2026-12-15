@@ -139,8 +139,7 @@ class ConfigValidator(
             // §3.4 (#655) — each provider entry against its protocol, its own file like the mail rules.
             AuthProviderRules.checkProviderProtocols(snapshot, violations)
             AuthProviderRules.checkProviderReadTimeout(snapshot, violations)
-            checkResultTtlOrdering(snapshot, violations)
-            ResultRetentionRules.checkResultRetention(snapshot, violations)
+            validateResultSettings(snapshot, violations)
             checkEndpointsTimeoutOrdering(snapshot, violations)
             // §3.22 (#1043) — the runtime capture window and detail retention, judged on the raw text.
             EndpointCaptureRules.checkEndpointsCaptureDurations(snapshot, violations)
@@ -204,6 +203,14 @@ class ConfigValidator(
         }
 
         /** §2 — every required key present, all named in one pass. */
+        private fun validateResultSettings(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            checkResultTtlOrdering(snapshot, violations)
+            ResultRetentionRules.checkResultRetention(snapshot, violations)
+        }
+
         private fun checkRequiredKeys(
             snapshot: ConfigSnapshot,
             violations: MutableList<String>,

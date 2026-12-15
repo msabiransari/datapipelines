@@ -103,7 +103,11 @@ class RedisResultBudgetTracker(
 
     override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> {
         val members = redis.opsForSet().members(WORKSPACES_KEY).orEmpty()
-        return members.asSequence().take(maxWorkspaces).mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.toList()
+        return members
+            .asSequence()
+            .take(maxWorkspaces)
+            .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+            .toList()
     }
 
     override fun pruneExpired(

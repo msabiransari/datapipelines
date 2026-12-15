@@ -70,11 +70,15 @@ class ResultSettingsContractTest {
         resultTree(extendedBody) shouldBe mapper.readTree("""{"cache":true,"retention":"EXTENDED"}""")
 
         // In-memory model also canonicalizes on serialization
-        val inMemory = deserializer.readOrThrow(pipelineJson(resultJson = null)).copy(
-            settings = PipelineSettings(result = ResultSettings(cache = false, retention = null)),
-        )
+        val inMemory =
+            deserializer.readOrThrow(pipelineJson(resultJson = null)).copy(
+                settings = PipelineSettings(result = ResultSettings(cache = false, retention = null)),
+            )
         serializer.write(inMemory) shouldBe absentBody
-        deserializer.readOrThrow(pipelineJson(resultJson = """{"cache":false}""")).settings.result.shouldBeNull()
+        deserializer
+            .readOrThrow(pipelineJson(resultJson = """{"cache":false}"""))
+            .settings.result
+            .shouldBeNull()
     }
 
     @Test
@@ -138,7 +142,11 @@ class ResultSettingsContractTest {
         // Long untrusted nested key path is truncated (#333)
         val longKey = "bad_prop_" + "x".repeat(300)
         val longOutcome = deserializer.read(pipelineJson(resultJson = """{"$longKey": "$secretMarker"}"""))
-        val longFailure = longOutcome.shouldBeInstanceOf<DeserializationOutcome.Rejected>().result.failures.single()
+        val longFailure =
+            longOutcome
+                .shouldBeInstanceOf<DeserializationOutcome.Rejected>()
+                .result.failures
+                .single()
         longFailure.code shouldBe Validation.RESULT_SETTINGS_INVALID
         longFailure.details["reason"] shouldBe "unknown_property"
         longFailure.path.shouldHaveMaxLength(MAX_REFLECTED_PATH_LENGTH + 1)
@@ -187,59 +195,8 @@ class ResultSettingsContractTest {
     @Test
     fun `SettingsRules emits ineligible_graph for cache=true on each of the four local exclusions only`() {
         val validator = testValidator()
-
-        val dmlWithCaller =
-            pipelineJson(
-                resultJson = """{"cache":true}""",
-                nodesJson =
-                    """[
-                      {"id":"m","description":"d","type":"DML","source":"pg-prod","operation":"update",
-                       "template":{"id":"test/t.sql","version":1},"output":{"target":"discard"},"depends_on":[]},
-                      {"id":"q","description":"d","type":"DQL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},"depends_on":["m"]}
-                    ]""",
-            )
-        val ddlWithCaller =
-            pipelineJson(
-                resultJson = """{"cache":true}""",
-                nodesJson =
-                    """[
-                      {"id":"d","description":"d","type":"DDL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},"depends_on":[]},
-                      {"id":"q","description":"d","type":"DQL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},"depends_on":["d"]}
-                    ]""",
-            )
-        val datasourceOutWithCaller =
-            pipelineJson(
-                resultJson = """{"cache":true}""",
-                nodesJson =
-                    """[
-                      {"id":"w","description":"d","type":"DQL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},
-                       "output":{"target":"datasource","datasource":"pg-prod","table":"out","mode":"append"},
-                       "depends_on":[]},
-                      {"id":"q","description":"d","type":"DQL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},"depends_on":["w"]}
-                    ]""",
-            )
-        val deliveryWithCaller =
-            pipelineJson(
-                resultJson = """{"cache":true}""",
-                nodesJson =
-                    """[
-                      {"id":"q","description":"d","type":"DQL","source":"pg-prod",
-                       "template":{"id":"test/t.sql","version":1},
-                       "delivery":{"feed":"orders","id":"d1"},"depends_on":[]}
-                    ]""",
-            )
-
-        listOf(
-            "DML" to dmlWithCaller,
-            "DDL" to ddlWithCaller,
-            "NodeOutput.Datasource" to datasourceOutWithCaller,
-            "delivery" to deliveryWithCaller,
-        ).forEach { (label, raw) ->
+        val exclusions = localExclusionFixtures()
+        exclusions.forEach { (label, raw) ->
             withClue(label) {
                 val result = validator.validate(deserializer.readOrThrow(raw), workspaceId)
                 val f = result.failures.single { it.code == Validation.RESULT_OUTPUT_INVALID }
@@ -249,43 +206,79 @@ class ResultSettingsContractTest {
         }
 
         // Uncached explicit retention on a DML pipeline with caller output is ALLOWED
-        val dmlUncachedLong = dmlWithCaller.replace("""{"cache":true}""", """{"retention":"LONG"}""")
-        val rUncached = validator.validate(deserializer.readOrThrow(dmlUncachedLong), workspaceId)
-        rUncached.failures.filter { it.code == Validation.RESULT_OUTPUT_INVALID }.shouldBeEmpty()
+        val dmlUncachedLong = exclusions.first().second.replace("""{"cache":true}""", """{"retention":"LONG"}""")
+        validator
+            .validate(deserializer.readOrThrow(dmlUncachedLong), workspaceId)
+            .failures
+            .filter { it.code == Validation.RESULT_OUTPUT_INVALID }
+            .shouldBeEmpty()
 
         // PIPELINE and SCRIPT alone do not emit ineligible_graph
-        val pipelineNodeCache =
-            deserializer.readOrThrow(
-                pipelineJson(
-                    resultJson = """{"cache":true}""",
-                    nodesJson =
-                        """[{"id":"child","description":"d","type":"PIPELINE",
-                            "pipeline":{"name":"test/child","version":1},
-                            "output":{"target":"caller"},"depends_on":[]}]""",
-                ),
-            )
-        val rPipe = validator.validate(pipelineNodeCache, workspaceId)
-        rPipe.failures.filter { it.code == Validation.RESULT_OUTPUT_INVALID }.shouldBeEmpty()
-
-        val scriptNodeCache =
-            deserializer.readOrThrow(
-                pipelineJson(
-                    resultJson = """{"cache":true}""",
-                    nodesJson =
-                        """[
-                          {"id":"s","description":"d","type":"DQL","source":"pg-prod",
-                           "template":{"id":"test/t.sql","version":1},
-                           "output":{"target":"tempdb","table":"stg"},"depends_on":[]},
-                          {"id":"tr","description":"d","type":"SCRIPT",
-                           "template":{"id":"test/tr.jsonata","version":1},
-                           "inputs":{"rows":"stg"},
-                           "output":{"target":"caller"},"depends_on":["s"]}
-                        ]""",
-                ),
-            )
-        val rScript = validator.validate(scriptNodeCache, workspaceId)
-        rScript.failures.filter { it.code == Validation.RESULT_OUTPUT_INVALID }.shouldBeEmpty()
+        eligibleGraphFixtures().forEach { raw ->
+            validator
+                .validate(deserializer.readOrThrow(raw), workspaceId)
+                .failures
+                .filter { it.code == Validation.RESULT_OUTPUT_INVALID }
+                .shouldBeEmpty()
+        }
     }
+
+    private fun localExclusionFixtures(): List<Pair<String, String>> =
+        listOf(
+            "DML" to
+                pipelineJson(
+                    resultJson = """{"cache":true}""",
+                    nodesJson =
+                        """[{"id":"m","description":"d","type":"DML","source":"pg-prod","operation":"update",""" +
+                            """"template":{"id":"test/t.sql","version":1},"output":{"target":"discard"},"depends_on":[]},""" +
+                            """{"id":"q","description":"d","type":"DQL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},"depends_on":["m"]}]""",
+                ),
+            "DDL" to
+                pipelineJson(
+                    resultJson = """{"cache":true}""",
+                    nodesJson =
+                        """[{"id":"d","description":"d","type":"DDL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},"depends_on":[]},""" +
+                            """{"id":"q","description":"d","type":"DQL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},"depends_on":["d"]}]""",
+                ),
+            "NodeOutput.Datasource" to
+                pipelineJson(
+                    resultJson = """{"cache":true}""",
+                    nodesJson =
+                        """[{"id":"w","description":"d","type":"DQL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},""" +
+                            """"output":{"target":"datasource","datasource":"pg-prod","table":"out","mode":"append"},"depends_on":[]},""" +
+                            """{"id":"q","description":"d","type":"DQL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},"depends_on":["w"]}]""",
+                ),
+            "delivery" to
+                pipelineJson(
+                    resultJson = """{"cache":true}""",
+                    nodesJson =
+                        """[{"id":"q","description":"d","type":"DQL","source":"pg-prod",""" +
+                            """"template":{"id":"test/t.sql","version":1},"delivery":{"feed":"orders","id":"d1"},"depends_on":[]}]""",
+                ),
+        )
+
+    private fun eligibleGraphFixtures(): List<String> =
+        listOf(
+            pipelineJson(
+                resultJson = """{"cache":true}""",
+                nodesJson =
+                    """[{"id":"child","description":"d","type":"PIPELINE","pipeline":{"name":"test/child","version":1},""" +
+                        """"output":{"target":"caller"},"depends_on":[]}]""",
+            ),
+            pipelineJson(
+                resultJson = """{"cache":true}""",
+                nodesJson =
+                    """[{"id":"s","description":"d","type":"DQL","source":"pg-prod","template":{"id":"test/t.sql","version":1},""" +
+                        """"output":{"target":"tempdb","table":"stg"},"depends_on":[]},""" +
+                        """{"id":"tr","description":"d","type":"SCRIPT","template":{"id":"test/tr.jsonata","version":1},""" +
+                        """"inputs":{"rows":"stg"},"output":{"target":"caller"},"depends_on":["s"]}]""",
+            ),
+        )
 
     private fun canonicalJson(raw: String): String = serializer.write(deserializer.readOrThrow(raw))
 
@@ -311,7 +304,7 @@ class ResultSettingsContractTest {
               "parameters": {},
               "nodes": $nodesJson
             }
-        """.trimIndent()
+            """.trimIndent()
     }
 
     private fun testValidator(): PipelineValidator = Fixtures.validator()

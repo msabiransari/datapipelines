@@ -54,12 +54,14 @@ class ResultRetentionPolicyTest {
         standard.ttlSeconds shouldBe 3600L
 
         val longRefused =
-            policy.evaluatePolicy(workspaceId, "p1", "hash1", ResultSettings(retention = ResultRetentionProfile.LONG))
+            policy
+                .evaluatePolicy(workspaceId, "p1", "hash1", ResultSettings(retention = ResultRetentionProfile.LONG))
                 .shouldBeInstanceOf<ResultPolicyDecision.Refused>()
         longRefused.reason shouldBe ResultPolicyReasons.DATA_CLASS
 
         val extRefused =
-            policy.evaluatePolicy(workspaceId, "p1", "hash1", ResultSettings(retention = ResultRetentionProfile.EXTENDED))
+            policy
+                .evaluatePolicy(workspaceId, "p1", "hash1", ResultSettings(retention = ResultRetentionProfile.EXTENDED))
                 .shouldBeInstanceOf<ResultPolicyDecision.Refused>()
         extRefused.reason shouldBe ResultPolicyReasons.DATA_CLASS
     }
@@ -78,13 +80,15 @@ class ResultRetentionPolicyTest {
 
         // Binding allows only SHORT -> STANDARD is denied even though normal class allows STANDARD.
         val stdDenied =
-            policy.evaluatePolicy(workspaceId, "p1", "sha256:pinned", ResultSettings(retention = ResultRetentionProfile.STANDARD))
+            policy
+                .evaluatePolicy(workspaceId, "p1", "sha256:pinned", ResultSettings(retention = ResultRetentionProfile.STANDARD))
                 .shouldBeInstanceOf<ResultPolicyDecision.Refused>()
         stdDenied.reason shouldBe ResultPolicyReasons.DATA_CLASS
 
         // Hash mismatch -> denied without falling back to normal class (even for SHORT!).
         val hashDenied =
-            policy.evaluatePolicy(workspaceId, "p1", "sha256:different", ResultSettings(retention = ResultRetentionProfile.SHORT))
+            policy
+                .evaluatePolicy(workspaceId, "p1", "sha256:different", ResultSettings(retention = ResultRetentionProfile.SHORT))
                 .shouldBeInstanceOf<ResultPolicyDecision.Refused>()
         hashDenied.reason shouldBe ResultPolicyReasons.DATA_CLASS
 
@@ -96,7 +100,8 @@ class ResultRetentionPolicyTest {
         // Expired binding -> denied even for SHORT (no fallback to normal class!).
         val expiredPolicy = ResultRetentionPolicy(config, Clock.fixed(now.plusSeconds(121), ZoneOffset.UTC))
         val expiredDenied =
-            expiredPolicy.evaluatePolicy(workspaceId, "p1", "sha256:pinned", ResultSettings(retention = ResultRetentionProfile.SHORT))
+            expiredPolicy
+                .evaluatePolicy(workspaceId, "p1", "sha256:pinned", ResultSettings(retention = ResultRetentionProfile.SHORT))
                 .shouldBeInstanceOf<ResultPolicyDecision.Refused>()
         expiredDenied.reason shouldBe ResultPolicyReasons.DEADLINE
     }
@@ -137,46 +142,20 @@ class ResultRetentionPolicyTest {
         val writtenAt = now
         val originalExpiresAt = now.plusSeconds(3600)
         val tighterConfig =
-            ResultConfig(
-                retentionDurations =
-                    mapOf(
-                        ResultRetentionProfile.SHORT to 300L,
-                        ResultRetentionProfile.STANDARD to 1200L,
-                        ResultRetentionProfile.LONG to 7200L,
-                        ResultRetentionProfile.EXTENDED to 86_400L,
-                    ),
-            )
+            durationsConfig(short = 300L, standard = 1200L, long = 7200L, extended = 86_400L)
         val tightened =
-            ResultRetentionPolicy(tighterConfig, clock).recheckStored(
-                profile = ResultRetentionProfile.STANDARD,
-                workspaceId = workspaceId,
-                pipelineName = "p1",
-                bodyHash = "h1",
-                writtenAt = writtenAt,
-                storedExpiresAt = originalExpiresAt,
-            ).shouldBeInstanceOf<StoredRetentionRecheck.Tighten>()
+            ResultRetentionPolicy(tighterConfig, clock)
+                .recheckStored(ResultRetentionProfile.STANDARD, workspaceId, "p1", "h1", writtenAt, originalExpiresAt)
+                .shouldBeInstanceOf<StoredRetentionRecheck.Tighten>()
         tightened.newExpiresAt shouldBe writtenAt.plusSeconds(1200)
 
         // Subsequent relaxation cannot extend past storedExpiresAt!
         val looserConfig =
-            ResultConfig(
-                retentionDurations =
-                    mapOf(
-                        ResultRetentionProfile.SHORT to 900L,
-                        ResultRetentionProfile.STANDARD to 7200L,
-                        ResultRetentionProfile.LONG to 86_400L,
-                        ResultRetentionProfile.EXTENDED to 604_800L,
-                    ),
-            )
+            durationsConfig(short = 900L, standard = 7200L, long = 86_400L, extended = 604_800L)
         val capped =
-            ResultRetentionPolicy(looserConfig, clock).recheckStored(
-                profile = ResultRetentionProfile.STANDARD,
-                workspaceId = workspaceId,
-                pipelineName = "p1",
-                bodyHash = "h1",
-                writtenAt = writtenAt,
-                storedExpiresAt = originalExpiresAt,
-            ).shouldBeInstanceOf<StoredRetentionRecheck.Keep>()
+            ResultRetentionPolicy(looserConfig, clock)
+                .recheckStored(ResultRetentionProfile.STANDARD, workspaceId, "p1", "h1", writtenAt, originalExpiresAt)
+                .shouldBeInstanceOf<StoredRetentionRecheck.Keep>()
         capped.expiresAt shouldBe originalExpiresAt
 
         // Disabling EXTENDED removes previously stored EXTENDED results!
@@ -185,14 +164,24 @@ class ResultRetentionPolicyTest {
             ResultRetentionPolicy(
                 ResultConfig(extendedEnabled = false, retentionBindings = mapOf(workspaceId to mapOf("p1" to binding))),
                 clock,
-            ).recheckStored(
-                profile = ResultRetentionProfile.EXTENDED,
-                workspaceId = workspaceId,
-                pipelineName = "p1",
-                bodyHash = "h1",
-                writtenAt = writtenAt,
-                storedExpiresAt = now.plusSeconds(86_400),
-            ).shouldBeInstanceOf<StoredRetentionRecheck.Remove>()
+            ).recheckStored(ResultRetentionProfile.EXTENDED, workspaceId, "p1", "h1", writtenAt, now.plusSeconds(86_400))
+                .shouldBeInstanceOf<StoredRetentionRecheck.Remove>()
         disabledExt.reason shouldBe ResultPolicyReasons.DISABLED
     }
+
+    private fun durationsConfig(
+        short: Long,
+        standard: Long,
+        long: Long,
+        extended: Long,
+    ): ResultConfig =
+        ResultConfig(
+            retentionDurations =
+                mapOf(
+                    ResultRetentionProfile.SHORT to short,
+                    ResultRetentionProfile.STANDARD to standard,
+                    ResultRetentionProfile.LONG to long,
+                    ResultRetentionProfile.EXTENDED to extended,
+                ),
+        )
 }

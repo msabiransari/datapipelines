@@ -69,7 +69,14 @@ class RedisResultStore(
     ): StoredResult {
         val schema = ResultRowReader.schemaOf(resultSet.metaData, sourceDialect)
         val effectiveTtl = retention?.ttlSeconds ?: ttlSeconds
-        return storeRows(executionId, schema, resultSetRows(resultSet, schema.columns), Duration.ofSeconds(effectiveTtl), observer, retention)
+        return storeRows(
+            executionId,
+            schema,
+            resultSetRows(resultSet, schema.columns),
+            Duration.ofSeconds(effectiveTtl),
+            observer,
+            retention,
+        )
     }
 
     override suspend fun materializeRows(
@@ -305,66 +312,13 @@ class RedisResultStore(
         written: WrittenPages,
         retention: ResolvedResultRetention?,
     ): StoredResult {
-        var effectiveExpiry = written.expiresAt
-        if (retention != null && retention.isPolicyControlled) {
-            val profile = requireNotNull(retention.profile)
-            val workspaceId = requireNotNull(retention.workspaceId)
-            val pipelineName = requireNotNull(retention.pipelineName)
-            when (
-                val recheck =
-                    policy.recheckStored(
-                        profile = profile,
-                        workspaceId = workspaceId,
-                        pipelineName = pipelineName,
-                        bodyHash = retention.bodyHash,
-                        writtenAt = written.writtenAt,
-                        storedExpiresAt = effectiveExpiry,
-                    )
-            ) {
-                is StoredRetentionRecheck.Keep -> {
-                    effectiveExpiry = recheck.expiresAt
-                }
-
-                is StoredRetentionRecheck.Tighten -> {
-                    effectiveExpiry = recheck.newExpiresAt
-                    if (written.totalRows > 0) redis.expire(rowsKey(key), remainingDuration(effectiveExpiry))
-                }
-
-                is StoredRetentionRecheck.Remove -> {
-                    metrics.resultPolicyRefused(recheck.reason)
-                    throw policy.policyUnavailable(
-                        profile,
-                        recheck.reason,
-                        "Result retention policy became ineligible during materialization.",
-                    )
-                }
-            }
-        } else {
-            ensureBeforeDeadline(executionId, effectiveExpiry, retention)
-        }
-
-        val now = clock.instant()
-        val remaining = Duration.between(now, effectiveExpiry)
+        val effectiveExpiry = resolveEffectiveExpiry(key, executionId, written, retention)
+        val remaining = Duration.between(clock.instant(), effectiveExpiry)
         if (remaining.isZero || remaining.isNegative) {
             throw deadlineCrossed(executionId, retention)
         }
         val storedLifetimeSeconds = Duration.between(written.writtenAt, effectiveExpiry).seconds.coerceAtLeast(1L)
-        val meta =
-            ResultMeta(
-                executionId = executionId,
-                schema = schema.columns,
-                totalRows = written.totalRows,
-                bytes = written.bytes,
-                expiresAt = effectiveExpiry,
-                warnings = schema.warnings,
-                writtenAt = written.writtenAt,
-                originalExpiresAt = written.expiresAt,
-                ttlSeconds = storedLifetimeSeconds,
-                profile = retention?.profile,
-                workspaceId = retention?.workspaceId,
-                pipelineName = retention?.pipelineName,
-                bodyHash = retention?.bodyHash,
-            )
+        val meta = buildResultMeta(executionId, schema, written, effectiveExpiry, storedLifetimeSeconds, retention)
         redis.opsForValue().set(metaKey(key), ExecutorJson.write(meta), remaining)
         if (written.totalRows > 0) {
             redis.expire(rowsKey(key), remaining)
@@ -381,6 +335,74 @@ class RedisResultStore(
             ttlSeconds = storedLifetimeSeconds,
         )
     }
+
+    private fun resolveEffectiveExpiry(
+        key: String,
+        executionId: UUID,
+        written: WrittenPages,
+        retention: ResolvedResultRetention?,
+    ): Instant {
+        if (retention == null || !retention.isPolicyControlled) {
+            ensureBeforeDeadline(executionId, written.expiresAt, retention)
+            return written.expiresAt
+        }
+        val profile = requireNotNull(retention.profile)
+        val workspaceId = requireNotNull(retention.workspaceId)
+        val pipelineName = requireNotNull(retention.pipelineName)
+        return when (
+            val recheck =
+                policy.recheckStored(
+                    profile = profile,
+                    workspaceId = workspaceId,
+                    pipelineName = pipelineName,
+                    bodyHash = retention.bodyHash,
+                    writtenAt = written.writtenAt,
+                    storedExpiresAt = written.expiresAt,
+                )
+        ) {
+            is StoredRetentionRecheck.Keep -> {
+                recheck.expiresAt
+            }
+
+            is StoredRetentionRecheck.Tighten -> {
+                if (written.totalRows > 0) redis.expire(rowsKey(key), remainingDuration(recheck.newExpiresAt))
+                recheck.newExpiresAt
+            }
+
+            is StoredRetentionRecheck.Remove -> {
+                metrics.resultPolicyRefused(recheck.reason)
+                throw policy.policyUnavailable(
+                    profile,
+                    recheck.reason,
+                    "Result retention policy became ineligible during materialization.",
+                )
+            }
+        }
+    }
+
+    private fun buildResultMeta(
+        executionId: UUID,
+        schema: ResultSchema,
+        written: WrittenPages,
+        effectiveExpiry: Instant,
+        storedLifetimeSeconds: Long,
+        retention: ResolvedResultRetention?,
+    ): ResultMeta =
+        ResultMeta(
+            executionId = executionId,
+            schema = schema.columns,
+            totalRows = written.totalRows,
+            bytes = written.bytes,
+            expiresAt = effectiveExpiry,
+            warnings = schema.warnings,
+            writtenAt = written.writtenAt,
+            originalExpiresAt = written.expiresAt,
+            ttlSeconds = storedLifetimeSeconds,
+            profile = retention?.profile,
+            workspaceId = retention?.workspaceId,
+            pipelineName = retention?.pipelineName,
+            bodyHash = retention?.bodyHash,
+        )
 
     private fun computeExpiry(
         writtenAt: Instant,

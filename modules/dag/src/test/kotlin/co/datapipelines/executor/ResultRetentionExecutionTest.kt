@@ -62,7 +62,10 @@ class ResultRetentionExecutionTest {
             val pipeline =
                 Fixtures
                     .pipeline(
-                        nodes = listOf(Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/q.sql", 1))),
+                        nodes =
+                            listOf(
+                                Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/q.sql", 1)),
+                            ),
                         settings = PipelineSettings(result = ResultSettings(retention = ResultRetentionProfile.LONG)),
                     ).copy(name = "finance/long_p")
 
@@ -85,7 +88,10 @@ class ResultRetentionExecutionTest {
                         ),
                     )
                 result.status shouldBe ExecutionStatus.SUCCESS
-                val dataReady = harness.emitter.events.filterIsInstance<DataReady>().single()
+                val dataReady =
+                    harness.emitter.events
+                        .filterIsInstance<DataReady>()
+                        .single()
                 dataReady.ttlSeconds shouldBe 86_400L
                 val view = store.describe(result.resultRef!!).shouldNotBeNull()
                 view.ttlSeconds shouldBe 86_400L
@@ -110,7 +116,10 @@ class ResultRetentionExecutionTest {
             val pipeline =
                 Fixtures
                     .pipeline(
-                        nodes = listOf(Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/q.sql", 1))),
+                        nodes =
+                            listOf(
+                                Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/q.sql", 1)),
+                            ),
                         settings = PipelineSettings(result = ResultSettings(cache = true)),
                     ).copy(name = "finance/cached_p")
 
@@ -143,17 +152,29 @@ class ResultRetentionExecutionTest {
             val policy = ResultRetentionPolicy(resultConfig, clock)
             val tracker = RedisResultBudgetTracker(redis, clock)
             val store = RedisResultStore(redis, resultConfig, clock = clock, policy = policy, budgetTracker = tracker)
-            val templates = Fixtures.templateEngine(mapOf("t/ok.sql" to "SELECT 1 AS n", "t/bad.sql" to "SELECT * FROM nonexistent_table_xyz"))
+            val templates =
+                Fixtures.templateEngine(
+                    mapOf(
+                        "t/ok.sql" to "SELECT 1 AS n",
+                        "t/bad.sql" to "SELECT * FROM nonexistent_table_xyz",
+                    ),
+                )
             val okPipeline =
                 Fixtures
                     .pipeline(
-                        nodes = listOf(Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/ok.sql", 1))),
+                        nodes =
+                            listOf(
+                                Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/ok.sql", 1)),
+                            ),
                         settings = PipelineSettings(result = ResultSettings(retention = ResultRetentionProfile.SHORT)),
                     ).copy(name = "finance/b_ok")
             val badPipeline =
                 okPipeline.copy(
                     name = "finance/b_bad",
-                    nodes = listOf(Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/bad.sql", 1))),
+                    nodes =
+                        listOf(
+                            Fixtures.node("q", source = "tempdb", output = NodeOutput.Caller, template = TemplateRef("t/bad.sql", 1)),
+                        ),
                 )
 
             ExecutorHarness(

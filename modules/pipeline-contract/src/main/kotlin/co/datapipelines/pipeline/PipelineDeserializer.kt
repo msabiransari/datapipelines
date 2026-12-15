@@ -153,8 +153,14 @@ private class WireValueScan(
         value: JsonNode,
     ) {
         when (key) {
-            "cache" -> scanResultCache(value)
-            "retention" -> scanResultRetention(value)
+            "cache" -> {
+                scanResultCache(value)
+            }
+
+            "retention" -> {
+                scanResultRetention(value)
+            }
+
             else -> {
                 val safePath = "settings.result.${key.truncateForError()}".truncateForErrorPath()
                 resultSettingsInvalid(

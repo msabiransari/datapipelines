@@ -185,8 +185,20 @@ class ResultRetentionE2eTest {
         val run2 = executeSse(boundSession, cachePipelineId)
         run1.executionId shouldNotBe run2.executionId
         // Both pages readable via cursor endpoint (each computed independently under its own execution id).
-        given().port(port).asSession(boundSession).`when`().get("/api/v1/executions/${run1.executionId}/result").then().statusCode(200)
-        given().port(port).asSession(boundSession).`when`().get("/api/v1/executions/${run2.executionId}/result").then().statusCode(200)
+        given()
+            .port(port)
+            .asSession(boundSession)
+            .`when`()
+            .get("/api/v1/executions/${run1.executionId}/result")
+            .then()
+            .statusCode(200)
+        given()
+            .port(port)
+            .asSession(boundSession)
+            .`when`()
+            .get("/api/v1/executions/${run2.executionId}/result")
+            .then()
+            .statusCode(200)
 
         // Release boundLong (LONG = 86400s) and compose it as a child of a SHORT parent!
         releaseRaw(boundSession, longPipelineId, longPipelineHash).statusCode shouldBe 200
@@ -265,7 +277,8 @@ class ResultRetentionE2eTest {
     @Test
     @Order(6)
     fun `rollback drill and timing plus metrics verification`() {
-        // Synthetic rollback drill: create v1 (omitted) -> release -> edit draft v2 (LONG) -> rollback to v1 -> verify v1 honors caller header.
+        // Synthetic rollback drill: create v1 (omitted) -> release -> edit draft v2 (LONG) ->
+        // discard draft back to v1 -> verify v1 honors caller header.
         val rb = createPipeline(boundSession, "test/b_rollback", resultJson = null)
         releaseRaw(boundSession, rb.id, rb.hash).statusCode shouldBe 200
         val rbDraftHash = updateDraft(boundSession, rb.id, "test/b_rollback", rb.hash, """{"retention": "LONG"}""")
@@ -357,65 +370,70 @@ class ResultRetentionE2eTest {
         boundMcpKey = E2eAuth.generateKey("r01-mcp", mcpKeyIdentity.toString())
         boundEndpointKey = E2eAuth.generateKey("r01-ep", epKeyIdentity.toString())
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
-            conn.prepareStatement(
-                "INSERT INTO workspaces (id, name, display_name) VALUES (?, 'r01-bound', 'R01 Bound') ON CONFLICT (id) DO NOTHING",
-            ).use { ps ->
-                ps.setObject(1, boundWorkspaceId)
-                ps.executeUpdate()
-            }
-            conn.prepareStatement(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, 'r01-admin@test.local', 'R01 Admin', 'test', 'r01-admin-sub', TRUE, TRUE)",
-            ).use { ps ->
-                ps.setObject(1, adminUserId)
-                ps.executeUpdate()
-            }
-            listOf(mcpKeyIdentity to "r01-mcp-key", epKeyIdentity to "r01-ep-key").forEach { (id, label) ->
-                conn.prepareStatement(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                        "VALUES (?, ?, ?, 'key', ?, TRUE, FALSE, 'service')",
+            conn
+                .prepareStatement(
+                    "INSERT INTO workspaces (id, name, display_name) VALUES (?, 'r01-bound', 'R01 Bound') ON CONFLICT (id) DO NOTHING",
                 ).use { ps ->
-                    ps.setObject(1, id)
-                    ps.setString(2, "$label@key.local")
-                    ps.setString(3, label)
-                    ps.setString(4, id.toString())
+                    ps.setObject(1, boundWorkspaceId)
                     ps.executeUpdate()
                 }
-            }
-            conn.prepareStatement(
-                "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')",
-            ).use { ps ->
-                ps.setObject(1, boundWorkspaceId)
-                ps.setObject(2, adminUserId)
-                ps.executeUpdate()
-            }
-            conn.prepareStatement(
-                "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, 'mcp', 'workspace_admin')",
-            ).use { ps ->
-                ps.setString(1, boundMcpKey.id)
-                ps.setObject(2, mcpKeyIdentity)
-                ps.setObject(3, adminUserId)
-                ps.setString(4, boundMcpKey.name)
-                ps.setString(5, boundMcpKey.hash)
-                ps.setObject(6, boundWorkspaceId)
-                ps.executeUpdate()
-            }
-            conn.prepareStatement(
-                "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, 'endpoint', 'api_caller')",
-            ).use { ps ->
-                ps.setString(1, boundEndpointKey.id)
-                ps.setObject(2, epKeyIdentity)
-                ps.setObject(3, adminUserId)
-                ps.setString(4, boundEndpointKey.name)
-                ps.setString(5, boundEndpointKey.hash)
-                ps.setObject(6, boundWorkspaceId)
-                ps.executeUpdate()
-            }
+            conn
+                .prepareStatement(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES (?, 'r01-admin@test.local', 'R01 Admin', 'test', 'r01-admin-sub', TRUE, TRUE)",
+                ).use { ps ->
+                    ps.setObject(1, adminUserId)
+                    ps.executeUpdate()
+                }
+            conn
+                .prepareStatement(
+                    "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')",
+                ).use { ps ->
+                    ps.setObject(1, boundWorkspaceId)
+                    ps.setObject(2, adminUserId)
+                    ps.executeUpdate()
+                }
+            seedServiceApiKey(conn, mcpKeyIdentity, "r01-mcp-key", boundMcpKey, "mcp", "workspace_admin")
+            seedServiceApiKey(conn, epKeyIdentity, "r01-ep-key", boundEndpointKey, "endpoint", "api_caller")
         }
         grantEndpointKey("/r01/v1", "GET", null)
         boundSession = E2eSession.jwt(JWT_SECRET, adminUserId.toString(), "r01-admin@test.local", "r01-bound")
+    }
+
+    private fun seedServiceApiKey(
+        conn: java.sql.Connection,
+        identity: UUID,
+        label: String,
+        key: E2eAuth.SeededKey,
+        kind: String,
+        role: String,
+    ) {
+        conn
+            .prepareStatement(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
+                    "VALUES (?, ?, ?, 'key', ?, TRUE, FALSE, 'service')",
+            ).use { ps ->
+                ps.setObject(1, identity)
+                ps.setString(2, "$label@key.local")
+                ps.setString(3, label)
+                ps.setString(4, identity.toString())
+                ps.executeUpdate()
+            }
+        conn
+            .prepareStatement(
+                "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ).use { ps ->
+                ps.setString(1, key.id)
+                ps.setObject(2, identity)
+                ps.setObject(3, adminUserId)
+                ps.setString(4, key.name)
+                ps.setString(5, key.hash)
+                ps.setObject(6, boundWorkspaceId)
+                ps.setString(7, kind)
+                ps.setString(8, role)
+                ps.executeUpdate()
+            }
     }
 
     private fun grantEndpointKey(
@@ -424,18 +442,19 @@ class ResultRetentionE2eTest {
         endpointId: UUID?,
     ) {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
-            conn.prepareStatement(
-                "INSERT INTO endpoint_key_bindings (path_prefix, api_key_id, workspace_id, created_by, method, endpoint_id) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-            ).use { ps ->
-                ps.setString(1, pathPrefix)
-                ps.setString(2, boundEndpointKey.id)
-                ps.setObject(3, boundWorkspaceId)
-                ps.setObject(4, adminUserId)
-                ps.setString(5, method)
-                ps.setObject(6, endpointId)
-                ps.executeUpdate()
-            }
+            conn
+                .prepareStatement(
+                    "INSERT INTO endpoint_key_bindings (path_prefix, api_key_id, workspace_id, created_by, method, endpoint_id) " +
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                ).use { ps ->
+                    ps.setString(1, pathPrefix)
+                    ps.setString(2, boundEndpointKey.id)
+                    ps.setObject(3, boundWorkspaceId)
+                    ps.setObject(4, adminUserId)
+                    ps.setString(5, method)
+                    ps.setObject(6, endpointId)
+                    ps.executeUpdate()
+                }
         }
     }
 
@@ -529,7 +548,7 @@ class ResultRetentionE2eTest {
                 }
               ]
             }
-        """.trimIndent()
+            """.trimIndent()
     }
 
     private fun createPipeline(
@@ -656,9 +675,13 @@ class ResultRetentionE2eTest {
         var dataReadyJson: JsonNode? = null
         response.body().lineSequence().forEach { line ->
             when {
-                line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
-                line.startsWith("data:") && currentEvent == "data_ready" ->
+                line.startsWith("event:") -> {
+                    currentEvent = line.removePrefix("event:").trim()
+                }
+
+                line.startsWith("data:") && currentEvent == "data_ready" -> {
                     dataReadyJson = mapper.readTree(line.removePrefix("data:").trim())
+                }
             }
         }
         val ready = dataReadyJson.shouldNotBeNull()
@@ -728,22 +751,35 @@ class ResultRetentionE2eTest {
                 .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         withClue(resp.body().take(400)) { resp.statusCode() shouldBe 200 }
-        val raw = resp.body().lineSequence().firstOrNull { it.startsWith("data:") }?.removePrefix("data:")?.trim() ?: resp.body()
+        val raw =
+            resp
+                .body()
+                .lineSequence()
+                .firstOrNull { it.startsWith("data:") }
+                ?.removePrefix("data:")
+                ?.trim() ?: resp.body()
         val root = mapper.readTree(raw)
-        return mapper.readTree(root.path("result").path("content")[0].path("text").asText())
+        return mapper.readTree(
+            root
+                .path("result")
+                .path("content")[0]
+                .path("text")
+                .asText(),
+        )
     }
 
     private fun loadStoredBody(pipelineId: String): JsonNode =
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
-            conn.prepareStatement(
-                "SELECT body_json::text FROM pipeline_versions WHERE pipeline_id = ? ORDER BY version DESC LIMIT 1",
-            ).use { ps ->
-                ps.setObject(1, UUID.fromString(pipelineId))
-                ps.executeQuery().use { rs ->
-                    rs.next()
-                    mapper.readTree(rs.getString(1))
+            conn
+                .prepareStatement(
+                    "SELECT body_json::text FROM pipeline_versions WHERE pipeline_id = ? ORDER BY version DESC LIMIT 1",
+                ).use { ps ->
+                    ps.setObject(1, UUID.fromString(pipelineId))
+                    ps.executeQuery().use { rs ->
+                        rs.next()
+                        mapper.readTree(rs.getString(1))
+                    }
                 }
-            }
         }
 
     private fun countPipelinesByName(

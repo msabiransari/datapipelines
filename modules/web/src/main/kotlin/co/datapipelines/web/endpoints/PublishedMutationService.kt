@@ -102,6 +102,53 @@ class PublishedMutationService(
         return admitFresh(call, pins, scope, body, now)
     }
 
+    private sealed interface MutationRetentionResolution {
+        data class Resolved(
+            val retention: co.datapipelines.executor.ResolvedResultRetention,
+        ) : MutationRetentionResolution
+
+        data class Refused(
+            val outcome: Outcome,
+        ) : MutationRetentionResolution
+    }
+
+    private fun resolveMutationRetention(
+        call: MutationCall,
+        current: MutationPins.Current,
+        callerTtlSeconds: Long?,
+    ): MutationRetentionResolution =
+        try {
+            MutationRetentionResolution.Resolved(
+                resultRetentionPolicy.resolveForExecution(
+                    workspaceId = call.endpoint.workspaceId,
+                    pipelineName = current.executable.pipeline.name,
+                    bodyHash = current.executable.bodyHash,
+                    resultSettings = current.executable.pipeline.settings.result,
+                    callerRequestedTtlSeconds = callerTtlSeconds,
+                ),
+            )
+        } catch (e: co.datapipelines.typesystem.DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
+                executorMetrics?.resultPolicyRefused(
+                    e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
+                )
+                MutationRetentionResolution.Refused(
+                    counted(
+                        call,
+                        Outcome.Refused(
+                            HTTP_SERVICE_UNAVAILABLE,
+                            e.code,
+                            e.message ?: "Result retention policy is unavailable.",
+                            e.details,
+                        ),
+                        OUTCOME_REFUSED,
+                    ),
+                )
+            } else {
+                throw e
+            }
+        }
+
     @Suppress("ReturnCount") // each stage refuses on its own terms
     private fun admitFresh(
         call: MutationCall,
@@ -121,31 +168,9 @@ class PublishedMutationService(
             }
         val admitted = checked.admitted
         val resolvedRetention =
-            try {
-                resultRetentionPolicy.resolveForExecution(
-                    workspaceId = call.endpoint.workspaceId,
-                    pipelineName = current.executable.pipeline.name,
-                    bodyHash = current.executable.bodyHash,
-                    resultSettings = current.executable.pipeline.settings.result,
-                    callerRequestedTtlSeconds = admitted.ttlSeconds,
-                )
-            } catch (e: co.datapipelines.typesystem.DatapipelinesException) {
-                if (e.code == PipelineErrorCodes.Result.POLICY_UNAVAILABLE) {
-                    executorMetrics?.resultPolicyRefused(
-                        e.details["reason"]?.toString() ?: co.datapipelines.executor.ResultPolicyReasons.DATA_CLASS,
-                    )
-                    return counted(
-                        call,
-                        Outcome.Refused(
-                            HTTP_SERVICE_UNAVAILABLE,
-                            e.code,
-                            e.message ?: "Result retention policy is unavailable.",
-                            e.details,
-                        ),
-                        OUTCOME_REFUSED,
-                    )
-                }
-                throw e
+            when (val retention = resolveMutationRetention(call, current, admitted.ttlSeconds)) {
+                is MutationRetentionResolution.Resolved -> retention.retention
+                is MutationRetentionResolution.Refused -> return retention.outcome
             }
         // The current pin IS this reservation's original: its typing of the parameters is the one every retry repeats.
         val fingerprint = digests.fingerprint(call.method, call.path, checked.typed, body)
