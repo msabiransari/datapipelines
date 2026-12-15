@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import com.fasterxml.jackson.databind.JsonNode
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -20,6 +21,7 @@ import org.springframework.context.annotation.Import
 import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -207,6 +209,17 @@ class ResultReferencesContractTest {
     }
 
     @Test
+    fun `a download that loses its access or its content on the way breaks and never ends as a short file`() {
+        val run = id(scenario.served(alice, "orders?n=240"))
+        val csv = "orders/executions/$run/result?format=csv"
+        scenario.download(alice, csv).body().trim().lines() shouldHaveSize 241
+        // The route's own check, the first chunk and the last row were allowed; the second chunk is not.
+        SyntheticReusePolicy.revokeAfter = SyntheticReusePolicy.decisions.get() + 3
+
+        shouldThrow<IOException> { scenario.download(alice, csv) }
+    }
+
+    @Test
     fun `a slow producer answers 202, runs to completion and is then shared`() {
         val accepted = scenario.get(alice, "slow?n=5")
         withClue(accepted.asString().take(300)) { accepted.statusCode shouldBe 202 }
@@ -316,6 +329,9 @@ class ResultReferencesContractTest {
             registry.add("datapipelines.jwt.secret") { JWT_SECRET }
             registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
             registry.add("datapipelines.result.max-size-bytes") { "2097152" }
+            // Three chunks for the 240 rows of a download.
+            registry.add("datapipelines.result.page-size-rows") { "100" }
+            registry.add("datapipelines.result.page-max-rows") { "100" }
             registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
             registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
             registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }

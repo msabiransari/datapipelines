@@ -56,7 +56,12 @@ class SyntheticReusePolicy : BeanPostProcessor {
 
         val decisions = AtomicInteger()
 
+        /** Withdraws every grant once this many decisions were made: access lost while a download is being written. */
+        @Volatile
+        var revokeAfter = Int.MAX_VALUE
+
         fun reset() {
+            revokeAfter = Int.MAX_VALUE
             subjects.clear()
             policyVersion = 1
             generation = 1L
@@ -150,12 +155,13 @@ class SyntheticReusePolicy : BeanPostProcessor {
             binding: Any,
             reader: Any,
         ): Any {
-            decisions.incrementAndGet()
+            val decision = decisions.incrementAndGet()
             val pins = requireNotNull(binding.read("pins"))
             val caller = pins.read("callerId") as UUID
             val subject = subjects[caller]
             val allowed =
-                (reader.read("principalId") == caller || reader.read("principalId") in operators) &&
+                decision <= revokeAfter &&
+                    (reader.read("principalId") == caller || reader.read("principalId") in operators) &&
                     caller !in revoked &&
                     subject != null &&
                     pins.read("scope") == mapOf("tenant" to subject.tenant) &&

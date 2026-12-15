@@ -5,12 +5,21 @@ import org.springframework.http.HttpOutputMessage
 import org.springframework.http.MediaType
 import org.springframework.http.converter.AbstractHttpMessageConverter
 import org.springframework.http.converter.HttpMessageNotReadableException
+import java.io.IOException
 import java.io.OutputStream
 
 /** An opened CSV result ([ResultCursor.openCsv]) as a response body: [writeTo] streams it, chunk by chunk. */
 class CsvDownload(
     val writeTo: (OutputStream) -> Unit,
 )
+
+/**
+ * A download that stopped after its status went out. `ApiExceptionHandler` leaves it to the container, which closes the
+ * connection without the final chunk, so the client sees a broken transfer and never a short file that looks complete.
+ */
+class BrokenDownloadException(
+    cause: Exception,
+) : RuntimeException("A result download stopped before its last row.", cause)
 
 /**
  * Writes a [CsvDownload] onto the response (#1288). Both result routes answer `ResponseEntity<Any>` — JSON or CSV by
@@ -33,7 +42,17 @@ class CsvDownloadConverter : AbstractHttpMessageConverter<CsvDownload>(TEXT_CSV)
     override fun writeInternal(
         download: CsvDownload,
         outputMessage: HttpOutputMessage,
-    ) = download.writeTo(outputMessage.body)
+    ) {
+        try {
+            download.writeTo(outputMessage.body)
+        } catch (e: IOException) {
+            throw e // the client went away: the advice's #562 recognition needs the original
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Exception, // whatever stopped it, the file is short
+        ) {
+            throw BrokenDownloadException(e)
+        }
+    }
 
     companion object {
         val TEXT_CSV: MediaType = MediaType("text", "csv")
