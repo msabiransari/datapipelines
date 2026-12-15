@@ -457,13 +457,9 @@ class RedisResultStore(
     private fun readAndRecheckMeta(key: String): ResultMeta? {
         val meta = readMeta(key) ?: return null
         val now = clock.instant()
-        if (!meta.expiresAt.isAfter(now)) {
+        if (!meta.expiresAt.isAfter(now) || isPendingDiscard(meta)) {
             discard(key)
             return null
-        }
-        // An undelivered result whose delete failed earlier: never served, and deleted now that the store answers.
-        if (meta.workspaceId != null && budgetTracker.isPendingDiscard(meta.workspaceId, meta.executionId)) {
-            return removeStored(key, meta.workspaceId, meta.executionId)
         }
         val profile = meta.profile ?: return meta
         val workspaceId = meta.workspaceId ?: return meta
@@ -505,6 +501,10 @@ class RedisResultStore(
             }
         }
     }
+
+    /** An undelivered result whose delete failed earlier: never served, and deleted once the store answers. */
+    private fun isPendingDiscard(meta: ResultMeta): Boolean =
+        meta.workspaceId != null && budgetTracker.isPendingDiscard(meta.workspaceId, meta.executionId)
 
     private fun storedTtlSeconds(meta: ResultMeta): Long {
         meta.ttlSeconds?.let { return it }

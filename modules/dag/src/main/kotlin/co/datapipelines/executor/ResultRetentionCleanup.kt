@@ -63,29 +63,17 @@ class ResultRetentionCleanup(
     /** Unfinished workspaces to continue before the walk passes the start of the directory again. */
     private val cycleDrainQueue = ArrayDeque<UUID>()
 
+    /** Whether the wrap the walk stands at already queued its unfinished workspaces; cleared when the walk goes on. */
+    private var wrapQueued = false
+
     /** Runs one bounded cleanup pass. Returns the count of inspected/pruned entries; never throws. */
     @Synchronized
     fun sweepOnce(): Int {
         val candidates = guarded { budgetTracker.trackedWorkspacesAfter(workspaceCursor, maxWorkspacesPerSweep) } ?: return 0
-        val pass = Pass()
+        val pass = Pass(candidates.iterator())
         pass.drainQueue()
-        val walk = candidates.iterator()
-        while (pass.hasRoom()) {
-            if (entryCursors.size >= maxEntryCursors) {
-                val oldest = entryCursors.keys.firstOrNull { it !in pass.failed } ?: break
-                pass.visit(oldest)
-                continue
-            }
-            if (!walk.hasNext()) break
-            val next = walk.next()
-            if (wrapsAround(next)) {
-                cycleDrainQueue.addAll(entryCursors.keys.filterNot { it in cycleDrainQueue })
-                pass.drainQueue()
-                if (cycleDrainQueue.isNotEmpty() || !pass.hasRoom()) break
-            }
-            pass.visit(next)
-            workspaceCursor = next
-        }
+        var more = true
+        while (more && pass.hasRoom()) more = pass.advance()
         return pass.processed
     }
 
@@ -95,14 +83,44 @@ class ResultRetentionCleanup(
     }
 
     /** One pass's budget of workspace visits, and the workspaces whose index could not be read during it. */
-    private inner class Pass {
-        val failed = HashSet<UUID>()
-        var processed = 0
+    private inner class Pass(
+        private val walk: Iterator<UUID>,
+    ) {
+        private val failed = HashSet<UUID>()
         private var visited = 0
+        var processed = 0
+            private set
 
         fun hasRoom() = visited < maxWorkspacesPerSweep
 
-        fun visit(workspaceId: UUID) {
+        /** Visits one workspace: the oldest unfinished one while no position is free, else the walk's next. False at the end. */
+        @Suppress("ReturnCount")
+        fun advance(): Boolean {
+            if (entryCursors.size >= maxEntryCursors) {
+                visit(entryCursors.keys.firstOrNull { it !in failed } ?: return false)
+                return true
+            }
+            if (!walk.hasNext()) return false
+            val next = walk.next()
+            if (wrapsAround(next) && !finishWrap()) return false
+            visit(next)
+            workspaceCursor = next
+            wrapQueued = false
+            return true
+        }
+
+        /**
+         * Continues every workspace unfinished at this wrap; true once the walk may go on. They are queued once per
+         * wrap: queueing again after a drain spread over several passes would hold the walk at its start.
+         */
+        private fun finishWrap(): Boolean {
+            if (!wrapQueued) cycleDrainQueue.addAll(entryCursors.keys)
+            wrapQueued = true
+            drainQueue()
+            return cycleDrainQueue.isEmpty() && hasRoom()
+        }
+
+        private fun visit(workspaceId: UUID) {
             processed += sweepWorkspace(workspaceId, failed)
             visited++
         }

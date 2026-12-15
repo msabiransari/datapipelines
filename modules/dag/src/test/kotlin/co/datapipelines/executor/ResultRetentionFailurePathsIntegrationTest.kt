@@ -10,6 +10,7 @@ import co.datapipelines.events.ExecutionEvent
 import co.datapipelines.events.ExecutionStarted
 import co.datapipelines.events.NodeCompleted
 import co.datapipelines.events.NodeStarted
+import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -17,7 +18,6 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineSettings
 import co.datapipelines.pipeline.ResultRetentionProfile
-import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.pipeline.ResultSettings
 import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.typesystem.DatapipelinesException
@@ -26,13 +26,14 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -271,6 +272,22 @@ class ResultRetentionFailurePathsIntegrationTest {
             tracker.isPendingDiscard(workspaceId, failedId) shouldBe false
             held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
             store.describe(store.keyFor(controlId)).shouldNotBeNull()
+        }
+    }
+
+    @Test
+    fun `a result waiting for its delete is never served - a read deletes and releases it`() {
+        runBlocking {
+            val (servedId, pendingId) = List(2) { harness().use { h -> h.executor.execute(request(listOf(caller()))).executionId } }
+            tracker.markPendingDiscard(workspaceId, pendingId)
+
+            store.describe(store.keyFor(pendingId)).shouldBeNull()
+            store.page(store.keyFor(pendingId), 0, 10).shouldBeNull()
+            store.describe(store.keyFor(servedId)).shouldNotBeNull()
+
+            storedKeys() shouldContainExactlyInAnyOrder keysOf(servedId)
+            tracker.pendingDiscards(workspaceId, 10).shouldBeEmpty()
+            held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
         }
     }
 

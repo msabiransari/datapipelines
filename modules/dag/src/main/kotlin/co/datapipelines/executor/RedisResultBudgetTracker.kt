@@ -127,7 +127,9 @@ class RedisResultBudgetTracker(
             recordDiscard(workspaceId, executionId)
             bufferedDiscards.remove(workspaceId to executionId)
         } catch (e: DataAccessException) {
-            if (bufferedDiscards.size < MAX_BUFFERED_DISCARDS) bufferedDiscards.add(workspaceId to executionId)
+            synchronized(bufferedDiscards) {
+                if (bufferedDiscards.size < MAX_BUFFERED_DISCARDS) bufferedDiscards.add(workspaceId to executionId)
+            }
             throw e
         }
     }

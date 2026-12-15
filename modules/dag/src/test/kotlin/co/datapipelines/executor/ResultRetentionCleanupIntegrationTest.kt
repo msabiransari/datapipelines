@@ -190,6 +190,24 @@ class ResultRetentionCleanupIntegrationTest {
     }
 
     @Test
+    fun `unfinished workspaces outnumbering a pass are continued once per walk and never hold up the next workspace`() {
+        // Three large workspaces ahead of a small one, two visits per pass: the walk wraps with three to continue.
+        val workspaces = sortedWorkspaces(4)
+        val small = workspaces.last()
+        workspaces.dropLast(1).forEach { ws -> (1..20).forEach { put(ws, KEPT, secondsFromNow = 100L + it) } }
+        put(small, KEPT, secondsFromNow = 100)
+        val cleanup = ResultRetentionCleanup(strict(small), tracker, meters, 2, 1)
+        repeat(2) { cleanup.sweepOnce() }
+        val revoked = put(small, REVOKED, secondsFromNow = 50)
+
+        // 3 continued and 4 walked are 7 visits: 4 passes, however much the large workspaces still hold.
+        repeat(4) { cleanup.sweepOnce() }
+
+        isStored(revoked) shouldBe false
+        failures() shouldBe 0.0
+    }
+
+    @Test
     fun `10,200 workspaces of 501 entries each are finished within 102 default passes and never hold 10,001 positions`() {
         val population = Population(workspaceCount = 10_200, entriesEach = 501)
         val cleanup = ResultRetentionCleanup(population.store(open), population, meters)
