@@ -19,6 +19,7 @@ import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionProof
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCloseOutcome
@@ -30,6 +31,13 @@ import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 
+/** Domain adapters wired into [TransitionCoordinator] and [TransitionExchange]. */
+internal class TransitionAdapters(
+    val eligibility: TransitionEligibility,
+    val targetResolver: TransitionTargetResolver,
+    val issuance: CredentialIssuance,
+)
+
 /** The pieces a [TransitionCoordinator] is assembled from (all application or authorization types). */
 internal class TransitionParts(
     val transactions: MetadataTransactions,
@@ -39,11 +47,13 @@ internal class TransitionParts(
     val admissionStore: WriteAdmissionStore,
     val digests: TransitionDigests,
     val finalizer: TransitionFinalizer,
-    val eligibility: TransitionEligibility,
-    val issuance: CredentialIssuance,
+    val adapters: TransitionAdapters,
     val clock: Clock = Clock.systemUTC(),
     val proofTtl: Duration = WriteRecoveryLimits.MAX_PROOF_TTL,
 ) {
+    val eligibility: TransitionEligibility get() = adapters.eligibility
+    val targetResolver: TransitionTargetResolver get() = adapters.targetResolver
+    val issuance: CredentialIssuance get() = adapters.issuance
     val admissionRepository: WriteAdmissionRepository get() = admissionFactory.repository
     val admissionDigests: WriteAdmissionDigests get() = admissionFactory.digests
 }
@@ -161,17 +171,41 @@ internal class TransitionCoordinator(
                 replay(status, existing, request)
             }
 
-            command.expectedRevision != context.activeRevision -> {
-                refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
-            }
-
-            command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef -> {
-                Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
-            }
-
             else -> {
-                closeAndRecord(status, request)
+                verifyTargetScope(status, request, underFenceLocks = false)
+                    ?: when {
+                        command.expectedRevision != context.activeRevision -> {
+                            refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
+                        }
+
+                        command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef -> {
+                            Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
+                        }
+
+                        else -> {
+                            closeAndRecord(status, request)
+                        }
+                    }
             }
+        }
+    }
+
+    private fun verifyTargetScope(
+        status: TransactionStatus,
+        request: BeginRequest,
+        underFenceLocks: Boolean,
+    ): Begun.Refused? {
+        val check =
+            TransitionAuthorityRules.verifyTargetScope(
+                parts.targetResolver,
+                request.command.closure,
+                request.context,
+                underFenceLocks,
+            )
+        return when (check) {
+            TargetScopeCheck.Allowed -> null
+            is TargetScopeCheck.Refused -> refuse(status, TransitionError.NOT_ALLOWED, check.reason)
+            is TargetScopeCheck.Unavailable -> refuse(status, TransitionError.UNAVAILABLE, check.reason)
         }
     }
 
@@ -182,12 +216,36 @@ internal class TransitionCoordinator(
         request.fenceKeys.forEach(parts.admissionRepository::insertFence)
         val locked = parts.admissionRepository.lockFencesForUpdate(request.fenceKeys)
         if (locked.size != request.fenceKeys.size) return refuse(status, TransitionError.UNAVAILABLE, REASON_FENCE_MISSING)
+        verifyTargetScope(status, request, underFenceLocks = true)?.let { return it }
         val (shut, open) = locked.partition(WriteFence::closed)
         val found = ClosedFences.classify(request.command.action, shut, repository.claimsOn(shut.map { it.fenceKey }))
         val browserOnShut = shut.isNotEmpty() && request.command.action.proofKind == TransitionProofKind.BROWSER
-        if (browserOnShut || found.contested) return refuse(status, TransitionError.CONFLICT, REASON_COMPETING_CLOSE)
-        val recording = Recording(request, UUID.randomUUID(), parts.digests.newSecret(), found.joined)
-        if (open.isEmpty() && found.takeover.isEmpty()) return record(recording, advanced = emptyMap(), closedUnsettled = emptySet())
+        return when {
+            browserOnShut || found.contested -> {
+                refuse(status, TransitionError.CONFLICT, REASON_COMPETING_CLOSE)
+            }
+
+            open.isEmpty() && found.takeover.isEmpty() -> {
+                record(Recording(request, UUID.randomUUID(), parts.digests.newSecret(), found.joined), emptyMap(), emptySet())
+            }
+
+            else -> {
+                closeOpenFencesAndRecord(
+                    status,
+                    Recording(request, UUID.randomUUID(), parts.digests.newSecret(), found.joined),
+                    open,
+                    found,
+                )
+            }
+        }
+    }
+
+    private fun closeOpenFencesAndRecord(
+        status: TransactionStatus,
+        recording: Recording,
+        open: List<WriteFence>,
+        found: ClosedFences,
+    ): Begun {
         var recorded: Begun? = null
         val closed =
             parts.admissionStore.closeJoining(
@@ -419,6 +477,8 @@ internal class TransitionCoordinator(
         const val REASON_NOT_FOUND = "not_found"
         const val REASON_PROOF_EXPIRED = "proof_expired"
         const val REASON_CALLER_REFUSED = "caller_refused"
+        const val REASON_TARGET_OUT_OF_SCOPE = "target_out_of_scope"
+        const val REASON_TARGET_UNAVAILABLE = "target_scope_unavailable"
         const val REASON_ADMIN_CANNOT_EXCHANGE = "admin_receipt_cannot_exchange"
         const val REASON_METADATA_UNAVAILABLE = "metadata_unavailable"
 

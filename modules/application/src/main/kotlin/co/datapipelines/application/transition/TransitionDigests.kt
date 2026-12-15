@@ -5,6 +5,7 @@ import co.datapipelines.authorization.CanonicalValue
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.ProofPresenter
+import co.datapipelines.authorization.ReductionBinding
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.TransitionProofKind
@@ -69,9 +70,35 @@ internal class TransitionDigests(
                 sortedFenceKeys.size.toString(),
             )
         sortedFenceKeys.mapTo(fields) { it.hex() }
+        val reductionBindings = sortedReductionBindings(command.closure)
+        fields += reductionBindings.size.toString()
+        reductionBindings.forEach { binding ->
+            fields += binding.grantId
+            fields += binding.operationId
+            fields += binding.resourceId
+            fields += binding.revision.toString()
+            fields += binding.scope?.wire
+            fields += binding.tenantId
+            fields += binding.workspaceId
+        }
         fields += digests.canonicalFields(canonicalPins(command.pins))
         return digests.namespacedDigest(COMMAND_DIGEST_DOMAIN, fields)
     }
+
+    private fun sortedReductionBindings(closure: ClosureScope): List<ReductionBinding> =
+        (closure as? ClosureScope.Reduction)
+            ?.bindings
+            ?.sortedWith(
+                compareBy<ReductionBinding>(
+                    { it.grantId },
+                    { it.operationId },
+                    { it.resourceId },
+                    { it.revision },
+                    { it.scope?.wire.orEmpty() },
+                    { it.tenantId.orEmpty() },
+                    { it.workspaceId.orEmpty() },
+                ),
+            ).orEmpty()
 
     /** A keyed digest of the verified credential the transition was initiated with. */
     fun originalProofDigest(verifiedProofDigest: Digest32): Digest32 =
