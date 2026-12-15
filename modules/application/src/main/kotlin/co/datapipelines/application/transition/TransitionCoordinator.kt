@@ -163,60 +163,60 @@ internal class TransitionCoordinator(
         request: BeginRequest,
     ): Begun {
         repository.lockCommand(parts.digests.advisoryKey(request.commandId))
-        val existing = repository.findByCommandId(request.commandId)
+        repository.findByCommandId(request.commandId)?.let { return replay(status, it, request) }
+        return when (val initial = verifyTargetScope(request, underFenceLocks = false)) {
+            is TargetScopeCheck.Refused -> refuse(status, TransitionError.NOT_ALLOWED, initial.reason)
+            is TargetScopeCheck.Unavailable -> refuse(status, TransitionError.UNAVAILABLE, initial.reason)
+            is TargetScopeCheck.Allowed -> beginWithVerifiedScope(status, request, initial.snapshot)
+        }
+    }
+
+    private fun beginWithVerifiedScope(
+        status: TransactionStatus,
+        request: BeginRequest,
+        initialSnapshot: VerifiedTargetScopeSnapshot,
+    ): Begun {
         val context = request.context
         val command = request.command
         return when {
-            existing != null -> {
-                replay(status, existing, request)
+            command.expectedRevision != context.activeRevision -> {
+                refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
+            }
+
+            command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef -> {
+                Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
             }
 
             else -> {
-                verifyTargetScope(status, request, underFenceLocks = false)
-                    ?: when {
-                        command.expectedRevision != context.activeRevision -> {
-                            refuse(status, TransitionError.CONTEXT_CHANGED, REASON_STALE_REVISION)
-                        }
-
-                        command.action == TransitionAction.CONTEXT_SWITCH && command.targetRef == context.activeTargetRef -> {
-                            Begun.Refused(TransitionOutcome.Unchanged(context.activeRevision))
-                        }
-
-                        else -> {
-                            closeAndRecord(status, request)
-                        }
-                    }
+                closeAndRecord(status, request, initialSnapshot)
             }
         }
     }
 
     private fun verifyTargetScope(
-        status: TransactionStatus,
         request: BeginRequest,
         underFenceLocks: Boolean,
-    ): Begun.Refused? {
-        val check =
-            TransitionAuthorityRules.verifyTargetScope(
-                parts.targetResolver,
-                request.command.closure,
-                request.context,
-                underFenceLocks,
-            )
-        return when (check) {
-            TargetScopeCheck.Allowed -> null
-            is TargetScopeCheck.Refused -> refuse(status, TransitionError.NOT_ALLOWED, check.reason)
-            is TargetScopeCheck.Unavailable -> refuse(status, TransitionError.UNAVAILABLE, check.reason)
-        }
-    }
+    ): TargetScopeCheck =
+        TransitionAuthorityRules.verifyTargetScope(
+            parts.targetResolver,
+            request.command.closure,
+            request.context,
+            underFenceLocks,
+        )
 
     private fun closeAndRecord(
         status: TransactionStatus,
         request: BeginRequest,
+        initialSnapshot: VerifiedTargetScopeSnapshot,
     ): Begun {
         request.fenceKeys.forEach(parts.admissionRepository::insertFence)
         val locked = parts.admissionRepository.lockFencesForUpdate(request.fenceKeys)
         if (locked.size != request.fenceKeys.size) return refuse(status, TransitionError.UNAVAILABLE, REASON_FENCE_MISSING)
-        verifyTargetScope(status, request, underFenceLocks = true)?.let { return it }
+        val lockedCheck = verifyTargetScope(request, underFenceLocks = true)
+        if (lockedCheck is TargetScopeCheck.Unavailable) return refuse(status, TransitionError.UNAVAILABLE, lockedCheck.reason)
+        if (lockedCheck !is TargetScopeCheck.Allowed || lockedCheck.snapshot != initialSnapshot) {
+            return refuse(status, TransitionError.NOT_ALLOWED, REASON_TARGET_SCOPE_DRIFT)
+        }
         val (shut, open) = locked.partition(WriteFence::closed)
         val found = ClosedFences.classify(request.command.action, shut, repository.claimsOn(shut.map { it.fenceKey }))
         val browserOnShut = shut.isNotEmpty() && request.command.action.proofKind == TransitionProofKind.BROWSER
@@ -478,6 +478,7 @@ internal class TransitionCoordinator(
         const val REASON_PROOF_EXPIRED = "proof_expired"
         const val REASON_CALLER_REFUSED = "caller_refused"
         const val REASON_TARGET_OUT_OF_SCOPE = "target_out_of_scope"
+        const val REASON_TARGET_SCOPE_DRIFT = "target_scope_changed"
         const val REASON_TARGET_UNAVAILABLE = "target_scope_unavailable"
         const val REASON_ADMIN_CANNOT_EXCHANGE = "admin_receipt_cannot_exchange"
         const val REASON_METADATA_UNAVAILABLE = "metadata_unavailable"

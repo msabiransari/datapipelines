@@ -646,6 +646,7 @@ class TransitionCoordinatorIntegrationTest {
         TargetScopeScenarios.tenantScopeIsolation()
         TargetScopeScenarios.workspaceScopeIsolation()
         TargetScopeScenarios.twoPhaseResolutionAndDriftRollback()
+        TargetScopeScenarios.authorizedDriftRollsBack()
     }
 
     @Test

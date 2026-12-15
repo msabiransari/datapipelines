@@ -15,9 +15,24 @@ import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
 
-/** Outcome of verifying authoritative target scope coverage before closing fences (#1286 D2). */
+/** The authoritative scope of a target at one resolution phase. */
+internal sealed interface VerifiedTargetScopeSnapshot {
+    data object Session : VerifiedTargetScopeSnapshot
+
+    data class Authority(
+        val scopes: Set<ResolvedTargetScope>,
+    ) : VerifiedTargetScopeSnapshot
+
+    data class Reduction(
+        val byBinding: Map<ReductionBinding, ResolvedTargetScope>,
+    ) : VerifiedTargetScopeSnapshot
+}
+
+/** Outcome of verifying authoritative target scope coverage before closing fences (#1286 D3). */
 internal sealed interface TargetScopeCheck {
-    data object Allowed : TargetScopeCheck
+    data class Allowed(
+        val snapshot: VerifiedTargetScopeSnapshot,
+    ) : TargetScopeCheck
 
     data class Refused(
         val reason: String,
@@ -64,7 +79,7 @@ internal object TransitionAuthorityRules {
         underFenceLocks: Boolean,
     ): TargetScopeCheck =
         when (closure) {
-            is ClosureScope.Session -> TargetScopeCheck.Allowed
+            is ClosureScope.Session -> TargetScopeCheck.Allowed(VerifiedTargetScopeSnapshot.Session)
             is ClosureScope.Authority -> verifyAuthority(resolver, closure, context, underFenceLocks)
             is ClosureScope.Reduction -> verifyReduction(resolver, closure, context, underFenceLocks)
         }
@@ -111,8 +126,9 @@ internal object TransitionAuthorityRules {
             }
 
             is AuthorityScopeResolution.Resolved -> {
-                if (coversAuthority(authority, resolution.scopes, context)) {
-                    TargetScopeCheck.Allowed
+                val scopes = resolution.scopes.toSet()
+                if (coversAuthority(authority, scopes, context)) {
+                    TargetScopeCheck.Allowed(VerifiedTargetScopeSnapshot.Authority(scopes))
                 } else {
                     TargetScopeCheck.Refused(TransitionCoordinator.REASON_TARGET_OUT_OF_SCOPE)
                 }
@@ -144,8 +160,9 @@ internal object TransitionAuthorityRules {
             }
 
             is ReductionScopeResolution.Resolved -> {
-                if (coversReduction(reduction, resolution.byBinding, context)) {
-                    TargetScopeCheck.Allowed
+                val byBinding = resolution.byBinding.toMap()
+                if (coversReduction(reduction, byBinding, context)) {
+                    TargetScopeCheck.Allowed(VerifiedTargetScopeSnapshot.Reduction(byBinding))
                 } else {
                     TargetScopeCheck.Refused(TransitionCoordinator.REASON_TARGET_OUT_OF_SCOPE)
                 }

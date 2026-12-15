@@ -234,6 +234,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
             ) -> Unit
         )? = null,
         isolatedWorkerPool: Boolean = true,
+        onTargetScopeResolve: (Boolean) -> Unit = {},
         barrier: WriterHandoffBarrier = WriterHandoffBarrier.NOOP,
     ): TransitionInstance {
         val hookRef = AtomicReference<WriteAdmissionHook>()
@@ -259,7 +260,7 @@ internal class TransitionRecoveryHarness : AutoCloseable {
                         ),
                     settlement = writer.settlement,
                     eligibility = eligibility,
-                    targetResolver = LiveTargetScopeResolver(spring.jdbc),
+                    targetResolver = LiveTargetScopeResolver(spring.jdbc, onTargetScopeResolve),
                     applier = LiveApplier,
                     issuance = issuance,
                     holdListener = holdListener?.invoke(writer),
@@ -441,12 +442,14 @@ internal class TransitionRecoveryHarness : AutoCloseable {
 /** Metadata-table-driven [TransitionTargetResolver] over `public.test_target_scopes` on the active connection. */
 internal class LiveTargetScopeResolver(
     private val jdbc: NamedParameterJdbcTemplate,
+    private val onResolve: (Boolean) -> Unit,
 ) : TransitionTargetResolver {
     override fun resolveAuthority(
         authority: ClosureScope.Authority,
         context: VerifiedTransitionContext,
         underFenceLocks: Boolean,
     ): AuthorityScopeResolution {
+        onResolve(underFenceLocks)
         val scopes = queryScopes(authorityKey(authority), underFenceLocks)
         return if (scopes.isEmpty()) {
             AuthorityScopeResolution.Unverified("target_not_found")
@@ -460,6 +463,7 @@ internal class LiveTargetScopeResolver(
         context: VerifiedTransitionContext,
         underFenceLocks: Boolean,
     ): ReductionScopeResolution {
+        onResolve(underFenceLocks)
         val resolved = LinkedHashMap<ReductionBinding, ResolvedTargetScope>()
         for (binding in reduction.bindings) {
             val scopes = queryScopes(bindingKey(context.namespace, binding), underFenceLocks)

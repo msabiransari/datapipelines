@@ -10,7 +10,9 @@ import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionError
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionPins
+import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import io.kotest.assertions.withClue
@@ -47,6 +49,102 @@ internal object WriteRecoveryTargetScopeScenarios {
             assertLiveTargetScopePermitsAndSharedUpstream(harness, inst, scopes, t2Sid)
         }
     }
+
+    fun rejectsAuthorityDrift(harness: TransitionRecoveryHarness) {
+        val ns = TransitionRecoveryHarness.NAMESPACE
+        val first = ResolvedTargetScope.Tenant(ns, "tenant-1")
+        val second = ResolvedTargetScope.Tenant(ns, "tenant-2")
+        listOf(
+            AuthorityKind.GRANT to listOf(second),
+            AuthorityKind.GRANT to listOf(ResolvedTargetScope.BusinessWide(ns)),
+            AuthorityKind.PRINCIPAL to listOf(first, second),
+        ).forEachIndexed { i, (kind, changed) ->
+            val target = ClosureScope.Authority(ns, kind, "wide-drift-$i")
+            assertAuthorizedDriftRollback(harness, invalidation("authority-drift-$i", target), harness.admin()) { locked ->
+                val resolution = if (locked) changed else listOf(first)
+                harness.seedAuthorityScope(target, *resolution.toTypedArray())
+            }
+        }
+    }
+
+    fun rejectsReductionDrift(harness: TransitionRecoveryHarness) {
+        val ns = TransitionRecoveryHarness.NAMESPACE
+        val system =
+            harness.admin().copy(
+                audience = TransitionAudience.SYSTEM,
+                namespace = "system",
+                scope = WriteScopeKind.SYSTEM,
+                activeTargetRef = "system",
+            )
+        val ws1 = ResolvedTargetScope.Workspace("ws-1")
+        listOf(
+            Triple(harness.admin(), ResolvedTargetScope.Tenant(ns, "tenant-1"), ResolvedTargetScope.Tenant(ns, "tenant-2")),
+            Triple(system, ws1, ResolvedTargetScope.Workspace("ws-2")),
+            Triple(system, ws1, ResolvedTargetScope.SystemInstance),
+        ).forEachIndexed { i, (caller, first, changed) ->
+            val binding = ReductionBinding("reduction-drift-$i", "settings.update", "settings:general", 1)
+            assertAuthorizedDriftRollback(harness, harness.reduction("binding-drift-$i", binding), caller) { locked ->
+                harness.seedBindingScope(caller.namespace, binding, if (locked) changed else first)
+            }
+        }
+    }
+
+    private fun assertAuthorizedDriftRollback(
+        harness: TransitionRecoveryHarness,
+        command: TransitionCommand,
+        caller: VerifiedTransitionContext,
+        seedScope: (Boolean) -> Unit,
+    ) {
+        harness.reset()
+        harness.seedDefaultGrant()
+        seedScope(false)
+        val phases = mutableListOf<Boolean>()
+        var drift = true
+        val onResolve: (Boolean) -> Unit = { locked ->
+            phases += locked
+            if (drift && locked) seedScope(true)
+        }
+        harness.instance(onTargetScopeResolve = onResolve).use { instance ->
+            val defaultFences = harness.base.defaultFences().map(harness.base.digests::fenceKey)
+            instance.spring.store.provisionFences(defaultFences)
+            val admitted =
+                instance.spring.store
+                    .admit(harness.base.buildCommand(retryKey = "unaffected-admission"))
+                    .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            val countsBefore = metadataCounts(harness)
+            val fenceStatesBefore = fenceStates(harness)
+            countsBefore shouldBe listOf(defaultFences.size.toLong(), 0L, 1L, 1L)
+            val result = instance.transitions.begin(command, caller)
+            phases shouldBe listOf(false, true)
+            result shouldBe TransitionOutcome.Rejected(TransitionError.NOT_ALLOWED, "target_scope_changed")
+            result.httpStatus shouldBe 403
+            metadataCounts(harness) shouldBe countsBefore
+            fenceStates(harness) shouldBe fenceStatesBefore
+            instance.record(admitted.record.decisionId)?.state shouldBe WriteAdmissionState.ADMITTED
+
+            drift = false
+            seedScope(false)
+            phases.clear()
+            val first = instance.transitions.begin(command, caller).shouldBeInstanceOf<TransitionOutcome.Completed>()
+            phases shouldBe listOf(false, true)
+            val retry = instance.transitions.begin(command, caller).shouldBeInstanceOf<TransitionOutcome.Completed>()
+            retry.transitionId shouldBe first.transitionId
+            retry.proof shouldBe null
+            phases shouldBe listOf(false, true)
+        }
+    }
+
+    private fun metadataCounts(harness: TransitionRecoveryHarness): List<Long> =
+        listOf("write_fences", "write_transitions", "write_admissions", "write_recovery_work").map { harness.metadataCount(it) }
+
+    private fun fenceStates(harness: TransitionRecoveryHarness): List<Triple<String, Long, Boolean>> =
+        harness.base.metadataAdminConnection().use { conn ->
+            conn.createStatement().executeQuery("SELECT encode(fence_key, 'hex'), epoch, closed FROM write_fences ORDER BY fence_key").use {
+                buildList {
+                    while (it.next()) add(Triple(it.getString(1), it.getLong(2), it.getBoolean(3)))
+                }
+            }
+        }
 
     private fun seedLiveTargetScopes(harness: TransitionRecoveryHarness): LiveTargets {
         val bns = TransitionRecoveryHarness.NAMESPACE

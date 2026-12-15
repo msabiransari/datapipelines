@@ -9,6 +9,7 @@ import co.datapipelines.authorization.TransitionError
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriteScopeKind
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -119,6 +120,71 @@ internal object TargetScopeScenarios {
             f.seedAuthorityScope(sysGlobal, ResolvedTargetScope.SystemInstance)
             f.transitions.begin(f.invalidation("sys-ok", sysGlobal), f.systemAdmin()).shouldBeInstanceOf<TransitionOutcome.Completed>()
         }
+    }
+
+    fun authorizedDriftRollsBack() {
+        onCleanFixture { f ->
+            val first = ResolvedTargetScope.Tenant(BNS, "tenant-1")
+            val second = ResolvedTargetScope.Tenant(BNS, "tenant-2")
+            listOf(
+                AuthorityKind.GRANT to listOf(second),
+                AuthorityKind.GRANT to listOf(ResolvedTargetScope.BusinessWide(BNS)),
+                AuthorityKind.PRINCIPAL to listOf(first, second),
+            ).forEachIndexed { i, (kind, changed) ->
+                val target = ClosureScope.Authority(BNS, kind, "drift-authority-$i")
+                verifyDriftRollback(f, f.invalidation("drift-authority-$i", target), f.admin()) { locked ->
+                    f.seedAuthorityScope(target, *(if (locked) changed else listOf(first)).toTypedArray())
+                }
+            }
+            listOf(
+                Triple(f.admin(), first, second),
+                Triple(f.systemAdmin(), ResolvedTargetScope.Workspace("ws-1"), ResolvedTargetScope.Workspace("ws-2")),
+                Triple(f.systemAdmin(), ResolvedTargetScope.Workspace("ws-1"), ResolvedTargetScope.SystemInstance),
+            ).forEachIndexed { i, (caller, before, changed) ->
+                val binding = TransitionFixture.binding("drift-reduction-$i")
+                verifyDriftRollback(f, f.reduction("drift-reduction-$i", binding), caller) { locked ->
+                    f.seedBindingScope(caller.namespace, binding, if (locked) changed else before)
+                }
+            }
+        }
+    }
+
+    private fun verifyDriftRollback(
+        f: TransitionFixture,
+        command: TransitionCommand,
+        caller: VerifiedTransitionContext,
+        seedScope: (Boolean) -> Unit,
+    ) {
+        val phases = mutableListOf<Boolean>()
+        val retry = "unaffected-${command.retryId}"
+        f.admit(retry).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        val counts = listOf("write_fences", "write_transitions", "write_admissions", "write_recovery_work")
+        val before = counts.map { f.count(it) }
+        val admittedFences = f.fencesFor(TransitionFixture.SID, "user-1", "grant-1")
+        val fenceStates = admittedFences.map(f::fence)
+        val admittedBefore = f.count("write_admissions", "state = '${WriteAdmissionState.ADMITTED.name.lowercase()}'")
+        seedScope(false)
+        f.targetResolver.onResolve = { locked ->
+            phases += locked
+            if (locked) seedScope(true)
+        }
+        val rejected = f.transitions.begin(command, caller)
+        phases shouldBe listOf(false, true)
+        rejected shouldBe TransitionOutcome.Rejected(TransitionError.NOT_ALLOWED, "target_scope_changed")
+        rejected.httpStatus shouldBe 403
+        counts.map { f.count(it) } shouldBe before
+        admittedFences.map(f::fence) shouldBe fenceStates
+        f.count("write_admissions", "state = '${WriteAdmissionState.ADMITTED.name.lowercase()}'") shouldBe admittedBefore
+
+        f.targetResolver.onResolve = { phases += it }
+        seedScope(false)
+        phases.clear()
+        val completed = f.transitions.begin(command, caller).shouldBeInstanceOf<TransitionOutcome.Completed>()
+        val replay = f.transitions.begin(command, caller).shouldBeInstanceOf<TransitionOutcome.Completed>()
+        replay.transitionId shouldBe completed.transitionId
+        replay.proof shouldBe null
+        phases shouldBe listOf(false, true)
+        f.targetResolver.onResolve = {}
     }
 
     private fun assertAllRejected(
