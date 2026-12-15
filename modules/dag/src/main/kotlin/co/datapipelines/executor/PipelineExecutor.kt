@@ -25,6 +25,7 @@ import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.typesystem.DatapipelinesException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -463,9 +464,11 @@ class PipelineExecutor(
         // lines are the one gap in the execution's correlation.
         val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
         val lease = ctx.physicalWorker?.invoke()
-        val body = scope.async { nodeRunner.run(node, ctx, startedAt) }
+        // Started only once recorded as the caller body: a body that times out at once is still one the run can see.
+        val body = scope.async(start = CoroutineStart.LAZY) { nodeRunner.run(node, ctx, startedAt) }
         if (lease != null) body.invokeOnCompletion { lease.close() }
         if (node.id == run.plan.callerNodeId) run.callerBody = body
+        body.start()
         try {
             return withTimeout(seconds.seconds) { body.await() }
         } catch (e: TimeoutCancellationException) {
@@ -1598,10 +1601,10 @@ class PipelineExecutor(
      * Ends the reservation of a run that announced no result (#1287): the stored rows and header go first,
      * the workspace charge after them.
      *
-     * A caller node abandoned at its deadline ([runWithNodeDeadline]) can still be writing. Its late result
-     * would land after this delete and stay for its whole retention, so the same discard runs once more when
-     * that node's body finally ends. The body is read BEFORE the first delete: one that ends in between is
-     * still covered.
+     * A caller node abandoned at its deadline ([runWithNodeDeadline]) can still be writing. Until its body ends the
+     * whole reservation stays — the fill slot and the byte charge — held as abandoned under a lease renewed while it
+     * runs, so no admission counts on capacity a late write is about to use. When the body ends, its result is
+     * deleted and only then released. The body is read BEFORE the hold: one that ends in between is still covered.
      */
     private suspend fun releaseUncommittedBudget(
         workspaceId: UUID?,
@@ -1609,33 +1612,58 @@ class PipelineExecutor(
     ) {
         if (workspaceId == null || run.resultCommitted.get()) return
         val stillWriting = run.callerBody?.takeUnless { it.isCompleted }
-        withContext(NonCancellable + dispatcher.context) { discardUndelivered(workspaceId, run.executionId) }
-        if (stillWriting != null) {
-            CoroutineScope(dispatcher.context + SupervisorJob()).launch {
-                stillWriting.join()
+        if (stillWriting == null) {
+            withContext(NonCancellable + dispatcher.context) { discardUndelivered(workspaceId, run.executionId) }
+            return
+        }
+        withContext(NonCancellable + dispatcher.context) { holdAbandoned(workspaceId, run.executionId) }
+        if (stillWriting.isCompleted) {
+            withContext(NonCancellable + dispatcher.context) { discardUndelivered(workspaceId, run.executionId) }
+            return
+        }
+        CoroutineScope(dispatcher.context + SupervisorJob()).launch {
+            try {
+                while (!stillWriting.isCompleted) {
+                    withTimeoutOrNull(ABANDONED_LEASE_RENEWAL) { stillWriting.join() } ?: holdAbandoned(workspaceId, run.executionId)
+                }
+            } finally {
                 discardUndelivered(workspaceId, run.executionId)
             }
         }
     }
 
+    /** Holds or renews an abandoned writer's reservation for one more execution timeout plus slack. Never throws. */
+    private fun holdAbandoned(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        val leaseExpiresAt = Instant.now().plusSeconds(config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS)
+        runCatching { resultBudgetTracker.holdAbandoned(workspaceId, executionId, leaseExpiresAt) }.onFailure {
+            LOG.warn("Reservation of abandoned caller of execution {} was not renewed ({})", executionId, it.javaClass.simpleName)
+        }
+    }
+
     /**
      * Deletes the stored result, then releases its charge — in that order, and the second only when the first
-     * succeeded: bytes that could not be deleted stay charged and indexed, where the retention cleanup and the
-     * expiry pruning can still see them. Never throws.
+     * succeeded: bytes that could not be deleted stay charged and are marked pending discard, which the retention
+     * cleanup deletes and releases once the store answers again. Never throws.
      */
     private fun discardUndelivered(
         workspaceId: UUID,
         executionId: UUID,
     ) {
-        runCatching {
-            resultStore.discard(resultStore.keyFor(executionId))
-            resultBudgetTracker.release(workspaceId, executionId)
-        }.onFailure {
+        val deleted = runCatching { resultStore.discard(resultStore.keyFor(executionId)) }
+        if (deleted.isFailure) {
+            runCatching { resultBudgetTracker.markPendingDiscard(workspaceId, executionId) }
             LOG.warn(
-                "Undelivered result of execution {} was not fully discarded ({}); its workspace charge is kept for cleanup",
+                "Undelivered result of execution {} was not deleted ({}); its workspace charge is kept for cleanup",
                 executionId,
-                it.javaClass.simpleName,
+                deleted.exceptionOrNull()?.javaClass?.simpleName,
             )
+            return
+        }
+        runCatching { resultBudgetTracker.release(workspaceId, executionId) }.onFailure {
+            LOG.warn("Workspace charge of execution {} was not released ({}); expiry frees it", executionId, it.javaClass.simpleName)
         }
     }
 
@@ -1649,6 +1677,9 @@ class PipelineExecutor(
 
         /** Slack added to the execution timeout for in-flight workspace result budget leases (#1287). */
         const val RESULT_BUDGET_LEASE_SLACK_SECONDS = 60L
+
+        /** How often an abandoned caller's held reservation is renewed while its body still runs (#1287). */
+        val ABANDONED_LEASE_RENEWAL = (RESULT_BUDGET_LEASE_SLACK_SECONDS / 2).coerceAtLeast(1).seconds
 
         /**
          * How often the progress pump looks for a due sample (149 §4) — a constant, not an

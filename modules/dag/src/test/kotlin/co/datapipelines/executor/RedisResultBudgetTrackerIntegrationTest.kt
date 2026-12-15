@@ -6,6 +6,7 @@ import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -14,7 +15,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.data.redis.RedisConnectionFailureException
 import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.data.redis.core.script.RedisScript
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -22,6 +25,7 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -259,6 +263,70 @@ class RedisResultBudgetTrackerIntegrationTest {
             store3.describe(storedLong.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
             verifyLegacyMetaReadable(store3, baseTime)
         }
+
+    @Test
+    fun `a pending discard Redis could not take while down is recorded once Redis answers again`() {
+        val now = Instant.now()
+        val down = AtomicBoolean()
+        val flaky =
+            object : StringRedisTemplate(requireNotNull(redis.connectionFactory)) {
+                override fun <T : Any?> execute(
+                    script: RedisScript<T>,
+                    keys: List<String>,
+                    vararg args: Any,
+                ): T & Any {
+                    if (down.get()) throw RedisConnectionFailureException("down")
+                    return super.execute(script, keys, *args)
+                }
+            }
+        val tracker = RedisResultBudgetTracker(flaky, Clock.fixed(now, ZoneOffset.UTC))
+        val workspaceId = UUID.randomUUID()
+        val (kept, gone) = List(2) { UUID.randomUUID() }
+        val budget = WorkspaceResultBudget(maxBytes = 1_000L, maxConcurrentFills = 4, maxResults = 4)
+        listOf(kept, gone).forEach {
+            tracker.reserve(workspaceId, it, 10L, budget, now.plusSeconds(120)) shouldBe BudgetReservationOutcome.Admitted
+            tracker.commit(workspaceId, it, 5L, now.plusSeconds(300))
+        }
+
+        down.set(true)
+        listOf(kept, gone).forEach { shouldThrow<RedisConnectionFailureException> { tracker.markPendingDiscard(workspaceId, it) } }
+        down.set(false)
+        // Released meanwhile: its buffered mark goes with it, so nothing is recorded for it later.
+        tracker.release(workspaceId, gone)
+
+        tracker.trackedWorkspacesAfter(null, 10) shouldContain workspaceId
+        tracker.pendingDiscards(workspaceId, 10) shouldBe listOf(kept)
+        tracker.isPendingDiscard(workspaceId, kept) shouldBe true
+        tracker.isPendingDiscard(workspaceId, gone) shouldBe false
+        tracker.release(workspaceId, kept)
+        tracker.pendingDiscards(workspaceId, 10).shouldBeEmpty()
+        tracker.trackedWorkspaces(10).shouldBeEmpty()
+    }
+
+    @Test
+    fun `an abandoned writer that commits keeps its fill slot and its full charge until released`() {
+        val now = Instant.now()
+        val tracker = RedisResultBudgetTracker(redis, Clock.fixed(now, ZoneOffset.UTC))
+        val workspaceId = UUID.randomUUID()
+        val (writer, next) = List(2) { UUID.randomUUID() }
+        val budget = WorkspaceResultBudget(maxBytes = 1_000L, maxConcurrentFills = 1, maxResults = 4)
+        tracker.reserve(workspaceId, writer, 600L, budget, now.plusSeconds(120)) shouldBe BudgetReservationOutcome.Admitted
+
+        tracker.holdAbandoned(workspaceId, writer, now.plusSeconds(180))
+        tracker.commit(workspaceId, writer, 5L, now.plusSeconds(300))
+
+        redis.opsForZSet().score(RedisResultBudgetTracker.inflightKey(workspaceId), writer.toString()) shouldBe
+            now.plusSeconds(300).toEpochMilli().toDouble()
+        tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
+        tracker.reserve(workspaceId, next, 500L, budget.copy(maxConcurrentFills = 2), now.plusSeconds(120)) shouldBe
+            BudgetReservationOutcome.Exhausted("max_bytes")
+        tracker.reserve(workspaceId, next, 10L, budget, now.plusSeconds(120)) shouldBe
+            BudgetReservationOutcome.Exhausted("max_concurrent_fills")
+
+        tracker.release(workspaceId, writer)
+        redis.hasKey(RedisResultBudgetTracker.abandonedKey(workspaceId)) shouldBe false
+        tracker.reserve(workspaceId, next, 10L, budget, now.plusSeconds(120)) shouldBe BudgetReservationOutcome.Admitted
+    }
 
     private fun tightenedConfig(base: ResultConfig): ResultConfig =
         base.copy(

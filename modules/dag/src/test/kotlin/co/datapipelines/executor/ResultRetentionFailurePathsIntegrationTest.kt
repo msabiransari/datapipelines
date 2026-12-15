@@ -2,6 +2,7 @@ package co.datapipelines.executor
 
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.ResultRowReader
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.events.DataReady
 import co.datapipelines.events.EventEmitter
@@ -16,6 +17,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineSettings
 import co.datapipelines.pipeline.ResultRetentionProfile
+import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.pipeline.ResultSettings
 import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.typesystem.DatapipelinesException
@@ -24,11 +26,13 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +54,8 @@ import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -119,39 +125,38 @@ class ResultRetentionFailurePathsIntegrationTest {
     @Test
     fun `a caller node that stores its result after the run already timed out is cleaned up when it finishes`() {
         runBlocking {
-            val finished = AtomicBoolean()
-            val late =
-                object : ResultStore by store {
-                    override suspend fun materialize(
-                        executionId: UUID,
-                        resultSet: ResultSet,
-                        sourceDialect: Dialect,
-                        ttlSeconds: Long,
-                        observer: OperationObserver,
-                        retention: ResolvedResultRetention?,
-                    ): StoredResult {
-                        // Uninterruptible past the execution deadline AND the abandonment grace, as a driver can be.
-                        Thread.sleep(LATE_WRITE_MS)
-                        val rows = sequenceOf(listOf<Any?>(1))
-                        val schema =
-                            co.datapipelines.datasources.ResultRowReader
-                                .schemaOf(resultSet.metaData, sourceDialect)
-                                .columns
-                        return store
-                            .materializeRows(executionId, schema, rows, ttlSeconds, observer, retention)
-                            .also { finished.set(storedKeys().size == 2) }
-                    }
-                }
+            val late = LateWriter(store)
             harness(
                 resultStore = late,
                 executorConfig = ExecutorConfig(executionTimeoutSeconds = 1, cancelGraceSeconds = 1, result = config),
             ).use { h ->
-                runCatching { h.executor.execute(request(listOf(caller()))) }.isFailure shouldBe true
-                finished.get() shouldBe false
-                withTimeout(BUDGET_MS) { while (!finished.get() || storedKeys().isNotEmpty()) delay(POLL_MS) }
-                withTimeout(BUDGET_MS) { while (held() != NOTHING) delay(POLL_MS) }
+                try {
+                    val run = async(Dispatchers.Default) { runCatching { h.executor.execute(request(listOf(caller()))) } }
+                    late.enteredMaterialize.awaitOrFail()
+                    run.await().exceptionOrNull().shouldBeInstanceOf<PipelineTimeoutException>()
+
+                    // Paused before its first write: the abandoned writer still holds the only fill slot.
+                    storedKeys().shouldBeEmpty()
+                    held() shouldBe Held(inflight = 1, retained = 0, charges = 1)
+                    nextReservation() shouldBe BudgetReservationOutcome.Exhausted("max_concurrent_fills")
+                    refusedForBudget(h)
+
+                    // Written, and still inside the caller body: its rows are there and it is still accounted for.
+                    late.allowWrite.countDown()
+                    late.writtenAndPaused.awaitOrFail()
+                    storedKeys().size shouldBe 2
+                    held() shouldBe Held(inflight = 1, retained = 0, charges = 1)
+                    nextReservation() shouldBe BudgetReservationOutcome.Exhausted("max_concurrent_fills")
+
+                    // The writer stops: its bytes go first, then its charge, and the workspace admits again.
+                    late.allowExit.countDown()
+                    withTimeout(BUDGET_MS) { while (storedKeys().isNotEmpty() || held() != NOTHING) delay(POLL_MS) }
+                    nothingHeld()
+                    h.executor.execute(request(listOf(caller()))).status shouldBe ExecutionStatus.SUCCESS
+                } finally {
+                    late.openAll()
+                }
             }
-            nothingHeld()
         }
     }
 
@@ -224,6 +229,10 @@ class ResultRetentionFailurePathsIntegrationTest {
     @Test
     fun `a delete that fails keeps the charge and the index entry for cleanup`() {
         runBlocking {
+            val controlId = harness().use { h -> h.executor.execute(request(listOf(caller()))).executionId }
+            storedKeys() shouldContainExactlyInAnyOrder keysOf(controlId)
+            held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
+
             val failing = AtomicBoolean()
             val flaky =
                 object : StringRedisTemplate(requireNotNull(redis.connectionFactory)) {
@@ -233,13 +242,35 @@ class ResultRetentionFailurePathsIntegrationTest {
                     }
                 }
             val flakyStore = RedisResultStore(flaky, config, policy = policy, budgetTracker = tracker)
-            harness(resultStore = flakyStore, onEvent = { if (it.isCompletedCaller()) failing.set(true) }).use { h ->
-                shouldThrow<PipelineExecutionFailed> { h.executor.execute(request(callerThen("late", "t/bad"))) }
-                val id = h.emitter.firstOf<ExecutionStarted>().executionId
-                storedKeys().size shouldBe 2
-                tracker.retainedExecutions(workspaceId, 10) shouldContainExactly listOf(id)
-                held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
-            }
+            val failedId =
+                harness(resultStore = flakyStore, onEvent = { if (it.isCompletedCaller()) failing.set(true) }).use { h ->
+                    shouldThrow<PipelineExecutionFailed> { h.executor.execute(request(callerThen("late", "t/bad"))) }
+                    h.emitter.firstOf<ExecutionStarted>().executionId
+                }
+            storedKeys() shouldContainExactlyInAnyOrder keysOf(controlId) + keysOf(failedId)
+            tracker.retainedExecutions(workspaceId, 10) shouldContainExactlyInAnyOrder listOf(controlId, failedId)
+            held() shouldBe Held(inflight = 0, retained = 2, charges = 2)
+            tracker.isPendingDiscard(workspaceId, failedId) shouldBe true
+            tracker.isPendingDiscard(workspaceId, controlId) shouldBe false
+
+            // While the store still refuses deletes, the sweep counts the failure and keeps the charge.
+            val meters = SimpleMeterRegistry()
+            ResultRetentionCleanup(flakyStore, tracker, meters).sweepOnce()
+            (failures(meters) > 0.0) shouldBe true
+            storedKeys() shouldContainExactlyInAnyOrder keysOf(controlId) + keysOf(failedId)
+            held() shouldBe Held(inflight = 0, retained = 2, charges = 2)
+            tracker.pendingDiscards(workspaceId, 10) shouldContainExactly listOf(failedId)
+
+            // Recovered, and long before either result expires: the next sweep deletes it, then releases it.
+            failing.set(false)
+            ResultRetentionCleanup(flakyStore, tracker, meters).sweepOnce()
+            storedKeys() shouldContainExactlyInAnyOrder keysOf(controlId)
+            tracker.retainedExecutions(workspaceId, 10) shouldContainExactly listOf(controlId)
+            redis.opsForHash<String, String>().keys(RedisResultBudgetTracker.bytesKey(workspaceId)) shouldBe setOf(controlId.toString())
+            tracker.pendingDiscards(workspaceId, 10).shouldBeEmpty()
+            tracker.isPendingDiscard(workspaceId, failedId) shouldBe false
+            held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
+            store.describe(store.keyFor(controlId)).shouldNotBeNull()
         }
     }
 
@@ -363,6 +394,54 @@ class ResultRetentionFailurePathsIntegrationTest {
     }
 
     // ------------------------------------------------------------------------------------ fixtures
+
+    /**
+     * A caller result whose write the test steps through: it enters, waits for [allowWrite], writes through the real
+     * store, then waits for [allowExit] before its body ends. The waits block the thread, as a driver call can.
+     */
+    private class LateWriter(
+        private val store: ResultStore,
+    ) : ResultStore by store {
+        val enteredMaterialize = CountDownLatch(1)
+        val allowWrite = CountDownLatch(1)
+        val writtenAndPaused = CountDownLatch(1)
+        val allowExit = CountDownLatch(1)
+
+        override suspend fun materialize(
+            executionId: UUID,
+            resultSet: ResultSet,
+            sourceDialect: Dialect,
+            ttlSeconds: Long,
+            observer: OperationObserver,
+            retention: ResolvedResultRetention?,
+        ): StoredResult {
+            val schema = ResultRowReader.schemaOf(resultSet.metaData, sourceDialect).columns
+            enteredMaterialize.countDown()
+            allowWrite.awaitOrFail()
+            val stored = store.materializeRows(executionId, schema, sequenceOf(listOf<Any?>(1)), ttlSeconds, observer, retention)
+            writtenAndPaused.countDown()
+            allowExit.awaitOrFail()
+            return stored
+        }
+
+        fun openAll() = listOf(enteredMaterialize, allowWrite, writtenAndPaused, allowExit).forEach(CountDownLatch::countDown)
+    }
+
+    /** A reservation for a fresh execution in the test workspace, as the next run would take it. */
+    private fun nextReservation(): BudgetReservationOutcome =
+        tracker.reserve(workspaceId, UUID.randomUUID(), 1L, ONE_FILL, Instant.now().plusSeconds(LEASE_SECONDS))
+
+    private suspend fun refusedForBudget(h: ExecutorHarness) {
+        val refusal = shouldThrow<DatapipelinesException> { h.executor.execute(request(listOf(caller()))) }
+        refusal.code shouldBe PipelineErrorCodes.Result.POLICY_UNAVAILABLE
+        refusal.details["reason"] shouldBe ResultPolicyReasons.BUDGET
+    }
+
+    private fun failures(meters: SimpleMeterRegistry): Double =
+        meters
+            .find(ScheduledJob.FAILED_TICK_METER)
+            .counters()
+            .sumOf { it.count() }
 
     /** What the workspace's budget holds: reservations, retained index entries and byte charges. */
     private data class Held(
@@ -507,6 +586,10 @@ class ResultRetentionFailurePathsIntegrationTest {
         val ONE_FILL = WorkspaceResultBudget(maxBytes = 1_073_741_824L, maxConcurrentFills = 1, maxResults = 100)
         const val BUDGET_MS = 30_000L
         const val POLL_MS = 20L
-        const val LATE_WRITE_MS = 5_000L
+        const val LEASE_SECONDS = 60L
+
+        fun CountDownLatch.awaitOrFail() {
+            await(BUDGET_MS, TimeUnit.MILLISECONDS) shouldBe true
+        }
     }
 }

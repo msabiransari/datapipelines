@@ -135,11 +135,11 @@ class RedisResultStore(
             metrics.resultWritten(ExecutorMetrics.OUTCOME_STORED, committed.bytes)
             committed
         } catch (e: DataAccessException) {
-            discardWithRetention(key, executionId, retention)
+            discardPartial(key)
             metrics.resultWritten(ExecutorMetrics.OUTCOME_STORAGE_UNAVAILABLE, 0)
             throw storageUnavailable(executionId, e)
         } catch (e: DatapipelinesException) {
-            discardWithRetention(key, executionId, retention)
+            discardPartial(key)
             val outcome =
                 when (e.code) {
                     PipelineErrorCodes.Result.TOO_LARGE -> ExecutorMetrics.OUTCOME_TOO_LARGE
@@ -220,15 +220,20 @@ class RedisResultStore(
         redis.delete(listOf(rowsKey(key), metaKey(key)))
     }
 
-    private fun discardWithRetention(
+    /** Best-effort removal of partial keys. No release: the executor owns the reservation and its writer's lifetime. */
+    private fun discardPartial(key: String) {
+        runCatching { deleteRedisKeys(key) }
+    }
+
+    /** Deletes a result that must not be served, then releases its charge; only once the delete succeeded. */
+    private fun removeStored(
         key: String,
+        workspaceId: UUID,
         executionId: UUID,
-        retention: ResolvedResultRetention?,
-    ) {
+    ): ResultMeta? {
         deleteRedisKeys(key)
-        retention?.workspaceId?.let { ws ->
-            runCatching { budgetTracker.release(ws, executionId) }
-        }
+        runCatching { budgetTracker.release(workspaceId, executionId) }
+        return null
     }
 
     private fun requireResultKey(key: String) {
@@ -456,6 +461,10 @@ class RedisResultStore(
             discard(key)
             return null
         }
+        // An undelivered result whose delete failed earlier: never served, and deleted now that the store answers.
+        if (meta.workspaceId != null && budgetTracker.isPendingDiscard(meta.workspaceId, meta.executionId)) {
+            return removeStored(key, meta.workspaceId, meta.executionId)
+        }
         val profile = meta.profile ?: return meta
         val workspaceId = meta.workspaceId ?: return meta
         val pipelineName = meta.pipelineName ?: return meta
@@ -481,9 +490,7 @@ class RedisResultStore(
                 val updated = meta.copy(expiresAt = recheck.newExpiresAt, ttlSeconds = narrowedLifetime)
                 val remaining = Duration.between(now, recheck.newExpiresAt)
                 if (remaining.isZero || remaining.isNegative) {
-                    deleteRedisKeys(key)
-                    runCatching { budgetTracker.release(workspaceId, meta.executionId) }
-                    return null
+                    return removeStored(key, workspaceId, meta.executionId)
                 }
                 redis.opsForValue().set(metaKey(key), ExecutorJson.write(updated), remaining)
                 if (meta.totalRows > 0) {
@@ -494,9 +501,7 @@ class RedisResultStore(
             }
 
             is StoredRetentionRecheck.Remove -> {
-                deleteRedisKeys(key)
-                runCatching { budgetTracker.release(workspaceId, meta.executionId) }
-                null
+                removeStored(key, workspaceId, meta.executionId)
             }
         }
     }

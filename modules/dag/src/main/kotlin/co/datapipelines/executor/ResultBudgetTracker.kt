@@ -34,6 +34,7 @@ data class RetainedBatch(
  * single-result byte cap, `max_concurrent_fills`, and `max_results`), then charges actual retained
  * bytes on completion and releases on failure, discard, or expiry.
  */
+@Suppress("TooManyFunctions") // One contract the store, the executor and the cleanup share; every addition has a default.
 interface ResultBudgetTracker {
     fun reserve(
         workspaceId: UUID,
@@ -86,15 +87,47 @@ interface ResultBudgetTracker {
     ): List<UUID>
 
     /**
-     * Up to [maxEntries] retained executions of [workspaceId] following [cursor] in the expiry index, continuing
-     * from the start when the end is reached and never naming one twice. [cursor]'s own entry may be gone or
-     * moved meanwhile. The default has no position to resume from.
+     * Up to [maxEntries] retained executions of [workspaceId] strictly following [cursor] in the expiry index,
+     * never wrapping to the start within one call. [RetainedBatch.nextCursor] is null once this read reached the
+     * end of the index, so a finished workspace holds no position. [cursor]'s own entry may be gone or moved
+     * meanwhile. The default has no position to resume from.
      */
     fun retainedExecutionsAfter(
         workspaceId: UUID,
         cursor: RetainedCursor?,
         maxEntries: Int,
     ): RetainedBatch = RetainedBatch(retainedExecutions(workspaceId, maxEntries), nextCursor = null)
+
+    /**
+     * Records that the undelivered result of [executionId] could not be deleted: its charge stays, and the
+     * retention cleanup deletes its bytes and releases it once the store answers again (#1287).
+     */
+    fun markPendingDiscard(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) = Unit
+
+    /** Up to [maxEntries] executions of [workspaceId] whose undelivered result still waits for its delete. */
+    fun pendingDiscards(
+        workspaceId: UUID,
+        maxEntries: Int,
+    ): List<UUID> = emptyList()
+
+    /** Whether [executionId]'s result is an undelivered one waiting for its delete: it is never served. */
+    fun isPendingDiscard(
+        workspaceId: UUID,
+        executionId: UUID,
+    ): Boolean = false
+
+    /**
+     * Keeps [executionId]'s whole reservation while a caller node abandoned at its deadline can still write:
+     * the fill slot and the byte charge stay until [leaseExpiresAt] unless renewed or released (#1287).
+     */
+    fun holdAbandoned(
+        workspaceId: UUID,
+        executionId: UUID,
+        leaseExpiresAt: Instant,
+    ) = Unit
 
     companion object {
         /** No-op implementation for unit tests that do not exercise Redis budget tracking. */

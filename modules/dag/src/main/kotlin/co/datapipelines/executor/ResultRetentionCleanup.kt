@@ -10,9 +10,10 @@ import java.util.UUID
 /**
  * Bounded startup and scheduled cleanup over the workspace result expiry index (#1287).
  *
- * Prunes expired reservations/results and rechecks retained policy-controlled entries against
- * current local configuration, tightening expiries or deleting ineligible bytes without ever
- * extending a stored expiry.
+ * Prunes expired reservations/results, deletes undelivered results whose earlier delete failed, and rechecks
+ * retained policy-controlled entries against current local configuration, tightening expiries or deleting
+ * ineligible bytes without ever extending a stored expiry. Bytes are always deleted before their charge is released,
+ * and a failed delete keeps the charge for the next pass.
  *
  * ## One bad entry never stops a pass
  *
@@ -22,10 +23,15 @@ import java.util.UUID
  *
  * ## Bounded, and still complete
  *
- * A pass inspects at most [maxWorkspacesPerSweep] workspaces and [maxEntriesPerWorkspace] retained entries
- * of each, and the next pass continues where it stopped, so `w` workspaces holding at most `n` entries each
- * are covered within `ceil(w / maxWorkspacesPerSweep) * ceil(n / maxEntriesPerWorkspace)` passes. The positions
- * are this instance's own and start over with it: a replica or a restart repeats work, it never skips any.
+ * A pass visits at most [maxWorkspacesPerSweep] workspaces and inspects at most [maxEntriesPerWorkspace] retained
+ * entries of each. A workspace whose index holds more keeps a position, and at most [maxEntryCursors] positions are
+ * kept: while they are all taken, a pass continues the oldest unfinished workspace instead of starting a new one, so
+ * no position is ever dropped. Each read of an index stops at its end, so a finished workspace frees its position at
+ * once. When the walk over the directory wraps to its start, every workspace still unfinished is continued once
+ * before the walk goes on, so a very large index never holds up the rest. Every visit inspects new entries, so `w`
+ * workspaces holding at most `n` entries each are covered within `ceil(w * ceil(n / maxEntriesPerWorkspace) /
+ * maxWorkspacesPerSweep)` passes plus one directory cycle. The positions are this instance's own and start over with
+ * it: a replica or a restart repeats work, it never skips any.
  */
 class ResultRetentionCleanup(
     private val resultStore: ResultStore,
@@ -33,7 +39,12 @@ class ResultRetentionCleanup(
     metrics: MeterRegistry? = null,
     private val maxWorkspacesPerSweep: Int = DEFAULT_MAX_WORKSPACES_PER_SWEEP,
     private val maxEntriesPerWorkspace: Int = DEFAULT_MAX_ENTRIES_PER_WORKSPACE,
+    private val maxEntryCursors: Int = DEFAULT_MAX_ENTRY_CURSORS,
 ) {
+    init {
+        require(maxEntryCursors >= 1) { "maxEntryCursors must be at least 1" }
+    }
+
     private val failedTicks: Counter? =
         metrics?.let { registry ->
             Counter
@@ -43,41 +54,93 @@ class ResultRetentionCleanup(
                 .register(registry)
         }
 
-    /** The last workspace the previous pass inspected. */
+    /** The last workspace the walk over the directory swept. */
     private var workspaceCursor: UUID? = null
 
-    /** Where the previous pass stopped in each workspace it did not finish; least recently used dropped first. */
-    private val entryCursors =
-        object : LinkedHashMap<UUID, RetainedCursor>() {
-            override fun removeEldestEntry(eldest: Map.Entry<UUID, RetainedCursor>): Boolean = size > MAX_ENTRY_CURSORS
-        }
+    /** Where each unfinished workspace stopped; insertion order is the order of last visit, oldest first. */
+    private val entryCursors = LinkedHashMap<UUID, RetainedCursor>()
+
+    /** Unfinished workspaces to continue before the walk passes the start of the directory again. */
+    private val cycleDrainQueue = ArrayDeque<UUID>()
 
     /** Runs one bounded cleanup pass. Returns the count of inspected/pruned entries; never throws. */
     @Synchronized
     fun sweepOnce(): Int {
-        val workspaces =
-            guarded { budgetTracker.trackedWorkspacesAfter(workspaceCursor, maxWorkspacesPerSweep) }.orEmpty()
-        val processed = workspaces.sumOf { sweepWorkspace(it) }
-        workspaces.lastOrNull()?.let { workspaceCursor = it }
-        return processed
+        val candidates = guarded { budgetTracker.trackedWorkspacesAfter(workspaceCursor, maxWorkspacesPerSweep) } ?: return 0
+        val pass = Pass()
+        pass.drainQueue()
+        val walk = candidates.iterator()
+        while (pass.hasRoom()) {
+            if (entryCursors.size >= maxEntryCursors) {
+                val oldest = entryCursors.keys.firstOrNull { it !in pass.failed } ?: break
+                pass.visit(oldest)
+                continue
+            }
+            if (!walk.hasNext()) break
+            val next = walk.next()
+            if (wrapsAround(next)) {
+                cycleDrainQueue.addAll(entryCursors.keys.filterNot { it in cycleDrainQueue })
+                pass.drainQueue()
+                if (cycleDrainQueue.isNotEmpty() || !pass.hasRoom()) break
+            }
+            pass.visit(next)
+            workspaceCursor = next
+        }
+        return pass.processed
     }
 
-    private fun sweepWorkspace(workspaceId: UUID): Int {
+    private fun wrapsAround(next: UUID): Boolean {
+        val last = workspaceCursor ?: return false
+        return next.toString() <= last.toString() && entryCursors.isNotEmpty()
+    }
+
+    /** One pass's budget of workspace visits, and the workspaces whose index could not be read during it. */
+    private inner class Pass {
+        val failed = HashSet<UUID>()
+        var processed = 0
+        private var visited = 0
+
+        fun hasRoom() = visited < maxWorkspacesPerSweep
+
+        fun visit(workspaceId: UUID) {
+            processed += sweepWorkspace(workspaceId, failed)
+            visited++
+        }
+
+        fun drainQueue() {
+            while (hasRoom() && cycleDrainQueue.isNotEmpty()) {
+                val queued = cycleDrainQueue.removeFirst()
+                if (queued in entryCursors && queued !in failed) visit(queued)
+            }
+        }
+    }
+
+    private fun sweepWorkspace(
+        workspaceId: UUID,
+        failed: MutableSet<UUID>,
+    ): Int {
         val pruned = guarded { budgetTracker.pruneExpired(workspaceId, maxEntriesPerWorkspace) }.orEmpty()
         pruned.forEach { executionId -> guarded { resultStore.discard(resultStore.keyFor(executionId)) } }
-        val batch =
-            guarded { budgetTracker.retainedExecutionsAfter(workspaceId, entryCursors[workspaceId], maxEntriesPerWorkspace) }
-                ?: return pruned.size
-        // Removed and put back, so the map's order is the order of last use.
-        entryCursors.remove(workspaceId)
+        val discards = guarded { budgetTracker.pendingDiscards(workspaceId, maxEntriesPerWorkspace) }.orEmpty()
+        discards.forEach { executionId -> guarded { discardThenRelease(workspaceId, executionId) } }
+        val batch = guarded { budgetTracker.retainedExecutionsAfter(workspaceId, entryCursors[workspaceId], maxEntriesPerWorkspace) }
+        // Removed and put back either way, so the map's order is the order of last visit.
+        val position = entryCursors.remove(workspaceId)
+        if (batch == null) {
+            // Unread, not finished: the position is kept, and the pass does not come back to it.
+            position?.let { entryCursors[workspaceId] = it }
+            failed += workspaceId
+            return pruned.size + discards.size
+        }
         batch.nextCursor?.let { entryCursors[workspaceId] = it }
         batch.executionIds.forEach { executionId -> guarded { recheck(workspaceId, executionId) } }
-        return pruned.size + batch.executionIds.size
+        return pruned.size + discards.size + batch.executionIds.size
     }
 
     /**
      * Rechecks one entry. Whatever is not kept is deleted and released here by its INDEX identity: an
-     * unreadable or missing header cannot name the workspace its charge belongs to.
+     * unreadable or missing header cannot name the workspace its charge belongs to. An undelivered result
+     * waiting for its delete is never kept.
      */
     private fun recheck(
         workspaceId: UUID,
@@ -86,13 +149,20 @@ class ResultRetentionCleanup(
         val key = resultStore.keyFor(executionId)
         val kept =
             try {
-                resultStore.recheckPolicy(key)
+                !budgetTracker.isPendingDiscard(workspaceId, executionId) && resultStore.recheckPolicy(key)
             } catch (e: DatapipelinesException) {
                 recordFailure(e)
                 false
             }
-        if (kept) return
-        resultStore.discard(key)
+        if (!kept) discardThenRelease(workspaceId, executionId)
+    }
+
+    /** The bytes first; the charge only once they are gone, so a failed delete keeps it for the next pass. */
+    private fun discardThenRelease(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        resultStore.discard(resultStore.keyFor(executionId))
         budgetTracker.release(workspaceId, executionId)
     }
 
@@ -115,7 +185,7 @@ class ResultRetentionCleanup(
     companion object {
         const val DEFAULT_MAX_WORKSPACES_PER_SWEEP = 200
         const val DEFAULT_MAX_ENTRIES_PER_WORKSPACE = 500
-        private const val MAX_ENTRY_CURSORS = 10_000
+        const val DEFAULT_MAX_ENTRY_CURSORS = 10_000
         private val LOG = LoggerFactory.getLogger(ResultRetentionCleanup::class.java)
     }
 }

@@ -1,22 +1,39 @@
 package co.datapipelines.executor
 
+import co.datapipelines.executor.RedisResultBudgetScripts.COMMIT_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.DIR_REGISTER_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.DIR_UNREGISTER_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.HOLD_ABANDONED_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.MARK_DISCARD_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.PRUNE_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.RELEASE_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.RESERVE_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.RETAINED_AFTER_SCRIPT
+import co.datapipelines.executor.RedisResultBudgetScripts.UPDATE_EXPIRY_SCRIPT
+import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.StringRedisTemplate
-import org.springframework.data.redis.core.script.DefaultRedisScript
 import java.time.Clock
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Multi-replica atomic Redis implementation of [ResultBudgetTracker] (#1287).
  *
  * Uses hash-tagged keys per workspace (`dp:result:budget:{<workspaceId>}:*`) so each Lua script
  * executes atomically in a single Redis slot, with bounded expiring keys and automatic expiry
- * pruning on every admission and cleanup pass.
+ * pruning on every admission and cleanup pass. The workspace directory the cleanup walks is a separate
+ * key, kept consistent with the workspaces by epochs ([RedisResultBudgetScripts]).
+ *
+ * A pending discard that cannot even be recorded, because Redis itself is down, is remembered here (at most
+ * [MAX_BUFFERED_DISCARDS]) and recorded by the first directory or discard read once Redis answers again.
  */
 class RedisResultBudgetTracker(
     private val redis: StringRedisTemplate,
     private val clock: Clock = Clock.systemUTC(),
 ) : ResultBudgetTracker {
+    private val bufferedDiscards: MutableSet<Pair<UUID, UUID>> = ConcurrentHashMap.newKeySet()
+
     override fun reserve(
         workspaceId: UUID,
         executionId: UUID,
@@ -26,7 +43,6 @@ class RedisResultBudgetTracker(
     ): BudgetReservationOutcome {
         val nowMs = clock.instant().toEpochMilli()
         val leaseMs = leaseExpiresAt.toEpochMilli()
-        val keyTtlMs = (leaseMs - nowMs).coerceAtLeast(MIN_KEY_TTL_MS) + KEY_TTL_BUFFER_MS
         val result =
             redis.execute(
                 RESERVE_SCRIPT,
@@ -38,10 +54,10 @@ class RedisResultBudgetTracker(
                 budget.maxResults.toString(),
                 leaseMs.toString(),
                 nowMs.toString(),
-                keyTtlMs.toString(),
+                keyTtlMs(leaseMs, nowMs).toString(),
             )
-        if (result == 1L) {
-            redis.opsForSet().add(WORKSPACES_KEY, workspaceId.toString())
+        if (result > 0L) {
+            registerWorkspace(workspaceId, result)
             return BudgetReservationOutcome.Admitted
         }
         val limit =
@@ -61,16 +77,17 @@ class RedisResultBudgetTracker(
     ) {
         val nowMs = clock.instant().toEpochMilli()
         val expiresAtMs = expiresAt.toEpochMilli()
-        val keyTtlMs = (expiresAtMs - nowMs).coerceAtLeast(MIN_KEY_TTL_MS) + KEY_TTL_BUFFER_MS
-        redis.execute(
-            COMMIT_SCRIPT,
-            workspaceKeys(workspaceId),
-            executionId.toString(),
-            actualBytes.toString(),
-            expiresAtMs.toString(),
-            keyTtlMs.toString(),
-        )
-        redis.opsForSet().add(WORKSPACES_KEY, workspaceId.toString())
+        val epoch =
+            redis.execute(
+                COMMIT_SCRIPT,
+                workspaceKeys(workspaceId),
+                executionId.toString(),
+                actualBytes.toString(),
+                expiresAtMs.toString(),
+                keyTtlMs(expiresAtMs, nowMs).toString(),
+                nowMs.toString(),
+            )
+        registerWorkspace(workspaceId, epoch)
     }
 
     override fun updateExpiry(
@@ -90,37 +107,79 @@ class RedisResultBudgetTracker(
         workspaceId: UUID,
         executionId: UUID,
     ) {
-        val remaining =
+        val emptied =
             redis.execute(
                 RELEASE_SCRIPT,
                 workspaceKeys(workspaceId),
                 executionId.toString(),
+                clock.instant().toEpochMilli().toString(),
+                MIN_KEY_TTL_MS.toString(),
             )
-        if (remaining == 0L) {
-            redis.opsForSet().remove(WORKSPACES_KEY, workspaceId.toString())
+        bufferedDiscards.remove(workspaceId to executionId)
+        unregisterWorkspaceIfEpoch(workspaceId, emptied)
+    }
+
+    override fun markPendingDiscard(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        try {
+            recordDiscard(workspaceId, executionId)
+            bufferedDiscards.remove(workspaceId to executionId)
+        } catch (e: DataAccessException) {
+            if (bufferedDiscards.size < MAX_BUFFERED_DISCARDS) bufferedDiscards.add(workspaceId to executionId)
+            throw e
         }
     }
 
-    override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> {
-        val members = redis.opsForSet().members(WORKSPACES_KEY).orEmpty()
-        return members
-            .asSequence()
-            .take(maxWorkspaces)
-            .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
-            .toList()
+    override fun pendingDiscards(
+        workspaceId: UUID,
+        maxEntries: Int,
+    ): List<UUID> {
+        flushBufferedDiscards(workspaceId)
+        if (maxEntries <= 0) return emptyList()
+        return redis
+            .opsForSet()
+            .distinctRandomMembers(discardKey(workspaceId), maxEntries.toLong())
+            .orEmpty()
+            .mapNotNull(::uuidOrNull)
     }
+
+    override fun isPendingDiscard(
+        workspaceId: UUID,
+        executionId: UUID,
+    ): Boolean {
+        flushBufferedDiscards(workspaceId)
+        return redis.opsForSet().isMember(discardKey(workspaceId), executionId.toString()) == true
+    }
+
+    override fun holdAbandoned(
+        workspaceId: UUID,
+        executionId: UUID,
+        leaseExpiresAt: Instant,
+    ) {
+        val nowMs = clock.instant().toEpochMilli()
+        val leaseMs = leaseExpiresAt.toEpochMilli()
+        val epoch =
+            redis.execute(
+                HOLD_ABANDONED_SCRIPT,
+                workspaceKeys(workspaceId),
+                executionId.toString(),
+                leaseMs.toString(),
+                nowMs.toString(),
+                keyTtlMs(leaseMs, nowMs).toString(),
+            )
+        registerWorkspace(workspaceId, epoch)
+    }
+
+    override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> = directory().take(maxWorkspaces)
 
     override fun trackedWorkspacesAfter(
         afterWorkspace: UUID?,
         maxWorkspaces: Int,
     ): List<UUID> {
-        val ordered =
-            redis
-                .opsForSet()
-                .members(WORKSPACES_KEY)
-                .orEmpty()
-                .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
-                .sortedBy(UUID::toString)
+        flushBufferedDiscards(null)
+        val ordered = directory().sortedBy(UUID::toString)
         // By value, not by position: the previous pass may have emptied and removed workspaces.
         val (inspected, following) = ordered.partition { afterWorkspace != null && it.toString() <= afterWorkspace.toString() }
         return (following + inspected).take(maxWorkspaces)
@@ -130,21 +189,18 @@ class RedisResultBudgetTracker(
         workspaceId: UUID,
         maxEntries: Int,
     ): List<UUID> {
-        val nowMs = clock.instant().toEpochMilli()
-        val removed =
+        val reply =
             redis
                 .execute(
                     PRUNE_SCRIPT,
                     workspaceKeys(workspaceId),
-                    nowMs.toString(),
+                    clock.instant().toEpochMilli().toString(),
                     maxEntries.toString(),
+                    MIN_KEY_TTL_MS.toString(),
                 ).orEmpty()
-        val remainingInflight = redis.opsForZSet().zCard(inflightKey(workspaceId)) ?: 0L
-        val remainingRetained = redis.opsForZSet().zCard(retainedKey(workspaceId)) ?: 0L
-        if (remainingInflight == 0L && remainingRetained == 0L) {
-            redis.opsForSet().remove(WORKSPACES_KEY, workspaceId.toString())
-        }
-        return removed.mapNotNull { it?.toString()?.let { id -> runCatching { UUID.fromString(id) }.getOrNull() } }
+                .map { it.toString() }
+        unregisterWorkspaceIfEpoch(workspaceId, reply.firstOrNull()?.toLongOrNull())
+        return reply.drop(1).mapNotNull(::uuidOrNull)
     }
 
     override fun retainedExecutions(
@@ -153,7 +209,7 @@ class RedisResultBudgetTracker(
     ): List<UUID> {
         if (maxEntries <= 0) return emptyList()
         val members = redis.opsForZSet().range(retainedKey(workspaceId), 0, (maxEntries - 1).toLong()).orEmpty()
-        return members.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+        return members.mapNotNull(::uuidOrNull)
     }
 
     override fun retainedExecutionsAfter(
@@ -172,21 +228,78 @@ class RedisResultBudgetTracker(
                     cursor?.member.orEmpty(),
                 ).orEmpty()
                 .map { it.toString() }
-        val indexed = reply.firstOrNull()?.toLong() ?: 0L
         val entries = reply.drop(1).chunked(2) { (member, score) -> RetainedCursor(score.toDouble().toLong(), member) }
         return RetainedBatch(
-            executionIds = entries.mapNotNull { runCatching { UUID.fromString(it.member) }.getOrNull() },
-            nextCursor = if (indexed <= maxEntries) null else entries.lastOrNull(),
+            executionIds = entries.mapNotNull { uuidOrNull(it.member) },
+            nextCursor = if (reply.firstOrNull() == MORE) entries.lastOrNull() else null,
         )
     }
 
+    private fun recordDiscard(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        val epoch =
+            redis.execute(
+                MARK_DISCARD_SCRIPT,
+                workspaceKeys(workspaceId),
+                executionId.toString(),
+                clock.instant().toEpochMilli().toString(),
+                (MIN_KEY_TTL_MS + KEY_TTL_BUFFER_MS).toString(),
+            )
+        registerWorkspace(workspaceId, epoch)
+    }
+
+    /** Records the marks Redis could not take earlier ([workspaceId]'s only, when given); stops at the first failure. */
+    private fun flushBufferedDiscards(workspaceId: UUID?) {
+        if (bufferedDiscards.isEmpty()) return
+        bufferedDiscards
+            .filter { workspaceId == null || it.first == workspaceId }
+            .forEach { pair ->
+                recordDiscard(pair.first, pair.second)
+                bufferedDiscards.remove(pair)
+            }
+    }
+
+    private fun registerWorkspace(
+        workspaceId: UUID,
+        epoch: Long?,
+    ) {
+        if (epoch == null || epoch <= 0L) return
+        redis.execute(DIR_REGISTER_SCRIPT, listOf(WORKSPACES_KEY), workspaceId.toString(), epoch.toString())
+    }
+
+    private fun unregisterWorkspaceIfEpoch(
+        workspaceId: UUID,
+        emptyEpoch: Long?,
+    ) {
+        if (emptyEpoch == null || emptyEpoch <= 0L) return
+        redis.execute(DIR_UNREGISTER_SCRIPT, listOf(WORKSPACES_KEY), workspaceId.toString(), emptyEpoch.toString())
+    }
+
+    private fun directory(): List<UUID> =
+        redis
+            .opsForHash<String, String>()
+            .keys(WORKSPACES_KEY)
+            .mapNotNull(::uuidOrNull)
+
     private fun workspaceKeys(workspaceId: UUID): List<String> =
-        listOf(inflightKey(workspaceId), retainedKey(workspaceId), bytesKey(workspaceId))
+        listOf(
+            inflightKey(workspaceId),
+            retainedKey(workspaceId),
+            bytesKey(workspaceId),
+            discardKey(workspaceId),
+            abandonedKey(workspaceId),
+            epochKey(workspaceId),
+        )
 
     internal companion object {
+        /** The workspace directory: a hash of workspace ID to the epoch of its latest registration. */
         const val WORKSPACES_KEY = "dp:result:budget:workspaces"
         private const val MIN_KEY_TTL_MS = 60_000L
         private const val KEY_TTL_BUFFER_MS = 60_000L
+        private const val MAX_BUFFERED_DISCARDS = 10_000
+        private const val MORE = "1"
 
         fun inflightKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:inflight"
 
@@ -194,209 +307,17 @@ class RedisResultBudgetTracker(
 
         fun bytesKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:bytes"
 
-        private val RESERVE_SCRIPT =
-            DefaultRedisScript(
-                """
-                local inflight = KEYS[1]
-                local retained = KEYS[2]
-                local bytesHash = KEYS[3]
-                local execId = ARGV[1]
-                local reservedBytes = tonumber(ARGV[2])
-                local maxBytes = tonumber(ARGV[3])
-                local maxConcurrent = tonumber(ARGV[4])
-                local maxResults = tonumber(ARGV[5])
-                local leaseMs = tonumber(ARGV[6])
-                local nowMs = tonumber(ARGV[7])
-                local keyTtlMs = tonumber(ARGV[8])
+        fun discardKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:discard"
 
-                local expInflight = redis.call('ZRANGEBYSCORE', inflight, '-inf', nowMs)
-                for _, id in ipairs(expInflight) do
-                    redis.call('ZREM', inflight, id)
-                    redis.call('HDEL', bytesHash, id)
-                end
-                local expRetained = redis.call('ZRANGEBYSCORE', retained, '-inf', nowMs)
-                for _, id in ipairs(expRetained) do
-                    redis.call('ZREM', retained, id)
-                    redis.call('HDEL', bytesHash, id)
-                end
+        fun abandonedKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:abandoned"
 
-                local alreadyInflight = redis.call('ZSCORE', inflight, execId) ~= false
-                local alreadyRetained = redis.call('ZSCORE', retained, execId) ~= false
-                local existingBytes = tonumber(redis.call('HGET', bytesHash, execId) or '0')
+        fun epochKey(workspaceId: UUID): String = "dp:result:budget:{$workspaceId}:epoch"
 
-                local inflightCount = redis.call('ZCARD', inflight) - (alreadyInflight and 1 or 0)
-                local retainedCount = redis.call('ZCARD', retained) - (alreadyRetained and 1 or 0)
-                if inflightCount + 1 > maxConcurrent then
-                    return 0
-                end
-                if inflightCount + retainedCount + 1 > maxResults then
-                    return -1
-                end
+        private fun keyTtlMs(
+            untilMs: Long,
+            nowMs: Long,
+        ): Long = (untilMs - nowMs).coerceAtLeast(MIN_KEY_TTL_MS) + KEY_TTL_BUFFER_MS
 
-                local totalBytes = 0
-                local vals = redis.call('HVALS', bytesHash)
-                for _, v in ipairs(vals) do
-                    totalBytes = totalBytes + (tonumber(v) or 0)
-                end
-                totalBytes = totalBytes - existingBytes
-                if totalBytes + reservedBytes > maxBytes then
-                    return -2
-                end
-
-                redis.call('ZADD', inflight, leaseMs, execId)
-                redis.call('HSET', bytesHash, execId, tostring(reservedBytes))
-                for _, k in ipairs(KEYS) do
-                    local pttl = redis.call('PTTL', k)
-                    if pttl < keyTtlMs then
-                        redis.call('PEXPIRE', k, keyTtlMs)
-                    end
-                end
-                return 1
-                """.trimIndent(),
-                Long::class.java,
-            )
-
-        private val COMMIT_SCRIPT =
-            DefaultRedisScript(
-                """
-                local inflight = KEYS[1]
-                local retained = KEYS[2]
-                local bytesHash = KEYS[3]
-                local execId = ARGV[1]
-                local actualBytes = ARGV[2]
-                local expiresAtMs = tonumber(ARGV[3])
-                local keyTtlMs = tonumber(ARGV[4])
-
-                redis.call('ZREM', inflight, execId)
-                redis.call('ZADD', retained, expiresAtMs, execId)
-                redis.call('HSET', bytesHash, execId, actualBytes)
-                for _, k in ipairs({retained, bytesHash}) do
-                    local pttl = redis.call('PTTL', k)
-                    if pttl < keyTtlMs then
-                        redis.call('PEXPIRE', k, keyTtlMs)
-                    end
-                end
-                return 1
-                """.trimIndent(),
-                Long::class.java,
-            )
-
-        private val UPDATE_EXPIRY_SCRIPT =
-            DefaultRedisScript(
-                """
-                local retained = KEYS[1]
-                local execId = ARGV[1]
-                local newExpiresAtMs = tonumber(ARGV[2])
-                local current = redis.call('ZSCORE', retained, execId)
-                if current ~= false and newExpiresAtMs < tonumber(current) then
-                    redis.call('ZADD', retained, newExpiresAtMs, execId)
-                    return 1
-                end
-                return 0
-                """.trimIndent(),
-                Long::class.java,
-            )
-
-        private val RELEASE_SCRIPT =
-            DefaultRedisScript(
-                """
-                local inflight = KEYS[1]
-                local retained = KEYS[2]
-                local bytesHash = KEYS[3]
-                local execId = ARGV[1]
-                redis.call('ZREM', inflight, execId)
-                redis.call('ZREM', retained, execId)
-                redis.call('HDEL', bytesHash, execId)
-                local count = redis.call('ZCARD', inflight) + redis.call('ZCARD', retained)
-                if count == 0 then
-                    redis.call('DEL', inflight, retained, bytesHash)
-                end
-                return count
-                """.trimIndent(),
-                Long::class.java,
-            )
-
-        /**
-         * Reads the index size, then up to `maxEntries` (member, score) pairs after the cursor, wrapping to the
-         * start. Entries often share one expiry, so the position is (score, member), never the score alone. When
-         * the cursor's entry is gone or moved, its place among the members of that score is found by bisection.
-         */
-        private val RETAINED_AFTER_SCRIPT =
-            DefaultRedisScript(
-                """
-                local retained = KEYS[1]
-                local maxEntries = tonumber(ARGV[1])
-                local score = ARGV[2]
-                local member = ARGV[3]
-                local card = redis.call('ZCARD', retained)
-                local out = {tostring(card)}
-                if card == 0 then
-                    return out
-                end
-
-                local start = 0
-                if member ~= '' then
-                    local current = redis.call('ZSCORE', retained, member)
-                    if current and tonumber(current) == tonumber(score) then
-                        start = redis.call('ZRANK', retained, member) + 1
-                    else
-                        local low = redis.call('ZCOUNT', retained, '-inf', '(' .. score)
-                        local high = low + redis.call('ZCOUNT', retained, score, score)
-                        while low < high do
-                            local mid = math.floor((low + high) / 2)
-                            if redis.call('ZRANGE', retained, mid, mid)[1] <= member then
-                                low = mid + 1
-                            else
-                                high = mid
-                            end
-                        end
-                        start = low
-                    end
-                end
-
-                local take = math.min(maxEntries, card)
-                for _, v in ipairs(redis.call('ZRANGE', retained, start, start + take - 1, 'WITHSCORES')) do
-                    table.insert(out, v)
-                end
-                local missing = take - (#out - 1) / 2
-                if missing > 0 then
-                    for _, v in ipairs(redis.call('ZRANGE', retained, 0, missing - 1, 'WITHSCORES')) do
-                        table.insert(out, v)
-                    end
-                end
-                return out
-                """.trimIndent(),
-                List::class.java,
-            )
-
-        private val PRUNE_SCRIPT =
-            DefaultRedisScript(
-                """
-                local inflight = KEYS[1]
-                local retained = KEYS[2]
-                local bytesHash = KEYS[3]
-                local nowMs = tonumber(ARGV[1])
-                local maxEntries = tonumber(ARGV[2])
-                local removed = {}
-
-                local expInflight = redis.call('ZRANGEBYSCORE', inflight, '-inf', nowMs, 'LIMIT', 0, maxEntries)
-                for _, id in ipairs(expInflight) do
-                    redis.call('ZREM', inflight, id)
-                    redis.call('HDEL', bytesHash, id)
-                    table.insert(removed, id)
-                end
-                local expRetained = redis.call('ZRANGEBYSCORE', retained, '-inf', nowMs, 'LIMIT', 0, maxEntries)
-                for _, id in ipairs(expRetained) do
-                    redis.call('ZREM', retained, id)
-                    redis.call('HDEL', bytesHash, id)
-                    table.insert(removed, id)
-                end
-                if redis.call('ZCARD', inflight) + redis.call('ZCARD', retained) == 0 then
-                    redis.call('DEL', inflight, retained, bytesHash)
-                end
-                return removed
-                """.trimIndent(),
-                List::class.java,
-            )
+        private fun uuidOrNull(value: String): UUID? = runCatching { UUID.fromString(value) }.getOrNull()
     }
 }

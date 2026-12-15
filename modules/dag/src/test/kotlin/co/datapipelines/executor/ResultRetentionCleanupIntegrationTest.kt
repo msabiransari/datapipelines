@@ -4,7 +4,10 @@ import co.datapipelines.persistence.ScheduledJob
 import co.datapipelines.pipeline.ResultRetentionProfile
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -13,11 +16,17 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.data.redis.RedisConnectionFailureException
+import org.springframework.data.redis.core.SetOperations
 import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.data.redis.core.script.RedisScript
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * #1287 — the retention sweep against live Redis: one unreadable or failing entry never stops the pass,
@@ -163,7 +172,123 @@ class ResultRetentionCleanupIntegrationTest {
         kept.forEach { isStored(it) shouldBe true }
     }
 
+    @Test
+    fun `more unfinished workspaces than positions still reach every final entry within the stated passes`() {
+        // 5 workspaces x 3 visits each (2 + 2 + 1 entries) with 2 visits per pass and room for 2 positions: 8 passes.
+        val workspaces = sortedWorkspaces(5)
+        val kept = workspaces.flatMap { ws -> (1..4).map { put(ws, KEPT, secondsFromNow = 100L + it) } }
+        val revoked = workspaces.map { put(it, REVOKED, secondsFromNow = 200) }
+        val cleanup = ResultRetentionCleanup(strict(*workspaces.toTypedArray()), tracker, meters, 2, 2, maxEntryCursors = 2)
+
+        repeat(8) { cleanup.sweepOnce() }
+
+        revoked.filter(::isStored).shouldBeEmpty()
+        kept.filterNot(::isStored).shouldBeEmpty()
+        workspaces.forEach { ws -> revoked.forEach { tracker.retainedExecutions(ws, 10) shouldNotContain it } }
+        workspaces.sumOf { tracker.retainedExecutions(it, 10).size } shouldBe 20
+        failures() shouldBe 0.0
+    }
+
+    @Test
+    fun `10,200 workspaces of 501 entries each are finished within 102 default passes and never hold 10,001 positions`() {
+        val population = Population(workspaceCount = 10_200, entriesEach = 501)
+        val cleanup = ResultRetentionCleanup(population.store(open), population, meters)
+
+        repeat(102) { cleanup.sweepOnce() }
+
+        population.finalEntriesLeft() shouldBe 0
+        (population.mostOpenPositions <= ResultRetentionCleanup.DEFAULT_MAX_ENTRY_CURSORS) shouldBe true
+        failures() shouldBe 0.0
+    }
+
+    @Test
+    fun `a workspace emptied by a release while new work registers stays reachable - registration first`() {
+        directoryRace(emptiedBy = Emptying.RELEASE, registrationFirst = true)
+    }
+
+    @Test
+    fun `a workspace emptied by a release while new work registers stays reachable - removal first`() {
+        directoryRace(emptiedBy = Emptying.RELEASE, registrationFirst = false)
+    }
+
+    @Test
+    fun `a workspace emptied by expiry pruning while new work registers stays reachable - registration first`() {
+        directoryRace(emptiedBy = Emptying.PRUNE, registrationFirst = true)
+    }
+
+    @Test
+    fun `a workspace emptied by expiry pruning while new work registers stays reachable - removal first`() {
+        directoryRace(emptiedBy = Emptying.PRUNE, registrationFirst = false)
+    }
+
     // ------------------------------------------------------------------------------------ fixtures
+
+    private enum class Emptying { RELEASE, PRUNE }
+
+    /**
+     * Worker A empties the workspace and stops at its directory removal. Registration first: worker B reserves and
+     * stores a new entry, registering it, before A removes. Removal first: B's commit lands, B stops at its
+     * registration, A removes, then B registers. Either way the next sweep must still reach B's entry.
+     */
+    private fun directoryRace(
+        emptiedBy: Emptying,
+        registrationFirst: Boolean,
+    ) {
+        val ws = UUID.randomUUID()
+        val old = put(ws, KEPT, secondsFromNow = 100)
+        val gateA = DirectoryGate(redis, DirectoryGate.Write.REMOVE)
+        val laterClock = Clock.fixed(now.plusSeconds(150), ZoneOffset.UTC)
+        val trackerA = RedisResultBudgetTracker(gateA, if (emptiedBy == Emptying.PRUNE) laterClock else clock)
+        val storeA = RedisResultStore(gateA, ResultConfig(), clock = clock, budgetTracker = trackerA)
+        val gateB = DirectoryGate(redis, DirectoryGate.Write.ADD)
+        val trackerB = RedisResultBudgetTracker(if (registrationFirst) redis else gateB, clock)
+        val storeB = RedisResultStore(if (registrationFirst) redis else gateB, ResultConfig(), clock = clock, budgetTracker = trackerB)
+        val fresh = UUID.randomUUID()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val a =
+                pool.submit {
+                    when (emptiedBy) {
+                        Emptying.RELEASE -> storeA.discard(storeA.keyFor(old))
+                        Emptying.PRUNE -> trackerA.pruneExpired(ws, 10) shouldBe listOf(old)
+                    }
+                }
+            gateA.awaitReached()
+            if (registrationFirst) {
+                trackerB.reserve(ws, fresh, 10L, ROOMY, now.plusSeconds(120)) shouldBe BudgetReservationOutcome.Admitted
+                write(storeB, ws, fresh)
+                gateA.release()
+                a.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            } else {
+                val b = pool.submit { write(storeB, ws, fresh) }
+                gateB.awaitReached()
+                gateA.release()
+                a.get(WAIT_SECONDS, TimeUnit.SECONDS)
+                gateB.release()
+                b.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            }
+        } finally {
+            gateA.release()
+            gateB.release()
+            pool.shutdownNow()
+        }
+
+        tracker.trackedWorkspacesAfter(null, 10) shouldContain ws
+        ResultRetentionCleanup(strict(ws), tracker, meters).sweepOnce()
+        isStored(fresh) shouldBe false
+        tracker.retainedExecutions(ws, 10).shouldBeEmpty()
+        tracker.trackedWorkspaces(10).shouldBeEmpty()
+        failures() shouldBe 0.0
+    }
+
+    private fun write(
+        store: RedisResultStore,
+        ws: UUID,
+        id: UUID,
+    ) {
+        val retention = ResolvedResultRetention(300, ResultRetentionProfile.SHORT, workspaceId = ws, pipelineName = REVOKED, bodyHash = "h")
+        runBlocking { store.materializeRows(id, SCHEMA, sequenceOf(listOf(1)), 300, OperationObserver.NONE, retention) }
+    }
 
     private fun sweepTimes(
         passes: Int,
@@ -214,6 +339,169 @@ class ResultRetentionCleanupIntegrationTest {
     private companion object {
         const val KEPT = "keep"
         const val REVOKED = "revoked"
+        const val WAIT_SECONDS = 30L
         val SCHEMA = listOf(ColumnSchema("id", LogicalType.INTEGER))
+        val ROOMY = WorkspaceResultBudget(maxBytes = 1_000_000L, maxConcurrentFills = 10, maxResults = 100)
+    }
+}
+
+/**
+ * A template that stops once, at its first directory write of the [pausing] kind, until the test lets it go. A
+ * directory write is any call naming the workspace directory key, whichever way the tracker writes it.
+ */
+private class DirectoryGate(
+    redis: StringRedisTemplate,
+    private val pausing: Write,
+) : StringRedisTemplate(requireNotNull(redis.connectionFactory)) {
+    enum class Write { ADD, REMOVE }
+
+    private val reached = CountDownLatch(1)
+    private val released = CountDownLatch(1)
+    private val armed = AtomicBoolean(true)
+
+    fun awaitReached() {
+        reached.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+    }
+
+    fun release() = released.countDown()
+
+    private fun pass(write: Write) {
+        if (write == pausing && armed.compareAndSet(true, false)) {
+            reached.countDown()
+            released.await(WAIT_SECONDS, TimeUnit.SECONDS)
+        }
+    }
+
+    override fun <T : Any?> execute(
+        script: RedisScript<T>,
+        keys: List<String>,
+        vararg args: Any,
+    ): T & Any {
+        if (keys == listOf(RedisResultBudgetTracker.WORKSPACES_KEY)) {
+            pass(if ("HDEL" in script.scriptAsString) Write.REMOVE else Write.ADD)
+        }
+        return super.execute(script, keys, *args)
+    }
+
+    override fun opsForSet(): SetOperations<String, String> {
+        val base = super.opsForSet()
+        return object : SetOperations<String, String> by base {
+            override fun add(
+                key: String,
+                vararg values: String,
+            ): Long? {
+                if (key == RedisResultBudgetTracker.WORKSPACES_KEY) pass(Write.ADD)
+                return base.add(key, *values)
+            }
+
+            override fun remove(
+                key: String,
+                vararg values: Any,
+            ): Long? {
+                if (key == RedisResultBudgetTracker.WORKSPACES_KEY) pass(Write.REMOVE)
+                return base.remove(key, *values)
+            }
+        }
+    }
+
+    private companion object {
+        const val WAIT_SECONDS = 30L
+    }
+}
+
+/**
+ * A synthetic population in memory: [workspaceCount] workspaces, each holding [entriesEach] entries under one expiry,
+ * of which only the last is ineligible. Its index never wraps within one read, and it records the most workspaces
+ * that held an unfinished position at once, which is the cleanup's position count.
+ */
+private class Population(
+    workspaceCount: Int,
+    private val entriesEach: Int,
+) : ResultBudgetTracker {
+    private val workspaces: List<UUID> = List(workspaceCount) { UUID(it + 1L, 0L) }.sortedBy(UUID::toString)
+    private val names = workspaces.map(UUID::toString)
+    private val finished = HashSet<Long>()
+    private val open = HashSet<Long>()
+    var mostOpenPositions = 0
+        private set
+
+    fun finalEntriesLeft(): Int = workspaces.size - finished.size
+
+    /** Judges by the entry's place alone: the last one of each workspace is the ineligible one. Deletes nothing real. */
+    fun store(delegate: ResultStore): ResultStore =
+        object : ResultStore by delegate {
+            override fun keyFor(executionId: UUID): String = "$PREFIX$executionId"
+
+            override fun recheckPolicy(key: String): Boolean =
+                UUID.fromString(key.removePrefix(PREFIX)).leastSignificantBits != entriesEach.toLong()
+
+            override fun discard(key: String) = Unit
+        }
+
+    override fun trackedWorkspaces(maxWorkspaces: Int): List<UUID> = workspaces.take(maxWorkspaces)
+
+    override fun trackedWorkspacesAfter(
+        afterWorkspace: UUID?,
+        maxWorkspaces: Int,
+    ): List<UUID> {
+        val from = afterWorkspace?.let { names.binarySearch(it.toString()).let { at -> if (at >= 0) at + 1 else -at - 1 } } ?: 0
+        return (workspaces.drop(from) + workspaces.take(from)).take(maxWorkspaces)
+    }
+
+    override fun retainedExecutionsAfter(
+        workspaceId: UUID,
+        cursor: RetainedCursor?,
+        maxEntries: Int,
+    ): RetainedBatch {
+        val ws = workspaceId.mostSignificantBits
+        val size = if (ws in finished) entriesEach - 1 else entriesEach
+        val start = cursor?.member?.toInt()?.plus(1) ?: 0
+        val end = minOf(start + maxEntries, size)
+        val next = if (end < size) RetainedCursor(0L, (end - 1).toString()) else null
+        if (next == null) open -= ws else open += ws
+        mostOpenPositions = maxOf(mostOpenPositions, open.size)
+        return RetainedBatch((start until end).map { UUID(ws, it + 1L) }, next)
+    }
+
+    override fun release(
+        workspaceId: UUID,
+        executionId: UUID,
+    ) {
+        if (executionId.leastSignificantBits == entriesEach.toLong()) finished += workspaceId.mostSignificantBits
+    }
+
+    override fun reserve(
+        workspaceId: UUID,
+        executionId: UUID,
+        reservedBytes: Long,
+        budget: WorkspaceResultBudget,
+        leaseExpiresAt: Instant,
+    ): BudgetReservationOutcome = BudgetReservationOutcome.Admitted
+
+    override fun commit(
+        workspaceId: UUID,
+        executionId: UUID,
+        actualBytes: Long,
+        expiresAt: Instant,
+    ) = Unit
+
+    override fun updateExpiry(
+        workspaceId: UUID,
+        executionId: UUID,
+        newExpiresAt: Instant,
+    ) = Unit
+
+    override fun pruneExpired(
+        workspaceId: UUID,
+        maxEntries: Int,
+    ): List<UUID> = emptyList()
+
+    override fun retainedExecutions(
+        workspaceId: UUID,
+        maxEntries: Int,
+    ): List<UUID> = retainedExecutionsAfter(workspaceId, null, maxEntries).executionIds
+
+    private companion object {
+        const val PREFIX = "dp:result:"
     }
 }
