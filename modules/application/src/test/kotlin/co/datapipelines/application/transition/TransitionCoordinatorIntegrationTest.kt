@@ -68,6 +68,9 @@ class TransitionCoordinatorIntegrationTest {
 
             repeat(1) { f.runtime.tick().deferred shouldBe 1 }
             f.transitions.status(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Pending>().proof.shouldBeNull()
+            // No early credentials: completion while pending answers pending and authorizes nothing.
+            f.transitions.complete(pending.transitionId, f.proof(issued, context)).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            f.issuance.grants shouldHaveSize 0
             f.count("write_transitions", "state = 'pending'") shouldBe 1
 
             f.writer.modes.remove(TransitionFixture.DATASOURCE)
@@ -214,6 +217,8 @@ class TransitionCoordinatorIntegrationTest {
             f.fence(FenceTarget(TransitionFixture.NAMESPACE, FenceDimension.SESSION, listOf(operatorSid.toString())))["closed"] shouldBe true
             f.fence(acting)["closed"] shouldBe false
             f.fence(acting)["epoch"] shouldBe 1L
+            // The replaced operator session refuses new writes; the acting session admits at its own fence.
+            f.admit("replaced", sid = operatorSid, subjectId = "operator-1", grantId = "grant-op").shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
             f.transitions.complete(started.transitionId, f.proof(started.proof!!, operator)).shouldBeInstanceOf<TransitionOutcome.Completed>()
                 .credentialExchange shouldBe true
 
@@ -325,7 +330,8 @@ class TransitionCoordinatorIntegrationTest {
 
             f.eligibility.recheckUnavailable = false
             f.applier.mode = "applied"
-            f.eligibility.eligible = false
+            // The evidence read before the transaction still says eligible; only the final in-transaction check sees the change.
+            f.eligibility.recheckChanged = true
             f.runtime.tick().transitionsFailed shouldBe 1
             f.count("write_transitions", "state = 'failed' AND active_revision = 1 AND completed_at IS NOT NULL") shouldBe 1
             f.fence(TransitionFixture.sessionFence())["closed"] shouldBe true
@@ -378,6 +384,48 @@ class TransitionCoordinatorIntegrationTest {
             f.count("write_transition_fences", "transition_id = '${pending.transitionId}'") shouldBe 3
             f.admit("w-4", sid = UUID.randomUUID()).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
             f.admit("w-5", sid = UUID.randomUUID(), subjectId = "user-2", grantId = "grant-2").shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        }
+    }
+
+    @Test
+    fun `a reduction reopens surviving bindings at their advanced epoch and keeps retired ones closed`() {
+        TransitionFixture().use { f ->
+            val surviving = ReductionBinding(BindingKind.ROLE, "r-keep", 2)
+            val retired = ReductionBinding(BindingKind.OPERATION, "op-gone", 2)
+            val keep = surviving.fenceTarget(TransitionFixture.NAMESPACE)
+            val gone = retired.fenceTarget(TransitionFixture.NAMESPACE)
+            f.applier.reopenByAction[TransitionAction.ACCESS_REDUCTION] = setOf(keep)
+            val command =
+                TransitionCommand(
+                    TransitionAction.ACCESS_REDUCTION, "reduce-2", ClosureScope.Reduction(setOf(surviving, retired)), 1, "graph:8",
+                    TransitionPins("graph:7", 1, targetRevision = 8, grantPins = listOf("grant-1"), operationPins = listOf("op-gone"), approvalId = "ap-2"),
+                )
+            f.transitions.begin(command, f.admin()).shouldBeInstanceOf<TransitionOutcome.Completed>()
+            f.fence(keep).let {
+                it["closed"] shouldBe false
+                it["epoch"] shouldBe 2L
+            }
+            f.fence(gone)["closed"] shouldBe true
+            f.admit("w-keep", extraFences = setOf(keep)).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
+                .fenceEpochs[f.digests.fenceKey(keep)] shouldBe 2L
+            f.admit("w-gone", extraFences = setOf(gone)).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
+        }
+    }
+
+    @Test
+    fun `a relationship that expires at midnight without an event fails the pending switch at finalization`() {
+        TransitionFixture().use { f ->
+            f.admit("w-1")
+            val context = f.browser()
+            val pending = f.transitions.begin(f.switchCommand(), context).shouldBeInstanceOf<TransitionOutcome.Pending>()
+            f.writer.commit(f.lastDecision("w-1"))
+            f.expediteAll()
+            f.eligibility.eligible = false
+            f.runtime.tick().transitionsFailed shouldBe 1
+            f.transitions.complete(pending.transitionId, f.proof(pending.proof!!, context)).shouldBeInstanceOf<TransitionOutcome.Rejected>().error shouldBe
+                TransitionError.CONTEXT_CHANGED
+            f.fence(TransitionFixture.sessionFence())["closed"] shouldBe true
+            f.issuance.grants shouldHaveSize 0
         }
     }
 
