@@ -376,7 +376,8 @@ class ResultRetentionE2eTest : SharedOneProviderOidcE2eBase() {
         val api = customerApi()
         api.template("test/write.sql", "INSERT INTO r01_mut_log(note) VALUES ('written')")
         api.template("test/count.sql", "SELECT COUNT(*) AS cnt FROM r01_mut_log")
-        val nodes = listOf(api.deferredWrite("write", "test/write.sql", emptyList()), api.caller("count", "test/count.sql", listOf("write")))
+        val nodes =
+            listOf(api.deferredWrite("write", "test/write.sql", emptyList()), api.caller("count", "test/count.sql", listOf("write")))
         createReleased("test/b_long_write", LONG, nodes)
         val endpointId = publishAndReleaseEndpoint(boundSession, "/r01/v1/long-write", "POST", "test/b_long_write", 1)
         grantEndpointKey("/r01/v1/long-write", "POST", UUID.fromString(endpointId))
@@ -411,7 +412,8 @@ class ResultRetentionE2eTest : SharedOneProviderOidcE2eBase() {
         assertPage(resultPage(id, ""), rowCount = 1_000, totalRows = 1_200, hasMore = true)
         assertPage(resultPage(id, "?offset=1000"), rowCount = 200, totalRows = 1_200, hasMore = false)
 
-        val large = executeSse(boundSession, createPipelineOf("test/b_rows_clamp", SHORT, listOf(api.caller("q", "test/rows_100005.sql"))).id)
+        val large =
+            executeSse(boundSession, createPipelineOf("test/b_rows_clamp", SHORT, listOf(api.caller("q", "test/rows_100005.sql"))).id)
         val clamped = resultPage(large.executionId, "?limit=250000")
         clamped.path("limit").asInt() shouldBe 100_000
         assertPage(clamped, rowCount = 100_000, totalRows = 100_005, hasMore = true)
@@ -657,7 +659,8 @@ class ResultRetentionE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     /** The catalogued code of a refused tool call; null for a run that answered. */
-    private fun mcpErrorCode(payload: JsonNode): String? = (payload.path("error").takeIf { it.isObject } ?: payload).path("code").textValue()
+    private fun mcpErrorCode(payload: JsonNode): String? =
+        (payload.path("error").takeIf { it.isObject } ?: payload).path("code").textValue()
 
     private data class CreatedPipeline(
         val id: String,

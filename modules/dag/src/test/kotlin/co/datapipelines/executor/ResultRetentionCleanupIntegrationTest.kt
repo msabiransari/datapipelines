@@ -85,7 +85,13 @@ class ResultRetentionCleanupIntegrationTest {
                     workspaceId: UUID,
                     maxEntries: Int,
                 ): List<UUID> =
-                    if (workspaceId == first) throw RedisConnectionFailureException("down") else tracker.pruneExpired(workspaceId, maxEntries)
+                    if (workspaceId ==
+                        first
+                    ) {
+                        throw RedisConnectionFailureException("down")
+                    } else {
+                        tracker.pruneExpired(workspaceId, maxEntries)
+                    }
             }
         ResultRetentionCleanup(delegate, brokenWorkspace, meters).sweepOnce()
         isStored(again) shouldBe false

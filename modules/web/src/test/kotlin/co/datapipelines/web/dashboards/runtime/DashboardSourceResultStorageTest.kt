@@ -109,7 +109,8 @@ class DashboardSourceResultStorageTest {
         RecordingExecutionRunner(
             templateEngines =
                 mockk<WorkspaceTemplateEngines> {
-                    every { engineFor(workspaceId) } returns mockk<TemplateEngine> { every { render(any(), any(), any()) } returns "SELECT 7 AS n" }
+                    every { engineFor(workspaceId) } returns
+                        mockk<TemplateEngine> { every { render(any(), any(), any()) } returns "SELECT 7 AS n" }
                 },
             datasourceRegistry = mockk(),
             stagingFactory = H2StagingFactory(H2StagingProperties()),
@@ -143,7 +144,8 @@ class DashboardSourceResultStorageTest {
                 runner,
                 ReadOnlyPipelineRule(PipelineResolver { _, _, _ -> null }, maxCompositionDepth = 1),
                 mockk<PipelineRepository> {
-                    every { findVersionDetail(any(), any(), any()) } returns mockk { every { status } returns PipelineVersionStatus.RELEASED }
+                    every { findVersionDetail(any(), any(), any()) } returns
+                        mockk { every { status } returns PipelineVersionStatus.RELEASED }
                 },
             )
 

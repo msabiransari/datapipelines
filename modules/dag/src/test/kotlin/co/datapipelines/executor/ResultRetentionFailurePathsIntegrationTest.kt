@@ -133,7 +133,10 @@ class ResultRetentionFailurePathsIntegrationTest {
                         // Uninterruptible past the execution deadline AND the abandonment grace, as a driver can be.
                         Thread.sleep(LATE_WRITE_MS)
                         val rows = sequenceOf(listOf<Any?>(1))
-                        val schema = co.datapipelines.datasources.ResultRowReader.schemaOf(resultSet.metaData, sourceDialect).columns
+                        val schema =
+                            co.datapipelines.datasources.ResultRowReader
+                                .schemaOf(resultSet.metaData, sourceDialect)
+                                .columns
                         return store
                             .materializeRows(executionId, schema, rows, ttlSeconds, observer, retention)
                             .also { finished.set(storedKeys().size == 2) }
@@ -178,7 +181,13 @@ class ResultRetentionFailurePathsIntegrationTest {
                         key: String,
                         firstPageRows: Int?,
                     ): StoredResultView? =
-                        if (reads.incrementAndGet() == 1) store.describe(key, firstPageRows) else throw RedisConnectionFailureException("down")
+                        if (reads.incrementAndGet() ==
+                            1
+                        ) {
+                            store.describe(key, firstPageRows)
+                        } else {
+                            throw RedisConnectionFailureException("down")
+                        }
                 }
             transactional(source, resultStore = unreadable).use { h ->
                 val result = h.executor.execute(request(family(source)))

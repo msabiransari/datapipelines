@@ -243,7 +243,8 @@ class ResultPolicyAdmissionTest {
                 templates = stubTemplates(),
                 resultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
             )
-        val families = listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT)
+        val families =
+            listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT)
         val ports = families.map { key -> mockk<PromotionStepPort> { every { family } returns key } }
         val transactions = mockk<TransactionTemplate>()
         val inventory = mockk<PromotionInventoryService> { every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme") }
@@ -272,7 +273,11 @@ class ResultPolicyAdmissionTest {
         val entry = mapper.readTree(longPipelineJson()) as ObjectNode
         entry.put("id", pipelineId.toString()).put("version", 3).put("body_hash", STEP_HASH)
         entry.putArray("pins").addObject().apply {
-            put("family", "template").put("key", "t/q.sql").put("version", 1).put("id", "t/q.sql").put("body_hash", "ht")
+            put("family", "template")
+                .put("key", "t/q.sql")
+                .put("version", 1)
+                .put("id", "t/q.sql")
+                .put("body_hash", "ht")
         }
         val batch = mapper.createObjectNode()
         batch

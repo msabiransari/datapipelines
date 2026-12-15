@@ -109,22 +109,21 @@ class PipelineJobExecutorTest {
     private fun executor(
         draftsEligible: Boolean,
         retentionPolicy: ResultRetentionPolicy? = null,
-    ) =
-        PipelineJobExecutor(
-            pipelines = pipelines,
-            pipelineService = pipelineService,
-            authoring = AuthoringGuard(draftsEligible),
-            workspaces = workspaces,
-            users = users,
-            runner = runner,
-            executions = executions,
-            events = events,
-            lens = mockk(),
-            executorConfig = executorConfig,
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            mapper = mapper,
-            resultRetentionPolicy = retentionPolicy,
-        )
+    ) = PipelineJobExecutor(
+        pipelines = pipelines,
+        pipelineService = pipelineService,
+        authoring = AuthoringGuard(draftsEligible),
+        workspaces = workspaces,
+        users = users,
+        runner = runner,
+        executions = executions,
+        events = events,
+        lens = mockk(),
+        executorConfig = executorConfig,
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        mapper = mapper,
+        resultRetentionPolicy = retentionPolicy,
+    )
 
     private val workspace = Workspace(UUID.randomUUID(), "acme", "Acme", false, null, false, Instant.EPOCH)
     private val executionId = UUID.randomUUID()
