@@ -250,7 +250,7 @@ class DmlOperationResultsIntegrationTest : SharedTwoProviderOidcE2eBase() {
             """
             CREATE OR REPLACE FUNCTION rewrite_key() RETURNS trigger AS ${'$'}${'$'}
             BEGIN
-              IF NEW.customer = 'rewrite' THEN NEW.order_id := NEW.order_id + 1000; END IF;
+              IF NEW.customer = 'rewrite' THEN NEW.order_id := NEW.order_id + 7000000000; END IF;
               RETURN NEW;
             END ${'$'}${'$'} LANGUAGE plpgsql
             """.trimIndent(),
@@ -470,8 +470,11 @@ class DmlOperationResultsIntegrationTest : SharedTwoProviderOidcE2eBase() {
         private const val GENERATED_FIRST = "9007199254740993"
         private const val GENERATED_SECOND = "9007199254740994"
 
-        /** What the trigger turns the supplied key 2 into; it must never reach a diagnostic. */
-        private const val REWRITTEN_KEY = "1002"
+        /**
+         * What the trigger turns the supplied key 2 into; it must never reach a diagnostic. Ten digits, so that no
+         * source line number in the diagnostic's stack frames can be mistaken for it.
+         */
+        private const val REWRITTEN_KEY = "7000000002"
 
         private const val STAGE_ROWS_SELECT =
             "SELECT id, customer FROM (VALUES (CAST(NULL AS bigint), 'gen_a'), (CAST(NULL AS bigint), 'gen_b'), " +
