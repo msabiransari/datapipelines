@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * **Every entry point the application registers has a reviewed row, and every row a registration**
@@ -236,6 +237,19 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         assertMidScanExitIsAChildExit()
     }
 
+    /**
+     * F1: the child can also exit AFTER a successful ownership poll — between `listening` returning
+     * and the readiness probe. A child already dead at that point must be routed through the
+     * child-exit classification on the same tick, never probed for health on ports it no longer
+     * holds: once with both ports owned and the child killed here, once on the occupied-port
+     * collision where the child dies on its own.
+     */
+    @Test
+    fun `a child exit after a successful port-ownership snapshot skips the health probe and classifies the child log`() {
+        assertPostSnapshotExitAfterBothPortsBoundSkipsHealthProbe()
+        assertPostSnapshotPortCollisionExitClassifiesChildLog()
+    }
+
     private fun assertRetryBudgetIsExact() {
         val loopback = InetAddress.getByName(LOOPBACK)
         ServerSocket(0, 1, loopback).use { first ->
@@ -344,6 +358,116 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         childExitedInHook.get() shouldBe true
         err.message shouldContain "the jar died during boot"
         err.message shouldContain "datapipelines.jwt.secret is missing (set DATAPIPELINES_JWT_SECRET)"
+    }
+
+    /**
+     * A complete two-port ownership snapshot is followed by the child's exit: `awaitHealthy` must
+     * classify it on the SAME tick — no `/health` probe, no extra poll, no retry on the non-port
+     * exit — and the thrown diagnostic must carry the exit code and the child's own log.
+     */
+    private fun assertPostSnapshotExitAfterBothPortsBoundSkipsHealthProbe() {
+        var attempts = 0
+        var chosenPorts = 0 to 0
+        val retries = mutableListOf<PackagedApp.RetryEvent>()
+        val polls = AtomicInteger(0)
+        val snapshotPoll = AtomicInteger(0)
+        val attemptAtSnapshot = AtomicInteger(0)
+        val observedSnapshot = AtomicReference<Set<Int>>(emptySet())
+        val exitedCode = AtomicInteger(0)
+        val healthProbes = AtomicInteger(0)
+        leavesNoLog {
+            val err =
+                shouldThrow<IllegalStateException> {
+                    PackagedApp
+                        .boot(
+                            choosePorts = {
+                                attempts++
+                                PackagedApp.freePorts().also { chosenPorts = it }
+                            },
+                            onRetry = retries::add,
+                            beforeHealthProbe = { healthProbes.incrementAndGet() },
+                            afterSocketTableRead = { child, ports, deadlineMs ->
+                                val poll = polls.incrementAndGet()
+                                val completeSnapshot =
+                                    ports.containsAll(setOf(chosenPorts.first, chosenPorts.second)) &&
+                                        snapshotPoll.compareAndSet(0, poll)
+                                if (completeSnapshot) {
+                                    attemptAtSnapshot.set(attempts)
+                                    observedSnapshot.set(ports)
+                                    child.destroyForcibly()
+                                    val remainingMs = deadlineMs - System.currentTimeMillis()
+                                    check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                                        "post-snapshot exit: child did not exit before awaitHealthy deadline (remainingMs=$remainingMs)"
+                                    }
+                                    exitedCode.set(child.exitValue())
+                                }
+                            },
+                        ).close()
+                }
+            snapshotPoll.get() shouldBeGreaterThanOrEqual 1
+            observedSnapshot.get() shouldBe setOf(chosenPorts.first, chosenPorts.second)
+            withClue("/health probes sent after child exited post-snapshot") { healthProbes.get() shouldBe 0 }
+            polls.get() shouldBe snapshotPoll.get()
+            attempts shouldBe attemptAtSnapshot.get()
+            retries.size shouldBe attempts - 1
+            val diedDuringBoot =
+                "the jar died during boot (attempt ${attemptAtSnapshot.get()}/${PackagedApp.MAX_BOOT_ATTEMPTS}, " +
+                    "exit=${exitedCode.get()},"
+            err.message shouldContain diedDuringBoot
+            err.message shouldContain "Tomcat started on port ${chosenPorts.first}"
+        }
+    }
+
+    /**
+     * An occupied-port launch whose ownership poll succeeds before the child dies on the collision:
+     * `awaitHealthy` must classify the exit on poll 1 — no probe, no second tick — and the child's
+     * own "already in use" diagnostic, matched port and exit code stay in the thrown error.
+     */
+    private fun assertPostSnapshotPortCollisionExitClassifiesChildLog() {
+        ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { occupied ->
+            val occupiedPort = occupied.localPort
+            var attempts = 0
+            val polls = AtomicInteger(0)
+            val snapshotTaken = AtomicBoolean(false)
+            val childExitedInHook = AtomicBoolean(false)
+            val exitedCode = AtomicInteger(-1)
+            val healthProbes = AtomicInteger(0)
+            leavesNoLog {
+                val err =
+                    shouldThrow<IllegalStateException> {
+                        PackagedApp
+                            .boot(
+                                maxAttempts = 1,
+                                choosePorts = {
+                                    attempts++
+                                    occupiedPort to PackagedApp.freePortDistinctFrom(setOf(occupiedPort))
+                                },
+                                beforeHealthProbe = { healthProbes.incrementAndGet() },
+                                afterSocketTableRead = { child, _, deadlineMs ->
+                                    polls.incrementAndGet()
+                                    if (snapshotTaken.compareAndSet(false, true)) {
+                                        val remainingMs = deadlineMs - System.currentTimeMillis()
+                                        check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                                            "collision exit: child did not exit before awaitHealthy deadline (remainingMs=$remainingMs)"
+                                        }
+                                        exitedCode.set(child.exitValue())
+                                        childExitedInHook.set(true)
+                                    }
+                                },
+                            ).close()
+                    }
+                snapshotTaken.get() shouldBe true
+                childExitedInHook.get() shouldBe true
+                healthProbes.get() shouldBe 0
+                polls.get() shouldBe 1
+                attempts shouldBe 1
+                exitedCode.get() shouldBe 1
+                err.message shouldContain "the jar failed to bind free ports after 1 attempts"
+                err.message shouldContain "matchedPort=$occupiedPort"
+                err.message shouldContain "Port $occupiedPort was already in use"
+                err.message shouldContain "exit=1"
+            }
+        }
     }
 
     /** [boot] must fail with [failure] itself, on one attempt, with nothing suppressed by its cleanup and no log left. */
@@ -603,6 +727,15 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
             ) : BootOutcome
         }
 
+        /** [boot]'s test seams, bundled so one attempt's hooks travel together. */
+        private class BootSeams(
+            val afterLogAllocated: () -> Unit = {},
+            val afterProcessLaunched: (Process) -> Unit = {},
+            val beforeSocketTableRead: (Process, Long) -> Unit = { _, _ -> },
+            val afterSocketTableRead: (Process, Set<Int>, Long) -> Unit = { _, _, _ -> },
+            val beforeHealthProbe: () -> Unit = {},
+        )
+
         companion object {
             private const val TCP_LISTEN = "0A"
             private const val HEX = 16
@@ -638,11 +771,21 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 afterLogAllocated: () -> Unit = {},
                 afterProcessLaunched: (Process) -> Unit = {},
                 beforeSocketTableRead: (Process, Long) -> Unit = { _, _ -> },
+                afterSocketTableRead: (Process, Set<Int>, Long) -> Unit = { _, _, _ -> },
+                beforeHealthProbe: () -> Unit = {},
             ): PackagedApp {
                 require(maxAttempts >= 1) { "maxAttempts must be at least 1, was $maxAttempts" }
                 // Before any log exists: a missing bootJar is not an attempt.
                 val jarFile = jar()
                 val tempDir = childTempDirectory()
+                val seams =
+                    BootSeams(
+                        afterLogAllocated,
+                        afterProcessLaunched,
+                        beforeSocketTableRead,
+                        afterSocketTableRead,
+                        beforeHealthProbe,
+                    )
                 for (attempt in 1..maxAttempts) {
                     val (appPort, managementPort) = choosePorts()
                     val log = Files.createTempFile("entry-inventory-app", ".log").toFile()
@@ -650,27 +793,17 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                     var transferredToCaller = false
                     var primary: Throwable? = null
                     try {
-                        afterLogAllocated()
+                        seams.afterLogAllocated()
                         val builder = launcher(jarFile, tempDir, log)
                         builder.environment().putAll(environment(appPort, managementPort) + envOverrides)
                         val process = builder.start()
                         launchedProcess = process
-                        afterProcessLaunched(process)
+                        seams.afterProcessLaunched(process)
                         val app = PackagedApp(process, log, appPort, managementPort)
-                        when (val outcome = app.awaitHealthy(beforeSocketTableRead)) {
-                            BootOutcome.Ready -> {
-                                transferredToCaller = true
-                                return app
-                            }
-
-                            is BootOutcome.ChildExited -> {
-                                onRetry(app.retryOrFail(outcome, attempt, maxAttempts))
-                            }
-
-                            is BootOutcome.TimedOut -> {
-                                val tail = outcome.logText.takeLast(LOG_TAIL)
-                                error("the jar did not become healthy in ${BOOT_TIMEOUT_MS / 1000}s — tail:\n$tail")
-                            }
+                        val ready = finishAttempt(app, app.awaitHealthy(seams), attempt, maxAttempts, onRetry)
+                        if (ready != null) {
+                            transferredToCaller = true
+                            return ready
                         }
                     } catch (t: Throwable) {
                         primary = t
@@ -681,6 +814,31 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 }
                 error("unreachable: the last of $maxAttempts attempts either returns its app or throws")
             }
+
+            /**
+             * One attempt's verdict: returns its app when ready, hands a child exit to [onRetry] through
+             * `retryOrFail` for the fresh-port retry, and fails a timeout outright.
+             */
+            private fun finishAttempt(
+                app: PackagedApp,
+                outcome: BootOutcome,
+                attempt: Int,
+                maxAttempts: Int,
+                onRetry: (RetryEvent) -> Unit,
+            ): PackagedApp? =
+                when (outcome) {
+                    BootOutcome.Ready -> app
+
+                    is BootOutcome.ChildExited -> {
+                        onRetry(app.retryOrFail(outcome, attempt, maxAttempts))
+                        null
+                    }
+
+                    is BootOutcome.TimedOut -> {
+                        val tail = outcome.logText.takeLast(LOG_TAIL)
+                        error("the jar did not become healthy in ${BOOT_TIMEOUT_MS / 1000}s — tail:\n$tail")
+                    }
+                }
 
             /**
              * Reaps [process] and deletes [log], each whether or not the other worked. A cleanup failure
@@ -819,37 +977,47 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
 
         /**
          * Waits for the child to own both ports and answer `/health`. Ownership comes first: while
-         * another process holds [appPort], a request there would reach that process.
+         * another process holds [appPort], a request there would reach that process. A child that has
+         * exited by the time the poll returns is classified on the SAME tick, before any probe: a dead
+         * child's ports cannot vouch for it.
          */
-        private fun awaitHealthy(beforeSocketTableRead: (Process, Long) -> Unit): BootOutcome {
+        private fun awaitHealthy(seams: BootSeams): BootOutcome {
             val deadline = System.currentTimeMillis() + BOOT_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
-                val ownedPorts = pollOwnedPorts(deadline, beforeSocketTableRead)
-                if (ownedPorts == null) {
+                val ownedPorts = pollOwnedPorts(deadline, seams)
+                if (ownedPorts == null || !process.isAlive) {
                     process.waitFor(STOP_WAIT_S, TimeUnit.SECONDS)
                     return BootOutcome.ChildExited(process.exitValue(), logText())
                 }
-                if (appPort in ownedPorts && managementPort in ownedPorts && answersUp()) return BootOutcome.Ready
+                if (appPort in ownedPorts && managementPort in ownedPorts && answersUp(seams.beforeHealthProbe)) {
+                    return BootOutcome.Ready
+                }
                 Thread.sleep(POLL_MS)
             }
             return BootOutcome.TimedOut(logText())
         }
 
-        private fun answersUp(): Boolean = runCatching { get("http://127.0.0.1:$appPort/health") }.getOrNull()?.contains("UP") == true
+        private fun answersUp(beforeHealthProbe: () -> Unit): Boolean {
+            beforeHealthProbe()
+            return runCatching { get("http://127.0.0.1:$appPort/health") }.getOrNull()?.contains("UP") == true
+        }
 
         private fun logText(): String = runCatching { log.readText() }.getOrDefault("")
 
         /**
          * The ports the child listens on now, or null when it has exited, which can happen between the
-         * liveness check and the read of its `/proc` tables. A read that fails on a LIVE child is a real error.
+         * liveness check and the read of its `/proc` tables. A read that fails on a LIVE child is a real
+         * error. [BootSeams.afterSocketTableRead] observes each successful snapshot before it returns.
          */
         private fun pollOwnedPorts(
             deadlineMs: Long,
-            beforeSocketTableRead: (Process, Long) -> Unit,
+            seams: BootSeams,
         ): Set<Int>? {
             if (!process.isAlive) return null
             return try {
-                listening { beforeSocketTableRead(process, deadlineMs) }.map { it.second }.toSet()
+                val ports = listening { seams.beforeSocketTableRead(process, deadlineMs) }.map { it.second }.toSet()
+                seams.afterSocketTableRead(process, ports, deadlineMs)
+                ports
             } catch (e: IOException) {
                 // /proc can go before the JVM's reaper has seen the exit.
                 if (process.waitFor(1, TimeUnit.SECONDS) || !process.isAlive) return null
