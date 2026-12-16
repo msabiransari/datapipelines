@@ -1,6 +1,8 @@
 package co.datapipelines.application.promotion
 
+import co.datapipelines.dependencies.ExtensionAdapterConfig
 import co.datapipelines.dependencies.ExtensionReleaseWrite
+import co.datapipelines.dependencies.ExtensionStorageAdapterFactory
 import co.datapipelines.dependencies.ExtensionStorageBridge
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableStoragePort
@@ -150,46 +152,48 @@ class StandardVersionedAdapter<T : Any>(
 
     companion object {
         /**
+         * Returns an [ExtensionStorageAdapterFactory] backed by [StandardVersionedAdapter] over [bridge] so test
+         * extension modules never import application, Spring or JDBC types while exercising exact standard adapter semantics.
+         */
+        fun factoryForBridge(bridge: ExtensionStorageBridge): ExtensionStorageAdapterFactory =
+            object : ExtensionStorageAdapterFactory {
+                override fun <T : Any> create(config: ExtensionAdapterConfig<T>): PromotableStoragePort<T> =
+                    forExtensionBridge(bridge, config)
+            }
+
+        /**
          * Wraps a neutral [ExtensionStorageBridge] with [StandardVersionedAdapter] so test extension modules never
          * import application, Spring or JDBC types while exercising the exact standard adapter save semantics.
          */
-        @Suppress("LongParameterList") // neutral bridge adapter wiring typed codec and validation hooks
         fun <T : Any> forExtensionBridge(
-            conflictCode: String,
             bridge: ExtensionStorageBridge,
-            identityOf: (OwnerScope, T) -> ScopedObjectKey,
-            versionOf: (T) -> Int,
-            nameOf: (T) -> String,
-            displayNameOf: (T) -> String,
-            decode: (ByteArray) -> T,
-            encode: (T) -> ByteArray,
-            validate: (OwnerScope, T) -> Unit,
+            config: ExtensionAdapterConfig<T>,
         ): StandardVersionedAdapter<T> =
             StandardVersionedAdapter(
                 Callbacks(
-                    conflictCode = conflictCode,
+                    conflictCode = config.conflictCode,
                     listStoredObjects = bridge::listObjects,
                     listReleasedVersions = bridge::listReleasedVersions,
-                    readReleased = { scope, key, version -> bridge.readReleasedBytes(scope, key, version)?.let(decode) },
+                    readReleased = { scope, key, version -> bridge.readReleasedBytes(scope, key, version)?.let(config.decode) },
                     existsByName = bridge::existsByName,
                     findStoredVersion = bridge::findStoredVersion,
                     findPointer = bridge::findPointer,
                     resolvePinTarget = bridge::resolvePinTarget,
-                    identityOf = identityOf,
-                    versionOf = versionOf,
-                    validateDefinition = validate,
+                    identityOf = config.identityOf,
+                    versionOf = config.versionOf,
+                    validateDefinition = config.validate,
                     lockForSave = bridge::lockForSave,
                     insertImmutable = { ctx, definition, expectedHash ->
-                        val key = identityOf(ctx.scope, definition)
+                        val key = config.identityOf(ctx.scope, definition)
                         bridge.insertReleased(
                             ExtensionReleaseWrite(
                                 scope = ctx.scope,
                                 key = key,
-                                name = nameOf(definition),
-                                displayName = displayNameOf(definition),
-                                version = versionOf(definition),
+                                name = config.nameOf(definition),
+                                displayName = config.displayNameOf(definition),
+                                version = config.versionOf(definition),
                                 bodyHash = expectedHash,
-                                payloadBytes = encode(definition),
+                                payloadBytes = config.encode(definition),
                                 actorId = ctx.actorId,
                             ),
                         )

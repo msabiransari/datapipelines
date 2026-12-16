@@ -8,6 +8,7 @@ import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.Node
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.Resolution
 import co.datapipelines.dependencies.Selector

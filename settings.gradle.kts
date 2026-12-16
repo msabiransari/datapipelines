@@ -27,6 +27,7 @@ include(
     ":modules:graph",
     ":modules:js-rendered",
     ":modules:dependency-contract",
+    ":modules:promotion-test-family",
     ":modules:authorization",
     ":modules:persistence",
     ":modules:log-capture",

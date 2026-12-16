@@ -14,10 +14,10 @@ interface PromotableExtensionTestSpi {
     fun declaration(): PromotableFamilyDescriptor
 
     /**
-     * Creates the extension family's [PromotableFamily] backed by neutral [storage] callbacks wrapped by the harness
-     * (for example, `StandardVersionedAdapter<T>` over PostgreSQL or an in-memory test store).
+     * Creates the extension family's [PromotableFamily] whose storage port is constructed through [storageFactory]
+     * (wired by the harness to `StandardVersionedAdapter<T>` over in-memory or PostgreSQL storage).
      */
-    fun createFamily(storage: ExtensionStorageBridge): PromotableFamily<*>
+    fun createFamily(storageFactory: ExtensionStorageAdapterFactory): PromotableFamily<*>
 
     /** Creates the extension family's dependency-graph [FamilyDescriptor] over the same [storage] callbacks. */
     fun createGraphDescriptor(storage: ExtensionStorageBridge): FamilyDescriptor<*>
@@ -27,6 +27,23 @@ interface PromotableExtensionTestSpi {
      * table DDL (provisioned outside product Flyway by the test harness) and deterministic fixture records.
      */
     fun fixtureSpec(): ExtensionFixtureSpec
+}
+
+/** Typed callbacks supplied by an extension family so the harness can wrap storage with `StandardVersionedAdapter`. */
+data class ExtensionAdapterConfig<T : Any>(
+    val conflictCode: String,
+    val identityOf: (OwnerScope, T) -> ScopedObjectKey,
+    val versionOf: (T) -> Int,
+    val nameOf: (T) -> String,
+    val displayNameOf: (T) -> String,
+    val decode: (ByteArray) -> T,
+    val encode: (T) -> ByteArray,
+    val validate: (OwnerScope, T) -> Unit,
+)
+
+/** Factory provided by the generic test harness to instantiate `StandardVersionedAdapter<T>` without coupling the extension module. */
+interface ExtensionStorageAdapterFactory {
+    fun <T : Any> create(config: ExtensionAdapterConfig<T>): PromotableStoragePort<T>
 }
 
 /**

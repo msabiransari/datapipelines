@@ -131,7 +131,11 @@ class PromotionFamilyCompletenessTest {
             val spi = loadedSpis.single()
             val bridge = EmptyExtensionStorageBridge()
             val extDecl = spi.declaration()
-            val extFamily = spi.createFamily(bridge)
+            val extFamily =
+                spi.createFamily(
+                    co.datapipelines.application.promotion.StandardVersionedAdapter
+                        .factoryForBridge(bridge),
+                )
             val extGraph = spi.createGraphDescriptor(bridge)
             val extended =
                 PromotableFamilyRegistry.assemble(
@@ -637,16 +641,7 @@ class PromotionFamilyCompletenessTest {
             lookupKey: String,
         ) = null
 
-        override fun insertReleased(
-            scope: co.datapipelines.dependencies.OwnerScope,
-            key: co.datapipelines.dependencies.ScopedObjectKey,
-            name: String,
-            displayName: String,
-            version: Int,
-            bodyHash: String,
-            payloadBytes: ByteArray,
-            actorId: UUID,
-        ): Boolean = false
+        override fun insertReleased(write: co.datapipelines.dependencies.ExtensionReleaseWrite): Boolean = false
 
         override fun setPointerIfNone(
             scope: co.datapipelines.dependencies.OwnerScope,

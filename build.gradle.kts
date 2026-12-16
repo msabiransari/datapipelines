@@ -148,6 +148,9 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // datasource/API/schedule identities never get a permanent pipeline-specific home. An entry here is the change
     // a reviewer must refuse; DependencyContractBoundaryTest fences the import side.
     ":modules:dependency-contract" to emptySet(),
+    // #1290 P01a — layer 1, TEST-ONLY: synthetic rank-7 promotion extension fixture (module-structure §5.27).
+    // Depends ONLY on dependency-contract; every edge INTO it is a `testImplementation` (testOnlyModules below).
+    ":modules:promotion-test-family" to setOf(":modules:dependency-contract"),
     // #1284 — layer 0, the pure authorization contracts. Only integration test sources consume the baseline.
     ":modules:authorization" to emptySet(),
     // #985 (js-rendered charts record §5.1, F1) — layer 0: the chart engine, plain JavaScript resources run in
@@ -320,11 +323,13 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:js-rendered",
         // #756 — test-only: the shared log capture (module-structure §5.23).
         ":modules:log-capture",
+        // #1290 — test-only: synthetic rank-7 promotion extension fixture (module-structure §5.27).
+        ":modules:promotion-test-family",
     ),
     // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
     // identity-statement filter. `typesystem` supplies the supported presentation locale registry at startup.
     ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
-    ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture", ":modules:authorization", ":modules:application"),
+    ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family"),
     // #987 — test-only `js-rendered` (module-structure §5.12): the page's engine files compared with the module's own bytes,
     // and Node's emitted results for the identity guard on the page (its `jsRenderedTestData` configuration).
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered"),
@@ -412,7 +417,7 @@ val verifyModuleDependencies = tasks.register("verifyModuleDependencies") {
     // on a production classpath. Snapshotted here like `declared`, with the SAME exclusion: only the
     // Kover plugin's own self-edge in its exact plumbing configurations is skipped — a cross-module
     // `kover(project(":modules:log-capture"))` is still a violation.
-    val testOnlyModules = setOf(":modules:log-capture")
+    val testOnlyModules = setOf(":modules:log-capture", ":modules:promotion-test-family")
     val nonTestEdgesIntoTestOnly: List<String> = subprojects
         .filter { it.buildFile.exists() }
         .flatMap { sub ->
