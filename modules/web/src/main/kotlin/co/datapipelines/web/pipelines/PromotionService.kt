@@ -206,10 +206,11 @@ class PromotionService(
         require(selection.values.any { it.isNotEmpty() }) { "promote() needs at least one ticked name" }
         try {
             val inventory = client.inventory(workspaceName)
-            val target = PromotionWireBridge.fromWire(inventory)
             val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
-            planner.checkPosture(target, selection)
+            // The target's posture first, from two values: a refused press converts none of the rows that target chose to send.
+            planner.checkPosture(inventory.authoringEnabled, inventory.promotionSteps, selection)
             val planning = planner.deadlineOf(deadline)
+            val target = planner.withinDeadline(planning) { PromotionWireBridge.fromWire(inventory, planning) }
             val portableKeys = registry?.portableKeys ?: PromotionFamilies.ALL
             val (sourceRows, rows) =
                 planner.withinDeadline(planning) {

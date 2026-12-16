@@ -18,7 +18,9 @@ import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
 import co.datapipelines.pipeline.PipelineReleaseService
@@ -171,38 +173,23 @@ class ReleaseConfiguration {
         DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor()
 
     /**
-     * Every descriptor bean, one registry; a duplicate, a stray undeclared descriptor, or a declared extension missing
-     * its descriptor fails the context at startup.
+     * The dependency graph's registry: the projection of the ONE startup-validated [PromotableFamilyRegistry] (#1290 P01a
+     * A1). Only a context that assembles no promotion at all (a slice of this configuration) validates its descriptor beans
+     * here, against the System declarations and the extensions that bring a declaration AND a provider.
      */
     @Bean
     fun dependencyFamilyRegistry(
         descriptors: List<FamilyDescriptor<*>>,
-        extensionDeclarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
-    ): FamilyRegistry {
-        val extensionDeclarations = extensionDeclarationsProvider.orderedStream().toList()
-        val duplicateExtensions = extensionDeclarations.groupBy { it.key }.filterValues { it.size > 1 }.keys
-        require(duplicateExtensions.isEmpty()) {
-            "duplicate family declaration: ${duplicateExtensions.joinToString { it.wire }}"
-        }
-        val admitted = LinkedHashMap(FamilyKey.PRODUCTION)
-        extensionDeclarations.forEach { decl ->
-            val existing = admitted[decl.key]
-            if (existing != null) {
-                require(existing == decl.capabilities) {
-                    "family ${decl.key} declares ${decl.capabilities}, conflicting with built-in $existing"
-                }
-            } else {
-                admitted[decl.key] = decl.capabilities
-            }
-        }
-        val descriptorKeys = descriptors.mapTo(HashSet()) { it.key }
-        val missingExtensions = extensionDeclarations.map { it.key }.filter { it !in descriptorKeys }
-        require(missingExtensions.isEmpty()) {
-            "declared family missing graph descriptor: ${missingExtensions.joinToString { it.wire }}"
-        }
-        val label = if (extensionDeclarations.isEmpty()) "production" else "declared"
-        return FamilyRegistry.assemble(descriptors, admitted, label)
-    }
+        promotableRegistry: ObjectProvider<PromotableFamilyRegistry>,
+        declarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
+        providersProvider: ObjectProvider<PromotableFamily<*>>,
+    ): FamilyRegistry =
+        promotableRegistry.getIfAvailable()?.toGraphRegistry()
+            ?: GraphSliceRegistry.assemble(
+                descriptors,
+                declarationsProvider.orderedStream().toList(),
+                providersProvider.orderedStream().toList(),
+            )
 
     /**
      * The release planning deadline (#786 §E.3; owner ruling 2026-11-08, 868 review R1-4 option 1): every plan opens a

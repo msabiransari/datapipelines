@@ -13,6 +13,7 @@ import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.Resolution
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.TransferClassification
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 
@@ -141,7 +142,9 @@ internal class PromotionPlanWalk(
                 clock.tick(Phase.WALK)
                 it.version == rel.version
             }
-        val snapshot = read { input.source.snapshot(rel.obj.family, state.name, rel.version, input.deadline) }
+        // A System family's graph address is its name; any other registered family's is its encoded logical key.
+        val address = if (ReleaseFamily.fromWireOrNull(rel.obj.family.wire) != null) state.name else state.ref.id
+        val snapshot = read { input.source.snapshot(rel.obj.family, address, rel.version, input.deadline) }
         val reach = Reach(state.key, rel.version, release.name)
         val nodeOf = nodeIndex(snapshot)
         val root = nodeOf(snapshot.roots.single())

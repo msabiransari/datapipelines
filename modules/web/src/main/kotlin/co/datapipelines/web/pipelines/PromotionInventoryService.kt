@@ -62,7 +62,7 @@ class PromotionInventoryService(
             workspace = workspaceName,
             pipelines = pipelineEntries(workspaceId),
             templates = templateEntries(workspaceId),
-            datasources = datasources.listVisible(workspaceId = workspaceId).map { it.name }.sorted(),
+            datasources = datasourceNames(workspaceId),
             parameterSets = parameterSetEntries(workspaceId),
             visualizations = artifactEntries(visualizations.currentVersions(workspaceId)),
             dashboards = artifactEntries(dashboards.currentVersions(workspaceId)),
@@ -76,6 +76,9 @@ class PromotionInventoryService(
             lakeTableStates = true,
         )
     }
+
+    /** The names of the datasources [workspaceId] may use here, sorted: what a release's local requirements are met from. */
+    fun datasourceNames(workspaceId: UUID): List<String> = datasources.listVisible(workspaceId = workspaceId).map { it.name }.sorted()
 
     /** The workspace id behind [workspaceName], for callers that then read it directly. */
     fun workspaceIdOf(workspaceName: String): UUID = contextFor(workspaceName).id

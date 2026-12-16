@@ -3,13 +3,17 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
+import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.StoredObjectSummary
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 
 /**
  * Neutral target stored-release row projected from any inventory source (legacy [PromotionWire.Inventory] bridge or
@@ -71,6 +75,7 @@ data class TargetInventoryProjection(
  * #1291 (P01b) replaces this bridge with the typed v1 envelope. Until then, any family outside the six legacy wire arms
  * fails preflight explicitly before any push and is never silently dropped.
  */
+@Suppress("TooManyFunctions") // every translation between the engine's shapes and the legacy six-field wire, in one place
 object PromotionWireBridge {
     val LEGACY_WIRE_FAMILIES: Set<FamilyKey> =
         linkedSetOf(
@@ -82,23 +87,30 @@ object PromotionWireBridge {
             FamilyKey.API_ENDPOINT,
         )
 
-    /** Projects a legacy [PromotionWire.Inventory] into a family-keyed [TargetInventoryProjection]. */
-    fun fromWire(inventory: PromotionWire.Inventory): TargetInventoryProjection {
+    /**
+     * Projects a legacy [PromotionWire.Inventory] into a family-keyed [TargetInventoryProjection]. Every converted row counts
+     * one unit of [PromotionPlanDeadline.Phase.ROWS] on [clock]: the target chooses how many it sends.
+     */
+    fun fromWire(
+        inventory: PromotionWire.Inventory,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): TargetInventoryProjection {
         val stored = inventory.storedReleases
         val byFamily = LinkedHashMap<FamilyKey, List<TargetStoredRelease>>()
         val supported = LinkedHashSet<FamilyKey>()
         val level = inventory.promotionSteps ?: 0
 
         if (stored != null) {
-            putLegacyArm(byFamily, supported, FamilyKey.TEMPLATE, stored.templates)
-            putLegacyArm(byFamily, supported, FamilyKey.PARAMETER_SET, stored.parameterSets)
-            putLegacyArm(byFamily, supported, FamilyKey.PIPELINE, stored.pipelines)
-            putLegacyArm(byFamily, supported, FamilyKey.VISUALIZATION, stored.visualizations)
-            putLegacyArm(byFamily, supported, FamilyKey.DASHBOARD, stored.dashboards)
+            putLegacyArm(byFamily, supported, FamilyKey.TEMPLATE, stored.templates, clock)
+            putLegacyArm(byFamily, supported, FamilyKey.PARAMETER_SET, stored.parameterSets, clock)
+            putLegacyArm(byFamily, supported, FamilyKey.PIPELINE, stored.pipelines, clock)
+            putLegacyArm(byFamily, supported, FamilyKey.VISUALIZATION, stored.visualizations, clock)
+            putLegacyArm(byFamily, supported, FamilyKey.DASHBOARD, stored.dashboards, clock)
             if (level >= PromotionWire.API_PROMOTION_STEPS && stored.endpoints != null) {
                 supported += FamilyKey.API_ENDPOINT
                 byFamily[FamilyKey.API_ENDPOINT] =
                     stored.endpoints.map { row ->
+                        clock.tick(PromotionPlanDeadline.Phase.ROWS)
                         val routeKey =
                             EndpointMethod.of(row.method)?.let { EndpointRouteKey.of(it, row.path) }
                                 ?: "${row.method} ${row.path}"
@@ -219,6 +231,70 @@ object PromotionWireBridge {
         )
     }
 
+    /**
+     * The single-string identity the engine and the legacy wire name an object by: the one component of a single-key family
+     * (a UUID, a template's name), an API's route key, and the reversible encoding of any other composite key.
+     */
+    fun legacyIdOf(
+        family: FamilyKey,
+        key: LogicalObjectKey,
+    ): String {
+        if (key.components.size == 1) return key.components.single()
+        val method = if (family == FamilyKey.API_ENDPOINT) EndpointMethod.of(key.components[1]) else null
+        return if (method != null) EndpointRouteKey.of(method, key.components[0]) else key.encode()
+    }
+
+    /** The logical key behind a [legacyIdOf] identity: a composite key's encoding decoded, any other id as it stands. */
+    fun logicalKeyOf(id: String): LogicalObjectKey = LogicalObjectKey.decodeOrNull(id) ?: LogicalObjectKey.of(id)
+
+    /** One inventory summary as the engine's row; an API's display name stays unset (its id and name are the route). */
+    fun releaseRowOf(summary: StoredObjectSummary): StoredReleaseRow =
+        StoredReleaseRow(
+            id = summary.legacyId,
+            name = summary.name,
+            displayName = summary.displayName.takeUnless { summary.family == FamilyKey.API_ENDPOINT },
+            newestVersion = summary.newestVersion,
+            newestHash = summary.newestHash,
+            pointer = summary.pointer.wire,
+            currentVersion = summary.currentVersion,
+            keyComponents = summary.key.key.components,
+        )
+
+    /** The legacy wire's API rows of [summaries], legacy routes included; none for any other family. */
+    fun endpointRowsOf(
+        family: FamilyKey,
+        summaries: List<StoredObjectSummary>,
+    ): List<StoredEndpointReleaseRow> {
+        if (family != FamilyKey.API_ENDPOINT) return emptyList()
+        return summaries.map {
+            val (path, method) = it.key.key.components
+            StoredEndpointReleaseRow(path, method, it.legacy, it.newestVersion, it.newestHash, it.pointer.wire, it.currentVersion)
+        }
+    }
+
+    /**
+     * One generic [entry] as a legacy step entry: its codec document, the [legacyMembers] the document does not carry (an
+     * older receiver was always sent them; no receiver reads them) and its `pins` rows.
+     */
+    fun toLegacyEntry(
+        entry: GenericStepEntry,
+        legacyMembers: JsonNode? = null,
+    ): ObjectNode {
+        val node = PromotionPayloadJson.read(entry.payloadBytes)
+        legacyMembers?.properties()?.forEach { (name, value) -> if (!node.has(name)) node.set<JsonNode>(name, value) }
+        val pins = node.putArray("pins")
+        entry.pins.forEach { pin ->
+            pins
+                .addObject()
+                .put("family", pin.family.wire)
+                .put("key", pin.key)
+                .put("version", pin.version)
+                .put("id", pin.id)
+                .put("body_hash", pin.bodyHash)
+        }
+        return node
+    }
+
     /** Extracts a legacy [ApiRoute] when a row belongs to `api_endpoint` and carries `(path, method)` components. */
     fun routeFromComponents(
         family: FamilyKey,
@@ -247,11 +323,13 @@ object PromotionWireBridge {
         supported: MutableSet<FamilyKey>,
         family: FamilyKey,
         rows: List<PromotionWire.StoredRelease>?,
+        clock: PromotionPlanDeadline,
     ) {
         if (rows == null) return
         supported += family
         byFamily[family] =
             rows.map { row ->
+                clock.tick(PromotionPlanDeadline.Phase.ROWS)
                 TargetStoredRelease(
                     family = family,
                     key = LogicalObjectKey.of(row.id),
@@ -265,9 +343,7 @@ object PromotionWireBridge {
             }
     }
 
-    private fun endpointWireRow(
-        row: co.datapipelines.application.endpoints.StoredEndpointReleaseRow,
-    ): PromotionWire.StoredEndpointRelease =
+    private fun endpointWireRow(row: StoredEndpointReleaseRow): PromotionWire.StoredEndpointRelease =
         PromotionWire.StoredEndpointRelease(row.path, row.method, row.newestVersion, row.newestHash, row.pointer, row.currentVersion)
 
     private fun wireRow(row: StoredReleaseRow): PromotionWire.StoredRelease =

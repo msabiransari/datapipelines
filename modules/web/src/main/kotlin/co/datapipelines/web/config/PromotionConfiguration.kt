@@ -1,27 +1,16 @@
 package co.datapipelines.web.config
 
-import co.datapipelines.application.promotion.BuiltInPromotableFamilies
-import co.datapipelines.application.promotion.DashboardPromotableFamily
-import co.datapipelines.application.promotion.EndpointPromotableFamily
-import co.datapipelines.application.promotion.ParameterSetPromotableFamily
-import co.datapipelines.application.promotion.PipelinePromotableFamily
-import co.datapipelines.application.promotion.TemplatePromotableFamily
-import co.datapipelines.application.promotion.VisualizationPromotableFamily
 import co.datapipelines.auth.ApiKeyService
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
-import co.datapipelines.dependencies.FamilyRegistry
-import co.datapipelines.dependencies.PromotableFamily
-import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.pipelines.EndpointPromotion
-import co.datapipelines.web.pipelines.PipelineImportService
 import co.datapipelines.web.pipelines.PromotableViews
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
@@ -30,11 +19,11 @@ import co.datapipelines.web.pipelines.PromotionSourceReads
 import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
-import co.datapipelines.web.templates.TemplateImportService
+import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
 import io.micrometer.core.instrument.MeterRegistry
-import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Import
 import org.springframework.core.env.Environment
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -54,6 +43,7 @@ import org.springframework.transaction.support.TransactionTemplate
  * deployment that has not yet renamed the variable keeps promoting under its own name.
  */
 @Configuration
+@Import(PromotionFamilyConfiguration::class)
 class PromotionConfiguration {
     @Bean
     // A DI factory's arity is the container's business: every parameter is a bean the inventory genuinely
@@ -87,57 +77,12 @@ class PromotionConfiguration {
         )
 
     /**
-     * P01a (#1290) — the ONE unified promotion & release family registry, assembled explicitly from the eight built-in
-     * System declarations/providers (six portable + schedule/datasource local-only) plus any explicitly declared
-     * extension contributions, validated 1-to-1 before map construction and checked against [FamilyRegistry].
+     * #523 (promotion-tree-walk R10, §A, §E) — one grouped stored-release read per registered portable
+     * family, through its storage port: the target's `stored_releases` and the source projection the listing, the lens and
+     * the planner read. ONE bean for both roles.
      */
     @Bean
-    @Suppress("LongParameterList") // composition root wiring the six built-in repositories and explicit extensions
-    fun promotableFamilyRegistry(
-        templates: TemplateRepository,
-        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
-        pipelines: PipelineRepository,
-        visualizations: co.datapipelines.visualization.VisualizationRepository,
-        dashboards: co.datapipelines.visualization.DashboardRepository,
-        endpoints: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
-        transfer: co.datapipelines.visualization.ArtifactTransferService,
-        graphRegistry: FamilyRegistry,
-        extensionDeclarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
-        extensionFamiliesProvider: ObjectProvider<PromotableFamily<*>>,
-    ): PromotableFamilyRegistry {
-        val extensionDeclarations = extensionDeclarationsProvider.orderedStream().toList()
-        val extensionFamilies = extensionFamiliesProvider.orderedStream().toList()
-        val declarations = BuiltInPromotableFamilies.ALL + extensionDeclarations
-        val providers: List<PromotableFamily<*>> =
-            listOf(
-                TemplatePromotableFamily(templates),
-                ParameterSetPromotableFamily(parameterSets, templates),
-                PipelinePromotableFamily(pipelines, templates),
-                VisualizationPromotableFamily(visualizations, templates, transfer),
-                DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, transfer),
-                EndpointPromotableFamily(endpoints, pipelines),
-            ) + BuiltInPromotableFamilies.localOnlyProviders() + extensionFamilies
-        val graphDescriptors = graphRegistry.keys.mapNotNull { graphRegistry[it] }
-        return PromotableFamilyRegistry.assemble(declarations, providers, graphDescriptors, requireBuiltIns = true)
-    }
-
-    /**
-     * #523 (promotion-tree-walk R10, §A, §E) — the five grouped stored-release reads (level 2: and the API's, the
-     * sixth): the target's `stored_releases` and the source projection the listing, the lens and the planner read. ONE
-     * bean for both roles.
-     */
-    @Bean
-    @Suppress("LongParameterList")
-    fun promotionStoredReleases(
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
-        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
-        visualizations: co.datapipelines.visualization.VisualizationRepository,
-        dashboards: co.datapipelines.visualization.DashboardRepository,
-        endpoints: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
-        registry: PromotableFamilyRegistry,
-    ): PromotionStoredReleases =
-        PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, endpoints, registry)
+    fun promotionStoredReleases(registry: PromotableFamilyRegistry): PromotionStoredReleases = PromotionStoredReleases(registry)
 
     /**
      * The receiver. Its `TransactionTemplate` is built over the injected
@@ -177,58 +122,12 @@ class PromotionConfiguration {
         )
 
     /**
-     * #523 (promotion-tree-walk R7) — one step port per promotion family (level 2: the API's too, through
-     * [EndpointPromotion]), each over that family's own import code. The
-     * pipeline port carries the 140 release-check gate (one shared runner); the set port the #302 validation.
+     * The API family's web adapter (level 2), over the receiver-only import. Here, beside [endpointPromotion], because that
+     * import is handed to nothing else.
      */
     @Bean
-    @Suppress("LongParameterList")
-    fun promotionStepFamilies(
-        pipelineImportService: PipelineImportService,
-        templateImportService: TemplateImportService,
-        pipelines: co.datapipelines.pipeline.PipelineRepository,
-        templates: co.datapipelines.templates.TemplateRepository,
-        checkRunner: co.datapipelines.application.checks.PipelineCheckRunner,
-        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
-        parameterSets: co.datapipelines.parameters.ParameterSetService,
-        parameterSetRepository: co.datapipelines.parameters.ParameterSetRepository,
-        visualizationRepository: co.datapipelines.visualization.VisualizationRepository,
-        visualizations: co.datapipelines.visualization.VisualizationService,
-        dashboardRepository: co.datapipelines.visualization.DashboardRepository,
-        dashboards: co.datapipelines.visualization.DashboardService,
-        transfer: co.datapipelines.visualization.ArtifactTransferService,
-        releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
-        // level 2 — the API family's port, over the receiver-only import.
-        endpointPromotion: EndpointPromotion,
-        registry: PromotableFamilyRegistry,
-    ): co.datapipelines.web.pipelines.PromotionStepFamilies {
-        val builtInPorts =
-            listOf(
-                co.datapipelines.web.pipelines
-                    .TemplateStepPort(templateImportService, templates),
-                co.datapipelines.web.pipelines
-                    .ParameterSetStepPort(parameterSetPromotion, parameterSets, parameterSetRepository),
-                co.datapipelines.web.pipelines
-                    .PipelineStepPort(pipelineImportService, pipelines, checkRunner),
-                co.datapipelines.web.pipelines
-                    .VisualizationStepPort(visualizationRepository, visualizations, transfer, releaseRules),
-                co.datapipelines.web.pipelines
-                    .DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
-                endpointPromotion.stepPort(),
-            )
-        val builtInKeys = builtInPorts.mapTo(HashSet()) { it.family }
-        val extensionPorts =
-            registry.portable
-                .filter { it.descriptor.key !in builtInKeys }
-                .map {
-                    co.datapipelines.web.pipelines.PromotionStepFamilies
-                        .portFor(it)
-                }
-        return co.datapipelines.web.pipelines.PromotionStepFamilies(
-            builtInPorts + extensionPorts,
-            registry.portableKeys.toSet(),
-        )
-    }
+    fun endpointWebAdapter(endpointPromotion: EndpointPromotion): PromotionWebFamilyAdapter =
+        PromotionWebFamilyAdapter(endpointPromotion.stepPort())
 
     /**
      * #194 lane D — the sender's set payloads and the receiver's validation-and-landing, ONE
@@ -316,7 +215,6 @@ class PromotionConfiguration {
         apiKeys: ApiKeyService,
     ): EndpointPromotion =
         EndpointPromotion(
-            versions,
             co.datapipelines.application.endpoints.EndpointPromotionImport(
                 endpoints = endpoints,
                 versions = versions,
@@ -379,57 +277,34 @@ class PromotionConfiguration {
      * the ONE statement ceiling, each statement bounded by `statement-timeout-seconds` and the press's time left.
      */
     @Bean
-    @Suppress("LongParameterList") // a DI factory's arity is the container's business
     fun promotionSourceReads(
         storedReleases: PromotionStoredReleases,
         walk: co.datapipelines.application.dependencies.ReleasePlanningWalk,
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
-        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
-        visualizations: co.datapipelines.visualization.VisualizationRepository,
-        dashboards: co.datapipelines.visualization.DashboardRepository,
         ceiling: co.datapipelines.application.dependencies.PostgresStatementCeiling,
         metadataTransactionManager: PlatformTransactionManager,
         releaseDependencies: ReleaseDependencyProperties,
-        registry: PromotableFamilyRegistry,
     ): PromotionSourceReads =
         PromotionSourceReads(
             storedReleases,
             walk,
-            pipelines,
-            templates,
-            parameterSets,
-            visualizations,
-            dashboards,
             ceiling = ceiling,
             transactions =
                 co.datapipelines.application.dependencies.ReleasePlanningWalk
                     .planningTransaction(metadataTransactionManager),
             statementLimit = releaseDependencies.toPlanningLimits().statementTimeout,
-            registry = registry,
         )
 
     /** #523 (§C) — each planned release as the step entry the receiver reads, `pins` included. */
     @Bean
-    @Suppress("LongParameterList")
     fun promotionStepPayloads(
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
-        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
-        visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
-        dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
-        endpointPromotion: EndpointPromotion,
         registry: PromotableFamilyRegistry,
-    ): PromotionStepPayloads =
-        PromotionStepPayloads(
-            pipelines,
-            templates,
-            parameterSetPromotion,
-            visualizationPromotion,
-            dashboardPromotion,
-            endpointPromotion,
-            registry,
-        )
+        adapters: List<PromotionWebFamilyAdapter>,
+    ): PromotionStepPayloads {
+        val byFamily = adapters.associateBy { it.family }
+        return PromotionStepPayloads(registry) { workspaceId, family, release ->
+            byFamily[family]?.legacyEntry?.invoke(workspaceId, release)
+        }
+    }
 
     @Bean
     @Suppress("LongParameterList")

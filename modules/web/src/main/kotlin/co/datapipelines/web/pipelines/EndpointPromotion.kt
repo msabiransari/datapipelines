@@ -7,18 +7,13 @@ import co.datapipelines.application.endpoints.EndpointPath
 import co.datapipelines.application.endpoints.EndpointPromotionImport
 import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.application.endpoints.EndpointVersionBody
-import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.FamilyKey
-import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.release.StepObject
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.node.ObjectNode
 import java.util.UUID
 
 /**
- * The API as a promotion row (level 2; promotion-tree-walk D4, R8, R10 level 2) — the sender's builder of one API step's
- * entries and the receiver's call into [EndpointPromotionImport], in one place: one subject, what an API entry means on
- * the wire and how the receiver stores it.
+ * The API as a promotion row (level 2; promotion-tree-walk D4, R8, R10 level 2) — the receiver's call into
+ * [EndpointPromotionImport]. The sender's entry is the API family's codec document (`EndpointPromotableFamily`).
  *
  * An API travels as its OWN step, never with its pipeline (O10): one route per step, every RELEASED number above the
  * target's, each entry the stored release at the source's number with its stored hash and ONE `pins` row naming the
@@ -26,46 +21,11 @@ import java.util.UUID
  * its own bindings, and the receiver answers only how many (R9).
  */
 class EndpointPromotion(
-    private val versions: PublishedEndpointVersionRepository,
     /** #786 F.2 — the receiver-only import; constructed for this one collaborator, never a bean. */
     private val importer: EndpointPromotionImport,
     /** R9 — the receiver's two numbers of a created route; it reads bindings and writes none. */
     private val keyCounter: EndpointKeyCount,
 ) {
-    // ---------------------------------------------------------------------------------------
-    // Sender
-    // ---------------------------------------------------------------------------------------
-
-    /**
-     * The entry of release [version] of the route [routeKey] — `pins` NOT included (the payload builder appends them as
-     * for every family): the stored release's number, hash and four hashed fields, `method` written for a GET too. Null
-     * when that version is not RELEASED here (a planning race the press reports as the API's not-found).
-     */
-    fun entryOf(
-        workspaceId: UUID,
-        routeKey: String,
-        version: Int,
-    ): ObjectNode? {
-        val route = EndpointRouteKey.parse(routeKey) ?: return null
-        val stored =
-            versions
-                .findByPath(workspaceId, route.path, version, route.method)
-                ?.second
-                ?.takeIf { it.status == PipelineVersionStatus.RELEASED } ?: return null
-        val entry =
-            PromotionWire.EndpointEntry(
-                path = route.path,
-                method = route.method.name,
-                version = stored.version,
-                bodyHash = stored.bodyHash,
-                pipeline = stored.body.pipelineName,
-                pipelineVersion = stored.body.pipelineVersion,
-                timeoutSeconds = stored.body.timeoutSeconds,
-                description = stored.body.description,
-            )
-        return MAPPER.valueToTree(entry)
-    }
-
     // ---------------------------------------------------------------------------------------
     // Receiver
     // ---------------------------------------------------------------------------------------
@@ -74,8 +34,6 @@ class EndpointPromotion(
     fun stepPort(): PromotionStepPort = EndpointStepPort(importer, keyCounter)
 
     companion object {
-        private val MAPPER = ObjectMapper()
-
         /** `details.reason` of an API number the target holds otherwise: the receiver's, and the sender's rank 8. */
         const val REASON_VERSION_TAKEN = EndpointPromotionImport.REASON_VERSION_TAKEN
 

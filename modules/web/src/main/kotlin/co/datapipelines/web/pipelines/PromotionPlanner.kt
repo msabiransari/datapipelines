@@ -11,7 +11,6 @@ import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.TransferClassification
-import co.datapipelines.parameters.ParameterErrorCodes
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
@@ -120,19 +119,11 @@ object PromotionFamilies {
             else -> throw IllegalArgumentException("not a legacy wire promotion family: $family")
         }
 
+    /** The family's refusal of a stored number holding other content, from its declaration. */
     fun conflictCode(
         family: FamilyKey,
         registry: PromotableFamilyRegistry? = null,
-    ): String =
-        when (family) {
-            FamilyKey.TEMPLATE -> PipelineErrorCodes.Template.VERSION_CONFLICT
-            FamilyKey.PARAMETER_SET -> ParameterErrorCodes.VERSION_CONFLICT
-            FamilyKey.PIPELINE -> PipelineErrorCodes.Import.VERSION_CONFLICT
-            FamilyKey.VISUALIZATION -> co.datapipelines.visualization.VisualizationErrorCodes.VERSION_CONFLICT
-            FamilyKey.DASHBOARD -> co.datapipelines.visualization.DashboardErrorCodes.VERSION_CONFLICT
-            FamilyKey.API_ENDPOINT -> PipelineErrorCodes.Endpoint.VERSION_CONFLICT
-            else -> descriptorOf(family, registry)?.conflictErrorCode ?: "${errorPrefix(family, registry)}.version.conflict"
-        }
+    ): String = requireNotNull(descriptorOf(family, registry)) { "not a promotion family: $family" }.conflictCode()
 
     fun notFound(
         family: FamilyKey,
@@ -302,13 +293,19 @@ class PromotionPlanner(
     }
 
     /** R4.1 — the target's posture, from target projection alone. */
-    @Suppress("ThrowsCount")
     fun checkPosture(
         target: TargetInventoryProjection,
         selection: Map<FamilyKey, List<String>> = emptyMap(),
+    ) = checkPosture(target.authoringEnabled, target.promotionSteps, selection)
+
+    /** The same refusals from the target's two posture values alone: no inventory row is read or converted for them. */
+    @Suppress("ThrowsCount") // one refusal per posture rule, in R4.1's order
+    fun checkPosture(
+        authoringEnabled: Boolean,
+        steps: Int?,
+        selection: Map<FamilyKey, List<String>>,
     ) {
-        if (target.authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
-        val steps = target.promotionSteps
+        if (authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
         if (steps == null || steps < 1) throw PromotionRefusals.stepsUnsupported(required = 1, reported = steps)
         if (selection[FamilyKey.API_ENDPOINT].orEmpty().isNotEmpty() && steps < PromotionWire.API_PROMOTION_STEPS) {
             throw PromotionRefusals.stepsUnsupported(required = PromotionWire.API_PROMOTION_STEPS, reported = steps)
@@ -319,7 +316,7 @@ class PromotionPlanner(
     fun checkPosture(
         inventory: PromotionWire.Inventory,
         selection: Map<FamilyKey, List<String>> = emptyMap(),
-    ) = checkPosture(PromotionWireBridge.fromWire(inventory), selection)
+    ) = checkPosture(inventory.authoringEnabled, inventory.promotionSteps, selection)
 
     fun deadlineOf(deadline: Deadline): PromotionPlanDeadline = PromotionPlanDeadline(deadline, planDeadlineSeconds, observer)
 
@@ -372,7 +369,12 @@ class PromotionPlanner(
                     linkedMapOf("family" to family.wire),
                 )
             }
+            // By name and by id: two composite keys may read alike as a name, never as their encoded key. A name wins.
             val byName = HashMap<String, PromotionRow>()
+            input.rows[family].orEmpty().forEach { row ->
+                clock.tick(Phase.SELECTION)
+                byName.putIfAbsent(row.id, row)
+            }
             input.rows[family].orEmpty().forEach { row ->
                 clock.tick(Phase.SELECTION)
                 byName[row.name] = row

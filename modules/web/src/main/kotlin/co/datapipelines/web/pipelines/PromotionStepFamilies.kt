@@ -7,14 +7,9 @@ import co.datapipelines.application.dependencies.template.TemplateReleaseProvide
 import co.datapipelines.application.dependencies.visualization.VisualizationReleaseProvider
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.ScannedVersion
-import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.FamilyKey
-import co.datapipelines.dependencies.LogicalObjectKey
-import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableFamily
-import co.datapipelines.dependencies.SaveContext
-import co.datapipelines.dependencies.SaveOutcome
-import co.datapipelines.dependencies.ScopedObjectKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.parameters.ParameterSetExport
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
@@ -44,6 +39,7 @@ import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.parameters.ParameterSetPromotion
 import co.datapipelines.web.templates.TemplateImportService
+import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
 
 /** One pin as a body names it and as a `pins` row's three ordering members name it (§A, R7.2). */
@@ -191,6 +187,8 @@ data class KeyCount(
 class PromotionStepFamilies(
     ports: List<PromotionStepPort>,
     expectedFamilies: Set<FamilyKey> = PromotionFamilies.ALL.toSet(),
+    /** The families these ports were validated against; null only in a directly built test over the six built-in ports. */
+    val registry: PromotableFamilyRegistry? = null,
 ) {
     private val byFamily: Map<FamilyKey, PromotionStepPort>
 
@@ -208,8 +206,26 @@ class PromotionStepFamilies(
     fun of(family: FamilyKey): PromotionStepPort = byFamily.getValue(family)
 
     companion object {
+        /**
+         * The receiver's ports for exactly [registry]'s portable families: each of [adapters] is one family's own, a family
+         * without one is served by its storage port ([PromotableFamilyStepPort]). An adapter for a family the registry does
+         * not hold, and a legacy-wire family without its adapter, refuse startup.
+         */
+        fun assemble(
+            adapters: List<PromotionWebFamilyAdapter>,
+            registry: PromotableFamilyRegistry,
+        ): PromotionStepFamilies {
+            val adapted = adapters.mapTo(LinkedHashSet()) { it.family }
+            val stray = adapted.filterNot(registry::isPortable)
+            require(stray.isEmpty()) { "web adapter for an unregistered portable family: ${stray.joinToString { it.wire }}" }
+            val missing = PromotionWireBridge.LEGACY_WIRE_FAMILIES.filter { registry.isPortable(it) && it !in adapted }
+            require(missing.isEmpty()) { "legacy-wire family missing its web adapter: ${missing.joinToString { it.wire }}" }
+            val generic = registry.portable.filter { it.descriptor.key !in adapted }.map { portFor(it) }
+            return PromotionStepFamilies(adapters.map { it.port } + generic, registry.portableKeys.toSet(), registry)
+        }
+
         /** Builds a generic [PromotionStepPort] over any [PromotableFamily] backed by `StandardVersionedAdapter`. */
-        fun <T : Any> portFor(promotable: PromotableFamily<T>): PromotionStepPort = PromotableFamilyStepPort(promotable)
+        fun <T : Any> portFor(promotable: PromotableFamily<T>): PromotableFamilyStepPort<T> = PromotableFamilyStepPort(promotable)
 
         /** The level-1 family of a [ReleaseFamily] a body pins. */
         fun familyOf(family: ReleaseFamily): FamilyKey = PromotionFamilies.ALL.single { it.wire == family.wire }
@@ -224,135 +240,14 @@ class PromotionStepFamilies(
 }
 
 /**
- * Generic [PromotionStepPort] adapter over any [PromotableFamily] backed by its `PromotableStoragePort`
- * (for example `StandardVersionedAdapter<T>`). Used by test extensions and future families without engine edits.
+ * One built-in family's contribution to the web layer (#1290 P01a A3): its receiver [port], and the members its LEGACY wire
+ * entry carries beside the codec document ([legacyEntry]; null where the document is the whole entry).
  */
-class PromotableFamilyStepPort<T : Any>(
-    private val promotable: PromotableFamily<T>,
-) : PromotionStepPort {
-    override val family: FamilyKey = promotable.descriptor.key
-
-    private val storage = checkNotNull(promotable.storage) { "portable family '$family' requires a storage port" }
-    private val formatVersion = checkNotNull(promotable.descriptor.highestFormatVersion()) { "portable family '$family' requires a format" }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun StepItem.definition(): T = read as T
-
-    override fun read(
-        workspaceId: UUID,
-        entry: PromotionStepShape.Entry,
-    ): StepItem {
-        val bytes =
-            co.datapipelines.pipeline.PipelineJson
-                .objectMapper()
-                .writeValueAsBytes(entry.body)
-        val definition = promotable.decode(bytes, formatVersion, CodecLimits.DEFAULT)
-        val recomputedHash = promotable.digest(definition, formatVersion)
-        val suppliedHash =
-            entry.body
-                .get("body_hash")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-        if (suppliedHash != null && suppliedHash != recomputedHash) {
-            throw ApiException(
-                promotable.descriptor.errorCode("promotion.hash_mismatch"),
-                "Release ${entry.version} of '${promotable.name(definition)}' does not match its recomputed digest.",
-                mapOf("family" to family.wire, "id" to entry.id, "version" to entry.version),
-            )
-        }
-        val scope = OwnerScope.Workspace(workspaceId)
-        val pins = promotable.pins(scope, definition).map { StepPinKey(it.family, it.lookupKey, it.version) }.toSet()
-        return StepItem(entry, recomputedHash, promotable.name(definition), pins, definition)
-    }
-
-    override fun storedVersion(
-        workspaceId: UUID,
-        id: String,
-        version: Int,
-    ): StepStoredVersion? {
-        val scope = OwnerScope.Workspace(workspaceId)
-        return storage.findStoredVersion(scope, scopedKey(scope, id), version)?.let { StepStoredVersion(it.released, it.bodyHash) }
-    }
-
-    override fun storedObject(
-        workspaceId: UUID,
-        id: String,
-    ): StepObject? {
-        val scope = OwnerScope.Workspace(workspaceId)
-        return storage.findPointer(scope, scopedKey(scope, id))?.let { StepObject(it.currentVersion) }
-    }
-
-    override fun identityOf(
-        workspaceId: UUID,
-        key: String,
-    ): String? {
-        val scope = OwnerScope.Workspace(workspaceId)
-        return storage.resolvePinTarget(scope, key)?.key?.encode()
-    }
-
-    override fun precheck(
-        workspaceId: UUID,
-        absent: List<StepItem>,
-        actor: UUID,
-    ): List<StepItem> {
-        if (absent.isEmpty()) return absent
-        val prepared = storage.precheckAbsent(OwnerScope.Workspace(workspaceId), absent.map { it.definition() }, actor)
-        return absent.zip(prepared) { item, prep -> item.copy(prepared = prep) }
-    }
-
-    override fun lockForSave(
-        workspaceId: UUID,
-        ids: Collection<String>,
-    ) {
-        val scope = OwnerScope.Workspace(workspaceId)
-        storage.lockForSave(scope, ids.map { scopedKey(scope, it) })
-    }
-
-    override fun prepareRow(
-        workspaceId: UUID,
-        highest: StepItem,
-        stored: Boolean,
-        actor: UUID,
-    ): Boolean = !stored
-
-    override fun land(
-        workspaceId: UUID,
-        item: StepItem,
-        actor: UUID,
-    ) {
-        val outcome =
-            storage.saveRelease(
-                SaveContext(OwnerScope.Workspace(workspaceId), actor, item.prepared),
-                item.definition(),
-                item.bodyHash,
-            )
-        if (outcome is SaveOutcome.Conflict) {
-            throw ApiException(outcome.code, outcome.message, outcome.details)
-        }
-    }
-
-    override fun conflict(
-        workspaceId: UUID,
-        item: StepItem,
-    ): RuntimeException =
-        ApiException(
-            promotable.descriptor.conflictErrorCode ?: promotable.descriptor.errorCode("version.conflict"),
-            "Version ${item.version} of '${item.name}' conflicts with an existing row on this server.",
-            mapOf("family" to family.wire, "id" to item.id, "version" to item.version),
-        )
-
-    override fun setPointer(
-        workspaceId: UUID,
-        highest: StepItem,
-    ): Boolean {
-        val scope = OwnerScope.Workspace(workspaceId)
-        return storage.setPointerIfNone(scope, scopedKey(scope, highest.id), highest.version)
-    }
-
-    private fun scopedKey(
-        scope: OwnerScope,
-        id: String,
-    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.decodeOrNull(id) ?: LogicalObjectKey.of(id))
+class PromotionWebFamilyAdapter(
+    val port: PromotionStepPort,
+    val legacyEntry: (workspaceId: UUID, release: PlannedRelease) -> JsonNode? = { _, _ -> null },
+) {
+    val family: FamilyKey get() = port.family
 }
 
 /** The template family's step: id = the template's NAME. */

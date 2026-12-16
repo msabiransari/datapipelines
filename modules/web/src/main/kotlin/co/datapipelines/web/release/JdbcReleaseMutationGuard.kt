@@ -74,6 +74,11 @@ class JdbcReleaseMutationGuard(
         family: ReleaseFamily,
     ) = lockWorkspaces(listOf(workspaceId)) { cause -> ReleaseRefusals.busy(family, lockWaitSeconds, cause) }
 
+    override fun acquireWorkspace(
+        workspaceId: UUID,
+        busyCode: String,
+    ) = workspaces(listOf(workspaceId), busyCode)
+
     override fun workspaces(
         workspaceIds: Collection<UUID>,
         busyCode: String,
