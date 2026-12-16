@@ -29,7 +29,7 @@ enum class NodeStatus {
  * The executor's in-flight per-node value (dag-executor.md §7.1) — **internal**: it never crosses
  * the wire; [NodeStats] is its wire-facing projection.
  *
- * [callerResultRef] is a **reference, not data**: the Redis key produced by
+ * [callerResultRef] is a **reference, not data**: the stored result's address, produced by
  * `ResultStore.materialize` (§6.4.2). By the time a `NodeResult` exists the node's source
  * connection and `ResultSet` are already closed — nothing downstream may hold a JDBC cursor.
  */
@@ -43,7 +43,7 @@ data class NodeResult(
     val startedAt: Instant,
     val completedAt: Instant,
     val durationMs: Long,
-    val callerResultRef: String?,
+    val callerResultRef: ResultReference?,
     /**
      * PIPELINE nodes only: the execution the node spawned (design §5 — UI and API link parent
      * node → child execution directly). Null on every other node type.
@@ -103,7 +103,7 @@ data class NodeResult(
             nodeId: String,
             rowsOut: Long,
             startedAt: Instant,
-            callerResultRef: String? = null,
+            callerResultRef: ResultReference? = null,
             bytesOutEstimate: Long = NOT_MEASURED,
             completedAt: Instant = Instant.now(),
             childExecutionId: UUID? = null,

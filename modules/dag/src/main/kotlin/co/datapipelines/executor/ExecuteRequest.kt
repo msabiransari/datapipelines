@@ -208,6 +208,17 @@ data class ExecuteRequest(
      * the executor resolves local policy directly from [pipeline].
      */
     val resolvedResultRetention: ResolvedResultRetention? = null,
+    /**
+     * #1288: the caller, actor, audience, route and operation the surface authorized this run under, bound to its result
+     * for every later read. Null on a run started inside the workspace, whose pins are its own pipeline
+     * ([ResultAccessPins.workspaceRun]).
+     */
+    val resultAccess: ResultAccessPins? = null,
+    /**
+     * #1288: true on every child of a run that computes a reusable result: its scripts get no clock either. The root's own
+     * clock is withheld by the executor, so no surface sets this.
+     */
+    val withoutClock: Boolean = false,
 ) {
     /**
      * #1038: whether this execution reports a failure as a bounded code and metadata only ([BoundedFailure]):
@@ -222,7 +233,7 @@ data class ExecuteRequest(
 /**
  * What one execution produced (§5.2).
  *
- * [resultRef] is the Redis **key** of the stored caller result, or null for a pipeline with no
+ * [resultRef] is the typed [ResultReference] of the stored caller result, or null for a pipeline with no
  * caller node — never data, never a cursor.
  *
  * [warnings] carries the non-fatal type-mapping warnings drained out of every `StageResult`
@@ -236,7 +247,7 @@ data class ExecutionResult(
     val executionId: UUID,
     val status: ExecutionStatus,
     val nodeStats: List<NodeStats>,
-    val resultRef: String?,
+    val resultRef: ResultReference?,
     val startedAt: Instant,
     val completedAt: Instant,
     val durationMs: Long,

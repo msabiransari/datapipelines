@@ -266,6 +266,23 @@ object EndpointPath {
 
     private const val RESULT_SEGMENT = "result"
 
+    /**
+     * Whether the concrete [path] is an instance of [pattern] (#1288): the same number of segments, each literal equal
+     * byte for byte, each variable bound to one non-empty segment. For comparing a request with ONE known route; which
+     * route a request resolves to stays [EndpointMatcher]'s question.
+     */
+    fun covers(
+        pattern: String,
+        path: String,
+    ): Boolean {
+        val expected = pattern.split('/')
+        val actual = path.split('/')
+        return expected.size == actual.size &&
+            expected.zip(actual).all { (wanted, given) ->
+                if (VARIABLE_SEGMENT.matches(wanted)) given.isNotEmpty() else wanted == given
+            }
+    }
+
     @Suppress("ReturnCount") // each §4.1 rule is its own refusal; collapsing them would obscure the grammar
     private fun parseNormalized(
         pattern: String,

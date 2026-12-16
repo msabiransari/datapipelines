@@ -84,6 +84,36 @@ class ExecutorMetrics(
         registry.counter(RESULT_POLICY_REFUSALS, "reason", reason).increment()
     }
 
+    /** `datapipelines.result.computations{scope}` (#1288) — caller results computed, for one execution or as a reusable fill. */
+    fun resultComputed(scope: String) {
+        registry.counter(RESULT_COMPUTATIONS, "scope", scope).increment()
+    }
+
+    /** `datapipelines.result.reuse{outcome}` (#1288) — what each reuse decision ended as; one of the `REUSE_*` values. */
+    fun resultReuse(outcome: String) {
+        registry.counter(RESULT_REUSE, "outcome", outcome).increment()
+    }
+
+    /** `datapipelines.result.reused_bytes` (#1288) — stored bytes served to an execution that did not compute them. */
+    fun resultBytesReused(bytes: Long) {
+        if (bytes > 0) registry.counter(RESULT_REUSED_BYTES).increment(bytes.toDouble())
+    }
+
+    /** `datapipelines.result.page_reads` (#1288) — stored headers and pages read back for a reader. */
+    fun resultPageRead() {
+        registry.counter(RESULT_PAGE_READS).increment()
+    }
+
+    /** `datapipelines.result.expired_reads` (#1288) — authorized reads of content that had expired. */
+    fun resultExpiredRead() {
+        registry.counter(RESULT_EXPIRED_READS).increment()
+    }
+
+    /** `datapipelines.result.source_reads` (#1288) — datasource statements finished by nodes; a hit adds none. */
+    fun resultSourceRead() {
+        registry.counter(RESULT_SOURCE_READS).increment()
+    }
+
     /** `datapipelines.staging.rows` — total rows staged across all executions. */
     fun rowsStaged(rows: Long) {
         registry.counter(STAGING_ROWS).increment(rows.toDouble())
@@ -160,6 +190,20 @@ class ExecutorMetrics(
         const val RESULT_BYTES_WRITTEN = "datapipelines.result.bytes_written"
         const val RESULT_WRITES = "datapipelines.result.writes"
         const val RESULT_POLICY_REFUSALS = "datapipelines.result.policy_refusals"
+        const val RESULT_COMPUTATIONS = "datapipelines.result.computations"
+        const val RESULT_REUSE = "datapipelines.result.reuse"
+        const val RESULT_REUSED_BYTES = "datapipelines.result.reused_bytes"
+        const val RESULT_PAGE_READS = "datapipelines.result.page_reads"
+        const val RESULT_EXPIRED_READS = "datapipelines.result.expired_reads"
+        const val RESULT_SOURCE_READS = "datapipelines.result.source_reads"
+        const val COMPUTED_ISOLATED = "isolated"
+        const val COMPUTED_FILL = "fill"
+        const val REUSE_HIT = "hit"
+        const val REUSE_MISS = "miss"
+        const val REUSE_DENIED = "denied"
+        const val REUSE_GENERATION_CONFLICT = "generation_conflict"
+        const val REUSE_LOOKUP_FAILED = "lookup_failed"
+        const val REUSE_NOT_PUBLISHED = "not_published"
 
         /**
          * `outcome` tag values for [resultWritten].

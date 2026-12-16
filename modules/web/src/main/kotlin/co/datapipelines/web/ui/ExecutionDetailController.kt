@@ -1,18 +1,23 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutorJson
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.StoredResultView
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.CorrelationId
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.api.visibleTo
+import co.datapipelines.web.executions.ResultReaders
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -25,7 +30,7 @@ import java.util.UUID
 class ExecutionDetailController(
     private val executions: ExecutionRepository,
     private val pipelines: PipelineRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrlFactory: ResultUrlFactory,
     private val events: ExecutionEventRepository,
 ) : ShellPage {
@@ -40,12 +45,13 @@ class ExecutionDetailController(
         val record =
             executions.findById(workspaceId, id)?.takeIf { it.visibleTo(principal) }
                 ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found")
+        requireAuthorized(record.executionId, principal)
 
         val pipeline = pipelines.findById(workspaceId, record.pipelineId)
-        val resultKey = resultStore.keyFor(record.executionId)
-        val resultView = resultStore.describe(resultKey)
+        val result = resultOf(record, principal)
+        val resultView = result.view
 
-        val resultState = resultStateOf(record, resultView)
+        val resultState = resultStateOf(record, result)
 
         model.addAttribute("record", record)
         model.addAttribute("pipeline", pipeline)
@@ -89,6 +95,20 @@ class ExecutionDetailController(
         return "executions/detail"
     }
 
+    private fun requireAuthorized(
+        executionId: UUID,
+        principal: AuthenticatedPrincipal,
+    ) {
+        try {
+            results.requireAuthorized(executionId, ResultReaders.screen(principal))
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.EXECUTION_NOT_FOUND) {
+                throw ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found")
+            }
+            throw e
+        }
+    }
+
     /** §8's draft-run derivation for one execution: `started_at < released_at`, or no release. */
     private fun draftRun(
         workspaceId: UUID,
@@ -102,9 +122,33 @@ class ExecutionDetailController(
         return releasedAt == null || record.startedAt.isBefore(releasedAt)
     }
 
+    /** The stored result this reader may see: [view] null when there is none now, [unreadable] when there should be one. */
+    private data class DetailResult(
+        val view: StoredResultView?,
+        val unreadable: Boolean = false,
+    )
+
+    /**
+     * #1288: the run's access pins are judged before its state is shown — a refusal is this page's ordinary 404 — and a
+     * live result that cannot be read whole is "unavailable", never "expired".
+     */
+    private fun resultOf(
+        record: ExecutionRecord,
+        principal: AuthenticatedPrincipal,
+    ): DetailResult =
+        try {
+            DetailResult(results.describe(record.executionId, ResultReaders.screen(principal)))
+        } catch (e: DatapipelinesException) {
+            when (e.code) {
+                PipelineErrorCodes.Result.STORAGE_UNAVAILABLE -> DetailResult(view = null, unreadable = true)
+                PipelineErrorCodes.Result.EXECUTION_NOT_FOUND -> throw ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found")
+                else -> throw e
+            }
+        }
+
     private fun resultStateOf(
         record: ExecutionRecord,
-        resultView: co.datapipelines.executor.StoredResultView?,
+        result: DetailResult,
     ): String =
         when {
             record.status != ExecutionStatus.SUCCESS -> "not-applicable"
@@ -115,7 +159,9 @@ class ExecutionDetailController(
 
             record.resultRowCount == null || record.resultRowCount == 0L -> "no-caller-result"
 
-            resultView != null -> "available"
+            result.unreadable -> "unavailable"
+
+            result.view != null -> "available"
 
             else -> "expired"
         }

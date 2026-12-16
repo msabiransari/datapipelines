@@ -11,6 +11,7 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
@@ -179,7 +180,7 @@ class ResultSettingsMcpToolTest {
             pipelines = fixture.pipelineService,
             executor = fixture.executor,
             executions = fixture.executions,
-            resultStore = fixture.resultStore,
+            results = ownedResults(fixture.resultStore),
             resultUrls = ResultUrlFactory.RELATIVE,
             launcher = fixture.launcher,
             resultConfig = config,
@@ -218,11 +219,18 @@ class ResultSettingsMcpToolTest {
         val execId = UUID.randomUUID()
         val expiresAt = Instant.parse("2026-12-16T12:00:00Z")
         val view = storedView(execId, expiresAt)
-        every { resultStore.keyFor(execId) } returns "dp:result:$execId"
-        every { resultStore.describe("dp:result:$execId") } returns view
+        every { resultStore.describe(ResultReference.ExecutionSpecific(execId)) } returns view
         every { launcher.releaseNeverStarted(any(), any(), any()) } just Runs
         coEvery { executor.execute(any<ExecuteRequest>()) } returns
-            ExecutionResult(execId, ExecutionStatus.SUCCESS, emptyList(), "dp:result:$execId", Instant.EPOCH, Instant.EPOCH, 5L)
+            ExecutionResult(
+                execId,
+                ExecutionStatus.SUCCESS,
+                emptyList(),
+                ResultReference.ExecutionSpecific(execId),
+                Instant.EPOCH,
+                Instant.EPOCH,
+                5L,
+            )
         every { executions.findById(workspaceId, execId) } returns executionRecord(execId)
         return ExecuteFixture(parsed.name, execId, expiresAt, pipelineService, executor, executions, resultStore, launcher)
     }
@@ -232,8 +240,7 @@ class ResultSettingsMcpToolTest {
         expiresAt: Instant,
     ): StoredResultView =
         StoredResultView(
-            key = "dp:result:$execId",
-            executionId = execId,
+            reference = ResultReference.ExecutionSpecific(execId),
             schema = listOf(ColumnSchema("n", LogicalType.INTEGER)),
             firstPage = listOf(listOf(1)),
             totalRows = 1L,

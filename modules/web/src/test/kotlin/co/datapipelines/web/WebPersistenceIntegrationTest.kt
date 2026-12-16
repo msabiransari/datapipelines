@@ -26,6 +26,7 @@ import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.config.RateLimitProperties
 import co.datapipelines.web.executions.ResultCursor
 import co.datapipelines.web.metrics.WebMetrics
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.ratelimit.RateLimitFilter
 import co.datapipelines.web.ratelimit.RedisRateLimiter
 import co.datapipelines.web.sse.BatchedEventRecorder
@@ -552,7 +553,13 @@ class WebPersistenceIntegrationTest {
         )
         executions.complete(executionId, ExecutionStatus.SUCCESS, Instant.now(), 1L, "[]", null, null, 5L, 100L)
 
-        val cursor = ResultCursor(executions, store, ResultConfig(pageSizeRows = 2, pageMaxRows = 10), WebMetrics(SimpleMeterRegistry()))
+        val cursor =
+            ResultCursor(
+                executions,
+                ownedResults(store),
+                ResultConfig(pageSizeRows = 2, pageMaxRows = 10),
+                WebMetrics(SimpleMeterRegistry()),
+            )
         val principal =
             co.datapipelines.auth.AuthenticatedPrincipal(
                 userId,
@@ -571,7 +578,7 @@ class WebPersistenceIntegrationTest {
         page["has_more"] shouldBe true
 
         val out = java.io.ByteArrayOutputStream()
-        cursor.writeCsv(cursor.readable(executionId, principal), out)
+        cursor.openCsv(cursor.readable(executionId, principal)).writeTo(out)
         val lines = out.toString(Charsets.UTF_8).lines().filter { it.isNotBlank() }
         lines.size shouldBe 6 // header + 5 rows
         lines[0] shouldBe "n,label,big"

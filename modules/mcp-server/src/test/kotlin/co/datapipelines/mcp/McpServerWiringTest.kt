@@ -87,7 +87,7 @@ class McpServerWiringTest {
                 co.datapipelines.templates.TemplateUsageService(templates, pipelines),
                 McpFixtures.EVERYTHING_LENS,
             ),
-            PipelineExecuteTool(service, executor, executions, resultStore, resultUrls),
+            PipelineExecuteTool(service, executor, executions, ownedResults(resultStore), resultUrls),
             PipelinesExecuteNodeTool(
                 co.datapipelines.templates.NodeSqlResolver(pipelines, templates, engines, co.datapipelines.pipeline.OrgContext.DEFAULTS),
                 datasources,
@@ -107,7 +107,7 @@ class McpServerWiringTest {
             SqlProbeTool(datasources, co.datapipelines.datasources.SqlProbe(datasources, nodeQueryTimeoutSeconds = 60)),
             ExecutionsListTool(executions),
             ExecutionsGetTool(executions),
-            ExecutionsGetResultTool(executions, resultStore, resultUrls, ResultConfig()),
+            ExecutionsGetResultTool(executions, ownedResults(resultStore), resultUrls, ResultConfig()),
             ExecutionsCancelTool(executions, mockk(), mockk()),
             CalculatorsListTool(co.datapipelines.pipeline.OrgContext.DEFAULTS),
             CalculatorsGetTool(),

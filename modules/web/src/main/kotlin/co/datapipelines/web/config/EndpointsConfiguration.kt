@@ -34,8 +34,8 @@ import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ResultConfig
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.EndpointVersionConsumers
@@ -49,6 +49,7 @@ import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.web.bootstrap.DemoManagedEndpointKey
 import co.datapipelines.web.endpoints.CaptureRecorders
+import co.datapipelines.web.endpoints.EndpointOriginAuthorizer
 import co.datapipelines.web.endpoints.MutationRequestRules
 import co.datapipelines.web.endpoints.PublishedEndpointServeService
 import co.datapipelines.web.endpoints.PublishedExecutionPagingService
@@ -312,15 +313,16 @@ class EndpointsConfiguration {
     @Bean
     fun executionMetadataProjection(
         pipelines: PipelineRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
-    ): ExecutionMetadataProjection = ExecutionMetadataProjection(pipelines, resultStore, resultUrls)
+    ): ExecutionMetadataProjection = ExecutionMetadataProjection(pipelines, results, resultUrls)
 
     /**
      * Keys v2 A16/B3 — the business-path paging read, reached THROUGH the serve catch-all; see
      * [PublishedExecutionPagingService] for why it is not a mapping of its own.
      */
     @Bean
+    @Suppress("LongParameterList") // composition root for published execution paging
     fun publishedExecutionPagingService(
         executions: ExecutionRepository,
         cursor: ResultCursor,
@@ -329,8 +331,24 @@ class EndpointsConfiguration {
         authorizer: EndpointAuthorizer,
         bindings: EndpointKeyBindingRepository,
         mutationOrigins: PublishedMutationOrigins,
+        registry: EndpointRegistry,
     ): PublishedExecutionPagingService =
-        PublishedExecutionPagingService(executions, cursor, visibility, metadata, authorizer, bindings, mutationOrigins)
+        PublishedExecutionPagingService(executions, cursor, visibility, metadata, authorizer, bindings, mutationOrigins, registry)
+
+    /** Live endpoint authority for result settlement and reading. */
+    @Bean
+    @Suppress("LongParameterList") // composition root for live endpoint authority
+    fun endpointOriginAuthorizer(
+        registry: EndpointRegistry,
+        endpoints: PublishedEndpointRepository,
+        versions: PublishedEndpointVersionRepository,
+        pipelines: PipelineRepository,
+        keys: ApiKeyRepository,
+        grants: EndpointGrants,
+        workspaceLiveness: WorkspaceLiveness,
+        authoring: AuthoringGuard,
+    ): EndpointOriginAuthorizer =
+        EndpointOriginAuthorizer(registry, endpoints, versions, pipelines, keys, grants, workspaceLiveness, authoring)
 
     /** #1039 — the durable reservation + origin store of published mutations (Metadata DB §4.61). */
     @Bean
@@ -354,9 +372,9 @@ class EndpointsConfiguration {
     /** #1039 — the published-mutation terminal table, one shaping for first answers and retries. */
     @Bean
     fun publishedMutationAnswers(
-        resultStore: ResultStore,
+        results: ExecutionResults,
         urls: PublishedMutationUrls,
-    ): PublishedMutationAnswers = PublishedMutationAnswers(resultStore, urls)
+    ): PublishedMutationAnswers = PublishedMutationAnswers(results, urls)
 
     /** #1039 — the polling rule of a mutation-started run: only through its initiating grant. */
     @Bean
@@ -465,7 +483,7 @@ class EndpointsConfiguration {
         readOnlyRule: ReadOnlyPipelineRule,
         pipelines: PipelineService,
         runner: RecordingExecutionRunner,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         resultConfig: ResultConfig,
         endpointsProperties: EndpointsProperties,
@@ -479,6 +497,8 @@ class EndpointsConfiguration {
         grants: EndpointGrants,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         executorMetrics: co.datapipelines.executor.ExecutorMetrics,
+        executorConfig: co.datapipelines.executor.ExecutorConfig,
+        originAuthorizer: EndpointOriginAuthorizer,
     ): PublishedEndpointServeService =
         PublishedEndpointServeService(
             registry = registry,
@@ -489,7 +509,7 @@ class EndpointsConfiguration {
             readOnlyRule = readOnlyRule,
             pipelines = pipelines,
             runner = runner,
-            resultStore = resultStore,
+            results = results,
             resultUrls = resultUrls,
             resultConfig = resultConfig,
             endpointsProperties = endpointsProperties,
@@ -501,6 +521,8 @@ class EndpointsConfiguration {
             grants = grants,
             resultRetentionPolicy = resultRetentionPolicy,
             executorMetrics = executorMetrics,
+            recordConfirmation = Duration.ofSeconds(executorConfig.lifecycleWriteTimeoutSeconds.toLong()),
+            originAuthorizer = originAuthorizer,
         )
 
     private fun timeoutBounds(properties: EndpointsProperties) =

@@ -176,7 +176,8 @@ class UiConfig {
         pipelineNames: PipelineNames,
         pipelines: co.datapipelines.pipeline.PipelineRepository,
         actorNames: ActorNames,
-    ): ExecutionHistoryBrowseModel = ExecutionHistoryBrowseModel(executions, pipelineNames, pipelines, actorNames)
+        results: co.datapipelines.executor.ExecutionResults,
+    ): ExecutionHistoryBrowseModel = ExecutionHistoryBrowseModel(executions, pipelineNames, pipelines, actorNames, results)
 
     /** 097 §C: the admin user table's row model, shared by the page and the partial. */
     @Bean

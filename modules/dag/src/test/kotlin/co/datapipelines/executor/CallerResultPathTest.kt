@@ -243,9 +243,14 @@ class CallerResultPathTest {
         private val delegate: InMemoryResultStore = InMemoryResultStore(),
     ) : ResultStore by delegate {
         override fun describe(
-            key: String,
+            reference: ResultReference,
             firstPageRows: Int?,
         ): StoredResultView? = null
+
+        override fun verifyComplete(
+            reference: ResultReference,
+            firstPageRows: Int?,
+        ): StoredResultView? = describe(reference, firstPageRows)
 
         override suspend fun materialize(
             executionId: UUID,

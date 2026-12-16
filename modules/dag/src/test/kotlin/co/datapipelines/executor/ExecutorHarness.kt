@@ -43,6 +43,9 @@ class ExecutorHarness(
     resultBudgetTracker: ResultBudgetTracker = ResultBudgetTracker.NONE,
     /** #1287 — the emitter the executor is given, over the recording one; the recording one by default. */
     emitterOver: (RecordingEmitter) -> EventEmitter = { it },
+    /** #1288 — where a run is bound to its content, and the policy that may share it; neither by default. */
+    resultBindings: ResultBindings = ResultBindings.EXECUTION_OWNED,
+    resultSharing: ResultSharing = ResultSharing.NONE,
 ) : Closeable {
     val emitter = RecordingEmitter(emitterFailsOn)
     val flags = InMemoryCancellationFlags()
@@ -78,6 +81,8 @@ class ExecutorHarness(
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 
     override fun close() {

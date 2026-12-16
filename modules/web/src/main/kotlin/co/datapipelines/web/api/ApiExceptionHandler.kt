@@ -6,6 +6,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.templates.BindFailure
 import co.datapipelines.typesystem.CauseChain
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.executions.BrokenDownloadException
 import com.fasterxml.jackson.core.exc.StreamConstraintsException
 import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.exc.MismatchedInputException
@@ -319,6 +320,13 @@ class ApiExceptionHandler {
             ),
         )
     }
+
+    /**
+     * Part of the body is already out (#1288), so no envelope can be sent: one appended to the rows would end a short
+     * file as a complete `200`. Rethrowing leaves it unresolved, and the container drops the connection.
+     */
+    @ExceptionHandler(BrokenDownloadException::class)
+    fun onBrokenDownload(error: BrokenDownloadException): ResponseEntity<ApiErrorResponse> = throw error
 
     /**
      * The backstop. Nothing reaches a client as a container error page.

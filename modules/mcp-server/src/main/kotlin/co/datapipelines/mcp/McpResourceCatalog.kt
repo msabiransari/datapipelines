@@ -4,7 +4,9 @@ import co.datapipelines.application.lens.LensedView
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.Permission
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.mcp.docs.DocSet
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.templates.TemplateService
@@ -58,6 +60,7 @@ class McpResourceCatalog(
     private val clock: Clock = Clock.systemUTC(),
     /** 242a — the served manual: the docs listing enumerates the rendered set's documents. */
     private val docSet: DocSet,
+    private val results: ExecutionResults? = null,
 ) {
     /**
      * The page addressed by [cursor], or the first page when it is null.
@@ -254,12 +257,14 @@ class McpResourceCatalog(
     ): List<McpSchema.Resource> {
         val since = clock.instant().minus(EXECUTION_WINDOW)
         val workspaceId = ctx.principal.requireWorkspace().id
-        val candidates =
+        val fetch: (Int, Int) -> List<ExecutionRecord> = { lim, off ->
             if (ctx.principal.holds(Permission.EXECUTION_READ_ALL)) {
-                executions.findAll(workspaceId, limit = limit, offset = offset)
+                executions.findAll(workspaceId, limit = lim, offset = off)
             } else {
-                executions.findVisible(workspaceId, ctx.principal.userId, limit = limit, offset = offset)
+                executions.findVisible(workspaceId, ctx.principal.userId, limit = lim, offset = off)
             }
+        }
+        val candidates = results?.authorizedPage(ctx.resultReader(), offset, limit, fetch) ?: fetch(limit, offset)
         return candidates
             .filter { it.startedAt.isAfter(since) && it.visibleTo(ctx, Permission.EXECUTION_READ) }
             .map {

@@ -236,6 +236,9 @@ class FlywayMigrationIntegrationTest {
                 // #1286 (V73) — write recovery and access transitions: write_transitions, write_transition_fences,
                 // write_transition_decisions, write_recovery_work (seeded from admitted rows), write_restore_holds.
                 "73|write recovery|true",
+                // #1288 (V74) — durable result references: execution_result_references, and the marker on
+                // pipeline_executions that keeps a missing binding from being read as a legacy result.
+                "74|execution result references|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2388,6 +2391,80 @@ class FlywayMigrationIntegrationTest {
         }
     }
 
+    @Test
+    fun `V74 binds an execution to one stored content, refuses a foreign locator and leaves older rows unmarked`() {
+        query(
+            "SELECT is_nullable || '|' || column_default FROM information_schema.columns WHERE table_schema = 'public' " +
+                "AND table_name = 'pipeline_executions' AND column_name = 'result_reference_required'",
+        ) { it.getString(1) } shouldContainExactly listOf("NO|false")
+        query(
+            "SELECT confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
+                "WHERE conrelid = 'execution_result_references'::regclass AND contype = 'f'",
+        ) { it.getString(1) } shouldContainExactly listOf("pipeline_executions:c")
+        query("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'execution_result_references'::regclass AND NOT tgisinternal") {
+            it.getLong(1)
+        } shouldContainExactly listOf(0L)
+
+        val fill = UUID.randomUUID()
+        val digest = "a1".repeat(32)
+        val shared = "'REUSABLE', 'dp:cache:{$digest}:$fill'"
+        assertSqlChecks(
+            violations =
+                listOf(
+                    // Another execution's content, a fill of another id, a digest that is not 64 lower-case hex digits,
+                    // and an unbraced digest: a binding never points at anything but its own id or the fill it names.
+                    "chk_execution_result_references_locator" to
+                        referenceRow("'EXECUTION_SPECIFIC', 'dp:result:${UUID.randomUUID()}'", "NULL"),
+                    "chk_execution_result_references_locator" to referenceRow(shared, "'${UUID.randomUUID()}'"),
+                    "chk_execution_result_references_locator" to referenceRow(shared, "NULL"),
+                    "chk_execution_result_references_locator" to
+                        referenceRow("'REUSABLE', 'dp:cache:{${digest.uppercase()}}:$fill'", "'$fill'"),
+                    "chk_execution_result_references_locator" to
+                        referenceRow("'REUSABLE', 'dp:cache:$digest:$fill'", "'$fill'"),
+                    "chk_execution_result_references_audience" to referenceRow(shared, "'$fill'", audience = "anyone"),
+                    "chk_execution_result_references_nonblank" to referenceRow(shared, "'$fill'", route = " "),
+                    "chk_execution_result_references_version" to referenceRow(shared, "'$fill'", version = -1),
+                    "chk_execution_result_references_json" to referenceRow(shared, "'$fill'", scope = "[]"),
+                ),
+            accepted = emptyList(),
+        )
+        // Valid in every CHECK, so the refusals above are theirs: only the missing execution stops this row.
+        dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                shouldThrow<SQLException> { stmt.execute(referenceRow(shared, "'$fill'")) }.message.orEmpty() shouldContain
+                    "execution_result_references_execution_id_fkey"
+            }
+        }
+        // V74 chk_executions_result_access_json: non-object JSONB payloads are refused on pipeline_executions.
+        assertSqlChecks(
+            violations =
+                listOf(
+                    "chk_executions_result_access_json" to executionAccessRow("'[]'::jsonb"),
+                    "chk_executions_result_access_json" to executionAccessRow("'\"str\"'::jsonb"),
+                ),
+            accepted = emptyList(),
+        )
+    }
+
+    private fun executionAccessRow(accessJson: String): String =
+        "INSERT INTO public.pipeline_executions (execution_id, root_execution_id, pipeline_id, pipeline_version, status, " +
+            "parameters_json, executed_by, triggered_via, started_at, result_access_json) VALUES " +
+            "(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 'RUNNING', '{}'::jsonb, gen_random_uuid(), " +
+            "'ENDPOINT', now(), $accessJson)"
+
+    private fun referenceRow(
+        kindAndLocator: String,
+        fillId: String,
+        audience: String = "endpoint",
+        route: String = "/orders/{id}",
+        version: Int = 1,
+        scope: String = "{}",
+    ): String =
+        "INSERT INTO public.execution_result_references (execution_id, kind, locator, fill_id, caller_id, actor_id, workspace_id, " +
+            "audience, method, normalized_route, operation_id, operation_version, resource_json, scope_json, revisions_json, " +
+            "attribution_json, expires_at) VALUES (gen_random_uuid(), $kindAndLocator, $fillId, gen_random_uuid(), " +
+            "gen_random_uuid(), gen_random_uuid(), '$audience', 'GET', '$route', 'op', $version, '{}', '$scope', '{}', '{}', now())"
+
     /** One `write_transitions` row as V73's CHECKs see it; every column not named here is valid. */
     private data class V73Row(
         val action: String,
@@ -2490,6 +2567,8 @@ class FlywayMigrationIntegrationTest {
                 "execution_capture_runs",
                 "execution_capture_sessions",
                 "execution_capture_values",
+                // #1288 (V74) — which stored content an execution's caller result is (metadata-db §4.74).
+                "execution_result_references",
                 // #785 (V53) — Iceberg's JdbcCatalog tables, owned by Flyway (metadata-db §4.43–§4.44).
                 "iceberg_namespace_properties",
                 "iceberg_tables",
@@ -2649,6 +2728,9 @@ class FlywayMigrationIntegrationTest {
                 "execution_capture_sessions.uq_execution_capture_sessions_open",
                 "execution_capture_values.execution_capture_values_pkey",
                 "execution_capture_values.idx_execution_capture_values_expires",
+                // #1288 (V74) — the binding's key is its execution; the purge's expiry scan (metadata-db §5).
+                "execution_result_references.execution_result_references_pkey",
+                "execution_result_references.idx_execution_result_references_expiry",
                 // #785 (V53) — the two catalog tables' library PKs; the control row's PK; a lease per (kind, name) and
                 // release by operation; the revision log's per-table walk, per-operation lookup, one current row.
                 "iceberg_namespace_properties.iceberg_namespace_properties_pkey",
@@ -2940,8 +3022,17 @@ class FlywayMigrationIntegrationTest {
                 "chk_execution_capture_sessions_method",
                 "chk_execution_capture_sessions_window",
                 "chk_execution_capture_values_state",
+                // #1288 (V74) — a binding's closed lists, its locator grammar (the execution's own id or one fill), its
+                // object-shaped facts and its non-blank route pin (metadata-db §4.74).
+                "chk_execution_result_references_audience",
+                "chk_execution_result_references_json",
+                "chk_execution_result_references_kind",
+                "chk_execution_result_references_locator",
+                "chk_execution_result_references_nonblank",
+                "chk_execution_result_references_version",
                 // V30 (177, D11): the credential kind behind an execution — 'user' | 'endpoint' | 'server' | NULL.
                 "chk_executions_executed_by_key_kind",
+                "chk_executions_result_access_json",
                 // #798 (V54) — the semantics projection's floors and tags shape (§4.51), then the namespace's name grammar,
                 // description cap, lifecycle stamps and status (§4.48); `c` < `n` < `r`, so both sort before #778's rows.
                 "chk_lake_column_semantics_field",

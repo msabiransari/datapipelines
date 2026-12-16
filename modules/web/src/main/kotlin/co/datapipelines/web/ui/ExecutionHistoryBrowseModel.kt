@@ -2,9 +2,12 @@ package co.datapipelines.web.ui
 
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
+import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.web.executions.ResultReaders
 import org.springframework.ui.Model
 import java.time.Instant
 import java.time.LocalDate
@@ -37,6 +40,7 @@ class ExecutionHistoryBrowseModel(
      */
     private val pipelines: PipelineRepository,
     private val actorNames: ActorNames,
+    private val results: ExecutionResults? = null,
 ) {
     /**
      * Fills [model] with one page of the history [principal] may see, and returns the fragment
@@ -63,33 +67,18 @@ class ExecutionHistoryBrowseModel(
         val page = maxOf(0, offset)
         val after = instantOf(startedAfter, before = false)
         val before = instantOf(startedBefore, before = true)
-        val raw =
+        val fetch: (Int, Int) -> List<ExecutionRecord> = { lim, off ->
             if (isAdmin) {
-                executions.findAll(
-                    workspaceId,
-                    pipelineId,
-                    wanted,
-                    after,
-                    before,
-                    limit = PAGE_SIZE + 1,
-                    offset = page,
-                )
+                executions.findAll(workspaceId, pipelineId, wanted, after, before, limit = lim, offset = off)
             } else {
                 // #9 R3 / #250: own runs PLUS every scheduled run of the workspace — the same
                 // `findVisible` predicate the REST listing reads, so the screen and the API
                 // cannot disagree about what a schedule did. Visibility is decided in SQL and
                 // the page is cut after it.
-                executions.findVisible(
-                    workspaceId,
-                    principal.userId,
-                    pipelineId,
-                    wanted,
-                    after,
-                    before,
-                    limit = PAGE_SIZE + 1,
-                    offset = page,
-                )
+                executions.findVisible(workspaceId, principal.userId, pipelineId, wanted, after, before, limit = lim, offset = off)
             }
+        }
+        val raw = results?.authorizedPage(ResultReaders.screen(principal), page, PAGE_SIZE + 1, fetch) ?: fetch(PAGE_SIZE + 1, page)
 
         val items = raw.take(PAGE_SIZE)
         val hasMore = raw.size > PAGE_SIZE

@@ -200,7 +200,7 @@ class DmlFamilyAdmissionTest {
                 val thrown = runCatching { harness.executor.execute(request) }.exceptionOrNull()
                 (thrown as PipelineExecutionFailed).errorCode shouldBe PipelineErrorCodes.Result.TOO_LARGE
                 customersOf(shop) shouldBe listOf("seed")
-                harness.resultStore.describe(harness.resultStore.keyFor(executionId)) shouldBe null
+                harness.resultStore.describe(ResultReference.ExecutionSpecific(executionId)) shouldBe null
             }
         }
     }

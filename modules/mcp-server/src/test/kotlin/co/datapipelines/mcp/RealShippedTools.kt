@@ -7,7 +7,6 @@ import co.datapipelines.datasources.SchemaIntrospector
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineRepository
@@ -51,7 +50,7 @@ fun realShippedTools(
         introspector = mockk<SchemaIntrospector>(),
         executions = mockk<ExecutionRepository>(),
         executor = mockk<PipelineExecutor>(),
-        resultStore = mockk<ResultStore>(),
+        results = ownedResults(mockk()),
         resultUrls = ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" },
         executorConfig = ExecutorConfig(),
         templateValidator = mockk<TemplateValidator>(),

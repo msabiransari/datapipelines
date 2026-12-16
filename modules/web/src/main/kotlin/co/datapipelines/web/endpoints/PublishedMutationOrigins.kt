@@ -55,8 +55,8 @@ class PublishedMutationOrigins(
                 workspaceLiveness.isActive(origin.workspaceId) &&
                 registry
                     .matcher()
-                    .match(businessPath, origin.method)
-                    ?.endpoint
+                    .matchAll(businessPath, origin.method)
+                    .singleOrNull()
                     ?.id == origin.endpointId &&
                 grants.at(businessPath, principal, origin.workspaceId).mayMutate(origin.endpointId, origin.method)
         if (!granted) throw ApiErrors.executionNotFound(origin.executionId.toString())

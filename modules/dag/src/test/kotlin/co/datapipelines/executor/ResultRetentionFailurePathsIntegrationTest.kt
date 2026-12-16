@@ -184,16 +184,21 @@ class ResultRetentionFailurePathsIntegrationTest {
             val unreadable =
                 object : ResultStore by store {
                     override fun describe(
-                        key: String,
+                        reference: ResultReference,
                         firstPageRows: Int?,
                     ): StoredResultView? =
                         if (reads.incrementAndGet() ==
                             1
                         ) {
-                            store.describe(key, firstPageRows)
+                            store.describe(reference, firstPageRows)
                         } else {
                             throw RedisConnectionFailureException("down")
                         }
+
+                    override fun verifyComplete(
+                        reference: ResultReference,
+                        firstPageRows: Int?,
+                    ): StoredResultView? = describe(reference, firstPageRows)
                 }
             transactional(source, resultStore = unreadable).use { h ->
                 val result = h.executor.execute(request(family(source)))
@@ -271,7 +276,7 @@ class ResultRetentionFailurePathsIntegrationTest {
             tracker.pendingDiscards(workspaceId, 10).shouldBeEmpty()
             tracker.isPendingDiscard(workspaceId, failedId) shouldBe false
             held() shouldBe Held(inflight = 0, retained = 1, charges = 1)
-            store.describe(store.keyFor(controlId)).shouldNotBeNull()
+            store.describe(ResultReference.ExecutionSpecific(controlId)).shouldNotBeNull()
         }
     }
 
@@ -281,9 +286,9 @@ class ResultRetentionFailurePathsIntegrationTest {
             val (servedId, pendingId) = List(2) { harness().use { h -> h.executor.execute(request(listOf(caller()))).executionId } }
             tracker.markPendingDiscard(workspaceId, pendingId)
 
-            store.describe(store.keyFor(pendingId)).shouldBeNull()
-            store.page(store.keyFor(pendingId), 0, 10).shouldBeNull()
-            store.describe(store.keyFor(servedId)).shouldNotBeNull()
+            store.describe(ResultReference.ExecutionSpecific(pendingId)).shouldBeNull()
+            store.page(ResultReference.ExecutionSpecific(pendingId), 0, 10).shouldBeNull()
+            store.describe(ResultReference.ExecutionSpecific(servedId)).shouldNotBeNull()
 
             storedKeys() shouldContainExactlyInAnyOrder keysOf(servedId)
             tracker.pendingDiscards(workspaceId, 10).shouldBeEmpty()

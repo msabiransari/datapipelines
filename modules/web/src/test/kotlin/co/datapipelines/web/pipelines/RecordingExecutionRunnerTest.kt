@@ -10,6 +10,7 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.IdempotencyStore
 import co.datapipelines.executor.NodeStats
 import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.Pipeline
@@ -184,7 +185,7 @@ class RecordingExecutionRunnerTest {
             triggeredVia = trigger,
         )
 
-    private fun result(resultRef: String? = "dp:result:$executionId") =
+    private fun result(resultRef: ResultReference? = ResultReference.ExecutionSpecific(executionId)) =
         ExecutionResult(
             executionId = executionId,
             status = ExecutionStatus.SUCCESS,
@@ -199,8 +200,7 @@ class RecordingExecutionRunnerTest {
         rows: Long = 42,
         bytes: Long = 512,
     ) = StoredResultView(
-        key = "dp:result:$executionId",
-        executionId = executionId,
+        reference = ResultReference.ExecutionSpecific(executionId),
         schema = emptyList(),
         firstPage = emptyList(),
         totalRows = rows,
@@ -253,7 +253,7 @@ class RecordingExecutionRunnerTest {
             val executor = mockk<PipelineExecutor>()
             coEvery { executor.execute(any()) } returns result()
             every { templateEngines.engineFor(workspaceId) } returns mockk()
-            every { resultStore.describe("dp:result:$executionId") } returns view(rows = 42, bytes = 512)
+            every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns view(rows = 42, bytes = 512)
 
             runner(executor).run(request(), workspaceId, ExecutionTrigger.MCP)
 
@@ -273,7 +273,7 @@ class RecordingExecutionRunnerTest {
             coEvery { executor.execute(any()) } returns result()
             every { templateEngines.engineFor(workspaceId) } returns mockk()
             val schema = listOf(ColumnSchema("month", LogicalType.DATE, nullable = false))
-            every { resultStore.describe("dp:result:$executionId") } returns
+            every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns
                 view(rows = 42, bytes = 512).copy(schema = schema)
 
             runner(executor).run(request(), workspaceId, ExecutionTrigger.MCP)
@@ -290,7 +290,7 @@ class RecordingExecutionRunnerTest {
         val executor = mockk<PipelineExecutor>()
         coEvery { executor.execute(any()) } returns result()
         every { templateEngines.engineFor(workspaceId) } returns mockk()
-        every { resultStore.describe("dp:result:$executionId") } returns view(rows = 42, bytes = 512)
+        every { resultStore.describe(ResultReference.ExecutionSpecific(executionId)) } returns view(rows = 42, bytes = 512)
         every { executionRepository.recordResult(executionId, 42L, 512L, emptyList()) } returns false
 
         val warns = emitterWarns { kotlinx.coroutines.runBlocking { runner(executor).run(request(), workspaceId, ExecutionTrigger.MCP) } }

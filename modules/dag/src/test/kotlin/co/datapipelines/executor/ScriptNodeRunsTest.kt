@@ -21,6 +21,7 @@ import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
@@ -597,6 +598,22 @@ class ScriptNodeRunsTest {
             run(node(output = null, contextKey = "stamp"), support(resolved(clockContract, """${'$'}now()""")), ctx)
 
             (ctx.values["stamp"] as String) shouldStartWith "2026-09-24T10:15:30"
+        }
+
+    @Test
+    fun `a reusable computation has no clock, so a script that asks for one fails`() =
+        runBlocking<Unit> {
+            stageOrders(listOf(listOf(1, 1250, "alice")))
+            val clockContract =
+                ScriptContract(
+                    mode = ScriptMode.VALUE,
+                    inputs = mapOf("orders" to ScriptInput.Table(ORDER_COLUMNS)),
+                    output = ScriptOutput.Value(LogicalType.STRING),
+                )
+            val ctx = context().copy(withoutClock = true)
+
+            shouldThrowAny { run(node(output = null, contextKey = "stamp"), support(resolved(clockContract, """${'$'}now()""")), ctx) }
+            ctx.values.containsKey("stamp") shouldBe false
         }
 
     @Test

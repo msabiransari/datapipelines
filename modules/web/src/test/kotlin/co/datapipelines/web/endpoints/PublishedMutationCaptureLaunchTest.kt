@@ -20,10 +20,10 @@ import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionResult
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.endpoints.PublishedEndpointServeService.Outcome
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
@@ -114,7 +114,7 @@ class PublishedMutationCaptureLaunchTest {
             runner = runner,
             reservations = reservations,
             executions = executions,
-            answers = PublishedMutationAnswers(mockk<ResultStore>(relaxed = true), PublishedMutationUrls(null)),
+            answers = PublishedMutationAnswers(ownedResults(mockk(relaxed = true)), PublishedMutationUrls(null)),
             endpointsProperties = EndpointsProperties(),
             audit = NoAudit,
             scope = scope,
@@ -176,7 +176,7 @@ class PublishedMutationCaptureLaunchTest {
                 runner = runner,
                 reservations = reservations,
                 executions = executions,
-                answers = PublishedMutationAnswers(mockk<ResultStore>(relaxed = true), PublishedMutationUrls(null)),
+                answers = PublishedMutationAnswers(ownedResults(mockk(relaxed = true)), PublishedMutationUrls(null)),
                 endpointsProperties = EndpointsProperties(),
                 audit = NoAudit,
                 scope = scope,

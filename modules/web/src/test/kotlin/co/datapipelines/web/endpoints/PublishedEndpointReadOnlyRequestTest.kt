@@ -26,6 +26,7 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.AuthoringGuard
@@ -37,6 +38,7 @@ import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
@@ -125,7 +127,7 @@ class PublishedEndpointReadOnlyRequestTest {
             readOnlyRule = readOnlyRule,
             pipelines = pipelines,
             runner = runner,
-            resultStore = resultStore,
+            results = ownedResults(resultStore),
             resultUrls = { "https://dp.test/api/v1/executions/$it/result" },
             resultConfig = ResultConfig(),
             endpointsProperties = EndpointsProperties(),
@@ -139,13 +141,13 @@ class PublishedEndpointReadOnlyRequestTest {
     @Test
     fun `the serve request is read-only`() {
         val seen = mutableListOf<ExecuteRequest>()
-        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT) } coAnswers {
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
             val sent = firstArg<ExecuteRequest>()
             seen += sent
             succeeded(sent.executionId ?: error("the serve request carries no execution id"))
         }
-        every { resultStore.describe(any()) } returns view()
-        every { resultStore.page(any(), 0, any()) } returns page(UUID.randomUUID())
+        every { resultStore.describe(any(), any()) } returns view()
+        every { resultStore.page(any(), 0, any()) } returns page()
 
         val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)
 
@@ -162,7 +164,7 @@ class PublishedEndpointReadOnlyRequestTest {
             executionId = executionId,
             status = ExecutionStatus.SUCCESS,
             nodeStats = emptyList(),
-            resultRef = "exec:${UUID.randomUUID()}",
+            resultRef = ResultReference.ExecutionSpecific(executionId),
             startedAt = Instant.now(),
             completedAt = Instant.now(),
             durationMs = 5,
@@ -170,8 +172,7 @@ class PublishedEndpointReadOnlyRequestTest {
 
     private fun view(): StoredResultView =
         StoredResultView(
-            key = "exec:x",
-            executionId = UUID.randomUUID(),
+            reference = ResultReference.ExecutionSpecific(UUID.randomUUID()),
             schema = emptyList(),
             firstPage = emptyList(),
             totalRows = 1,
@@ -179,9 +180,8 @@ class PublishedEndpointReadOnlyRequestTest {
             expiresAt = Instant.now().plusSeconds(60),
         )
 
-    private fun page(executionId: UUID): ResultPage =
+    private fun page(): ResultPage =
         ResultPage(
-            executionId = executionId,
             schema = emptyList(),
             rows = listOf(listOf(1)),
             offset = 0,

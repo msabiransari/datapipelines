@@ -5,6 +5,7 @@ import co.datapipelines.executor.RedisResultBudgetTracker
 import co.datapipelines.executor.RedisResultStore
 import co.datapipelines.executor.ResolvedResultRetention
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.pipeline.ResultRetentionProfile
 import co.datapipelines.typesystem.ColumnSchema
@@ -41,12 +42,12 @@ class ResultRetentionStartupCleanupTest {
         val schema = listOf(ColumnSchema("id", LogicalType.INTEGER))
         runBlocking { store.materializeRows(executionId, schema, sequenceOf(listOf(1)), 600L, OperationObserver.NONE, retention) }
         tracker.retainedExecutions(workspaceId, 10) shouldBe listOf(executionId)
-        redis.opsForValue().set("${store.keyFor(executionId)}:meta", "{not json")
+        redis.opsForValue().set("${ResultReference.ExecutionSpecific(executionId).locator}:meta", "{not json")
 
         start(ResultRetentionCleanup(store, tracker))
 
-        redis.hasKey("${store.keyFor(executionId)}:meta") shouldBe false
-        redis.hasKey("${store.keyFor(executionId)}:rows") shouldBe false
+        redis.hasKey("${ResultReference.ExecutionSpecific(executionId).locator}:meta") shouldBe false
+        redis.hasKey("${ResultReference.ExecutionSpecific(executionId).locator}:rows") shouldBe false
         tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
     }
 

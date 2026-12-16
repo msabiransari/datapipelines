@@ -10,11 +10,20 @@ import co.datapipelines.executor.ExecutionEventRecord
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessDecision
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.web.CapturingSseEmitter
 import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.sse.LoggedSseEvent
 import co.datapipelines.web.sse.ReplayRead
 import co.datapipelines.web.sse.SseEventLog
@@ -56,7 +65,7 @@ class ExecutionsControllerTest {
             executions = executions,
             cancellation = cancellation,
             cursor = mockk(),
-            resultStore = mockk(),
+            results = ownedResults(mockk()),
             resultUrls = mockk(),
             streamer = mockk(),
             pipelines = pipelines,
@@ -366,7 +375,7 @@ class ExecutionsControllerTest {
             executions = executions,
             cancellation = cancellation,
             cursor = mockk(),
-            resultStore = mockk(),
+            results = ownedResults(mockk()),
             resultUrls = mockk(),
             streamer =
                 SseLogStreamer(eventLog, JsonMapper.builder().build(), replayScheduler) {
@@ -443,6 +452,89 @@ class ExecutionsControllerTest {
             replayController.events(executionId, MockHttpServletResponse())
         }.code shouldBe "result.execution_not_found"
         verify(exactly = 0) { eventLog.replay(any()) }
+    }
+
+    @Test
+    fun `list filters out policy-denied executions before cutting offset, limit and has_more`() {
+        authenticate(owner)
+        val deniedId = UUID.randomUUID()
+        val allowedId = UUID.randomUUID()
+        val deniedPins =
+            ResultAccessPins(
+                owner,
+                owner,
+                workspaceId,
+                ResultAudience.WORKSPACE,
+                "REST",
+                "/pipelines/{id}/execute",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val allowedPins = deniedPins.copy(policyGranted = false)
+        val denied = record(ExecutionStatus.SUCCESS).copy(executionId = deniedId, resultAccess = deniedPins, resultReferenceRequired = true)
+        val allowed =
+            record(
+                ExecutionStatus.SUCCESS,
+            ).copy(executionId = allowedId, resultAccess = allowedPins, resultReferenceRequired = true)
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = any(), offset = 0) } returns
+            listOf(denied, allowed)
+        val denyingSharing =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: co.datapipelines.executor.ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): co.datapipelines.executor.ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: co.datapipelines.executor.ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: co.datapipelines.executor.ExecutionResultBinding,
+                    reader: co.datapipelines.executor.ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: co.datapipelines.executor.ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+            }
+        val filteredResults =
+            ExecutionResults(
+                mockk(),
+                ResultBindings.EXECUTION_OWNED,
+                ResultRetentionPolicy(ResultConfig()),
+                sharing = denyingSharing,
+            )
+        val filteredController =
+            ExecutionsController(
+                executions = executions,
+                cancellation = cancellation,
+                cursor = mockk(),
+                results = filteredResults,
+                resultUrls = mockk(),
+                streamer = mockk(),
+                pipelines = pipelines,
+                eventRecords = events,
+            )
+
+        val page = filteredController.list(null, null, null, null, offset = 0, limit = 1)
+        page.data.items.map { it["execution_id"] } shouldBe listOf(allowedId.toString())
+        page.data.pagination.hasMore shouldBe false
+    }
+
+    @Test
+    fun `list at a deep offset issues a single repository query in the default configuration`() {
+        authenticate(owner)
+        val first = record(ExecutionStatus.SUCCESS).copy(executionId = UUID.randomUUID())
+        val second = record(ExecutionStatus.SUCCESS).copy(executionId = UUID.randomUUID())
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 10_000) } returns
+            listOf(first, second)
+
+        val page = controller.list(null, null, null, null, offset = 10_000, limit = 1)
+        page.data.items.map { it["execution_id"] } shouldBe listOf(first.executionId.toString())
+        page.data.pagination.hasMore shouldBe true
+        verify(exactly = 1) { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 10_000) }
     }
 
     private fun event(id: Int) =

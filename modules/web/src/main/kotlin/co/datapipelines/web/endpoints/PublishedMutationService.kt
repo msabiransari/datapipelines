@@ -219,7 +219,7 @@ class PublishedMutationService(
                 val winner = durable { reservations.findLive(scope) }?.value ?: return reservationUnavailable(call)
                 return replay(call, pins, winner, body, now)
             }
-        val request = PublishedMutationLauncher.requestOf(call.principal, decided, current, admitted, resolvedRetention)
+        val request = PublishedMutationLauncher.requestOf(call.endpoint, call.principal, decided, current, admitted, resolvedRetention)
         return launcher.start(call.endpoint, call.principal, decided, request, current.timeoutSeconds, admitted.pageRows)
     }
 
@@ -261,7 +261,7 @@ class PublishedMutationService(
         }
         val replayed = PublishedMutationLauncher.OUTCOME_REPLAYED
         PublishedMutationLauncher.auditMutation(audit, call.endpoint, call.principal, reservation, replayed)
-        return counted(call, answers.fromRecord(reservation, record.value, requests.pageRows(call)), replayed)
+        return counted(call, answers.fromRecord(reservation, call.principal, record.value, requests.pageRows(call)), replayed)
     }
 
     /**
@@ -298,7 +298,7 @@ class PublishedMutationService(
                 is Admission.Admitted -> admission.admitted
             }
         // The claimed copy carries the stored capture decision: a takeover never re-decides it.
-        val request = PublishedMutationLauncher.requestOf(call.principal, claimed, pin, admitted)
+        val request = PublishedMutationLauncher.requestOf(call.endpoint, call.principal, claimed, pin, admitted)
         return launcher.start(call.endpoint, call.principal, claimed, request, pin.timeoutSeconds, admitted.pageRows)
     }
 
@@ -324,7 +324,7 @@ class PublishedMutationService(
         val replayed = PublishedMutationLauncher.OUTCOME_REPLAYED
         // No row: another retry won the claim since and is starting it — the 202 a lost claim gets above.
         val found = record.value ?: return counted(call, answers.running(claimed), replayed)
-        return counted(call, answers.fromRecord(claimed, found, requests.pageRows(call)), replayed)
+        return counted(call, answers.fromRecord(claimed, call.principal, found, requests.pageRows(call)), replayed)
     }
 
     private sealed interface Admission {

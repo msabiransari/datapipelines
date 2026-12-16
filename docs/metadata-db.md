@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.85 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.86 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-15
@@ -66,6 +66,7 @@ pipelines ──1:N── pipeline_executions
 pipeline_versions ──1:N── pipeline_executions   (composite FK on (pipeline_id, version) — §4.6)
 
 pipeline_executions ──1:N── execution_events
+pipeline_executions ──1:0..1── execution_result_references (which stored content the execution's caller result is, ON DELETE CASCADE — §4.74)
 
 templates ──1:N── template_versions
 
@@ -356,9 +357,12 @@ CREATE TABLE pipeline_executions (
     commit_confirmed_at TIMESTAMPTZ,                 -- V66 (#1035): the driver CONFIRMED the commit; NULL = not confirmed
     settlement_pending  BOOLEAN     NOT NULL DEFAULT FALSE, -- V66 (#1035): a child of a shared-transaction family finished its work; the root's terminal write settles it
     result_unavailable  BOOLEAN     NOT NULL DEFAULT FALSE, -- V66 (#1035): SUCCESS whose commit is confirmed but whose caller result was never delivered
+    result_reference_required BOOLEAN NOT NULL DEFAULT FALSE, -- V74 (#1288): admitted by a binary that binds results; its result is read ONLY through §4.74, never by its own id
+    result_access_json   JSONB,                       -- V74 (#1288): immutable admission authorization, including the exact endpoint origin
     CONSTRAINT chk_status CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED', 'ABORTED', 'OUTCOME_UNKNOWN')),  -- 'OUTCOME_UNKNOWN' added by V66
     CONSTRAINT chk_triggered_via CHECK (triggered_via IN ('UI', 'REST', 'MCP', 'PIPELINE', 'ENDPOINT', 'SCHEDULE', 'DASHBOARD')),  -- 'PIPELINE' added by V3, 'ENDPOINT' by V11, 'SCHEDULE' by V38, 'DASHBOARD' by V43
     CONSTRAINT chk_executions_executed_by_key_kind CHECK (executed_by_key_kind IS NULL OR executed_by_key_kind IN ('user', 'mcp', 'endpoint', 'server', 'dashboard')),  -- V30; 'mcp' added by V37, 'dashboard' by V45
+    CONSTRAINT chk_executions_result_access_json CHECK (result_access_json IS NULL OR jsonb_typeof(result_access_json) = 'object'),
     CONSTRAINT fk_executions_pipeline_version
         FOREIGN KEY (pipeline_id, pipeline_version)
         REFERENCES pipeline_versions (pipeline_id, version)
@@ -386,6 +390,8 @@ CREATE INDEX idx_executions_settlement_pending ON pipeline_executions(root_execu
 - **`result_schema_json` (V47, #328)** rides the same `recordResult` write as `result_row_count` / `result_size_bytes` — the stored result's columns, from the driver's `ResultSetMetaData` through the result store. **History, not availability**, exactly like its siblings: durable after the Redis key expires, and what the release flip (§4.5 `caller_output_json`) copies from. The D2 array shape, the 256-column / 128-character bounds (past them: record NULL + `warn`, never fail) and the JSON-null-`nullable` rule are pipeline-contract §3.3.1. Column NAMES and types only — never row values.
 - **Lineage columns (V3).** A PIPELINE node's child execution records `parent_execution_id` + `parent_node_id` (NULL for roots); `root_execution_id` is the top ancestor. The migration backfills `root_execution_id = execution_id` for pre-existing rows and sets it NOT NULL from then on — one indexed query (`idx_executions_root`) returns the whole family and cancellation keys off it, with no NULL special-case anywhere. The repository binds `root_execution_id` as the record's own `execution_id` when the caller leaves it null, so roots never have to repeat their id.
 - **The commit boundary (V66, #1035; [pipeline write transactions design](../../datapipelines-orchestration/design-records/pipeline-write-transactions.md) §3.5/§4).** A family that shares ONE local write transaction settles at one moment, the root's commit. `status` gains **`OUTCOME_UNKNOWN`** — terminal; the commit was attempted and its acknowledgement was lost, so the target may or may not hold the writes and the engine never replays them to find out. `commit_attempted_at` is stamped by an autocommit statement on this table BEFORE the customer commit is called (no metadata transaction is held across customer I/O); `commit_confirmed_at` after the driver confirmed it. The stale sweep ([§8.3](#83-stale-execution-sweep)) reads the pair: confirmed → `SUCCESS` (+ `result_unavailable`), attempted but unconfirmed → `OUTCOME_UNKNOWN`, neither → `ABORTED` `instance_lost` (nothing was ever attempted, so the abort is a fact). `settlement_pending` marks a CHILD of an enrolled family that finished its work: its row stays `RUNNING` (so no reader shows a result for writes that are not durable) until the root's terminal write settles every pending child to the root's final status and error. `result_unavailable` reports a delivery failure after a confirmed commit separately — a transport failure never changes an execution's status. All four are NULL / `FALSE` on every row written before V66 and on every execution that enrolled no transaction. Rolling back: [§7.5](#75-rolling-back-v66-execution-commit-outcomes-1035).
+- **`result_reference_required` (V74, #1288)** is written once, at insert. `FALSE` is every row an older binary admitted: its result, if Redis still has it, is under its own UUID. `TRUE` with no [§4.74](#474-execution_result_references) row means the run did not succeed, or its binding was purged long after expiry — **never** "a legacy row", so no reader falls back to a UUID locator.
+- **`result_access_json` (V74, #1288)** records the original caller, actor, workspace, audience and authority on the execution row at admission. Its endpoint origin includes the concrete normalized path, method, route entity, API version and initiating key ID. Reads use these pins even while the run is pending, after failure, and after retention removes the content reference. Rows admitted by earlier binaries leave this column NULL.
 - **No `result_delivery` column.** Under D9 there is exactly one delivery path (every caller result is materialized in Redis and read through the cursor), so the old `'inline' | 'claim_check'` discriminator describes a fork that no longer exists. `result_row_count` and `result_size_bytes` remain as history/observability facts — they describe a result that is very likely already expired, and they are **not** a claim that the result is still retrievable. Retrievability is a Redis TTL question ([§9](#9-what-is-not-in-this-database)).
 - Both result columns are NULL for pipelines with zero caller nodes (legal under D1 — pure write-back pipelines).
 - `updated_at` is absent by design: the row is inserted on start and receives a terminal UPDATE whose timestamp is `completed_at`; `recordResult` separately fills the result-history columns before or after that UPDATE without changing the completion timestamp ([DAG Executor §10.1](dag-executor.md#101-how-an-emitted-event-becomes-durable-266)).
@@ -2825,6 +2831,43 @@ CREATE INDEX idx_write_hold_permits_datasource
 - A caller with an unanswered commit can advance `in_flight` to `uncertain`. Only the owning driver's commit exit can advance either state to `quiesced` and stamp `quiesced_at` on the metadata primary when the commit outcome is unconfirmed. The guarded writes prevent downgrading a quiesced row.
 - A confirmed commit, rollback before commit submission, or a terminal receipt on the exact pinned writer removes the permit. Explicit paired release across replicas requires every remaining permit to be named and durably quiesced, with `writerCheckpointAt >= quiesced_at` and matching decision evidence where required.
 
+### 4.74 `execution_result_references`
+
+**Which stored content an execution's caller result is, and the access and route pins every later read is judged by** (V74; #1288, R02a). Environment-local, in `public` under V70's DML grants; no triggers, and no result row is copied here. Only `ExecutionResultReferenceRepository` writes it.
+
+```sql
+CREATE TABLE public.execution_result_references (
+    execution_id      UUID        PRIMARY KEY REFERENCES public.pipeline_executions (execution_id) ON DELETE CASCADE,
+    kind              TEXT        NOT NULL,       -- 'EXECUTION_SPECIFIC' | 'REUSABLE'
+    locator           TEXT        NOT NULL,       -- 'dp:result:<execution_id>' | 'dp:cache:{<64 hex>}:<fill_id>'
+    fill_id           UUID        NULL,           -- the exact fill of a REUSABLE binding, else NULL
+    caller_id         UUID        NOT NULL,       -- the principal the run was started by
+    actor_id          UUID        NOT NULL,       -- who actually acted; equals caller_id when nobody acts for another
+    workspace_id      UUID        NOT NULL,
+    audience          TEXT        NOT NULL,       -- 'workspace' | 'endpoint'
+    method            TEXT        NOT NULL,
+    normalized_route  TEXT        NOT NULL,       -- the normalized concrete path for a published endpoint
+    operation_id      TEXT        NOT NULL,
+    operation_version INTEGER     NOT NULL,
+    resource_json     JSONB       NOT NULL,       -- the pipeline id, version and body hash that ran
+    scope_json        JSONB       NOT NULL,       -- the decision's effective scope
+    revisions_json    JSONB       NOT NULL,       -- the grant, context and visibility revisions it was decided under
+    attribution_json  JSONB       NOT NULL,       -- what the retention policy needs: trigger, key kind, profile, correlation
+    expires_at        TIMESTAMPTZ NOT NULL,       -- the content's own expiry; never moved by a read or a reuse
+    bound_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    -- chk_execution_result_references_kind, _locator, _audience, _version, _nonblank, _json (V74 holds their expressions)
+);
+
+CREATE INDEX idx_execution_result_references_expiry
+    ON public.execution_result_references (expires_at);
+```
+
+**Notes:**
+- **The success and the binding are one statement.** A data-modifying CTE moves the execution from `RUNNING` to `SUCCESS` and inserts this row from what it updated, so neither exists without the other. A caller sees `200`, `pipeline_completed` or `data_ready` only after it committed. The statement applies to a `RUNNING` row, and to one the crash sweep (§8.3) recorded as `instance_lost`: a run that is alive after all corrects that record, as its terminal write always could. A child whose family has not committed yet (§4.6, V66) is bound while it stays `RUNNING`; the root's settlement decides its status.
+- **The locator is constrained, not free text.** An `EXECUTION_SPECIFIC` row names its own execution; a `REUSABLE` row names the fill in `fill_id`. Several executions may name one fill, which is why cancelling or discarding one of them never deletes it.
+- **The pins are the access rule of the stored result.** Readers check current authority against the admission pins in `pipeline_executions.result_access_json` before probing Redis ([REST API §7](rest-api.md#7-result-delivery)). Authorization survives removal of the content reference.
+- **`expires_at` may pass while the row stays.** The content goes at its expiry; the row goes with the retention step of [§8.1](#81-execution-event-cleanup).
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3027,6 +3070,8 @@ CREATE INDEX idx_write_hold_permits_datasource
 | `write_restore_holds` | `write_restore_holds_pkey` | via PK | V73 (#1286): the hold lookup and `hold_epoch` check at the writer boundary, and the `FOR UPDATE` row lock of a release ([§4.72](#472-write_restore_holds)) |
 | `write_hold_permits` | `write_hold_permits_pkey` | via PK | V73 (#1286): single-permit uncertain update and confirmed-completion delete by `permit_id` ([§4.73](#473-write_hold_permits)) |
 | `write_hold_permits` | `idx_write_hold_permits_datasource` | explicit | V73 (#1286): per-datasource unresolved permit drain scan `(datasource_id, acquired_at, permit_id)` ([§4.73](#473-write_hold_permits)) |
+| `execution_result_references` | `execution_result_references_pkey` | via PK | V74 (#1288): the one binding of an execution, read by every result surface ([§4.74](#474-execution_result_references)) |
+| `execution_result_references` | `idx_execution_result_references_expiry` | explicit | V74 (#1288): the retention step's oldest expired bindings ([§8.1](#81-execution-event-cleanup)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3079,6 +3124,7 @@ table and the test's expected-table list in the same commit.
 | `execution_capture_sessions` | derived | ExecutionCapture | — | — | An administrator's capture windows on THIS deployment's route entities (§4.62): operational diagnosis of local traffic, never authored, never promoted — a promoted route arrives with capture off |
 | `execution_capture_values` | derived | ExecutionCapture | — | `(execution_id, node_id, output_key)` | Private copies of what THIS deployment's captured runs computed (§4.63), bounded by their own expiry; never authored, never transferred |
 | `execution_capture_runs` | derived | ExecutionCapture | — | `execution_id` | A captured run's closing summary on THIS deployment (§4.64); follows its values |
+| `execution_result_references` | environment-local | Execution | — | — | Names a key in THIS deployment's Redis and the principals and revisions of THIS deployment's access decision (§4.74); meaningless anywhere else |
 | `endpoint_key_bindings` | environment-local | EndpointKeyBinding | — | — | Who may call an API is decided on each server by its own administrator (#1153, promotion-tree-walk D5): a binding names a key of [`api_keys`](#42-api_keys), which is environment-local, so it never travels. A promotion neither adds, removes nor alters a row here; `allow_namespace_writes` (V69) is this deployment's own state like the rest of the row |
 | `dashboard_key_bindings` | environment-local | DashboardKeyBinding | — | — | The `endpoint_key_bindings` twin, by the same reasoning (#1153): a folder binding names an environment-local key and is decided on each server. It has no promotion carrier and gets none |
 | `learned_facts` | environment-local | LearnedFact | — | — | A fact is about an environment-local [`datasources`](#410-datasources) row and was validated against THAT database's live schema (§4.18); the target environment's data may have a different shape, and a fact that has not been checked against it is exactly what the store refuses to start with. Round 2 may export facts as OSI; nothing promotes them |
@@ -3489,6 +3535,23 @@ There is no destructive down migration shipped for V73, and none may run while a
 3. **Restore a verified checkpoint** of the metadata database and each writer together when going back further; a restored writer stays held on every replica (`write_restore_holds`, [§4.72](#472-write_restore_holds)) and reports `Draining` while any pre-hold `write_hold_permits` row ([§4.73](#473-write_hold_permits)) remains unresolved until paired evidence — key continuity, a writer checkpoint not earlier than the metadata one, every outstanding decision covered, and every remaining commit permit resolved on the writer or named in `reconciledPermits` with durable quiescence at or before the writer checkpoint — reactivates it. A metadata restore also restores the holds as they were at that checkpoint: place the hold again before any replica starts.
 4. **Keep closed rights closed.** Terminal transitions, fences, decisions and restore holds are kept; never reopen a fence by hand, never restore revoked authority and never enable an old key. Reassess access before reactivating prior definitions.
 
+### 7.12 Rolling back V74 (durable result references, #1288)
+
+No down migration is shipped. Content an execution owns alone keeps the key and the exact header fields an older binary reads (`dp:result:<execution_id>`; a header with a name it does not know would be deleted as unreadable), so those results survive a return to the older binary; a `REUSABLE` binding does not, because the older binary only knows the execution's own id. In this order:
+
+1. **Stop new shared content.** Close admission for the operations that may share and let running ones finish. The shipped configuration shares nothing, so there this step is already done.
+2. **Drain what exists.** Wait until `SELECT count(*) FROM public.execution_result_references WHERE kind = 'REUSABLE' AND expires_at > now()` returns `0`. Never start an older binary while it does not: those executions would answer `410` although their content is alive.
+3. **Start the older binary.** Its inserts use the marker's default `FALSE` and leave the admission pins NULL, which allows a newer binary to read their results by execution ID.
+4. **Remove the schema only if the newer binary will not return:**
+
+```sql
+DROP TABLE public.execution_result_references;
+ALTER TABLE public.pipeline_executions DROP COLUMN result_access_json, DROP COLUMN result_reference_required;
+DELETE FROM public.flyway_schema_history WHERE version = '74';
+```
+
+**Going forward again** after step 3 needs nothing. After step 4 the migration runs again and every existing row is a legacy row: results still in Redis are read by their own id, under the rules of a legacy row.
+
 ---
 
 ## 8. Operational Jobs
@@ -3509,6 +3572,8 @@ DELETE FROM execution_events
 ```
 
 `:eventRetentionDays` ← [`datapipelines.executions.event-retention-days`](configuration.md#311-execution-history).
+
+**Result bindings ride the same tick (V74, #1288).** A step deletes [`execution_result_references`](#474-execution_result_references) rows whose `expires_at` is older than `:eventRetentionDays` plus one day, oldest first, in batches of 5,000 and at most 20 batches a tick. The binding holds the pins the event record is judged by, so it outlives that record. After it is gone the execution answers `410 result.expired`, as it did from the moment its content expired.
 
 **Dashboard refreshes ride the same tick (#10 L2).** After the events, the step deletes `dashboard_refreshes` rows that FINISHED before the same cutoff — `DELETE FROM dashboard_refreshes WHERE finished_at IS NOT NULL AND finished_at < NOW() - make_interval(days => :eventRetentionDays)` — and the cascade takes their `dashboard_refresh_executions` links (never the executions, which are never deleted). Before this rule the spec said "the executions' own policy"; `pipeline_executions` has none, so refreshes are retained like the events that describe them (§18 premise 7). A `RUNNING` row is never deleted by retention. The DELETE is bounded at 25 s like the events' DELETE (#636, below).
 
@@ -3667,6 +3732,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.86 | V74 (#1288, R02a result references) | **V74.** New **§4.74 `execution_result_references`** in `public` under V70's DML grants (no triggers): the stored content an execution's caller result is, its access and route pins and its fixed expiry; locator-grammar, kind, audience, version, non-blank and object-shape CHECKs; `ON DELETE CASCADE` from the execution. §4.6 gains **`result_reference_required`** (default `FALSE` for every existing row). §3 ERD, §5 two index rows, §5A (`environment-local`), §8.1's binding step and **§7.12** rollback added. |
 | 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`**, **§4.72 `write_restore_holds`** (with `hold_epoch`), and **§4.73 `write_hold_permits`** (non-expiring decision-linked commit-window permits) in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority (constraining `authority_kind` and `'shared'`/`'upstream'` rules), pins, restore-hold, and hold-permit CHECKs, partial `idx_write_transitions_pending`, `idx_write_hold_permits_datasource`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 thirteen index rows, §5A (`environment-local` for all six) and **§7.11** rollback added. |
 | 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |
 | 2026-12-12 | v1.83 | 1237 (#1237, management member MFA, round 7) | **§8.7, V71:** `public.member_mfa_challenges` gains `authorized_factor_epoch INTEGER NULL` with `chk_member_mfa_challenges_authorized_epoch` (required `>= 1` when `purpose = 'REPLACE'`, `NULL` otherwise) so voluntary replacement commits only against the authorizing authenticator epoch. |

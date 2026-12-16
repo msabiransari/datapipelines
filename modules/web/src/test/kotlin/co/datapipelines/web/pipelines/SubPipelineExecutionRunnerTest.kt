@@ -22,6 +22,7 @@ import co.datapipelines.executor.OperationOutcome
 import co.datapipelines.executor.OperationPhase
 import co.datapipelines.executor.PipelineExecutionFailed
 import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.RunContext
 import co.datapipelines.executor.StoredResult
@@ -415,11 +416,10 @@ class SubPipelineExecutionRunnerTest {
     fun `a child result write that matches no row is one WARN from the child's emitter`() {
         stubRegistry()
         val stub = ExecutorStub()
-        stub.drive = { req -> stub.success(req).copy(resultRef = "dp:result:${req.executionId}") }
+        stub.drive = { req -> stub.success(req).copy(resultRef = ResultReference.ExecutionSpecific(requireNotNull(req.executionId))) }
         every { resultStore.describe(any()) } answers {
             co.datapipelines.executor.StoredResultView(
-                key = firstArg(),
-                executionId = requireNotNull(stub.captured.single().executionId),
+                reference = firstArg(),
                 schema = emptyList(),
                 firstPage = emptyList(),
                 totalRows = 9,
@@ -712,8 +712,8 @@ class SubPipelineExecutionRunnerTest {
     fun `a caller-target node re-publishes the child's rows as the parent's own caller result`() =
         runTest {
             stubRegistry()
-            val stored = StoredResult("dp:result:parent", 2, 40, Instant.now().plusSeconds(300))
-            coEvery { resultStore.materializeRows(any(), any(), any(), any()) } returns stored
+            val stored = StoredResult(ResultReference.ExecutionSpecific(UUID.randomUUID()), 2, 40, Instant.now().plusSeconds(300))
+            coEvery { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) } returns stored
             val stub = ExecutorStub()
             stub.drive = { request ->
                 request.directSink shouldNotBe null
@@ -723,7 +723,7 @@ class SubPipelineExecutionRunnerTest {
 
             val result = runner(stub).run(pipelineNode(output = NodeOutput.Caller), context())
 
-            result.callerResultRef shouldBe "dp:result:parent"
+            result.callerResultRef shouldBe stored.reference
             result.rowsOut shouldBe 2
             result.bytesOutEstimate shouldBe 40
             // The result is keyed by the PARENT's execution, with the parent's TTL — never the child's.
@@ -757,15 +757,15 @@ class SubPipelineExecutionRunnerTest {
             upstreamRows shouldBe listOf(listOf("EU", 3), listOf("US", 4))
             result.rowsOut shouldBe 2
             result.callerResultRef shouldBe null
-            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) }
         }
 
     @Test
     fun `a caller node whose child yields zero rows publishes an empty result, not an absent one`() =
         runTest {
             stubRegistry()
-            val stored = StoredResult("dp:result:parent", 0, 0, Instant.now().plusSeconds(300))
-            coEvery { resultStore.materializeRows(any(), any(), any(), any()) } returns stored
+            val stored = StoredResult(ResultReference.ExecutionSpecific(UUID.randomUUID()), 0, 0, Instant.now().plusSeconds(300))
+            coEvery { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) } returns stored
             val stub = ExecutorStub()
             stub.drive = { request ->
                 request.directSink?.accept(schema, emptySequence())
@@ -774,7 +774,7 @@ class SubPipelineExecutionRunnerTest {
 
             val result = runner(stub).run(pipelineNode(output = NodeOutput.Caller), context())
 
-            result.callerResultRef shouldBe "dp:result:parent"
+            result.callerResultRef shouldBe stored.reference
             result.rowsOut shouldBe 0
             coVerifyStore(parentExecutionId, 300)
         }
@@ -1012,7 +1012,7 @@ class SubPipelineExecutionRunnerTest {
             result.rowsOut shouldBe 0
             result.callerResultRef shouldBe null
             result.childExecutionId shouldNotBe null
-            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { resultStore.materializeRows(any(), any(), any(), any(), any(), any()) }
         }
 
     /** Base tables in the parent's tempdb catalog under [tableName] — 0 when nothing was staged. */
@@ -1033,7 +1033,7 @@ class SubPipelineExecutionRunnerTest {
         ttl: Long,
     ) {
         coVerify(exactly = 1) {
-            resultStore.materializeRows(executionId, schema, any(), ttl)
+            resultStore.materializeRows(executionId, schema, any(), ttl, any(), any())
         }
     }
 

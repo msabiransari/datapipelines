@@ -51,8 +51,10 @@ class PipelineCommitSettlementTest {
                 calls += "confirmed"
                 // #1035 R4: the stored caller result is lost AFTER the confirmation is recorded and before anything announces it.
                 if (loseResultOnConfirm) {
-                    check(store.describe(store.keyFor(executionId)) != null) { "the result must be stored before the loss" }
-                    store.discard(store.keyFor(executionId))
+                    check(
+                        store.describe(ResultReference.ExecutionSpecific(executionId)) != null,
+                    ) { "the result must be stored before the loss" }
+                    store.discard(ResultReference.ExecutionSpecific(executionId))
                 }
                 return true
             }

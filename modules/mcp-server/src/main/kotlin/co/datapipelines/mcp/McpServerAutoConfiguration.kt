@@ -15,9 +15,9 @@ import co.datapipelines.datasources.SqlProbe
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
@@ -89,7 +89,7 @@ class McpServerAutoConfiguration {
         introspector: SchemaIntrospector,
         executions: ExecutionRepository,
         executor: PipelineExecutor,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         templateValidator: TemplateValidator,
@@ -203,7 +203,7 @@ class McpServerAutoConfiguration {
                 pipelineService,
                 executor,
                 executions,
-                resultStore,
+                results,
                 resultUrls,
                 executorConfig,
                 executionRunner,
@@ -238,7 +238,7 @@ class McpServerAutoConfiguration {
                 factEnrichment,
                 lens,
                 executions,
-                resultStore,
+                results,
                 resultUrls,
                 executorConfig,
                 cancellationService,
@@ -284,7 +284,7 @@ class McpServerAutoConfiguration {
         factEnrichment: FactEnrichment,
         lens: PromoterLens,
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         cancellationService: ExecutionCancellationService,
@@ -308,9 +308,9 @@ class McpServerAutoConfiguration {
                 SqlProbe(datasources, executorConfig.nodeQueryTimeoutSeconds, executorConfig.nodeQueryTimeoutSecondsByDialect),
                 tempdbMode = environment.getProperty("datapipelines.staging.h2.mode", SqlProbe.DEFAULT_SCRATCH_MODE),
             ),
-            ExecutionsListTool(executions),
-            ExecutionsGetTool(executions),
-            ExecutionsGetResultTool(executions, resultStore, resultUrls, executorConfig.result),
+            ExecutionsListTool(executions, results),
+            ExecutionsGetTool(executions, results),
+            ExecutionsGetResultTool(executions, results, resultUrls, executorConfig.result),
             ExecutionsCancelTool(executions, cancellationService, mcpCallAudit),
             // 072: the catalog is a compile-time constant, which is exactly why these two need no
             // workspace, no repository and no registry; the list also names the deployment's org keys.
@@ -324,7 +324,7 @@ class McpServerAutoConfiguration {
         pipelineService: PipelineService,
         executor: PipelineExecutor,
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultUrls: ResultUrlFactory,
         executorConfig: ExecutorConfig,
         executionRunner: ObjectProvider<McpExecutionRunner>,
@@ -345,7 +345,7 @@ class McpServerAutoConfiguration {
                 pipelines = pipelineService,
                 executor = executor,
                 executions = executions,
-                resultStore = resultStore,
+                results = results,
                 resultUrls = resultUrls,
                 launcher = launcher.getIfAvailable(),
                 resultConfig = executorConfig.result,
@@ -506,6 +506,7 @@ class McpServerAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    @Suppress("LongParameterList")
     fun mcpResourceCatalog(
         pipelines: PipelineService,
         templates: TemplateService,
@@ -515,7 +516,8 @@ class McpServerAutoConfiguration {
         lens: PromoterLens,
         // 242a — the docs listing enumerates the rendered manual's documents.
         docSet: co.datapipelines.mcp.docs.DocSet,
-    ): McpResourceCatalog = McpResourceCatalog(pipelines, templates, datasources, executions, lens, docSet = docSet)
+        results: ExecutionResults,
+    ): McpResourceCatalog = McpResourceCatalog(pipelines, templates, datasources, executions, lens, docSet = docSet, results = results)
 
     @Bean
     @ConditionalOnMissingBean
@@ -534,7 +536,8 @@ class McpServerAutoConfiguration {
         lens: PromoterLens,
         // 242a — the docs resources read the rendered manual.
         docSet: co.datapipelines.mcp.docs.DocSet,
-    ): McpResourceReader = McpResourceReader(pipelines, templates, datasources, executions, events, auditSink, lens, docSet)
+        results: ExecutionResults,
+    ): McpResourceReader = McpResourceReader(pipelines, templates, datasources, executions, events, auditSink, lens, docSet, results)
 
     @Bean
     fun dashboardTestCancellations(): DashboardTestCancellationRegistry = DashboardTestCancellationRegistry()

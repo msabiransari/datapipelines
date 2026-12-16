@@ -145,7 +145,7 @@ class PublishedMutationLauncher(
             count(meters, reservation.method.name, OUTCOME_NOT_STARTED)
             throw attempt.error
         }
-        val (outcome, auditOutcome) = answer(attempt, reservation, pageRows)
+        val (outcome, auditOutcome) = answer(attempt, reservation, principal, pageRows)
         auditMutation(audit, endpoint, principal, reservation, auditOutcome)
         count(meters, reservation.method.name, auditOutcome)
         return outcome
@@ -196,6 +196,7 @@ class PublishedMutationLauncher(
     private fun answer(
         attempt: Attempt?,
         reservation: PublishedMutationReservation,
+        principal: AuthenticatedPrincipal,
         pageRows: Int,
     ): Pair<Outcome, String> =
         when (attempt) {
@@ -206,18 +207,19 @@ class PublishedMutationLauncher(
             is Attempt.Finished -> {
                 val result = attempt.result
                 if (result.status == ExecutionStatus.SUCCESS) {
-                    answers.fromSuccess(reservation, result.resultUnavailable, result.nodeStats, pageRows) to OUTCOME_COMPLETED
+                    answers.fromSuccess(reservation, principal, result.resultUnavailable, result.nodeStats, pageRows) to
+                        OUTCOME_COMPLETED
                 } else {
                     // The run finished and recorded fail-closed, so its row is the answer; a row that cannot be read
                     // (or is missing) confirms nothing, and a 202 here would assert a run that has ended.
                     val row = (record(reservation) as? Recorded.Answered)?.record
-                    row?.let { answers.fromRecord(reservation, it, pageRows) to OUTCOME_FAILED }
+                    row?.let { answers.fromRecord(reservation, principal, it, pageRows) to OUTCOME_FAILED }
                         ?: (reservationUnavailable() to OUTCOME_RESERVATION_UNAVAILABLE)
                 }
             }
 
             is Attempt.Thrown -> {
-                thrownAnswer(attempt.release, reservation, pageRows)
+                thrownAnswer(attempt.release, reservation, principal, pageRows)
             }
         }
 
@@ -225,6 +227,7 @@ class PublishedMutationLauncher(
     private fun thrownAnswer(
         release: Release,
         reservation: PublishedMutationReservation,
+        principal: AuthenticatedPrincipal,
         pageRows: Int,
     ): Pair<Outcome, String> {
         if (release == Release.RELEASED) return unrecorded() to OUTCOME_NOT_STARTED
@@ -233,7 +236,7 @@ class PublishedMutationLauncher(
         return when {
             // The run failed after it started (or another retry recorded it): the row's terminal 409, or 202 meanwhile.
             row != null -> {
-                answers.fromRecord(reservation, row, pageRows) to OUTCOME_FAILED
+                answers.fromRecord(reservation, principal, row, pageRows) to OUTCOME_FAILED
             }
 
             // No row, and the store refused the release because the claim is another retry's now: it is starting it.
@@ -321,7 +324,9 @@ class PublishedMutationLauncher(
         }
 
         /** The ExecuteRequest of a published mutation run; the caller supplies what the pin and the request decided. */
+        @Suppress("LongParameterList")
         internal fun requestOf(
+            endpoint: PublishedEndpoint,
             principal: AuthenticatedPrincipal,
             reservation: PublishedMutationReservation,
             pin: MutationPin,
@@ -356,6 +361,8 @@ class PublishedMutationLauncher(
                 // The durable reservation is the replay mechanism here; the framework's Redis store is never consulted.
                 idempotencyKey = null,
                 resolvedResultRetention = resolvedResultRetention,
+                // The reservation's version: a takeover runs the original admission, not the API's current one.
+                resultAccess = endpointResultAccess(endpoint, reservation.businessPath, reservation.apiVersion, principal),
             )
         }
     }

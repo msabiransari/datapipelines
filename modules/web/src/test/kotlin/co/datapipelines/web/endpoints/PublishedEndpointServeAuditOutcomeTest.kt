@@ -26,6 +26,7 @@ import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.pipeline.AuthoringGuard
@@ -37,15 +38,20 @@ import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.ownedResults
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -154,7 +160,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             readOnlyRule = readOnlyRule,
             pipelines = pipelines,
             runner = runner,
-            resultStore = resultStore,
+            results = ownedResults(resultStore),
             resultUrls = { "https://dp.test/api/v1/executions/$it/result" },
             resultConfig = ResultConfig(),
             endpointsProperties = EndpointsProperties(),
@@ -162,6 +168,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             authoring = AuthoringGuard(enabled = false),
             scope = CoroutineScope(Dispatchers.Default),
             workspaceLiveness = WorkspaceLiveness { true },
+            recordConfirmation = Duration.ofMillis(200),
         )
     }
 
@@ -169,11 +176,11 @@ class PublishedEndpointServeAuditOutcomeTest {
     fun `a fast serve answers 200 and the audit ends at completed`() {
         // The runner honours the request's execution id — the id the audit rows carry. The
         // result is built INSIDE coAnswers, where the captured request is in hand.
-        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT) } coAnswers {
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
             succeeded(firstArg<ExecuteRequest>().executionId ?: error("the serve request carries no execution id"))
         }
-        every { resultStore.describe(any()) } returns view()
-        every { resultStore.page(any(), 0, any()) } returns page(UUID.randomUUID())
+        every { resultStore.describe(any(), any()) } returns view()
+        every { resultStore.page(any(), 0, any()) } returns page()
 
         val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)
 
@@ -187,7 +194,10 @@ class PublishedEndpointServeAuditOutcomeTest {
 
     @Test
     fun `a serve that outlives its timeout answers 202 and the audit ends at accepted`() {
-        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT) } coAnswers { awaitCancellation() }
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
+            arg<(UUID) -> Unit>(4).invoke(checkNotNull(firstArg<ExecuteRequest>().executionId))
+            awaitCancellation()
+        }
 
         val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)
 
@@ -197,8 +207,30 @@ class PublishedEndpointServeAuditOutcomeTest {
     }
 
     @Test
+    fun `a run whose row is never confirmed hands out no id - it is cancelled and refused`() {
+        val cancelled = CompletableDeferred<Boolean>()
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(true)
+            }
+        }
+
+        val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)
+
+        val refused = outcome as? PublishedEndpointServeService.Outcome.Refused
+        check(refused != null) { "expected Refused, got $outcome" }
+        refused.status shouldBe 503
+        refused.code shouldBe "result.storage_unavailable"
+        refused.details["reason"] shouldBe "execution_unrecorded"
+        runBlocking { withTimeout(5_000) { cancelled.await() } } shouldBe true
+        audit.rows.mapNotNull { it.second["outcome"] } shouldBe listOf("started", "failed")
+    }
+
+    @Test
     fun `a failing pipeline's audit ends at failed`() {
-        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT) } coAnswers {
+        coEvery { runner.run(any(), workspaceId, ExecutionTrigger.ENDPOINT, true, any()) } coAnswers {
             failed(firstArg<ExecuteRequest>().executionId ?: error("the serve request carries no execution id"))
         }
 
@@ -220,7 +252,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             executionId = executionId,
             status = ExecutionStatus.SUCCESS,
             nodeStats = emptyList(),
-            resultRef = "exec:${UUID.randomUUID()}",
+            resultRef = ResultReference.ExecutionSpecific(executionId),
             startedAt = Instant.now(),
             completedAt = Instant.now(),
             durationMs = 5,
@@ -239,8 +271,7 @@ class PublishedEndpointServeAuditOutcomeTest {
 
     private fun view(): StoredResultView =
         StoredResultView(
-            key = "exec:x",
-            executionId = UUID.randomUUID(),
+            reference = ResultReference.ExecutionSpecific(UUID.randomUUID()),
             schema = emptyList(),
             firstPage = emptyList(),
             totalRows = 1,
@@ -248,9 +279,8 @@ class PublishedEndpointServeAuditOutcomeTest {
             expiresAt = Instant.now().plusSeconds(60),
         )
 
-    private fun page(executionId: UUID): ResultPage =
+    private fun page(): ResultPage =
         ResultPage(
-            executionId = executionId,
             schema = emptyList(),
             rows = listOf(listOf(1)),
             offset = 0,

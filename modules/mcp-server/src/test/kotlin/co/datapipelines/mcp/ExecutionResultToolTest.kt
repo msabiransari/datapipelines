@@ -4,6 +4,7 @@ import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -27,18 +28,16 @@ class ExecutionResultToolTest {
     private val resultUrls = ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" }
     private val ctx = McpFixtures.ctx()
 
-    private val tool = ExecutionsGetResultTool(executions, resultStore, resultUrls, ResultConfig())
+    private val tool = ExecutionsGetResultTool(executions, ownedResults(resultStore), resultUrls, ResultConfig())
 
     init {
         // P7: the tool resolves the Redis key through dag's public `ResultStore.keyFor`;
         // the mock reproduces RedisResultStore's `dp:result:{id}` layout so the `page`
         // stubs below keep matching the same keys the production store would serve.
-        every { resultStore.keyFor(any()) } answers { "dp:result:${firstArg<java.util.UUID>()}" }
     }
 
     private fun page(rows: List<List<Any?>>) =
         ResultPage(
-            executionId = McpFixtures.EXECUTION_ID,
             schema = listOf(ColumnSchema(name = "total", type = LogicalType.STRING)),
             rows = rows,
             offset = 0,
@@ -52,7 +51,7 @@ class ExecutionResultToolTest {
     @Test
     fun `a json page carries the REST cursor body`() {
         every { executions.findById(any(), McpFixtures.EXECUTION_ID) } returns McpFixtures.executionRecord()
-        every { resultStore.page("dp:result:${McpFixtures.EXECUTION_ID}", 0, 1000) } returns page(listOf(listOf("1")))
+        every { resultStore.page(ResultReference.ExecutionSpecific(McpFixtures.EXECUTION_ID), 0, 1000) } returns page(listOf(listOf("1")))
 
         @Suppress("UNCHECKED_CAST")
         val payload = tool.call(args(), ctx) as Map<String, Any?>
@@ -245,7 +244,6 @@ class ExecutionResultToolTest {
         every { executions.findById(any(), McpFixtures.EXECUTION_ID) } returns McpFixtures.executionRecord()
         every { resultStore.page(any(), 9_000L, any()) } returns
             ResultPage(
-                executionId = McpFixtures.EXECUTION_ID,
                 schema = listOf(ColumnSchema(name = "total", type = LogicalType.STRING)),
                 rows = emptyList(),
                 offset = 9_000,

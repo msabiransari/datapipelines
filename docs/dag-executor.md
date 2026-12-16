@@ -1,9 +1,9 @@
 # DAG Executor Specification
 
-**Status:** v1.52 (revised — see Change Log)
+**Status:** v1.54 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Contract spec](pipeline-contract.md), [Templates spec](templates.md), [Datasources spec](datasources.md), [Staging spec](staging.md)
-**Last updated:** 2026-12-01
+**Last updated:** 2026-12-15
 
 ---
 
@@ -908,6 +908,26 @@ Failure modes:
 
 `data_ready` is then built by the executor **from the stored result**, not from the ResultSet: schema, the inline first page (up to `datapipelines.result.page-size-rows`), `total_rows`, `result_url`, and `expires_at` ([REST API §6.4.7](rest-api.md#647-data_ready)). If the pipeline has no caller node, no `data_ready` event is emitted at all (§4.1).
 
+**References, not execution ids (#1288).** `ResultStore` is addressed by a `ResultReference`, never by an execution id. The reference has two forms, and parsing accepts nothing else:
+
+| Form | Keys | Used for |
+|---|---|---|
+| `ExecutionSpecific` | `dp:result:<execution_id>` + `:rows`, `:meta` | Every run of the shipped application; always for writes, drafts, probes, checks, captures and tests |
+| `Reusable` | `dp:cache:{<64 lower-case hex>}:<fill_id>` + `:rows`, `:meta`; pointer `dp:cache:{<digest>}:current` | One computed content several executions may be bound to |
+
+`callerResultRef` carries the reference's locator. A later reader goes from the execution id to the content only through `ResultBindings.locate` ([Metadata DB §4.74](metadata-db.md#474-execution_result_references)); `ExecutionResults` is the one door every surface uses, and it authorizes before it asks the store.
+
+**The order at success.** The stored result is verified (every row readable, the last one included, an empty result too). The binding and the execution's `SUCCESS` commit in one statement. Then the pointer is published, if the content is reusable. Then `pipeline_completed`, then `data_ready`. If the metadata database does not confirm the binding, the execution does not report success: an ordinary run fails with `result.storage_unavailable`, and a run whose write was already committed is `SUCCESS` with `result_unavailable` (§8).
+
+**Reuse is off.** Whether one run's content may answer another run is decided by `ResultSharingProvider`, a server-side port. The application wires `NONE`, which grants nothing; no route, header or configuration key reaches it. With a grant, the planner resolves the whole pinned graph, computes a digest over every input of the decision (`ResultIdentity`, version 1, SHA-256 over length-framed typed fields) and looks the slot up:
+
+- **Hit** — the run computes nothing. It is an execution like any other: its own id, record and URL, `execution_started`, `pipeline_completed` with no node statistics, `data_ready`, and the content's remaining lifetime. Access and generations are checked again before it is bound.
+- **Miss** — the run computes into a fill of its own and publishes it only when the slot still holds what the run saw, the generations have not moved and at least one whole second of life is left. A lost race leaves the run its own fill.
+- **Changed generations** — the candidate is dropped and the decision is made once more inside the original deadline; after that the run is unavailable.
+- **Lookup failure** — the run computes for itself.
+
+A failed, cancelled or oversized run publishes nothing, and cancelling or discarding one run never deletes content another run is bound to.
+
 #### 6.4.3 `output.target: "datasource"` — write-back
 
 The ResultSet is streamed to the external datasource's table via batch INSERT, mediated by `WritebackRunner`:
@@ -1564,6 +1584,7 @@ The executor exports Micrometer metrics. **[Observability §4.1](observability.m
 | `datapipelines.staging.rows` | counter | (none) |
 | `datapipelines.result.bytes_written` | counter | (none) |
 | `datapipelines.result.writes` | counter | `outcome` (`stored`/`too_large`/`storage_unavailable`) |
+| `datapipelines.result.{computations,reuse,reused_bytes,page_reads,expired_reads,source_reads}` (#1288) | counter | see [Observability §4.1](observability.md#41-metric-naming) |
 
 Four points where the shipped instruments are sharper than v1.2's list:
 
@@ -2015,6 +2036,7 @@ downgrade runs as independent commits again (§16.2).
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-15 | v1.54 | 1288 (#1288, R02a result references) | **§6.4.2:** the store is addressed by a result reference; the binding commits with the success before any success event; the reuse decision, off in the shipped application. |
 | 2026-12-15 | v1.53 | 1285 (#1285, F02a write admission) | **§16.4:** documents `SettledLocalWriteExecutor` wrapping `LocalWriteTransaction.withParticipant` for settled PostgreSQL writes (`dp_settlement` v1) while preserving V66 `CommitLedger` / `OUTCOME_UNKNOWN` and unchanged standalone System execution, plus the packaged operator check `scripts/check-write-settlement.sh`. |
 | 2026-12-01 | v1.52 (no bump) | 846 (#846) | §5.3's heap bullet: a JavaScript body far past the heap limit is always stopped, usually as a HEAP refusal and sometimes as a timeout at the wall clock, when the sandbox's heap measurement loses the race (three measured runs of the breach suite's array-fill case; the suite accepts either stop for that one case; the cause is #1176). No behaviour changed. |
 | 2026-11-21 | v1.52 | 1036 r2 (#1036) | **§16.6 (R2):** the matrix carries the measured key type per insert row (`LocalWriteQualification.insertStatus`/`qualifiedKeyTypes`), DML admission and the node backstop refuse an unmeasured key type with `dml_insert_unqualified` (`details.key_type`) before any business statement, and the new "Measured key types" table links every admitted type to its real-driver evidence — PostgreSQL `STRING` (`text`, `varchar`, `uuid`) added by `DmlKeyTypeQualificationIntegrationTest`; `char(n)` and an upper-case UUID are stated limits. **§16.7 (R1):** the offline report reads a pre-V65 store (legacy routes reported as `GET`) as well as the current schema, held by `LocalWriteCompatibilityPackagedIntegrationTest` (packaged command, V64 then current schema). The wrapper script also honours `DATAPIPELINES_REPORT_JAVA_OPTS` for extra JVM options. |

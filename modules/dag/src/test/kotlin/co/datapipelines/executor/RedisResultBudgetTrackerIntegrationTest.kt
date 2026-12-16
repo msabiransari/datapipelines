@@ -182,14 +182,14 @@ class RedisResultBudgetTrackerIntegrationTest {
                 }
             val storedSlow = store.materializeRows(UUID.randomUUID(), schema, slowRows, 60L, OperationObserver.NONE, retention)
             storedSlow.expiresAt shouldBe baseTime.plusSeconds(60)
-            store.describe(storedSlow.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(60)
+            store.describe(storedSlow.reference).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(60)
 
             // Verified empty output gets first-write expiry and is readable with 0 rows.
             clockRef.set(baseTime)
             val storedEmpty = store.materializeRows(UUID.randomUUID(), schema, emptySequence(), 60L, OperationObserver.NONE, retention)
             storedEmpty.totalRows shouldBe 0
             storedEmpty.expiresAt shouldBe baseTime.plusSeconds(60)
-            store.describe(storedEmpty.key).shouldNotBeNull().totalRows shouldBe 0
+            store.describe(storedEmpty.reference).shouldNotBeNull().totalRows shouldBe 0
 
             // Deadline crossed during write -> fails and discards partial state.
             val execExpired = UUID.randomUUID()
@@ -212,7 +212,7 @@ class RedisResultBudgetTrackerIntegrationTest {
                 }
             ex.code shouldBe PipelineErrorCodes.Result.POLICY_UNAVAILABLE
             ex.details["reason"] shouldBe ResultPolicyReasons.DEADLINE
-            store.describe(store.keyFor(execExpired)).shouldBeNull()
+            store.describe(ResultReference.ExecutionSpecific(execExpired)).shouldBeNull()
         }
 
     @Test
@@ -255,12 +255,12 @@ class RedisResultBudgetTrackerIntegrationTest {
 
             val store2 = RedisResultStore(redis, tightenedConfig(initialConfig), clock = mutableClock, budgetTracker = tracker)
             (ResultRetentionCleanup(store2, tracker).sweepOnce() >= 2) shouldBe true
-            store2.describe(storedExt.key).shouldBeNull()
-            store2.describe(storedLong.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
+            store2.describe(storedExt.reference).shouldBeNull()
+            store2.describe(storedLong.reference).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
 
             val store3 = RedisResultStore(redis, relaxedConfig(initialConfig), clock = mutableClock, budgetTracker = tracker)
-            store3.describe(storedExt.key).shouldBeNull()
-            store3.describe(storedLong.key).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
+            store3.describe(storedExt.reference).shouldBeNull()
+            store3.describe(storedLong.reference).shouldNotBeNull().expiresAt shouldBe baseTime.plusSeconds(1800)
             verifyLegacyMetaReadable(store3, baseTime)
         }
 
@@ -356,12 +356,12 @@ class RedisResultBudgetTrackerIntegrationTest {
         baseTime: Instant,
     ) {
         val legacyId = UUID.randomUUID()
-        val legacyKey = store.keyFor(legacyId)
+        val legacyKey = ResultReference.ExecutionSpecific(legacyId)
         val legacyMeta =
             """{"executionId":"$legacyId","schema":[{"name":"id","type":"INTEGER","nullable":true,"rawType":null}],""" +
                 """"totalRows":1,"warnings":[],"bytes":10,"expiresAt":"${baseTime.plusSeconds(300)}"}"""
-        redis.opsForList().rightPush("$legacyKey:rows", "[1]")
-        redis.opsForValue().set("$legacyKey:meta", legacyMeta)
+        redis.opsForList().rightPush("${legacyKey.locator}:rows", "[1]")
+        redis.opsForValue().set("${legacyKey.locator}:meta", legacyMeta)
         store.describe(legacyKey).shouldNotBeNull().totalRows shouldBe 1
     }
 

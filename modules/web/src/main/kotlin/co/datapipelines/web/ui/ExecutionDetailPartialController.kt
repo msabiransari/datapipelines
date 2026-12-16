@@ -6,15 +6,19 @@ import co.datapipelines.auth.RequiredScope
 import co.datapipelines.executor.AbortReason
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutorJson
-import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultPage
+import co.datapipelines.executor.ResultReader
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.cancellableBy
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.api.visibleTo
 import co.datapipelines.web.executions.ResultCursor
+import co.datapipelines.web.executions.ResultReaders
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -31,7 +35,7 @@ import java.util.UUID
 @RequestMapping("/partials/executions")
 class ExecutionDetailPartialController(
     private val executions: ExecutionRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val cursor: ResultCursor,
     private val cancellation: ExecutionCancellationService,
 ) : ShellPage {
@@ -43,9 +47,9 @@ class ExecutionDetailPartialController(
         model: Model,
     ): String {
         val principal = currentPrincipal()
-        val record =
+        val readable =
             try {
-                cursor.readable(id, principal)
+                cursor.readable(id, principal, ResultReaders.screen(principal))
             } catch (e: ApiException) {
                 // 057/T85: a FAILED execution's result area shows the failure record — the
                 // same structured rendering the detail page and the live editor got — instead
@@ -56,16 +60,10 @@ class ExecutionDetailPartialController(
                 return "partials/execution-result-error"
             }
 
-        val resultKey = resultStore.keyFor(record.executionId)
         val pageSize = DEFAULT_PAGE
-        val page =
-            resultStore.page(resultKey, offset.coerceAtLeast(0), pageSize)
-                ?: run {
-                    model.addAttribute("error", "result.expired")
-                    return "partials/execution-result-error"
-                }
+        val page = pageOrError(id, readable.reader, offset, pageSize, model) ?: return "partials/execution-result-error"
 
-        model.addAttribute("executionId", record.executionId)
+        model.addAttribute("executionId", id)
         model.addAttribute("schema", page.schema)
         model.addAttribute("rows", page.rows)
         model.addAttribute("offset", offset)
@@ -74,6 +72,27 @@ class ExecutionDetailPartialController(
         model.addAttribute("prevOffset", if (offset > 0) (offset - pageSize).coerceAtLeast(0) else null)
         model.addAttribute("totalRows", page.totalRows)
         return "partials/execution-result"
+    }
+
+    /**
+     * The page, or null with the model's `error` set: `result.expired` when the result is gone, and the store's own
+     * code when a live result cannot be read whole (#1288), never shown short or as expired.
+     */
+    private fun pageOrError(
+        id: UUID,
+        reader: ResultReader,
+        offset: Long,
+        pageSize: Int,
+        model: Model,
+    ): ResultPage? {
+        val (page, error) =
+            try {
+                results.page(id, reader, offset.coerceAtLeast(0), pageSize) to PipelineErrorCodes.Result.EXPIRED
+            } catch (e: DatapipelinesException) {
+                null to e.code
+            }
+        if (page == null) model.addAttribute("error", error)
+        return page
     }
 
     /**

@@ -321,4 +321,15 @@ end
             """.trimIndent(),
             Long::class.java,
         )
+
+    /** One field, and the hash kept at least as long as its longest-lived fill: never shortened, never left unbounded. */
+    val RECORD_FILL_SCRIPT =
+        DefaultRedisScript(
+            """
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+            if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[3]) then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+            return 1
+            """.trimIndent(),
+            Long::class.java,
+        )
 }

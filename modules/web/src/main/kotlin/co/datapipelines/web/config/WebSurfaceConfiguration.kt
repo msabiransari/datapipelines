@@ -11,13 +11,16 @@ import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionProgress
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionSlots
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.ExecutorDispatcher
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.IdempotencyStore
+import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultSharing
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.SubPipelineRunner
@@ -30,6 +33,7 @@ import co.datapipelines.staging.EngineDispatchingStagingFactory
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.web.dashboards.runtime.RefreshStreamRegistry
+import co.datapipelines.web.executions.CsvDownloadConverter
 import co.datapipelines.web.executions.ExecutionVisibility
 import co.datapipelines.web.executions.ResultCursor
 import co.datapipelines.web.health.DuckDbScratchHealthIndicator
@@ -223,11 +227,15 @@ class WebSurfaceConfiguration {
     @Bean
     fun resultCursor(
         executions: ExecutionRepository,
-        resultStore: ResultStore,
+        results: ExecutionResults,
         resultConfig: ResultConfig,
         metrics: WebMetrics,
         visibility: ExecutionVisibility,
-    ): ResultCursor = ResultCursor(executions, resultStore, resultConfig, metrics, visibility)
+    ): ResultCursor = ResultCursor(executions, results, resultConfig, metrics, visibility)
+
+    /** Puts an opened CSV result on the wire, for both result routes (rest-api §7.5). */
+    @Bean
+    fun csvDownloadConverter(): CsvDownloadConverter = CsvDownloadConverter()
 
     /**
      * The scope execute coroutines launch into. `SupervisorJob`: one execution's failure must not
@@ -284,6 +292,7 @@ class WebSurfaceConfiguration {
         eventRepository: ExecutionEventRepository,
         executionRepository: ExecutionRepository,
         eventRecorder: ExecutionEventRecorder,
+        resultBindings: ResultBindings,
     ): SubPipelineRunner =
         SubPipelineExecutionRunner(
             lakeAppendPort = lakeAppendPort,
@@ -308,6 +317,7 @@ class WebSurfaceConfiguration {
             executionRepository = executionRepository,
             scriptSupport = scriptSupport,
             eventRecorder = eventRecorder,
+            resultBindings = resultBindings,
         )
 
     /**
@@ -362,6 +372,9 @@ class WebSurfaceConfiguration {
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
+        resultBindings: ResultBindings,
+        resultSharing: ResultSharing,
+        results: ExecutionResults,
     ): ExecutionStreamLauncher =
         ExecutionStreamLauncher(
             lakeAppendPort = lakeAppendPort,
@@ -395,6 +408,9 @@ class WebSurfaceConfiguration {
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
+            results = results,
         )
 
     /**
@@ -432,6 +448,8 @@ class WebSurfaceConfiguration {
         localWritePlanner: co.datapipelines.executor.LocalWritePlanner,
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker,
+        resultBindings: ResultBindings,
+        resultSharing: ResultSharing,
     ): RecordingExecutionRunner =
         RecordingExecutionRunner(
             lakeAppendPort = lakeAppendPort,
@@ -462,6 +480,8 @@ class WebSurfaceConfiguration {
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 
     /**

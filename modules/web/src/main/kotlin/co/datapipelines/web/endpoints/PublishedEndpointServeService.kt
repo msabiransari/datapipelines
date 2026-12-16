@@ -18,10 +18,12 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceLiveness
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionResult
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessPins
 import co.datapipelines.executor.ResultConfig
-import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultReader
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -29,20 +31,25 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.CorrelationId
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.executions.ResultReaders
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.pipelines.executedByKeyKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import org.springframework.http.MediaType
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -107,7 +114,7 @@ class PublishedEndpointServeService(
     private val readOnlyRule: ReadOnlyPipelineRule,
     private val pipelines: PipelineService,
     private val runner: RecordingExecutionRunner,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrls: ResultUrlFactory,
     private val resultConfig: ResultConfig,
     private val endpointsProperties: EndpointsProperties,
@@ -138,6 +145,12 @@ class PublishedEndpointServeService(
     private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy =
         co.datapipelines.executor.ResultRetentionPolicy(resultConfig),
     private val executorMetrics: co.datapipelines.executor.ExecutorMetrics? = null,
+    /**
+     * #1288 — how long a serve whose wait has expired goes on waiting for the RUNNING row before it gives up on the
+     * run: the lifecycle write's own bound, past which the row is unconfirmed.
+     */
+    private val recordConfirmation: Duration = DEFAULT_RECORD_CONFIRMATION,
+    private val originAuthorizer: EndpointOriginAuthorizer? = null,
 ) {
     private val log = LoggerFactory.getLogger(PublishedEndpointServeService::class.java)
 
@@ -217,6 +230,14 @@ class PublishedEndpointServeService(
     ): Outcome {
         val matched = registry.matcher().match(path, EndpointMethod.GET) ?: return notFound()
         val endpoint = matched.endpoint
+        if (registry
+                .matcher()
+                .matchAll(path, EndpointMethod.GET)
+                .singleOrNull()
+                ?.id != endpoint.id
+        ) {
+            return notFound()
+        }
         // §5.6 / D15 — BEFORE the pipeline is resolved: nothing about a deactivated
         // workspace's endpoint is read, and the body is the unmatched path's, byte for byte.
         if (!workspaceLiveness.isActive(endpoint.workspaceId)) return notFound()
@@ -276,7 +297,7 @@ class PublishedEndpointServeService(
             }
 
             is EndpointRequestValidator.Outcome.Valid -> {
-                run(endpoint, pointed, principal, validated)
+                run(path, endpoint, pointed, principal, validated)
             }
         }
     }
@@ -460,6 +481,7 @@ class PublishedEndpointServeService(
 
     @Suppress("LongParameterList")
     private fun buildEndpointRequest(
+        path: String,
         endpoint: PublishedEndpoint,
         pointed: Pointed,
         principal: AuthenticatedPrincipal,
@@ -490,12 +512,30 @@ class PublishedEndpointServeService(
             executionId = executionId,
             readOnly = true,
             resolvedResultRetention = resolvedRetention,
+            resultAccess = endpointResultAccess(endpoint, path, pointed.api.version, principal),
         )
     }
+
+    /** The run, owned by [scope]; [recorded] completes when its RUNNING row is committed. */
+    private fun launch(
+        request: ExecuteRequest,
+        endpoint: PublishedEndpoint,
+        recorded: CompletableDeferred<Unit>,
+    ): Deferred<ExecutionResult> =
+        scope.async {
+            runner.run(
+                request,
+                endpoint.workspaceId,
+                ExecutionTrigger.ENDPOINT,
+                failClosed = true,
+                onRecorded = { recorded.complete(Unit) },
+            )
+        }
 
     /** Launch, await with the endpoint's timeout, and shape the answer (§5.4). */
     @Suppress("ReturnCount")
     private fun run(
+        path: String,
         endpoint: PublishedEndpoint,
         pointed: Pointed,
         principal: AuthenticatedPrincipal,
@@ -508,9 +548,11 @@ class PublishedEndpointServeService(
                 is EndpointRetentionResolution.Refused -> return retention.outcome
             }
         val executionId = UUID.randomUUID()
-        val request = buildEndpointRequest(endpoint, pointed, principal, validated, executionId, resolvedRetention)
+        val request = buildEndpointRequest(path, endpoint, pointed, principal, validated, executionId, resolvedRetention)
 
-        val deferred: Deferred<ExecutionResult> = scope.async { runner.run(request, endpoint.workspaceId, ExecutionTrigger.ENDPOINT) }
+        // #1288: the run starts only on a committed RUNNING row, and a `202` names an execution only once that row exists.
+        val recorded = CompletableDeferred<Unit>()
+        val deferred = launch(request, endpoint, recorded)
         val timeout = endpointsProperties.clampTimeout(pointed.api.body.timeoutSeconds)
 
         // #192 — the audit tells the truth about WHAT HAPPENED, in two rows. The first is
@@ -523,55 +565,160 @@ class PublishedEndpointServeService(
         // (AuditEventSink has no update), same event, `outcome` telling them apart.
         auditServe(endpoint, principal, executionId, OUTCOME_STARTED)
 
-        val result: ExecutionResult? =
-            runBlocking {
-                try {
-                    val awaited = withTimeoutOrNull(timeout.seconds) { deferred.await() }
-                    // Cancels the AWAIT, never the run: the Deferred is owned by `scope`. A null
-                    // here is the 202 branch — the execution continues without us.
-                    val observed =
-                        when {
-                            awaited == null -> OUTCOME_ACCEPTED
-                            awaited.status == ExecutionStatus.SUCCESS -> OUTCOME_COMPLETED
-                            else -> OUTCOME_FAILED
-                        }
-                    // The terminal write is THIS method's to make, and it must survive the
-                    // awaiting coroutine being cancelled out from under it — a cleanup on an
-                    // already-cancelled job is silently skipped unless it runs NonCancellable.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, observed)
-                    }
-                    awaited
-                } catch (e: CancellationException) {
-                    // The wait was cancelled from outside; the execution itself continues, so
-                    // `accepted` is the truthful terminal even though no answer went out.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, OUTCOME_ACCEPTED)
-                    }
-                    throw e
-                } catch (
-                    // The Deferred may fail with anything the run's coroutine threw; the
-                    // terminal audit row must name it FAILED whichever exception type it is.
-                    @Suppress("TooGenericExceptionCaught") e: Throwable,
-                ) {
-                    // The await died of something else (the run crashed the coroutine): the
-                    // execution is over and it did not succeed.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, OUTCOME_FAILED)
-                    }
-                    throw e
-                }
+        val pins = requireNotNull(request.resultAccess)
+        val waited =
+            try {
+                runBlocking { awaitAndAudit(deferred, recorded, timeout.seconds, endpoint, principal, executionId) }
+            } catch (failure: DatapipelinesException) {
+                deliveryRefusal(pins)?.let { return it }
+                throw failure
             }
-        return if (result == null) accepted(executionId, resolvedRetention) else served(result, validated, resolvedRetention)
+        deliveryRefusal(pins)?.let { return it }
+        return when (waited) {
+            is Waited.Finished -> {
+                val reader = ResultReaders.endpoint(principal, path, EndpointMethod.GET, pins.operationId)
+                served(waited.result, reader, validated, resolvedRetention)
+            }
+
+            Waited.Running -> {
+                accepted(executionId, resolvedRetention)
+            }
+
+            Waited.Unrecorded -> {
+                storageUnavailable(executionId, "execution_unrecorded", "The execution could not be recorded, so it was not run.")
+            }
+        }
     }
 
+    private fun deliveryRefusal(pins: ResultAccessPins): Outcome.Refused? =
+        when (originAuthorizer?.refusal(pins)) {
+            EndpointOriginAuthorizer.Refusal.ORIGIN_UNAVAILABLE -> {
+                notFound()
+            }
+
+            EndpointOriginAuthorizer.Refusal.KEY_NOT_BOUND -> {
+                Outcome.Refused(HTTP_FORBIDDEN, PipelineErrorCodes.Endpoint.KEY_NOT_BOUND, "The endpoint credential no longer has access.")
+            }
+
+            null -> {
+                null
+            }
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun awaitAndAudit(
+        deferred: Deferred<ExecutionResult>,
+        recorded: CompletableDeferred<Unit>,
+        timeout: kotlin.time.Duration,
+        endpoint: PublishedEndpoint,
+        principal: AuthenticatedPrincipal,
+        executionId: UUID,
+    ): Waited =
+        try {
+            val awaited = awaitRun(deferred, recorded, timeout)
+            // Cancels the AWAIT, never the run: the Deferred is owned by `scope`. `Running`
+            // is the 202 branch — the execution continues without us.
+            val observed =
+                when {
+                    awaited is Waited.Running -> OUTCOME_ACCEPTED
+                    awaited !is Waited.Finished -> OUTCOME_FAILED
+                    awaited.result.status == ExecutionStatus.SUCCESS -> OUTCOME_COMPLETED
+                    else -> OUTCOME_FAILED
+                }
+            // The terminal write is THIS method's to make, and it must survive the
+            // awaiting coroutine being cancelled out from under it — a cleanup on an
+            // already-cancelled job is silently skipped unless it runs NonCancellable.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, observed)
+            }
+            awaited
+        } catch (e: CancellationException) {
+            // The wait was cancelled from outside; the execution itself continues, so
+            // `accepted` is the truthful terminal even though no answer went out.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, OUTCOME_ACCEPTED)
+            }
+            throw e
+        } catch (
+            // The Deferred may fail with anything the run's coroutine threw; the
+            // terminal audit row must name it FAILED whichever exception type it is.
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            // The await died of something else (the run crashed the coroutine): the
+            // execution is over and it did not succeed.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, OUTCOME_FAILED)
+            }
+            throw e
+        }
+
+    /** What the bounded wait saw. */
+    private sealed interface Waited {
+        data class Finished(
+            val result: ExecutionResult,
+        ) : Waited
+
+        /** Still running, under a committed execution row. */
+        data object Running : Waited
+
+        /** Its row could not be confirmed: the run was stopped, and no id is handed out. */
+        data object Unrecorded : Waited
+    }
+
+    /**
+     * Waits for the run, at most [seconds]. When that expires the run goes on, but the caller may only be told its id
+     * once the RUNNING row is committed: normally it long is; otherwise this waits out the row's own write bound, and
+     * a run whose row is still unconfirmed then is cancelled (it is a read, so nothing is lost).
+     */
+    private suspend fun awaitRun(
+        deferred: Deferred<ExecutionResult>,
+        recorded: CompletableDeferred<Unit>,
+        seconds: kotlin.time.Duration,
+    ): Waited {
+        withTimeoutOrNull(seconds) { deferred.await() }?.let { return Waited.Finished(it) }
+        if (recorded.isCompleted) return Waited.Running
+        val ended =
+            withTimeoutOrNull(recordConfirmation.toMillis()) {
+                select<ExecutionResult?> {
+                    recorded.onAwait { null }
+                    deferred.onAwait { it }
+                }
+            }
+        return when {
+            ended != null -> {
+                Waited.Finished(ended)
+            }
+
+            recorded.isCompleted -> {
+                Waited.Running
+            }
+
+            else -> {
+                deferred.cancel()
+                Waited.Unrecorded
+            }
+        }
+    }
+
+    private fun storageUnavailable(
+        executionId: UUID,
+        reason: String,
+        message: String,
+    ) = Outcome.Refused(
+        HTTP_SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+        message,
+        mapOf("execution_id" to executionId.toString(), "reason" to reason),
+    )
+
+    @Suppress("ReturnCount") // no result, unreadable, gone, served: one answer each
     private fun served(
         result: ExecutionResult,
+        reader: ResultReader,
         validated: EndpointRequestValidator.Outcome.Valid,
         resolvedRetention: co.datapipelines.executor.ResolvedResultRetention,
     ): Outcome {
-        val ref = result.resultRef
-        if (ref == null) {
+        if (result.resultRef == null) {
             // A pipeline with no caller node produced nothing to return. It is not an error —
             // §9.4's zero-caller pipelines are legitimate — but it is not servable as an endpoint.
             return Outcome.Refused(
@@ -581,20 +728,24 @@ class PublishedEndpointServeService(
                 mapOf("execution_id" to result.executionId.toString()),
             )
         }
-        val view = resultStore.describe(ref) ?: return resultGone(result.executionId)
-        // The first page honours DP-Result-Page-Rows (R-EP4) rather than the store's fixed
-        // page-size, which is why this reads a page instead of using view.firstPage.
-        val page = resultStore.page(ref, 0, validated.pageRows) ?: return resultGone(result.executionId)
+        // The first page honours DP-Result-Page-Rows (R-EP4) rather than the store's fixed page size.
+        val view =
+            try {
+                results.describe(result.executionId, reader, validated.pageRows)
+            } catch (e: DatapipelinesException) {
+                if (e.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) throw e
+                return storageUnavailable(result.executionId, "content_unreadable", e.message ?: "The stored result could not be read.")
+            } ?: return resultGone(result.executionId)
         return Outcome.Served(
             executionId = result.executionId,
             payload =
                 mapOf(
                     "execution_id" to result.executionId.toString(),
                     "schema" to view.schema,
-                    "rows" to page.rows,
-                    "row_count" to page.rows.size,
+                    "rows" to view.firstPage,
+                    "row_count" to view.firstPage.size,
                     "total_rows" to view.totalRows,
-                    "has_more" to (page.rows.size.toLong() < view.totalRows),
+                    "has_more" to (view.firstPage.size.toLong() < view.totalRows),
                     "result_url" to resultUrls.urlFor(result.executionId),
                     "expires_at" to view.expiresAt.toString(),
                     "ttl_seconds" to (view.ttlSeconds ?: resolvedRetention.ttlSeconds),
@@ -713,25 +864,28 @@ class PublishedEndpointServeService(
             mapOf("execution_id" to executionId.toString()),
         )
 
-    private companion object {
+    companion object {
+        /** The documented default of `datapipelines.executor.lifecycle-write-timeout-seconds`. */
+        val DEFAULT_RECORD_CONFIRMATION: Duration = Duration.ofSeconds(10)
+
         /**
          * The serve audit's `outcome` vocabulary (#192): `started` (pre-answer, the key's read
          * ticket), then exactly one terminal row — `completed` (the run finished and succeeded),
          * `failed` (the run finished and did not), or `accepted` (the wait expired or the wait
          * itself was cancelled: the execution CONTINUES — "still running when we answered").
          */
-        const val OUTCOME_STARTED = "started"
-        const val OUTCOME_COMPLETED = "completed"
-        const val OUTCOME_FAILED = "failed"
-        const val OUTCOME_ACCEPTED = "accepted"
+        private const val OUTCOME_STARTED = "started"
+        private const val OUTCOME_COMPLETED = "completed"
+        private const val OUTCOME_FAILED = "failed"
+        private const val OUTCOME_ACCEPTED = "accepted"
 
-        const val HTTP_BAD_REQUEST = 400
-        const val HTTP_UNAUTHORIZED = 401
-        const val HTTP_FORBIDDEN = 403
-        const val HTTP_NOT_FOUND = 404
-        const val HTTP_METHOD_NOT_ALLOWED = 405
-        const val HTTP_NOT_ACCEPTABLE = 406
-        const val HTTP_GONE = 410
-        const val HTTP_SERVICE_UNAVAILABLE = 503
+        private const val HTTP_BAD_REQUEST = 400
+        private const val HTTP_UNAUTHORIZED = 401
+        private const val HTTP_FORBIDDEN = 403
+        private const val HTTP_NOT_FOUND = 404
+        private const val HTTP_METHOD_NOT_ALLOWED = 405
+        private const val HTTP_NOT_ACCEPTABLE = 406
+        private const val HTTP_GONE = 410
+        private const val HTTP_SERVICE_UNAVAILABLE = 503
     }
 }

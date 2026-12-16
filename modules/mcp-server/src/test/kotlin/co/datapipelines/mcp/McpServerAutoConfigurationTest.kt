@@ -6,9 +6,9 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.SchemaIntrospector
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.executor.PipelineExecutor
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineValidator
@@ -183,7 +183,7 @@ class McpServerAutoConfigurationTest {
 
         @Bean fun executor(): PipelineExecutor = mockk()
 
-        @Bean fun resultStore(): ResultStore = mockk()
+        @Bean fun executionResults(): ExecutionResults = mockk()
 
         @Bean fun resultUrls(): ResultUrlFactory = ResultUrlFactory { "https://dp.test/api/v1/executions/$it/result" }
 

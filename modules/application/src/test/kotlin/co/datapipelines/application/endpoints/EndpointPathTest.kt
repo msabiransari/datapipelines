@@ -28,6 +28,20 @@ class EndpointPathTest {
     }
 
     @Test
+    fun `a pattern covers exactly the paths it would bind`() {
+        val pattern = "/orders/v1/{region}/lines"
+        assertAll(
+            { EndpointPath.covers(pattern, "/orders/v1/eu/lines") shouldBe true },
+            { EndpointPath.covers(pattern, "/orders/v1//lines") shouldBe false },
+            { EndpointPath.covers(pattern, "/orders/v1/eu") shouldBe false },
+            { EndpointPath.covers(pattern, "/orders/v1/eu/lines/") shouldBe false },
+            { EndpointPath.covers(pattern, "/orders/v1/eu/Lines") shouldBe false },
+            { EndpointPath.covers(pattern, "/orders/v2/eu/lines") shouldBe false },
+            { EndpointPath.covers("/orders/v1/eu/lines", "/orders/v1/us/lines") shouldBe false },
+        )
+    }
+
+    @Test
     fun `the literal alphabet is the template-name one — dots, dashes and underscores inside`() {
         assertAll(
             { EndpointPath.parse("/a.b-c_d/v1/x").isSuccess shouldBe true },

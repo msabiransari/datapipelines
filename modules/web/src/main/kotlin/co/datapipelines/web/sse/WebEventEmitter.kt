@@ -17,6 +17,8 @@ import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.SettledChild
 import co.datapipelines.persistence.FailureShape
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
@@ -174,6 +176,10 @@ class WebEventEmitter(
      * the executor, which unwinds before staging is even created. That is what lets the scheduler
      * treat "no execution row" as "no node ran". False (every interactive surface): the insert
      * failure is logged and the run goes on, exactly as §10's never-throw policy says.
+     *
+     * #1288 — a run that stores a caller result follows this rule on EVERY surface: its success is a binding to the
+     * stored content, committed on this very row, so without the row it could compute and never deliver. What is left
+     * of log-and-continue is the run with no caller result.
      */
     private val failClosedOnRecord: Boolean = false,
     /**
@@ -222,6 +228,12 @@ class WebEventEmitter(
      * UPDATE is ordered behind it (class KDoc).
      */
     private val unconfirmedInsert = AtomicReference<Deferred<*>?>(null)
+    private val requiresConfirmedRecord =
+        java.util.concurrent.atomic
+            .AtomicBoolean(false)
+    private val confirmedCompletion =
+        java.util.concurrent.atomic
+            .AtomicBoolean(false)
 
     /** The execution id, once `execution_started` has been seen. Null before that. */
     fun executionIdOrNull(): UUID? = executionId.get()
@@ -236,6 +248,7 @@ class WebEventEmitter(
     override suspend fun emit(event: ExecutionEvent) {
         emitted.set(true)
         if (event is ExecutionStarted) {
+            requiresConfirmedRecord.set(failClosedOnRecord || event.storesCallerResult)
             // The hook runs BEFORE everything: it is where the launcher registers this execution's
             // stream (the executor mints the id, so registration cannot happen earlier).
             executionId.set(event.executionId)
@@ -249,7 +262,11 @@ class WebEventEmitter(
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 val recorded = createExecutionRow(event)
-                if (!recorded && failClosedOnRecord) throw ExecutionRecordUnwritableException(event.executionId)
+                if (!recorded && requiresConfirmedRecord.get()) {
+                    // Nothing was sent and nothing ran: the surface answers this as a run that never started.
+                    emitted.set(false)
+                    throw ExecutionRecordUnwritableException(event.executionId)
+                }
                 if (recorded) {
                     runCatching { onRecorded(event.executionId) }
                         .onFailure { log.warn("onRecorded hook failed for execution {}.", event.executionId, it) }
@@ -267,6 +284,7 @@ class WebEventEmitter(
             currentCoroutineContext().ensureActive()
             return
         }
+        if (!confirmBeforeEmit(event)) return
         val target = stream ?: streams.find(event.executionId)
         // The counter lives on the emitter, not on the stream: `event_id` is monotonic **per
         // execution** (§6.3/§6.7) and the durable record's UNIQUE (execution_id, event_id)
@@ -289,6 +307,15 @@ class WebEventEmitter(
         // landed meanwhile is rethrown afterwards, as the hop's completion rethrew it.
         withContext(NonCancellable) { persist(event, eventId, name, payload) }
         currentCoroutineContext().ensureActive()
+    }
+
+    private suspend fun confirmBeforeEmit(event: ExecutionEvent): Boolean {
+        if (event.completesTheRow()) {
+            val confirmed = withContext(NonCancellable) { completeExecutionRow(event) }
+            if (event is PipelineCompleted && confirmed) confirmedCompletion.set(true)
+            return confirmed || !requiresConfirmedRecord.get()
+        }
+        return event !is DataReady || !requiresConfirmedRecord.get() || confirmedCompletion.get()
     }
 
     private suspend fun persist(
@@ -314,9 +341,6 @@ class WebEventEmitter(
                 protectIdentity = context.protectIdentity,
             ),
         )
-
-        // The terminal UPDATE after the terminal event's own row, as always — direct, never batched.
-        if (event.completesTheRow()) completeExecutionRow(event)
     }
 
     /**
@@ -348,6 +372,8 @@ class WebEventEmitter(
             parentExecutionId = context.parentExecutionId,
             parentNodeId = context.parentNodeId,
             rootExecutionId = context.rootExecutionId,
+            resultReferenceRequired = event.storesCallerResult,
+            resultAccess = event.resultAccess,
         )
 
     /**
@@ -390,7 +416,7 @@ class WebEventEmitter(
      * Behind an unconfirmed RUNNING insert (#325) the UPDATE is not dispatched here at all: it is
      * registered as that insert's continuation ([completeBehindUnconfirmedInsert]).
      */
-    private suspend fun completeExecutionRow(event: ExecutionEvent) {
+    private suspend fun completeExecutionRow(event: ExecutionEvent): Boolean {
         val (status, failedNodeId, errorJson) =
             when (event) {
                 is PipelineCompleted -> {
@@ -411,7 +437,7 @@ class WebEventEmitter(
                 }
 
                 else -> {
-                    return
+                    return false
                 }
             }
         // 072 §0.5: the row's `parameters_json` becomes the FULLY RESOLVED Context the nodes saw —
@@ -424,7 +450,7 @@ class WebEventEmitter(
         // Everything that can throw — the stats serialization, the aborted duration's row read — runs
         // where the UPDATE runs (inside the bound's runCatching, or deferred after the late insert
         // has landed), so it can never escape emit.
-        writeTerminalRow(event.executionId, terminalUpdate(event, status, failedNodeId, errorJson, contextJson))
+        return writeTerminalRow(event.executionId, terminalUpdate(event, status, failedNodeId, errorJson, contextJson))
     }
 
     private fun nodeStatsOf(event: ExecutionEvent) =
@@ -495,19 +521,19 @@ class WebEventEmitter(
     private suspend fun writeTerminalRow(
         executionId: UUID,
         update: () -> Boolean,
-    ) {
+    ): Boolean {
         val insert = pendingInsert()
         if (insert != null) {
             completeBehindUnconfirmedInsert(insert, executionId, update)
-            return
+            return false
         }
-        runCatching {
+        return runCatching {
             withinLifecycleBound(update)
         }.onSuccess { updated -> if (!updated) reportTerminalRowMissing(executionId) }
             .onFailure {
                 metrics?.lifecycleWriteFailed()
                 reportLifecycleWriteFailure(executionId, "not completed", "left RUNNING for the stale sweep", it)
-            }
+            }.getOrDefault(false)
     }
 
     /**
@@ -835,13 +861,19 @@ class WebEventEmitter(
 }
 
 /**
- * #9 A14: a scheduled execution's RUNNING row could not be written, so it stops before its first
- * node (the scheduler then records the run `not_started` / `record_unwritable` — no row, no node).
- * Thrown only by an emitter built with `failClosedOnRecord = true`.
+ * An execution's RUNNING row could not be written, so it stops before its first node (the scheduler records such a run
+ * `not_started` / `record_unwritable` — no row, no node). Thrown by an emitter built with `failClosedOnRecord = true`
+ * (#9 A14), and by every emitter for a run that stores a caller result (#1288).
+ *
+ * A client sees `503 result.storage_unavailable` with `reason: execution_unrecorded`: nothing ran, so it may retry.
  */
 class ExecutionRecordUnwritableException(
     val executionId: UUID,
-) : IllegalStateException("The execution record of $executionId could not be written; the scheduled run stops before its first node.")
+) : DatapipelinesException(
+        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+        message = "The execution could not be recorded, so it was not started. Nothing ran.",
+        details = mapOf("execution_id" to executionId.toString(), "reason" to "execution_unrecorded"),
+    )
 
 /**
  * #311: a lifecycle write (the RUNNING insert, the terminal UPDATE) did not return within the

@@ -9,6 +9,8 @@ import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.executor.BoundedJdbc
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionEventRetention
+import co.datapipelines.executor.ExecutionResultReferenceRepository
+import co.datapipelines.executor.ResultReferenceRetention
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.parameters.ParameterEvaluationRepository
 import co.datapipelines.parameters.ParametersConfig
@@ -148,6 +150,14 @@ class RetentionSchedulingConfiguration {
         meterRegistry: MeterRegistry,
     ): MfaRetentionPurge = MfaRetentionPurge(MfaRepository(retentionStatements(jdbc)), meterRegistry)
 
+    /** #1288: result bindings whose content expired longer ago than the event record is kept (metadata-db §8.1). */
+    @Bean
+    fun resultReferenceRetention(
+        jdbc: NamedParameterJdbcTemplate,
+        properties: ExecutionsProperties,
+    ): ResultReferenceRetention =
+        ResultReferenceRetention(ExecutionResultReferenceRepository(retentionStatements(jdbc)), properties.eventRetentionDays)
+
     @Bean
     @Suppress("LongParameterList") // one retention step per collaborator; the tick runs them all in order
     fun executionEventRetentionScheduler(
@@ -161,6 +171,7 @@ class RetentionSchedulingConfiguration {
         captureRetention: ExecutionCaptureRetention,
         mfaRetention: MfaRetentionPurge,
         resultRetentionCleanup: org.springframework.beans.factory.ObjectProvider<ResultRetentionCleanup>,
+        resultReferenceRetention: ResultReferenceRetention,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
             retention,
@@ -173,6 +184,7 @@ class RetentionSchedulingConfiguration {
             captureRetention,
             mfaRetention,
             resultRetentionCleanup.ifAvailable,
+            resultReferenceRetention,
         )
 
     /**
@@ -239,6 +251,8 @@ class ExecutionEventRetentionScheduler(
     private val mfaRetention: MfaRetentionPurge? = null,
     /** #1287: bounded Redis result retention recheck and expiry cleanup; null skips the step. */
     private val resultRetentionCleanup: ResultRetentionCleanup? = null,
+    /** #1288: result bindings long past their content's expiry; null (direct constructions in tests) skips the step. */
+    private val resultReferenceRetention: ResultReferenceRetention? = null,
 ) {
     private val failedTicks: Map<ScheduledJob, Counter> =
         metrics?.let { registry ->
@@ -265,6 +279,8 @@ class ExecutionEventRetentionScheduler(
         mfaRetention?.let { step("mfa", ScheduledJob.MFA_RETENTION) { it.purgeOnce() } }
         // #1287: bounded Redis cleanup and policy tightening over workspace result expiry index.
         resultRetentionCleanup?.let { step("result_retention", ScheduledJob.RESULT_RETENTION) { it.sweepOnce() } }
+        // #1288: bindings outlive the event record they guard, so they go after it, on their own cutoff.
+        resultReferenceRetention?.let { step("result_references", ScheduledJob.RESULT_RETENTION) { it.purgeOnce() } }
         step("keys", ScheduledJob.KEYS_PURGE) { keyPurge.purgeOnce() }
         step("audit_log", ScheduledJob.AUDIT_RETENTION) { auditRetention.purgeOnce() }
     }

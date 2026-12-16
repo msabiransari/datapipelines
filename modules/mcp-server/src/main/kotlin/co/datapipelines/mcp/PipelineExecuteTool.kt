@@ -12,12 +12,12 @@ import co.datapipelines.executor.ExecutionAbortedException
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionResult
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.ResultConfig
-import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineService
@@ -95,7 +95,7 @@ class PipelineExecuteTool(
     private val pipelines: PipelineService,
     private val executor: PipelineExecutor,
     private val executions: ExecutionRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrls: ResultUrlFactory,
     /**
      * The shared launch decision (056/D6): binds the parameters, then settles the idempotency
@@ -230,14 +230,14 @@ class PipelineExecuteTool(
             )
         return when (val decision = decide(request, parameters, ctx)) {
             is LaunchDecision.Attach -> {
-                attachedPayload(request, workspace, decision.executionId)
+                attachedPayload(request, workspace, decision.executionId, ctx)
             }
 
             is LaunchDecision.Start -> {
                 val retention = releasingOnRefusal(ctx, decision.executionId) { resolveRetention(workspace.id, record.name, executable) }
                 val started = request.copy(executionId = decision.executionId, resolvedResultRetention = retention)
                 auditLaunch(ctx, id, decision.executionId)
-                payload(started, launch(started, workspace, ctx))
+                payload(started, launch(started, workspace, ctx), ctx)
             }
         }
     }
@@ -311,6 +311,7 @@ class PipelineExecuteTool(
         request: ExecuteRequest,
         workspace: WorkspaceContext,
         executionId: UUID,
+        ctx: McpToolContext,
     ): Map<String, Any?> {
         val record =
             executions.findById(workspace.id, executionId)
@@ -319,6 +320,8 @@ class PipelineExecuteTool(
                     message = "The execution this idempotency key reserved ($executionId) is no longer recorded.",
                     details = mapOf("execution_id" to executionId.toString()),
                 )
+        // #1288: the original run's own access pins, before anything of it is told — a replay is a read like any other.
+        results.requireAuthorized(executionId, ctx.resultReader())
         return buildMap {
             put("execution_id", record.executionId.toString())
             put("pipeline_id", request.pipelineId.toString())
@@ -329,7 +332,7 @@ class PipelineExecuteTool(
             put("duration_ms", record.durationMs)
             put("node_stats", record.nodeStatsJson?.let(McpTools::readTree) ?: emptyList<Any?>())
             put("warnings", emptyList<Any?>())
-            putAll(storedResult(record))
+            putAll(storedResult(record, ctx))
         }
     }
 
@@ -338,10 +341,13 @@ class PipelineExecuteTool(
      * confirmed SUCCESS whose result was never delivered says so (`result_unavailable: true`) instead
      * of attaching nothing, which would read as a zero-caller run.
      */
-    private fun storedResult(record: ExecutionRecord): Map<String, Any?> {
+    private fun storedResult(
+        record: ExecutionRecord,
+        ctx: McpToolContext,
+    ): Map<String, Any?> {
         if (record.status == ExecutionStatus.SUCCESS && record.resultUnavailable) return RESULT_UNAVAILABLE_BLOCK
         if (record.resultRowCount == null) return emptyMap()
-        val view = resultStore.describe(resultStore.keyFor(record.executionId)) ?: return emptyMap()
+        val view = results.describe(record.executionId, ctx.resultReader()) ?: return emptyMap()
         return mapOf(
             "schema" to view.schema,
             "rows" to view.firstPage,
@@ -455,6 +461,7 @@ class PipelineExecuteTool(
     private fun payload(
         request: ExecuteRequest,
         result: ExecutionResult,
+        ctx: McpToolContext,
     ): Map<String, Any?> =
         buildMap {
             put("execution_id", result.executionId.toString())
@@ -466,7 +473,7 @@ class PipelineExecuteTool(
             put("duration_ms", result.durationMs)
             put("node_stats", result.nodeStats)
             put("warnings", result.warnings)
-            putAll(callerResult(result))
+            putAll(callerResult(result, ctx))
         }
 
     /**
@@ -479,11 +486,14 @@ class PipelineExecuteTool(
      * `result_unavailable: true` — the writes are durable, so this is neither an error (an agent must
      * not re-run it) nor an empty result.
      */
-    private fun callerResult(result: ExecutionResult): Map<String, Any?> {
+    private fun callerResult(
+        result: ExecutionResult,
+        ctx: McpToolContext,
+    ): Map<String, Any?> {
         if (result.resultUnavailable) return RESULT_UNAVAILABLE_BLOCK
-        val ref = result.resultRef ?: return emptyMap()
+        if (result.resultRef == null) return emptyMap()
         val view =
-            resultStore.describe(ref)
+            results.describe(result.executionId, ctx.resultReader())
                 ?: throw DatapipelinesException(
                     code = PipelineErrorCodes.Result.EXPIRED,
                     message = "The result of execution ${result.executionId} is no longer available.",

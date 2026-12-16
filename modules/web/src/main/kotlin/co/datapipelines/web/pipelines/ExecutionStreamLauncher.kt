@@ -35,6 +35,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.body.StructuredBody
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.executions.ResultReaders
 import co.datapipelines.web.sse.ExecutionContext
 import co.datapipelines.web.sse.ExecutionStream
 import co.datapipelines.web.sse.ExecutionStreamRegistry
@@ -189,6 +190,12 @@ class ExecutionStreamLauncher(
     private val resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy? = null,
     private val resultBudgetTracker: co.datapipelines.executor.ResultBudgetTracker =
         co.datapipelines.executor.ResultBudgetTracker.NONE,
+    /** #1288 — commits a run's success with the binding to its stored result; the application passes the metadata repository. */
+    private val resultBindings: co.datapipelines.executor.ResultBindings = co.datapipelines.executor.ResultBindings.EXECUTION_OWNED,
+    /** #1288 — the server-owned reuse policy; nothing a request carries reaches it, and the application's grants nothing. */
+    private val resultSharing: co.datapipelines.executor.ResultSharing = co.datapipelines.executor.ResultSharing.NONE,
+    /** #1288 — asked before a retry is attached to the original run; null only in module-slice wiring and unit tests. */
+    private val results: co.datapipelines.executor.ExecutionResults? = null,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionStreamLauncher::class.java)
 
@@ -239,6 +246,8 @@ class ExecutionStreamLauncher(
         executionId: UUID,
         principal: AuthenticatedPrincipal,
     ): SseEmitter {
+        // The original's own access pins, before its log is read: an attach is a read of that run.
+        results?.requireAuthorized(executionId, ResultReaders.rest(principal))
         return when (val read = streamer.load(executionId)) {
             is ReplayRead.Log -> {
                 streamer.follow(executionId, principal)
@@ -419,7 +428,7 @@ class ExecutionStreamLauncher(
         releaseNeverStarted: () -> Unit,
     ) {
         releaseNeverStarted()
-        emitter.executionIdOrNull()?.let(streams::close)
+        emitter.executionIdOrNull()?.let(streams::withdraw)
         sse.completeWithError(error)
     }
 
@@ -510,6 +519,8 @@ class ExecutionStreamLauncher(
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy ?: co.datapipelines.executor.ResultRetentionPolicy(executorConfig.result),
             resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
+            resultSharing = resultSharing,
         )
 
     private companion object {

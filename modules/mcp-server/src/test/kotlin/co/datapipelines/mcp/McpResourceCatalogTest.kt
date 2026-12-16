@@ -2,6 +2,13 @@ package co.datapipelines.mcp
 
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
 import io.kotest.assertions.throwables.shouldThrow
@@ -294,5 +301,72 @@ class McpResourceCatalogTest {
             { page.resources.map { it.uri() } shouldContainExactly skillUris + listOf("datapipelines://datasources") },
             { page.nextCursor.shouldBeNull() },
         )
+    }
+
+    @Test
+    fun `execution resources omit runs denied by live result policy`() {
+        emptyWorld()
+        val deniedId = UUID.randomUUID()
+        val allowedId = UUID.randomUUID()
+        val deniedPins =
+            ResultAccessPins(
+                McpFixtures.USER,
+                McpFixtures.USER,
+                McpFixtures.WORKSPACE_ID,
+                ResultAudience.WORKSPACE,
+                "MCP",
+                "/pipelines/{id}/execute",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val denied =
+            McpFixtures
+                .executionRecord(executionId = deniedId, startedAt = now.minusSeconds(30))
+                .copy(resultAccess = deniedPins, resultReferenceRequired = true)
+        val allowed = McpFixtures.executionRecord(executionId = allowedId, startedAt = now.minusSeconds(20))
+        every { executions.findVisible(any(), McpFixtures.USER, any(), any(), any(), any(), any(), 0) } returns listOf(denied, allowed)
+        val denyingSharing =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: co.datapipelines.executor.ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): co.datapipelines.executor.ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: co.datapipelines.executor.ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: co.datapipelines.executor.ExecutionResultBinding,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+            }
+        val results =
+            ExecutionResults(
+                mockk(),
+                ResultBindings.EXECUTION_OWNED,
+                ResultRetentionPolicy(ResultConfig()),
+                sharing = denyingSharing,
+            )
+        val filteredCatalog =
+            McpResourceCatalog(
+                McpFixtures.pipelineService(pipelines),
+                McpFixtures.templateService(templates),
+                datasources,
+                executions,
+                McpFixtures.EVERYTHING_LENS,
+                clock,
+                DocSetTestSupport.renderedDocSet(),
+                results,
+            )
+
+        val uris = filteredCatalog.list(ctx, null).resources.map { it.uri() }
+        uris shouldContain McpResourceUri.execution(allowedId)
+        (McpResourceUri.execution(deniedId) in uris) shouldBe false
     }
 }

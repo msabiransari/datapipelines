@@ -1,11 +1,15 @@
 package co.datapipelines.web.executions
 
 import co.datapipelines.executor.ExecutionRecord
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutorJson
-import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultReader
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.StoredResultView
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import java.util.UUID
 
 /**
@@ -17,25 +21,46 @@ import java.util.UUID
  */
 class ExecutionMetadataProjection(
     private val executions: PipelineRepository,
-    private val resultStore: ResultStore,
+    private val results: ExecutionResults,
     private val resultUrls: ResultUrlFactory,
 ) {
-    /** The §10.2 projection for ONE record, its draft marker computed here. */
+    /**
+     * The §10.2 projection for ONE record, its draft marker computed here. [reader] is judged against the run's own
+     * access pins first (#1288): a reader who may not have the result may not learn the run's outcome from it either.
+     */
     fun project(
         record: ExecutionRecord,
         workspaceId: UUID,
+        reader: ResultReader,
         includeResult: Boolean,
     ): Map<String, Any?> {
+        results.requireAuthorized(record.executionId, reader)
         val releasedAt = executions.releasedAtFor(workspaceId, listOf(record.pipelineId to record.pipelineVersion))
-        return project(record, draftRun(record, releasedAt), includeResult)
+        return record.toMetadata(draftRun(record, releasedAt), if (includeResult) fetchable(record, reader) else null)
     }
 
-    /** The §10.2 projection with a precomputed draft marker — the listing's bulk read. */
+    /** The §10.2 projection with a precomputed draft marker — the listing's bulk read; it never names a result. */
     fun project(
         record: ExecutionRecord,
         draftRun: Boolean,
-        includeResult: Boolean,
-    ): Map<String, Any?> = record.toMetadata(includeResult, draftRun)
+    ): Map<String, Any?> = record.toMetadata(draftRun, result = null)
+
+    /**
+     * The stored result while it is actually fetchable (§10.2). One that is alive and cannot be read (#1288) is not:
+     * the metadata, which the store does not hold, is still answered, and the cursor says why the rows are missing.
+     */
+    private fun fetchable(
+        record: ExecutionRecord,
+        reader: ResultReader,
+    ): StoredResultView? {
+        if (record.status != ExecutionStatus.SUCCESS || record.resultUnavailable || record.resultRowCount == null) return null
+        return try {
+            results.describe(record.executionId, reader)
+        } catch (e: DatapipelinesException) {
+            if (e.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) throw e
+            null
+        }
+    }
 
     /** versioning §8: draft run ⇔ `started_at < released_at`, or no `released_at` at all. */
     fun draftRun(
@@ -47,8 +72,8 @@ class ExecutionMetadataProjection(
     }
 
     private fun ExecutionRecord.toMetadata(
-        includeResult: Boolean,
         draftRun: Boolean,
+        result: StoredResultView?,
     ): Map<String, Any?> =
         buildMap {
             put("execution_id", executionId.toString())
@@ -84,13 +109,9 @@ class ExecutionMetadataProjection(
             put("parent_execution_id", parentExecutionId?.toString())
             put("parent_node_id", parentNodeId)
             put("root_execution_id", rootExecutionId?.toString())
-            val resultFetchable = status == ExecutionStatus.SUCCESS && !resultUnavailable && resultRowCount != null
-            if (includeResult && resultFetchable) {
-                // Present only while the result is actually fetchable (§10.2).
-                resultStore.describe(resultStore.keyFor(executionId))?.let { view ->
-                    put("result_url", resultUrls.urlFor(executionId))
-                    put("result_expires_at", view.expiresAt.toString())
-                }
+            if (result != null) {
+                put("result_url", resultUrls.urlFor(executionId))
+                put("result_expires_at", result.expiresAt.toString())
             }
         }
 }
