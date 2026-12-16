@@ -92,12 +92,12 @@ class StaleExecutionSweeper(
      */
     @Suppress("SwallowedException")
     fun sweepOnce(): Int {
-        waiters?.reconcileOnce()
         val now = Instant.now()
         val cutoff = now.minus(staleTimeout)
         val heartbeatCutoff = now.minus(heartbeatInterval.multipliedBy(MISSED_BEATS))
         val sweptRows =
             try {
+                waiters?.reconcileOnce()
                 executions.sweepStaleRunningDetailed(cutoff, heartbeatCutoff)
             } catch (e: DataAccessException) {
                 // The class and the SQLState, never the message: Spring's message carries the

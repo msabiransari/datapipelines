@@ -4,9 +4,11 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
+import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.transaction.TransactionException
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 /**
  * Settles the executions that wait for a shared result on an instance that stopped reporting (#1289). Runs on every replica ahead
@@ -26,10 +28,16 @@ class ResultWaiterRecovery(
     private val budget: ResultBudgetTracker = ResultBudgetTracker.NONE,
     private val metrics: ExecutorMetrics = ExecutorMetrics.inMemory(),
 ) {
-    /** One bounded pass; returns how many waiters and abandoned attempts it settled. Never throws for one of them. */
+    /**
+     * One bounded pass; returns how many waiters and abandoned attempts it settled. One that cannot be settled stays for
+     * the next pass and keeps none of the others, unless a store stopped answering: the rest would only wait for it too.
+     *
+     * @throws DataAccessResourceFailureException the metadata store does not answer. The sweep on the same thread needs
+     *   the same store, so it must not wait for it a second time.
+     */
     fun reconcileOnce(): Int =
-        pass("waiters") { maintenance.stranded(BATCH) }.count { settling("waiter", it.executionId) { settle(it) } } +
-            pass("attempts") { maintenance.orphans(BATCH) }.count { settling("attempt", it.attemptId) { clear(it) } }
+        settleEach("waiter", pass("waiters") { maintenance.stranded(BATCH) }, { it.executionId }, ::settle) +
+            settleEach("attempt", pass("attempts") { maintenance.orphans(BATCH) }, { it.attemptId }, ::clear)
 
     /** The hourly half: records past their retention, and bytes whose committed removal did not finish. */
     fun cleanUpOnce(): Int {
@@ -140,6 +148,8 @@ class ResultWaiterRecovery(
     ): List<T> =
         try {
             read()
+        } catch (e: DataAccessResourceFailureException) {
+            throw e
         } catch (e: DataAccessException) {
             LOG.warn("event=result.recovery_pass_failed of={} error={}", what, e.javaClass.simpleName)
             emptyList()
@@ -148,20 +158,25 @@ class ResultWaiterRecovery(
             emptyList()
         }
 
-    /** One that cannot be settled now stays for the next pass, and keeps none of the others. */
-    private fun settling(
+    private fun <T> settleEach(
         what: String,
-        id: java.util.UUID,
-        settle: () -> Boolean,
-    ): Boolean =
-        try {
-            settle()
-        } catch (
-            @Suppress("TooGenericExceptionCaught") e: RuntimeException,
-        ) {
-            LOG.warn("event=result.recovery_postponed of={} id={} error={}", what, id, e.javaClass.simpleName)
-            false
+        items: List<T>,
+        idOf: (T) -> UUID,
+        settle: (T) -> Boolean,
+    ): Int {
+        var settled = 0
+        for (item in items) {
+            try {
+                if (settle(item)) settled++
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                LOG.warn("event=result.recovery_postponed of={} id={} error={}", what, idOf(item), e.javaClass.simpleName)
+                if (e is DataAccessResourceFailureException) break
+            }
         }
+        return settled
+    }
 
     private companion object {
         val LOG = LoggerFactory.getLogger(ResultWaiterRecovery::class.java)

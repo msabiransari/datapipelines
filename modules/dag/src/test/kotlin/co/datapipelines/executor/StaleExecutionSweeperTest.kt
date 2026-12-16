@@ -13,9 +13,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.InvalidDataAccessResourceUsageException
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
@@ -62,6 +64,38 @@ class StaleExecutionSweeperTest {
         // ≈ now - 45s: after now-46s and before now-44s, with the test's own runtime as slack.
         heartbeatCutoff.captured.isBefore(before.minus(Duration.ofSeconds(44))) shouldBe true
         heartbeatCutoff.captured.isAfter(Instant.now().minus(Duration.ofSeconds(46))) shouldBe true
+    }
+
+    /** #1289: both use one store on one thread, so a store that is down is waited for once and reported once. */
+    @Test
+    fun `a metadata store that does not answer the recovery of shared results fails the tick without a second wait`() {
+        val executions = mockk<ExecutionRepository>()
+        val maintenance = mockk<ResultFillMaintenance>()
+        every { maintenance.stranded(any()) } throws DataAccessResourceFailureException("no connection")
+        val meters = SimpleMeterRegistry()
+        val recovery = ResultWaiterRecovery(maintenance, mockk(), mockk())
+
+        StaleExecutionSweeper(executions, Duration.ofMinutes(60), HEARTBEAT, meters, recovery).sweepOnce() shouldBe 0
+
+        verify(exactly = 0) { executions.sweepStaleRunningDetailed(any(), any()) }
+        verify(exactly = 0) { maintenance.orphans(any()) }
+        meters
+            .get(ScheduledJob.FAILED_TICK_METER)
+            .tag(ScheduledJob.JOB_TAG, ScheduledJob.STALE_SWEEP.tag)
+            .counter()
+            .count() shouldBe 1.0
+    }
+
+    @Test
+    fun `a recovery query that fails by itself leaves the sweep its turn`() {
+        val executions = mockk<ExecutionRepository>()
+        every { executions.sweepStaleRunningDetailed(any(), any()) } returns swept(2)
+        val maintenance = mockk<ResultFillMaintenance>()
+        every { maintenance.stranded(any()) } throws InvalidDataAccessResourceUsageException("unreadable")
+        every { maintenance.orphans(any()) } returns emptyList()
+
+        StaleExecutionSweeper(executions, Duration.ofMinutes(60), HEARTBEAT, null, ResultWaiterRecovery(maintenance, mockk(), mockk()))
+            .sweepOnce() shouldBe 2
     }
 
     @Test
