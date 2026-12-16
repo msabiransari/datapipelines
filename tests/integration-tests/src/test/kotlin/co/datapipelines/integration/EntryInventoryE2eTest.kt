@@ -827,7 +827,9 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 onRetry: (RetryEvent) -> Unit,
             ): PackagedApp? =
                 when (outcome) {
-                    BootOutcome.Ready -> app
+                    BootOutcome.Ready -> {
+                        app
+                    }
 
                     is BootOutcome.ChildExited -> {
                         onRetry(app.retryOrFail(outcome, attempt, maxAttempts))
