@@ -641,7 +641,8 @@ internal object KotlinText {
 
                 text[i] == '"' -> {
                     val close = scanRawQuoteRun(text, i, out, keepStrings)
-                    if (close != null) return close
+                    if (close.closed) return close.next
+                    i = close.next
                 }
 
                 keepStrings -> {
@@ -659,38 +660,44 @@ internal object KotlinText {
 
     /**
      * Reads a run of double quotes inside a raw string: a run at least [RAW_QUOTE] long closes it — the whole
-     * run kept in [withoutComments] mode, one quote in [code] mode — and the index after the close is
-     * returned; a shorter run is plain content, kept whole only in [withoutComments] mode, consumed and
-     * reported as null so the caller keeps scanning.
+     * run kept in [withoutComments] mode, one quote in [code] mode — while a shorter run is plain content,
+     * kept whole only in [withoutComments] mode. Returns the index after the run and whether it closed the
+     * string, so the caller always advances past it.
      */
     private fun scanRawQuoteRun(
         text: String,
         i: Int,
         out: StringBuilder,
         keepStrings: Boolean,
-    ): Int? {
+    ): RawQuoteRun {
         val run = quoteRun(text, i)
         return when {
             run >= RAW_QUOTE && keepStrings -> {
                 out.append(text, i, i + run)
-                i + run
+                RawQuoteRun(next = i + run, closed = true)
             }
 
             run >= RAW_QUOTE -> {
                 out.append('"')
-                i + run
+                RawQuoteRun(next = i + run, closed = true)
             }
 
             keepStrings -> {
                 out.append(text, i, i + run)
-                null
+                RawQuoteRun(next = i + run, closed = false)
             }
 
             else -> {
-                null
+                RawQuoteRun(next = i + run, closed = false)
             }
         }
     }
+
+    /** A run of double quotes inside a raw string: the index after it, and whether it closed the string. */
+    private data class RawQuoteRun(
+        val next: Int,
+        val closed: Boolean,
+    )
 
     /**
      * Scans a template from its opening dollar-brace: the code between the braces is scanned (recursively, so

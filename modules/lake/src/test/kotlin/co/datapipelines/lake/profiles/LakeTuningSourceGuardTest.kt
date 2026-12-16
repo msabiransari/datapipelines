@@ -131,6 +131,29 @@ class LakeTuningSourceGuardTest {
         (LakeTuningSourceGuard.violations(merged) - realViolations.toSet()).shouldBeEmpty()
     }
 
+    /**
+     * A hard-coded size on the statement after the nested-template COPY string is red on rule (a) (#1274):
+     * the template's closing brace does not swallow the code that follows it.
+     */
+    @Test
+    fun `a hard-coded size beside the inline nested-template COPY string is red on rule a`() {
+        val inline =
+            real
+                .single { it.path == copyPath }
+                .text
+                .replaceOnce(
+                    "val quoted = directory.replace(\"'\", \"''\")\n            val sql =\n                " +
+                        "\"COPY (\$querySql) TO '\$quoted' (FORMAT parquet,",
+                    "val sql =\n                \"COPY (\$querySql) TO '\${directory.replace(\"'\", \"''\")}' (FORMAT parquet,",
+                )
+                .replaceOnce(
+                    "            return DuckDbParquetCopy(sql, directory, stem, names, rowGroup)",
+                    "            const val EXTRA_CAP_BYTES = 134_217_728L\n" +
+                        "            return DuckDbParquetCopy(sql, directory, stem, names, rowGroup)",
+                )
+        redOnly('a', mapOf(copyPath to inline)).map { it.what }.single() shouldContain "134_217_728L"
+    }
+
     /** A size interpolated into a scoped string is red on rule (a); the literal text around it is not. */
     @Test
     fun `a hard-coded size inside a string template is red on rule a, the literal text around it is not`() {
@@ -364,6 +387,26 @@ class LakeTuningSourceGuardTest {
         code shouldBe "val q = \" fn(\"\", \"\") \n\n\"\n"
         code.lines().size shouldBe text.lines().size
         listOf("11", "22").forEach { withClue(it) { code.contains(it) shouldBe false } }
+        KotlinText.withoutComments(text) shouldBe text
+    }
+
+    @Test
+    fun `a raw string closes on a four-quote run and a backslash does not escape its template`() {
+        val text = "val q = \"\"\" \\\${stillTemplate(99)} 22\"\"\"\" + after\n"
+        val code = KotlinText.code(text)
+        code shouldBe "val q = \" stillTemplate(99) \" + after\n"
+        code.lines().size shouldBe text.lines().size
+        listOf("22", "\\").forEach { withClue(it) { code.contains(it) shouldBe false } }
+        KotlinText.withoutComments(text) shouldBe text
+    }
+
+    @Test
+    fun `a quote run shorter than three inside a raw string is content, not a close`() {
+        val text = "val q = \"\"\"a \"x\" \"\"y\"\" b\"\"\" + after\n"
+        val code = KotlinText.code(text)
+        code shouldBe "val q = \"\" + after\n"
+        code.lines().size shouldBe text.lines().size
+        listOf("x", "y").forEach { withClue(it) { code.contains(it) shouldBe false } }
         KotlinText.withoutComments(text) shouldBe text
     }
 
