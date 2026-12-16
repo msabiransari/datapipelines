@@ -39,7 +39,8 @@ import java.util.concurrent.TimeUnit
  * Kotlin/Java file under `modules/<m>/src/test/`, `tests/<m>/src/test/` and `buildSrc/src/test/`
  * (`git ls-files`) — the projects stage 3 can run — strips comments and backtick names, and takes the string
  * literals and the member declarations (top level, and members of classes and objects; a local
- * inside a function body belongs to its function). A declaration REACHES THE ROOT when its text
+ * inside a function body belongs to its function, and a `val`/`var` in a primary constructor to its
+ * class, #1243: nothing that starts inside parentheses is a declaration). A declaration REACHES THE ROOT when its text
  * holds one of the idioms the 2026-11-15 test tree uses:
  *  - `marker` — the literal `settings.gradle.kts` (the house locator: walk up to the build root);
  *  - `git-ls-files` — the literal `ls-files` (a `git ls-files` walk of the index; always a walk);
@@ -289,6 +290,91 @@ class PregateGuardInventoryTest {
         }
     }
 
+    @Test
+    fun `a multi-line primary constructor never truncates its class, and its properties are no declarations`() {
+        val inventory = GuardInventory.scan(scratch, writeCtorProbe(scratch))
+        val wrong = mutableListOf<String>()
+
+        fun expect(
+            what: String,
+            actual: Any?,
+            expected: Any?,
+        ) {
+            if (actual != expected) wrong += "$what: expected $expected, got $actual"
+        }
+        val helper = declarationsOf(scratch, "$CTOR_PROBE_DIR/CtorHelper.kt")
+        val own = declarationsOf(scratch, "$CTOR_PROBE_DIR/OwnCtorProbeTest.kt")
+        val files = declarationsOf(scratch, "$CTOR_PROBE_DIR/CtorDefaultFiles.kt")
+        expect(
+            "constructor properties read as declarations",
+            (helper + own).map { it.name }.filter { it in setOf("hook", "count", "dataFile", "tag") },
+            emptyList<String>(),
+        )
+        expect("defaultPath is declared", files.any { it.name == "defaultPath" }, true)
+        expect("NestedHelper is declared", own.any { it.name == "NestedHelper" }, true)
+        expect("nestedBodyMarker is declared", own.any { it.name == "nestedBodyMarker" }, true)
+        expect("CtorHelper's extent holds its body", "GenericContainer" in extentOf(helper, "CtorHelper"), true)
+        expect("NestedHelper's extent holds its body", "nestedBodyMarker" in extentOf(own, "NestedHelper"), true)
+
+        val alpha = GradleModule("modules/alpha", ":modules:alpha")
+        val viaHelper =
+            InventoryRow(
+                className = "probe.ViaCtorHelperTest",
+                module = alpha,
+                idioms = setOf("marker", "user.dir"),
+                helpers = setOf("CtorHelper"),
+                crossPaths = setOf("docs/spec.md"),
+                markers = setOf("GenericContainer"),
+            )
+        val viaDefault =
+            InventoryRow(
+                className = "probe.OwnCtorProbeTest",
+                module = alpha,
+                idioms = setOf("cwd"),
+                helpers = setOf("CtorDefaultFiles.defaultPath"),
+                crossPaths = setOf("modules/beta/src/main/resources/data.txt"),
+                markers = emptySet(),
+            )
+        for (row in listOf(viaHelper, viaDefault)) {
+            expect("the row of ${row.className}", inventory.rows.singleOrNull { it.className == row.className }, row)
+        }
+        val registry = GuardRegistry(mapOf(":modules:alpha" to listOf(viaDefault.className)))
+        val waiver = GuardExemptions.parse(listOf("waived-for-cost ${viaHelper.className} starts GenericContainer"))
+        expect("registered + waived", GuardInventory.judge(inventory, registry, waiver).problems, emptyList<String>())
+        if (wrong.isNotEmpty()) fail("${wrong.size} wrong reading(s) of the constructor probe:\n" + wrong.joinToString("\n"))
+    }
+
+    @Test
+    fun `the TLS fixture's constructor properties leave its extent and its test's row whole`() {
+        val root = repoRoot()
+        val extent = extentOf(declarationsOf(root, TLS_WARMUP_PATH), "TlsFixtureCluster")
+        println("TlsFixtureCluster extent: ${extent.length} characters")
+        if ("findRepoRoot" !in extent) {
+            fail("TlsFixtureCluster's extent lost its body: ${extent.length} characters, no findRepoRoot in it")
+        }
+        val expected =
+            InventoryRow(
+                className = TLS_WARMUP_TEST,
+                module = GradleModule("modules/datasources", ":modules:datasources"),
+                idioms = setOf("cwd", "marker"),
+                helpers = setOf("MetadataLogins.shipped", "TestFiles", "TestFiles.locate"),
+                crossPaths =
+                    setOf(
+                        "Dockerfile",
+                        "deploy/compose.yml",
+                        "deploy/duckdb-extensions.sha256",
+                        "deploy/postgres/\$file",
+                        "modules/app/src/main/resources/db/migration",
+                    ),
+                markers = setOf("GenericContainer", "PostgreSQLContainer"),
+            )
+        val row = realTreeInventory.rows.single { it.className == TLS_WARMUP_TEST }
+        if (row != expected) fail("$TLS_WARMUP_TEST's row changed:\nexpected $expected\ngot      $row")
+        val exemptions = GuardExemptions.parse(File(root, EXEMPTIONS_PATH).readLines())
+        val kinds = exemptions.entries.filter { it.className == TLS_WARMUP_TEST }.map { it.kind }
+        if (kinds != listOf(ExemptionKind.WAIVED_FOR_COST)) fail("$TLS_WARMUP_TEST must stay waived for cost, got $kinds")
+    }
+
     /** A temporary repository with a buildSrc: a repository reader, a nested build and a pure test. */
     private class BuildSrcProbeTree(
         private val root: File,
@@ -428,6 +514,114 @@ class PregateGuardInventoryTest {
         /** Tracked test sources at birth (2026-11-15): 1995. */
         const val SCANNED_FLOOR = 1800
         const val EXPECTED_PROBE_PROBLEMS = 5
+
+        private const val TLS_WARMUP_TEST = "co.datapipelines.datasources.ManagedLakeTlsWarmupTest"
+        private const val TLS_WARMUP_PATH =
+            "modules/datasources/src/test/kotlin/co/datapipelines/datasources/ManagedLakeTlsWarmupTest.kt"
+        private const val CTOR_PROBE_DIR = "modules/alpha/src/test/kotlin/probe"
+
+        /** A helper whose body follows a multi-line constructor: the whole chain of [VIA_CTOR_HELPER_TEST] is in it (#1243). */
+        private val CTOR_HELPER =
+            """
+            package probe
+            import java.io.File
+
+            class CtorHelper(
+                @Suppress("unused") private val hook: ((String) -> Unit)? = null,
+                val count: Int = 1,
+            ) {
+                fun readSpec(): String {
+                    val box = GenericContainer("img")
+                    var dir = File(System.getProperty("user.dir"))
+                    while (!dir.resolve("settings.gradle.kts").exists()) dir = dir.parentFile
+                    return dir.resolve("docs/spec.md").readText() + box.toString() + count
+                }
+            }
+            """.trimIndent()
+
+        private val VIA_CTOR_HELPER_TEST =
+            """
+            package probe
+            import org.junit.jupiter.api.Test
+
+            class ViaCtorHelperTest {
+                private val h = CtorHelper()
+
+                @Test
+                fun reads() {
+                    h.readSpec()
+                }
+            }
+            """.trimIndent()
+
+        private val CTOR_DEFAULT_FILES =
+            """
+            package probe
+            import java.io.File
+
+            object CtorDefaultFiles {
+                fun defaultPath(): File = File("").absoluteFile.resolve("modules/beta/src/main/resources/data.txt")
+            }
+            """.trimIndent()
+
+        /** Reaches [CTOR_DEFAULT_FILES] only from its constructor's default expression: that text is the class's own. */
+        private val OWN_CTOR_PROBE_TEST =
+            """
+            package probe
+            import org.junit.jupiter.api.Test
+            import java.io.File
+
+            class OwnCtorProbeTest(
+                private val dataFile: File = CtorDefaultFiles.defaultPath(),
+            ) {
+                inner class NestedHelper(
+                    private val tag: String = "x",
+                ) {
+                    fun nestedBodyMarker(): File = dataFile.also { check(tag.isNotEmpty()) }
+                }
+
+                @Test
+                fun checkFile() {
+                    check(NestedHelper().nestedBodyMarker().name == "data.txt")
+                }
+            }
+            """.trimIndent()
+
+        /** Writes the constructor probe's temporary repository (#1243) and returns its paths. */
+        private fun writeCtorProbe(root: File): List<String> {
+            val texts =
+                mapOf(
+                    "settings.gradle.kts" to "rootProject.name = \"probe\"\n",
+                    "docs/spec.md" to "# spec\n",
+                    "modules/beta/src/main/resources/data.txt" to "x\n",
+                    "$CTOR_PROBE_DIR/CtorHelper.kt" to CTOR_HELPER,
+                    "$CTOR_PROBE_DIR/ViaCtorHelperTest.kt" to VIA_CTOR_HELPER_TEST,
+                    "$CTOR_PROBE_DIR/CtorDefaultFiles.kt" to CTOR_DEFAULT_FILES,
+                    "$CTOR_PROBE_DIR/OwnCtorProbeTest.kt" to OWN_CTOR_PROBE_TEST,
+                )
+            for ((path, text) in texts) File(root, path).apply { parentFile.mkdirs() }.writeText(text)
+            return texts.keys.sorted()
+        }
+
+        /** The declarations of one test source under `modules/<m>/`. */
+        private fun declarationsOf(
+            root: File,
+            path: String,
+        ): List<Decl> {
+            val dir = path.split('/').take(2).joinToString("/")
+            val module = GradleModule(dir, ":" + dir.replace('/', ':'))
+            return Declarations.of(SourceFile(path, module, Lexed.of(File(root, path).readText())))
+        }
+
+        /** The blanked text a declaration owns, `[start, end)`; empty when [name] is not declared exactly once. */
+        private fun extentOf(
+            decls: List<Decl>,
+            name: String,
+        ): String {
+            val decl = decls.singleOrNull { it.name == name } ?: return ""
+            return decl.file.lexed.code
+                .substring(decl.start, decl.end)
+        }
 
         private fun repoRoot(): File {
             var dir: File? = File(System.getProperty("user.dir")).absoluteFile
@@ -1111,7 +1305,8 @@ internal object Declarations {
     fun of(file: SourceFile): List<Decl> {
         val code = file.lexed.code
         val depth = braceDepths(code)
-        val all = DECL.findAll(code).mapNotNull { declOf(file, it, depth) }.toList()
+        val paren = parenDepths(code)
+        val all = DECL.findAll(code).mapNotNull { declOf(file, it, depth, paren) }.toList()
         for ((index, decl) in all.withIndex()) decl.end = extentEnd(all, index, depth, code.length)
         for ((index, decl) in all.withIndex()) {
             decl.parent =
@@ -1132,16 +1327,31 @@ internal object Declarations {
         return depth
     }
 
+    /** The parenthesis depth at every offset of blanked code: `(` counts from the next offset, `)` from its own. */
+    private fun parenDepths(code: String): IntArray {
+        val depth = IntArray(code.length)
+        var d = 0
+        for (i in code.indices) {
+            if (code[i] == ')') d = maxOf(0, d - 1)
+            depth[i] = d
+            if (code[i] == '(') d++
+        }
+        return depth
+    }
+
+    /** The declaration a match names; none inside parentheses, where a `val` is a constructor's parameter (#1243). */
     private fun declOf(
         file: SourceFile,
         match: MatchResult,
         depth: IntArray,
+        paren: IntArray,
     ): Decl? {
         val keyword = match.groups[2] ?: return null
+        val at = keyword.range.first
+        if (paren[at] > 0) return null
         val modifiers = match.groupValues[1]
         val companion = keyword.value == "object" && "companion" in modifiers
         val name = match.groups[3]?.value ?: Decl.COMPANION.takeIf { companion } ?: return null
-        val at = keyword.range.first
         return Decl(file, keyword.value, name, modifiers, at, file.lexed.code.length, depth[at], null)
     }
 
