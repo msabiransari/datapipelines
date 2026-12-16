@@ -112,6 +112,11 @@ data class ExecuteRequest(
     val parentExecutionId: UUID? = null,
     val parentNodeId: String? = null,
     val rootExecutionId: UUID? = null,
+    /**
+     * #1289 — true for a child of a shared computation: the root's cancellation ends the root alone, and reaches this
+     * run only when nobody waits for the computation any more.
+     */
+    val sharedComputation: Boolean = false,
     val compositionDepth: Int = 0,
     /**
      * D11 (V30): the KIND of credential behind [userId] when a key started the run — null for a

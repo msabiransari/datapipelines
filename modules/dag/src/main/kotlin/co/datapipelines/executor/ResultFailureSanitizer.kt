@@ -14,8 +14,13 @@ internal object ResultFailureSanitizer {
             "binding_unconfirmed",
             "execution_unrecorded",
             "grant_withdrawn",
-            "generations_changed",
+            "attempt_unconfirmed",
+            "generation_churn",
+            "authority_unavailable",
         )
+
+    /** [reason] when a caller may be told it, otherwise the general one. */
+    fun safeReason(reason: String?): String = reason?.takeIf(safeReasons::contains) ?: "storage_unavailable"
 
     fun sanitize(
         executionId: UUID,
@@ -71,7 +76,7 @@ internal object ResultFailureSanitizer {
         nodeId: String,
         mapped: MappedError,
     ): MappedError {
-        val reason = (mapped.details["reason"] as? String)?.takeIf(safeReasons::contains) ?: "storage_unavailable"
+        val reason = safeReason(mapped.details["reason"] as? String)
         val phase = mapped.details["phase"] as? String
         val details =
             buildMap {
@@ -106,7 +111,7 @@ internal object ResultFailureSanitizer {
         details =
             mapOf(
                 "execution_id" to executionId.toString(),
-                "reason" to (reason.takeIf(safeReasons::contains) ?: "storage_unavailable"),
+                "reason" to safeReason(reason),
             ),
     )
 

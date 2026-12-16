@@ -100,9 +100,18 @@ interface ResultSharingProvider {
             reader,
         )
 
+    /**
+     * Whether this policy's own state holds for a restore epoch that was just opened (#1289): asked inside the rotation,
+     * before anything is shared again. Unknown keeps sharing closed.
+     */
+    fun reconcileAfterRestore(state: ResultRestoreState): Boolean = false
+
     companion object {
         val NONE: ResultSharingProvider =
             object : ResultSharingProvider {
+                /** It grants nothing, so nothing of it can be out of date. */
+                override fun reconcileAfterRestore(state: ResultRestoreState): Boolean = true
+
                 override fun grant(
                     request: ExecuteRequest,
                     values: Map<String, Any?>,
@@ -150,84 +159,14 @@ fun interface ResultDependencyResolver {
     }
 }
 
-/** A complete fill found in a slot: readable, unexpired and computed under the expected generations. */
-data class ReusableFill(
-    val reference: ResultReference.Reusable,
-    val expiresAt: Instant,
-)
-
-/** What a slot's pointer says at one moment: the raw value is the compare side of [ReusableResultIndex.publish]. */
-data class SlotSnapshot(
-    val pointer: String?,
-    val fill: ReusableFill?,
-)
-
-/** The outcome of a conditional publication. */
-enum class PublishOutcome {
-    PUBLISHED,
-
-    /** Another fill became current first. This one stays valid for the execution bound to it, and is never shared. */
-    POINTER_MOVED,
-
-    /** The content is not complete, not of the expected generations, or about to expire: nothing was published. */
-    NOT_PUBLISHABLE,
-}
-
-/** The per-digest pointer to the current fill. Fills themselves are written and read through [ResultStore]. */
-interface ReusableResultIndex {
-    /** The slot as it stands; [SlotSnapshot.fill] is null for a stale, expiring, incomplete or superseded fill. */
-    fun current(
-        digest: ResultDigest,
-        generations: Map<String, Long>,
-    ): SlotSnapshot
-
-    /**
-     * Read-only validation that [fill] is complete, matches [generations] and [totalRows], and has enough remaining TTL
-     * to be bound and later activated, without reading or writing `:current` (#1288).
-     */
-    fun stage(
-        fill: ResultReference.Reusable,
-        generations: Map<String, Long>,
-        totalRows: Long,
-    ): Boolean = true
-
-    /** Makes [fill] current only if the slot still reads [expected] and the stored content is complete (one script). */
-    fun publish(
-        fill: ResultReference.Reusable,
-        expected: SlotSnapshot,
-        generations: Map<String, Long>,
-        totalRows: Long,
-    ): PublishOutcome
-
-    companion object {
-        val NONE: ReusableResultIndex =
-            object : ReusableResultIndex {
-                override fun current(
-                    digest: ResultDigest,
-                    generations: Map<String, Long>,
-                ) = SlotSnapshot(pointer = null, fill = null)
-
-                override fun stage(
-                    fill: ResultReference.Reusable,
-                    generations: Map<String, Long>,
-                    totalRows: Long,
-                ) = false
-
-                override fun publish(
-                    fill: ResultReference.Reusable,
-                    expected: SlotSnapshot,
-                    generations: Map<String, Long>,
-                    totalRows: Long,
-                ) = PublishOutcome.NOT_PUBLISHABLE
-            }
-    }
-}
-
-/** Everything the executor needs to consider reuse. The default grants nothing, finds nothing and publishes nothing. */
+/**
+ * Everything the executor needs to consider reuse. The default grants nothing. [fills] is the one way a granted run
+ * reaches a shared result (#1289): an executor with a provider and without it does not start.
+ */
 data class ResultSharing(
     val provider: ResultSharingProvider = ResultSharingProvider.NONE,
     val dependencies: ResultDependencyResolver = ResultDependencyResolver.NONE,
-    val index: ReusableResultIndex = ReusableResultIndex.NONE,
+    val fills: ResultFillCoordinator? = null,
     val originAuthorizer: ResultOriginAuthorizer = ResultOriginAuthorizer.ALLOW_ALL,
 ) {
     companion object {

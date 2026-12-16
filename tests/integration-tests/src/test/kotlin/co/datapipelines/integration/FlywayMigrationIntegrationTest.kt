@@ -239,6 +239,10 @@ class FlywayMigrationIntegrationTest {
                 // #1288 (V74) — durable result references: execution_result_references, and the marker on
                 // pipeline_executions that keeps a missing binding from being read as a legacy result.
                 "74|execution result references|true",
+                // #1289 (V75) — who computes a reusable result, who waits for it and what may never be served again:
+                // result_restore_state, result_fill_heads, result_fill_attempts, result_waiters, result_purge_targets
+                // and result_purge_markers.
+                "75|result fill recovery|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2446,6 +2450,103 @@ class FlywayMigrationIntegrationTest {
         )
     }
 
+    @Test
+    fun `V75 records one computation per shared result and keeps what must outlive it`() {
+        query(
+            "SELECT conrelid::regclass::text || ' -> ' || confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint " +
+                "WHERE conrelid::regclass::text IN ('${V75_TABLES.joinToString("', '")}') AND contype = 'f' ORDER BY 1",
+        ) { it.getString(1) } shouldContainExactly
+            listOf(
+                "result_purge_targets -> result_fill_attempts:r",
+                "result_waiters -> pipeline_executions:c",
+                "result_waiters -> result_fill_attempts:r",
+            )
+        query(
+            "SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal " +
+                "AND tgrelid::regclass::text IN ('${V75_TABLES.joinToString("', '")}')",
+        ) { it.getLong(1) } shouldContainExactly listOf(0L)
+        assertWaiterGenerationColumn()
+
+        assertSqlChecks(
+            violations =
+                listOf(
+                    "chk_result_restore_state_singleton" to restoreRow(singleton = false),
+                    "chk_result_restore_state_epoch" to restoreRow(epoch = 0),
+                    "chk_result_restore_state_mode" to restoreRow(mode = "OPEN"),
+                    "chk_result_fill_heads_digest_len" to
+                        "INSERT INTO public.result_fill_heads (restore_epoch, digest) VALUES (1, decode('ab', 'hex'))",
+                    "chk_result_fill_attempts_hash_len" to attemptRow(scope = "decode('ab', 'hex')"),
+                    "chk_result_fill_attempts_counters" to attemptRow(fence = 0),
+                    "chk_result_fill_attempts_lease" to attemptRow(lease = "now() + interval '1 hour'"),
+                    "chk_result_fill_attempts_retry" to attemptRow(retry = 2),
+                    "chk_result_fill_attempts_state" to attemptRow(state = "DONE"),
+                    // Publication commits the expiry, and nothing before or instead of it has one.
+                    "chk_result_fill_attempts_expiry" to attemptRow(state = "PUBLISHING"),
+                    "chk_result_fill_attempts_expiry" to attemptRow(expires = "now()"),
+                    "chk_result_fill_attempts_failure" to attemptRow(state = "FAILED"),
+                    "chk_result_fill_attempts_failure" to attemptRow(state = "FAILED", failure = "'free text, and more'"),
+                    "chk_result_purge_targets_hash_len" to
+                        "INSERT INTO public.result_purge_targets VALUES " +
+                        "(gen_random_uuid(), decode('ab', 'hex'), gen_random_uuid(), gen_random_uuid(), now())",
+                    "chk_result_purge_markers_reason" to
+                        "INSERT INTO public.result_purge_markers VALUES (gen_random_uuid(), 1, now(), now(), 'BECAUSE')",
+                    "chk_result_waiters_generation" to waiterRow(generation = 0),
+                    "result_waiters_execution_id_fkey" to waiterRow(generation = 1),
+                ),
+            accepted =
+                listOf(
+                    attemptRow(),
+                    attemptRow(fence = 2, state = "SUCCEEDED", expires = "now()"),
+                    attemptRow(fence = 3, state = "FAILED", failure = "'result.storage_unavailable:abandoned'"),
+                ),
+        )
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            conn.createStatement().use { it.executeUpdate(attemptRow()) }
+            conn.createStatement().use { stmt ->
+                shouldThrow<SQLException> { stmt.execute(attemptRow(fence = 2)) }.message.orEmpty() shouldContain
+                    "uq_result_fill_attempts_active"
+            }
+            conn.rollback()
+        }
+    }
+
+    private fun assertWaiterGenerationColumn() {
+        query(
+            "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema = 'public' " +
+                "AND table_name = 'result_waiters' AND column_name = 'min_eviction_generation'",
+        ) { it.getString("data_type") to it.getString("is_nullable") } shouldContainExactly listOf("bigint" to "NO")
+    }
+
+    private fun waiterRow(generation: Long): String =
+        """
+        INSERT INTO public.result_waiters
+            (execution_id, attempt_id, min_eviction_generation, original_context_json, deadline, heartbeat_at, retain_until)
+        VALUES (gen_random_uuid(), gen_random_uuid(), $generation, '{}', now(), now(), now())
+        """.trimIndent()
+
+    private fun restoreRow(
+        singleton: Boolean = true,
+        epoch: Int = 1,
+        mode: String = "READY",
+    ) = "INSERT INTO public.result_restore_state (singleton, installation_id, restore_epoch, namespace_id, mode) VALUES " +
+        "($singleton, gen_random_uuid(), $epoch, gen_random_uuid(), '$mode')"
+
+    /** One computation of the digest this test owns; every column not named is valid. */
+    private fun attemptRow(
+        fence: Int = 1,
+        state: String = "PRODUCING",
+        scope: String = "decode(repeat('cd', 32), 'hex')",
+        lease: String = "now()",
+        retry: Int = 0,
+        expires: String = "NULL",
+        failure: String = "NULL",
+    ) = "INSERT INTO public.result_fill_attempts (attempt_id, restore_epoch, namespace_id, digest, workspace_id, scope_hash, fill_id, " +
+        "fence, eviction_generation, owner_id, lease_until, deadline, retry_count, state, expires_at, failure_code, retain_until) " +
+        "VALUES (gen_random_uuid(), 1, gen_random_uuid(), decode(repeat('75', 32), 'hex'), gen_random_uuid(), $scope, " +
+        "gen_random_uuid(), $fence, 1, gen_random_uuid(), $lease, now() + interval '1 minute', $retry, '$state', $expires, " +
+        "$failure, now())"
+
     private fun executionAccessRow(accessJson: String): String =
         "INSERT INTO public.pipeline_executions (execution_id, root_execution_id, pipeline_id, pipeline_version, status, " +
             "parameters_json, executed_by, triggered_via, started_at, result_access_json) VALUES " +
@@ -2640,6 +2741,13 @@ class FlywayMigrationIntegrationTest {
                 "published_endpoints",
                 // #1039 (V67) — one row per admitted published mutation: its reservation and origin (metadata-db §4.61).
                 "published_mutation_reservations",
+                // #1289 (V75) — coordinated result fills and their recovery (metadata-db §4.75–§4.80).
+                "result_fill_attempts",
+                "result_fill_heads",
+                "result_purge_markers",
+                "result_purge_targets",
+                "result_restore_state",
+                "result_waiters",
                 // 7e (V36) — a transform version's cited facts (metadata-db §4.21).
                 "template_implements",
                 "template_versions",
@@ -2868,6 +2976,27 @@ class FlywayMigrationIntegrationTest {
                 "published_mutation_reservations.uq_published_mutation_reservations_scope",
                 // #1043 (V68) — a window's captured runs, partial on capture_session_id IS NOT NULL.
                 "published_mutation_reservations.idx_published_mutation_reservations_capture",
+                // #1289 (V75) — one active computation and one fence per shared result; the lease, retention, scope,
+                // waiter and purge scans (metadata-db §5).
+                "result_fill_attempts.idx_result_fill_attempts_lease",
+                "result_fill_attempts.idx_result_fill_attempts_retain",
+                "result_fill_attempts.idx_result_fill_attempts_scope",
+                "result_fill_attempts.result_fill_attempts_pkey",
+                "result_fill_attempts.uq_result_fill_attempts_active",
+                "result_fill_attempts.uq_result_fill_attempts_fence",
+                "result_fill_attempts.uq_result_fill_attempts_fill",
+                "result_fill_heads.result_fill_heads_pkey",
+                "result_purge_markers.idx_result_purge_markers_retain",
+                "result_purge_markers.result_purge_markers_pkey",
+                "result_purge_targets.idx_result_purge_targets_attempt",
+                "result_purge_targets.idx_result_purge_targets_fill",
+                "result_purge_targets.idx_result_purge_targets_retain",
+                "result_purge_targets.result_purge_targets_pkey",
+                "result_restore_state.result_restore_state_pkey",
+                "result_waiters.idx_result_waiters_attempt",
+                "result_waiters.idx_result_waiters_deadline",
+                "result_waiters.idx_result_waiters_retain",
+                "result_waiters.result_waiters_pkey",
                 // #9 (V38) — db-scheduler's own three indexes (its DDL, verbatim) and its PK.
                 "scheduled_tasks.execution_time_idx",
                 "scheduled_tasks.last_heartbeat_idx",
@@ -3185,6 +3314,27 @@ class FlywayMigrationIntegrationTest {
                 "chk_published_mutation_reservations_capture",
                 "chk_published_mutation_reservations_live",
                 "chk_published_mutation_reservations_method",
+                // #1289 (V75) — lengths, floors and closed lists of the coordination rows; an expiry exactly while a fill is
+                // published or being published, a failure code exactly where one ended (metadata-db §4.75–§4.80).
+                "chk_result_fill_attempts_counters",
+                "chk_result_fill_attempts_expiry",
+                "chk_result_fill_attempts_failure",
+                "chk_result_fill_attempts_hash_len",
+                "chk_result_fill_attempts_lease",
+                "chk_result_fill_attempts_retry",
+                "chk_result_fill_attempts_state",
+                "chk_result_fill_heads_counters",
+                "chk_result_fill_heads_digest_len",
+                "chk_result_purge_markers_epoch",
+                "chk_result_purge_markers_reason",
+                "chk_result_purge_targets_hash_len",
+                "chk_result_restore_state_epoch",
+                "chk_result_restore_state_mode",
+                "chk_result_restore_state_singleton",
+                "chk_result_waiters_context",
+                "chk_result_waiters_failure",
+                "chk_result_waiters_generation",
+                "chk_result_waiters_state",
                 // #442b (V51) — the outbox's CHECKs (metadata-db §4.39–§4.40): a delivery's state list, its due/sending/
                 // accepted/failure pairings and counts; an event's checkbox list, its event/outcome pairing and sequence.
                 "chk_schedule_notification_deliveries_accepted",
@@ -3718,6 +3868,16 @@ class FlywayMigrationIntegrationTest {
         }
 
     companion object {
+        private val V75_TABLES =
+            listOf(
+                "result_restore_state",
+                "result_fill_heads",
+                "result_fill_attempts",
+                "result_waiters",
+                "result_purge_targets",
+                "result_purge_markers",
+            )
+
         /** The module's shared containers — started on first touch, migrated by the first context's Flyway. */
         private val postgres get() = SharedE2e.postgres
 

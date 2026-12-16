@@ -6,6 +6,7 @@ import java.lang.reflect.Proxy
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The ONLY positive registration of result sharing (#1288 A.1): a synthetic F01-like decision over published runs of
@@ -23,7 +24,7 @@ class SyntheticReusePolicy : BeanPostProcessor {
     ): Any =
         when (beanName) {
             "resultSharingProvider" -> proxy()
-            "resultSharing" -> wrapSharing(bean)
+            "resultRestoreGuard" -> wrapGuard(bean)
             "resultStore" -> wrapStore(bean)
             else -> bean
         }
@@ -62,17 +63,31 @@ class SyntheticReusePolicy : BeanPostProcessor {
 
         val decisions = AtomicInteger()
 
+        /** How often a rotated cache epoch asked the application for new generations, and what it answers (#1289 D6). */
+        val reconciliations = AtomicInteger()
+
+        @Volatile
+        var reconciles = true
+
         /** Withdraws every grant once this many decisions were made: access lost while a download is being written. */
         @Volatile
         var revokeAfter = Int.MAX_VALUE
 
-        /** Forces `ReusableResultIndex.current` to fail with a `DataAccessException` (D2 lookup fallback). */
+        /** Forces `ResultRestoreGuard.requireReady` to fail with a `DataAccessException` (#1288 D2 lookup fallback). */
         @Volatile
         var failLookup = false
 
         /** Forces the next `ResultStore` read/write call to throw a `RedisSystemException` carrying this diagnostic text (D5). */
         @Volatile
         var failStoreMessage: String? = null
+
+        /** Every call sees newer data than the one before it: a computation that can never catch up (#1289 churn). */
+        @Volatile
+        var restless = false
+
+        /** Redis refuses to delete stored results (#1289 interrupted cleanup). */
+        @Volatile
+        var failDiscard = false
 
         /** Hook invoked right after `ResultStore.page` returns, given the requested offset (D4 mid-stream corruption). */
         @Volatile
@@ -82,6 +97,8 @@ class SyntheticReusePolicy : BeanPostProcessor {
             revokeAfter = Int.MAX_VALUE
             failLookup = false
             failStoreMessage = null
+            restless = false
+            failDiscard = false
             afterPageRead = null
             subjects.clear()
             policyVersion = 1
@@ -89,7 +106,12 @@ class SyntheticReusePolicy : BeanPostProcessor {
             revoked = emptySet()
             operators = emptySet()
             decisions.set(0)
+            reconciliations.set(0)
+            reconciles = true
         }
+
+        private val moved = AtomicLong(FAR)
+        private const val FAR = 1_000_000L
 
         private fun type(name: String): Class<*> = Class.forName("$PACKAGE.$name")
 
@@ -103,6 +125,11 @@ class SyntheticReusePolicy : BeanPostProcessor {
 
                     "currentGenerations" -> {
                         generations()
+                    }
+
+                    "reconcileAfterRestore" -> {
+                        reconciliations.incrementAndGet()
+                        reconciles
                     }
 
                     "authorize" -> {
@@ -122,20 +149,14 @@ class SyntheticReusePolicy : BeanPostProcessor {
             }
         }
 
-        private fun wrapSharing(bean: Any): Any {
-            val indexField = bean.read("index") ?: return bean
-            val indexContract = type("ReusableResultIndex")
-            val wrappedIndex =
-                Proxy.newProxyInstance(indexContract.classLoader, arrayOf(indexContract)) { _, method, args ->
-                    if ((method.name == "current" || method.name.startsWith("current-")) && failLookup) {
-                        throw org.springframework.dao.DataAccessResourceFailureException("synthetic index lookup failure")
-                    }
-                    invokeDelegate(indexField, method, args)
+        private fun wrapGuard(bean: Any): Any {
+            val contract = type("ResultRestoreGuard")
+            return Proxy.newProxyInstance(contract.classLoader, arrayOf(contract)) { _, method, args ->
+                if (method.name.startsWith("requireReady") && failLookup) {
+                    throw org.springframework.dao.DataAccessResourceFailureException("synthetic authority lookup failure")
                 }
-            return type("ResultSharing")
-                .constructors
-                .single { !it.isSynthetic && it.parameterCount == 4 }
-                .newInstance(bean.read("provider"), bean.read("dependencies"), wrappedIndex, bean.read("originAuthorizer"))
+                invokeDelegate(bean, method, args)
+            }
         }
 
         private fun wrapStore(bean: Any): Any {
@@ -147,6 +168,9 @@ class SyntheticReusePolicy : BeanPostProcessor {
                         .forName("org.springframework.data.redis.RedisSystemException")
                         .getConstructor(String::class.java, Throwable::class.java)
                         .newInstance(diag, RuntimeException(diag)) as Throwable
+                }
+                if (failDiscard && method.name.startsWith("discard")) {
+                    throw org.springframework.dao.DataAccessResourceFailureException("synthetic discard failure")
                 }
                 val result = invokeDelegate(bean, method, args)
                 if (method.name == "page") (args?.getOrNull(1) as? Long)?.let { afterPageRead?.invoke(it) }
@@ -178,7 +202,11 @@ class SyntheticReusePolicy : BeanPostProcessor {
                 else -> "SyntheticReusePolicy"
             }
 
-        private fun generations(): Map<String, Long> = mapOf("data" to generation, "visibility" to 1L)
+        private fun generations(): Map<String, Long> =
+            mapOf(
+                "data" to if (restless) moved.incrementAndGet() else generation,
+                "visibility" to 1L,
+            )
 
         private fun grant(request: Any): Any? {
             val pins = request.read("resultAccess") ?: return null

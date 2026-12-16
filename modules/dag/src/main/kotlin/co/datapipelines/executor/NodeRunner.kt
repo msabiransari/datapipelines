@@ -99,6 +99,8 @@ data class NodeExecutionContext(
      * descendant.
      */
     val rootExecutionId: UUID,
+    /** #1289 — the nodes compute a shared result; carried to a PIPELINE node's child ([ExecuteRequest.sharedComputation]). */
+    val sharedComputation: Boolean = false,
     /**
      * How many PIPELINE-node hops sit above this execution ([ExecuteRequest.compositionDepth]) —
      * 0 for a root. The sub-pipeline runner refuses a child whose depth would exceed

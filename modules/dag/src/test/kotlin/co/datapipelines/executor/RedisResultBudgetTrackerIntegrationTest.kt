@@ -105,6 +105,25 @@ class RedisResultBudgetTrackerIntegrationTest {
     }
 
     @Test
+    fun `a fill that is reserved again keeps its one slot and its one charge`() {
+        val tracker = RedisResultBudgetTracker(redis)
+        val workspaceId = UUID.randomUUID()
+        val budget = WorkspaceResultBudget(maxBytes = 300L, maxConcurrentFills = 1, maxResults = 1)
+        val (fill, other) = UUID.randomUUID() to UUID.randomUUID()
+        val lease = Instant.now().plusSeconds(120)
+
+        repeat(2) {
+            tracker.reserve(workspaceId, fill, reservedBytes = 200L, budget = budget, leaseExpiresAt = lease) shouldBe
+                BudgetReservationOutcome.Admitted
+        }
+        tracker.reserve(workspaceId, other, reservedBytes = 50L, budget = budget, leaseExpiresAt = lease) shouldBe
+            BudgetReservationOutcome.Exhausted("max_concurrent_fills")
+        tracker.release(workspaceId, fill)
+        tracker.reserve(workspaceId, other, reservedBytes = 300L, budget = budget, leaseExpiresAt = lease) shouldBe
+            BudgetReservationOutcome.Admitted
+    }
+
+    @Test
     fun `callers racing for the last result slots are admitted exactly up to max-results`() {
         val outcomes = race(WorkspaceResultBudget(maxBytes = 100_000L, maxConcurrentFills = 8, maxResults = 3), bytesEach = 200L)
 

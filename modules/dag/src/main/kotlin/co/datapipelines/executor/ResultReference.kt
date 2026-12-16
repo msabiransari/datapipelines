@@ -75,11 +75,15 @@ sealed interface ResultReference {
         const val EXECUTION_PREFIX = "dp:result:"
         const val REUSABLE_PREFIX = "dp:cache:"
         private const val POINTER_SUFFIX = "current"
+        private const val LEASE_SUFFIX = "lease"
 
         private fun slotKey(digest: ResultDigest) = "$REUSABLE_PREFIX{${digest.hex}}"
 
         /** The pointer naming a slot's current fill. A pointer is not a reference: nothing is ever bound to it. */
         fun currentPointer(digest: ResultDigest): String = "${slotKey(digest)}:$POINTER_SUFFIX"
+
+        /** The mirrored lease of the slot's producer (#1289). */
+        fun leaseKey(digest: ResultDigest): String = "${slotKey(digest)}:$LEASE_SUFFIX"
 
         /**
          * Reads a persisted [locator] back, whole: an unknown prefix, a missing brace, upper-case or short hex, a

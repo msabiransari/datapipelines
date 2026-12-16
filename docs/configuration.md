@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.127 (operator reference; source-traced configuration authority)
+**Status:** v1.128 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ---
 
@@ -177,7 +177,7 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.result.retention.extended` | `604800` | Local duration in seconds for `EXTENDED` (#1287, env `DATAPIPELINES_RESULT_RETENTION_EXTENDED`). Always requires an explicit local retention binding plus `extended-enabled: true` |
 | `datapipelines.result.retention.<profile>` | `SHORT: 300`, `STANDARD: 3600`, `LONG: 86400`, `EXTENDED: 604800` | Map of uppercase profile names (`SHORT`, `STANDARD`, `LONG`, `EXTENDED`) to strictly increasing positive second durations (#1287) |
 | `datapipelines.result.workspace-budgets.<workspace>.max-bytes` | `4 × max-size-bytes` | Per-workspace total retained + reserved byte cap for policy-controlled results (#1287). Keyed by workspace UUID or `default`; workspace override resolves before `default`. Rejects arithmetic overflow |
-| `datapipelines.result.workspace-budgets.<workspace>.max-concurrent-fills` | `2` | Per-workspace cap on concurrent in-flight policy-controlled materializations (#1287) |
+| `datapipelines.result.workspace-budgets.<workspace>.max-concurrent-fills` | `2` | Per-workspace cap on concurrent in-flight policy-controlled materializations (#1287). Executions that wait for one shared computation take one slot together (#1289) |
 | `datapipelines.result.workspace-budgets.<workspace>.max-results` | `64` | Per-workspace cap on in-flight plus retained policy-controlled results (#1287) |
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.data-class` | (empty) | Local data-class label for one workspace UUID and exact pipeline name (use bracketed YAML keys `[workspace-uuid]` and `[folder/name]` to preserve exact characters, #1287). Required and nonblank per entry; never travels with a pipeline definition |
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.allowed-profiles[]` | (empty) | Nonempty list of uppercase profile names (`SHORT`, `STANDARD`, `LONG`, `EXTENDED`) permitted for this workspace and pipeline (#1287). Replaces the default `normal` (`SHORT`/`STANDARD`) allowance without fallback |
@@ -1605,6 +1605,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.128 | 1289 (#1289, R02b result recovery) | §3.5: `max-concurrent-fills` counts one shared computation once, however many executions wait for it. No key added. |
 | 2026-12-15 | v1.127 | 1286 (#1286) | **§3 "Not a key"** gains the write recovery worker's bounds (`WriteRecoveryLimits`). No key, default or template change. |
 | 2026-12-13 | v1.126 | 1265 (#1265) — renumbered at merge after #1237's v1.125 | **§3.36** and **§7:** the process memory admission gains the *writer* term with the lake on — the most deliveries open at once × `min(staging-memory-limit, 512 MiB)`, each delivery's append writer database (2 × 512 MiB = 1 GiB at the shipped defaults); the breakdown line gains `writer=<n>x<bytes>B=<bytes>B(append_writer_cap)` after `staging`, and the enabled refusal reads `staging + writer + reader + heap + reserve`. With the lake off nothing changes. A container sized with less than 1 GiB to spare now refuses to start with the lake on. |
 | 2026-12-12 | v1.125 | 1237 (#1237, management member MFA, round 8) | **§3.20:** "Keep old keys" and "Rotating." state that under `env` version 1 is required at every start and never removed, so only an additional version is retired ([Datasources §7.3](datasources.md#73-key-rotation)). No key, default or bound changed. |

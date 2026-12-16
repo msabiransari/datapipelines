@@ -5,13 +5,10 @@ import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineSettings
 import co.datapipelines.pipeline.ResultSettings
 import co.datapipelines.pipeline.TemplateRef
-import org.springframework.dao.DataAccessResourceFailureException
-import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Stand-ins for the metadata database and the server's sharing policy, for suites of the reuse mechanism (#1288). */
+/** A shareable pipeline and the facts a resolver states about it, for suites of the reuse mechanism (#1288). */
 object ReuseFixtures {
     const val TEMPLATE = "t/rows.sql"
 
@@ -30,42 +27,6 @@ object ReuseFixtures {
             templates = listOf(ResolvedArtifact(TEMPLATE, 1, "h-t")),
             datasources = emptyList(),
         )
-}
-
-/** Keeps bindings in memory under the repository's contract: one per execution, only while [accepts] says so. */
-class RecordingBindings : ResultBindings {
-    val bound = ConcurrentHashMap<UUID, ExecutionResultBinding>()
-    val successes = ConcurrentHashMap<UUID, BoundSuccess>()
-
-    @Volatile
-    var accepts: () -> Boolean = { true }
-
-    override fun bindSuccess(
-        binding: ExecutionResultBinding,
-        success: BoundSuccess,
-    ): Boolean {
-        if (!accepts()) return false
-        successes[binding.executionId] = success
-        return bound.putIfAbsent(binding.executionId, binding) == null
-    }
-
-    override fun settleBinding(
-        executionId: UUID,
-        success: BoundSuccess,
-        commitConfirmed: Boolean,
-    ): BindingSettlement =
-        when {
-            bound.containsKey(executionId) -> BindingSettlement.Bound
-            commitConfirmed -> BindingSettlement.FencedUnavailable
-            else -> BindingSettlement.FencedFailed
-        }
-
-    override fun locate(executionId: UUID): ResultLocation = bound[executionId]?.let { ResultLocation.Bound(it) } ?: ResultLocation.Unbound
-
-    override fun deleteExpiredBefore(
-        cutoff: Instant,
-        limit: Int,
-    ): Int = 0
 }
 
 /** A policy that grants every run it is asked about, with facts a test can change between runs. */
@@ -90,6 +51,15 @@ class GrantingPolicy : ResultSharingProvider {
     var generation: () -> Long = { 1L }
 
     val decisions = AtomicInteger()
+
+    /** Executions whose caller lost access; every other one is judged by [decision]. */
+    @Volatile
+    var denied: Set<UUID> = emptySet()
+
+    @Volatile
+    var reconciled = true
+
+    override fun reconcileAfterRestore(state: ResultRestoreState): Boolean = reconciled
 
     override fun grant(
         request: ExecuteRequest,
@@ -121,52 +91,6 @@ class GrantingPolicy : ResultSharingProvider {
         reader: ResultReader,
     ): ResultAccessDecision {
         decisions.incrementAndGet()
-        return decision
-    }
-}
-
-/** An index whose lookups or publications fail on demand, over a working one. */
-class FailingIndex(
-    private val delegate: ReusableResultIndex,
-) : ReusableResultIndex {
-    @Volatile
-    var failLookup = false
-
-    @Volatile
-    var failStage = false
-
-    @Volatile
-    var failPublish = false
-
-    @Volatile
-    var failPublishAfterApply = false
-
-    override fun current(
-        digest: ResultDigest,
-        generations: Map<String, Long>,
-    ): SlotSnapshot {
-        if (failLookup) throw DataAccessResourceFailureException("lookup down")
-        return delegate.current(digest, generations)
-    }
-
-    override fun stage(
-        fill: ResultReference.Reusable,
-        generations: Map<String, Long>,
-        totalRows: Long,
-    ): Boolean {
-        if (failStage) throw DataAccessResourceFailureException("stage down")
-        return delegate.stage(fill, generations, totalRows)
-    }
-
-    override fun publish(
-        fill: ResultReference.Reusable,
-        expected: SlotSnapshot,
-        generations: Map<String, Long>,
-        totalRows: Long,
-    ): PublishOutcome {
-        if (failPublish) throw DataAccessResourceFailureException("publish down")
-        val outcome = delegate.publish(fill, expected, generations, totalRows)
-        if (failPublishAfterApply) throw DataAccessResourceFailureException("lost publish ack")
-        return outcome
+        return if (binding.executionId in denied) ResultAccessDecision.DENIED else decision
     }
 }

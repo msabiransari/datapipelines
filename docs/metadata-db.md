@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.86 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.87 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ---
 
@@ -67,6 +67,9 @@ pipeline_versions ──1:N── pipeline_executions   (composite FK on (pipeli
 
 pipeline_executions ──1:N── execution_events
 pipeline_executions ──1:0..1── execution_result_references (which stored content the execution's caller result is, ON DELETE CASCADE — §4.74)
+pipeline_executions ──1:0..1── result_waiters (the shared computation the execution waits for, ON DELETE CASCADE — §4.78)
+result_fill_attempts ──1:N── result_waiters (RESTRICT: an attempt stays while anyone was assigned to it — §4.77, §4.78)
+result_fill_attempts ──1:N── result_purge_targets (RESTRICT: what one fill was computed from or for — §4.79)
 
 templates ──1:N── template_versions
 
@@ -2868,6 +2871,150 @@ CREATE INDEX idx_execution_result_references_expiry
 - **The pins are the access rule of the stored result.** Readers check current authority against the admission pins in `pipeline_executions.result_access_json` before probing Redis ([REST API §7](rest-api.md#7-result-delivery)). Authorization survives removal of the content reference.
 - **`expires_at` may pass while the row stays.** The content goes at its expiry; the row goes with the retention step of [§8.1](#81-execution-event-cleanup).
 
+### 4.75 `result_restore_state`
+
+**Which installation, restore epoch and cache namespace this database speaks for** (V75; #1289, R02b). §4.75–§4.80 are the primary's own record of the computations behind reusable results: who computes one, who waits for it, what became of it and what may never be served again. Redis holds the bytes and a pointer, and neither is proof. All six tables are environment-local, in `public` under V70's DML grants, without triggers. Digests, scopes and targets are stored as 32-byte hashes; no row, parameter or SQL text is.
+
+```sql
+CREATE TABLE public.result_restore_state (
+    singleton       BOOLEAN PRIMARY KEY DEFAULT TRUE,   -- one row
+    installation_id UUID    NOT NULL,
+    restore_epoch   BIGINT  NOT NULL,                   -- advanced past both stores' values by every rotation
+    namespace_id    UUID    NOT NULL,                   -- new with every rotation; no attempt is ever made under an old one again
+    mode            TEXT    NOT NULL                    -- 'READY' | 'QUARANTINED'
+    -- chk_result_restore_state_singleton, _epoch, _mode (V75 holds their expressions)
+);
+```
+
+**Notes:**
+- **The row is compared with Redis's `dp:cache:restore-state` on every admission, publication, binding and read** of a reusable result. A missing or different marker quarantines the row first and then rotates it in one transaction: new epoch, new namespace, the old epoch's computations ended, the marker installed and read back, the sharing policy asked to reconcile, and only then `READY`. While it is `QUARANTINED`, nothing reusable is served.
+- **Two matching stores prove nothing about a joint rewind.** An operator who restores either store sets `mode = 'QUARANTINED'` before the service is opened ([Deployment](deployment.md#restoring-postgresql-or-redis-while-results-are-shared)).
+- The row is created on first use. The shipped configuration shares nothing and never creates it.
+
+### 4.76 `result_fill_heads`
+
+**One row per shared result and epoch.** Every transition of that result locks it, which is what makes one computation per result a fact and not a hope.
+
+```sql
+CREATE TABLE public.result_fill_heads (
+    restore_epoch       BIGINT NOT NULL,
+    digest              BYTEA  NOT NULL,                -- the resolved result identity, 32 bytes
+    fence               BIGINT NOT NULL DEFAULT 0,      -- the last fencing number handed to an attempt
+    eviction_generation BIGINT NOT NULL DEFAULT 1,      -- moved by a soft invalidation
+    current_attempt_id  UUID   NULL,                    -- who computes or last computed it; no foreign key, never followed by a waiter
+    PRIMARY KEY (restore_epoch, digest)
+    -- chk_result_fill_heads_digest_len, _counters (V75 holds their expressions)
+);
+```
+
+### 4.77 `result_fill_attempts`
+
+**One computation and its one outcome.**
+
+```sql
+CREATE TABLE public.result_fill_attempts (
+    attempt_id          UUID        PRIMARY KEY,
+    restore_epoch       BIGINT      NOT NULL,
+    namespace_id        UUID        NOT NULL,
+    digest              BYTEA       NOT NULL,
+    workspace_id        UUID        NOT NULL,
+    scope_hash          BYTEA       NOT NULL,           -- what a soft invalidation names
+    fill_id             UUID        NOT NULL,           -- the bytes: 'dp:cache:{<digest>}:<fill_id>'
+    fence               BIGINT      NOT NULL,
+    eviction_generation BIGINT      NOT NULL,
+    owner_id            UUID        NOT NULL,           -- the instance that computes it
+    lease_until         TIMESTAMPTZ NOT NULL,           -- renewed while it computes, never past the deadline
+    deadline            TIMESTAMPTZ NOT NULL,           -- fixed at the claim; a continuation keeps it
+    retry_count         INTEGER     NOT NULL DEFAULT 0, -- 0 or 1: one continuation or restart, never another
+    state               TEXT        NOT NULL DEFAULT 'PRODUCING',
+    expires_at          TIMESTAMPTZ NULL,               -- the content's one expiry, committed before it becomes visible
+    failure_code        TEXT        NULL,               -- a catalogued code, optionally ':<reason>'; never a message
+    retain_until        TIMESTAMPTZ NOT NULL,
+    CONSTRAINT uq_result_fill_attempts_fill UNIQUE (fill_id),
+    CONSTRAINT uq_result_fill_attempts_fence UNIQUE (restore_epoch, digest, fence)
+    -- chk_result_fill_attempts_hash_len, _counters, _lease, _retry, _state, _expiry, _failure (V75 holds their expressions)
+);
+
+CREATE UNIQUE INDEX uq_result_fill_attempts_active
+    ON public.result_fill_attempts (restore_epoch, digest)
+    WHERE state IN ('PRODUCING', 'PUBLISHING');
+CREATE INDEX idx_result_fill_attempts_lease ON public.result_fill_attempts (state, lease_until);
+CREATE INDEX idx_result_fill_attempts_retain ON public.result_fill_attempts (retain_until);
+CREATE INDEX idx_result_fill_attempts_scope ON public.result_fill_attempts (workspace_id, scope_hash);
+```
+
+**Notes:**
+- **States.** `PRODUCING` → `PUBLISHING` (the exact fill and expiry are committed; nothing computes it again) → `SUCCEEDED`. `FAILED` ends it with a safe code. `SUPERSEDED` ends a computation that was replaced, by a continuation after a lost lease or by a restart after its data moved.
+- **Only `SUCCEEDED` is served.** A `PUBLISHING` attempt nobody confirmed is settled from its own fill's manifest, never from the Redis pointer.
+- **Times are the primary's.** Leases and deadlines are set and compared with `clock_timestamp()`; an instance's clock decides nothing.
+
+### 4.78 `result_waiters`
+
+**Which attempt an execution waits for.** Written in the transaction that inserts the execution's row, so an admitted execution is never without its assignment.
+
+```sql
+CREATE TABLE public.result_waiters (
+    execution_id          UUID        PRIMARY KEY REFERENCES public.pipeline_executions (execution_id) ON DELETE CASCADE,
+    attempt_id            UUID        NOT NULL REFERENCES public.result_fill_attempts (attempt_id) ON DELETE RESTRICT,
+    min_eviction_generation BIGINT    NOT NULL,
+    original_context_json JSONB       NOT NULL,         -- the admission's access pins; a recovery is authorized by them again
+    deadline              TIMESTAMPTZ NOT NULL,
+    heartbeat_at          TIMESTAMPTZ NOT NULL,
+    state                 TEXT        NOT NULL DEFAULT 'WAITING', -- 'WAITING' | 'BOUND' | 'FAILED' | 'CANCELLED'
+    failure_code          TEXT        NULL,
+    retain_until          TIMESTAMPTZ NOT NULL,
+    CONSTRAINT chk_result_waiters_generation CHECK (min_eviction_generation >= 1)
+    -- chk_result_waiters_context, _state, _failure (V75 holds their expressions)
+);
+
+CREATE INDEX idx_result_waiters_attempt ON public.result_waiters (attempt_id, state);
+CREATE INDEX idx_result_waiters_deadline ON public.result_waiters (state, deadline);
+CREATE INDEX idx_result_waiters_retain ON public.result_waiters (retain_until);
+```
+
+**Notes:**
+- **The assignment is the only thing a waiter follows.** It moves at most once, to a replacement of the same result or to the one result its re-decided request resolves to. The head's `current_attempt_id` is never used for it.
+- **`min_eviction_generation`** records the assigned digest's head generation at admission or reassignment. Binding and crash recovery require an attempt at or above that generation. A caller admitted after invalidation can wait for an older publication to settle, then move to an eligible attempt.
+- **`BOUND` is one transaction** with the execution's `SUCCESS` and its [§4.74](#474-execution_result_references) row. `REUSABLE` content has no other binding path.
+- A waiter settled by its execution's own failure or cancel ends the computation only when it was the last one waiting.
+
+### 4.79 `result_purge_targets`
+
+**What a fill was computed from or for**, registered with the claim and so before a single source row is read: its workspace, pipeline, datasources, subjects and scope, each as a hash of a length-prefixed name.
+
+```sql
+CREATE TABLE public.result_purge_targets (
+    workspace_id UUID        NOT NULL,
+    target_hash  BYTEA       NOT NULL,
+    fill_id      UUID        NOT NULL,
+    attempt_id   UUID        NOT NULL REFERENCES public.result_fill_attempts (attempt_id) ON DELETE RESTRICT,
+    retain_until TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (workspace_id, target_hash, fill_id)
+    -- chk_result_purge_targets_hash_len (V75 holds its expression)
+);
+
+CREATE INDEX idx_result_purge_targets_fill ON public.result_purge_targets (fill_id);
+CREATE INDEX idx_result_purge_targets_attempt ON public.result_purge_targets (attempt_id);
+CREATE INDEX idx_result_purge_targets_retain ON public.result_purge_targets (retain_until);
+```
+
+### 4.80 `result_purge_markers`
+
+**Fills that were removed for good.** A marker is committed before any byte is deleted and is asked on every read, so content that a Redis restore brings back stays unreadable. It has no foreign key on purpose: it outlives the attempt, the executions and the bytes.
+
+```sql
+CREATE TABLE public.result_purge_markers (
+    fill_id       UUID        PRIMARY KEY,
+    restore_epoch BIGINT      NOT NULL,
+    purged_at     TIMESTAMPTZ NOT NULL,
+    retain_until  TIMESTAMPTZ NOT NULL,
+    reason        TEXT        NOT NULL                  -- 'PRIVACY' | 'RETENTION'
+    -- chk_result_purge_markers_epoch, _reason (V75 holds their expressions)
+);
+
+CREATE INDEX idx_result_purge_markers_retain ON public.result_purge_markers (retain_until);
+```
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3072,6 +3219,25 @@ CREATE INDEX idx_execution_result_references_expiry
 | `write_hold_permits` | `idx_write_hold_permits_datasource` | explicit | V73 (#1286): per-datasource unresolved permit drain scan `(datasource_id, acquired_at, permit_id)` ([§4.73](#473-write_hold_permits)) |
 | `execution_result_references` | `execution_result_references_pkey` | via PK | V74 (#1288): the one binding of an execution, read by every result surface ([§4.74](#474-execution_result_references)) |
 | `execution_result_references` | `idx_execution_result_references_expiry` | explicit | V74 (#1288): the retention step's oldest expired bindings ([§8.1](#81-execution-event-cleanup)) |
+| `result_restore_state` | `result_restore_state_pkey` | via PK | V75 (#1289): the one row every shared read is judged under ([§4.75](#475-result_restore_state)) |
+| `result_fill_heads` | `result_fill_heads_pkey` | via PK | V75 (#1289): the row every transition of one shared result locks ([§4.76](#476-result_fill_heads)) |
+| `result_fill_attempts` | `result_fill_attempts_pkey` | via PK | V75 (#1289): attempt identity ([§4.77](#477-result_fill_attempts)) |
+| `result_fill_attempts` | `uq_result_fill_attempts_fill` | via UNIQUE | V75 (#1289): the attempt of the fill a reader is bound to |
+| `result_fill_attempts` | `uq_result_fill_attempts_fence` | via UNIQUE | V75 (#1289): a fencing number is used once per result |
+| `result_fill_attempts` | `uq_result_fill_attempts_active` | explicit (partial, unique) | V75 (#1289): at most one computation of a result is active |
+| `result_fill_attempts` | `idx_result_fill_attempts_lease` | explicit | V75 (#1289): the recovery's expired leases |
+| `result_fill_attempts` | `idx_result_fill_attempts_retain` | explicit | V75 (#1289): the retention step ([§8.1](#81-execution-event-cleanup)) |
+| `result_fill_attempts` | `idx_result_fill_attempts_scope` | explicit | V75 (#1289): the results one soft invalidation outdates |
+| `result_waiters` | `result_waiters_pkey` | via PK | V75 (#1289): an execution's one assignment ([§4.78](#478-result_waiters)) |
+| `result_waiters` | `idx_result_waiters_attempt` | explicit | V75 (#1289): who waits for an attempt, and the RESTRICT check |
+| `result_waiters` | `idx_result_waiters_deadline` | explicit | V75 (#1289): the recovery's silent waiters, oldest deadline first |
+| `result_waiters` | `idx_result_waiters_retain` | explicit | V75 (#1289): the retention step |
+| `result_purge_targets` | `result_purge_targets_pkey` | via PK | V75 (#1289): every fill computed from or for one target ([§4.79](#479-result_purge_targets)) |
+| `result_purge_targets` | `idx_result_purge_targets_fill` | explicit | V75 (#1289): a fill's targets |
+| `result_purge_targets` | `idx_result_purge_targets_attempt` | explicit | V75 (#1289): the RESTRICT check of a deleted attempt |
+| `result_purge_targets` | `idx_result_purge_targets_retain` | explicit | V75 (#1289): the retention step |
+| `result_purge_markers` | `result_purge_markers_pkey` | via PK | V75 (#1289): "was this fill removed", asked on every read ([§4.80](#480-result_purge_markers)) |
+| `result_purge_markers` | `idx_result_purge_markers_retain` | explicit | V75 (#1289): the retention step |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3125,6 +3291,12 @@ table and the test's expected-table list in the same commit.
 | `execution_capture_values` | derived | ExecutionCapture | — | `(execution_id, node_id, output_key)` | Private copies of what THIS deployment's captured runs computed (§4.63), bounded by their own expiry; never authored, never transferred |
 | `execution_capture_runs` | derived | ExecutionCapture | — | `execution_id` | A captured run's closing summary on THIS deployment (§4.64); follows its values |
 | `execution_result_references` | environment-local | Execution | — | — | Names a key in THIS deployment's Redis and the principals and revisions of THIS deployment's access decision (§4.74); meaningless anywhere else |
+| `result_restore_state` | environment-local | ResultFill | — | — | Pairs THIS database with THIS deployment's Redis (§4.75) |
+| `result_fill_heads` | environment-local | ResultFill | — | — | Serializes the computations of THIS deployment's shared results (§4.76) |
+| `result_fill_attempts` | environment-local | ResultFill | — | — | One computation's lease, owner and outcome on THIS deployment (§4.77) |
+| `result_waiters` | environment-local | ResultFill | — | — | Follows `pipeline_executions` and `result_fill_attempts` (§4.78) |
+| `result_purge_targets` | environment-local | ResultFill | — | — | Names fills of THIS deployment's Redis by the hash of what they came from (§4.79) |
+| `result_purge_markers` | environment-local | ResultFill | — | — | What THIS deployment removed and must never serve again (§4.80) |
 | `endpoint_key_bindings` | environment-local | EndpointKeyBinding | — | — | Who may call an API is decided on each server by its own administrator (#1153, promotion-tree-walk D5): a binding names a key of [`api_keys`](#42-api_keys), which is environment-local, so it never travels. A promotion neither adds, removes nor alters a row here; `allow_namespace_writes` (V69) is this deployment's own state like the rest of the row |
 | `dashboard_key_bindings` | environment-local | DashboardKeyBinding | — | — | The `endpoint_key_bindings` twin, by the same reasoning (#1153): a folder binding names an environment-local key and is decided on each server. It has no promotion carrier and gets none |
 | `learned_facts` | environment-local | LearnedFact | — | — | A fact is about an environment-local [`datasources`](#410-datasources) row and was validated against THAT database's live schema (§4.18); the target environment's data may have a different shape, and a fact that has not been checked against it is exactly what the store refuses to start with. Round 2 may export facts as OSI; nothing promotes them |
@@ -3552,6 +3724,34 @@ DELETE FROM public.flyway_schema_history WHERE version = '74';
 
 **Going forward again** after step 3 needs nothing. After step 4 the migration runs again and every existing row is a legacy row: results still in Redis are read by their own id, under the rules of a legacy row.
 
+### 7.13 Rolling back V75 (coordinated result fills, #1289)
+
+No down migration is shipped. The shipped configuration shares nothing: its six tables are empty, and steps 1 and 2 find nothing to do. Where a policy shares results, in this order:
+
+1. **Stop new shared content.** Close admission for the operations that may share. Do not stop the instances yet: they finish what they started.
+2. **Drain.** Wait until both counts are `0`. Never start an older binary earlier: it does not know these rows, would serve a removed fill and could compute over a computation that is still running.
+
+```sql
+SELECT count(*) FROM public.result_fill_attempts WHERE state IN ('PRODUCING', 'PUBLISHING');
+SELECT count(*) FROM public.execution_result_references WHERE kind = 'REUSABLE' AND expires_at > now();
+```
+
+3. **Keep the removals.** Export `result_purge_markers` whose `retain_until` is in the future and keep it with the backup. An older binary cannot honour a marker; step 2 is what makes that harmless, because no fill is alive any more.
+4. **Delete the cached bytes** (`dp:cache:*`) and start the older binary.
+5. **Remove the schema only if the newer binary will not return**, children first:
+
+```sql
+DROP TABLE public.result_purge_markers;
+DROP TABLE public.result_purge_targets;
+DROP TABLE public.result_waiters;
+DROP TABLE public.result_fill_attempts;
+DROP TABLE public.result_fill_heads;
+DROP TABLE public.result_restore_state;
+DELETE FROM public.flyway_schema_history WHERE version = '75';
+```
+
+**Going forward again** creates a new restore epoch and namespace on first use, so nothing that an older binary cached is ever trusted. V74's bindings are untouched in either direction.
+
 ---
 
 ## 8. Operational Jobs
@@ -3574,6 +3774,10 @@ DELETE FROM execution_events
 `:eventRetentionDays` ← [`datapipelines.executions.event-retention-days`](configuration.md#311-execution-history).
 
 **Result bindings ride the same tick (V74, #1288).** A step deletes [`execution_result_references`](#474-execution_result_references) rows whose `expires_at` is older than `:eventRetentionDays` plus one day, oldest first, in batches of 5,000 and at most 20 batches a tick. The binding holds the pins the event record is judged by, so it outlives that record. After it is gone the execution answers `410 result.expired`, as it did from the moment its content expired.
+
+**Coordination rows of shared results ride the same tick (V75, #1289).** The `result_fills` step first retries the deletion of bytes whose [removal marker](#480-result_purge_markers) is committed, then deletes [§4.77](#477-result_fill_attempts)–[§4.80](#480-result_purge_markers) rows past their `retain_until` (one day after the content's own expiry), children before parents, and the [§4.76](#476-result_fill_heads) rows that have no attempt left, in batches of 100 and at most 10 batches a tick. An attempt that is active, or that an execution still waits for, is never deleted.
+
+**Waiters of a lost instance are settled before the crash sweep (V75, #1289).** On the sweep's own tick ([§8.3](#83-stale-execution-sweep)) and ahead of it, every replica looks for [`result_waiters`](#478-result_waiters) whose heartbeat is three beats old. For an eligible attempt, recovery reauthorizes and binds a success or records the attempt's failure code. A waiter parked behind a publication below its recorded generation is released once that publication settles, or fails with `pipeline.execution.timeout` at its own deadline. The sweep ends a released execution as `pipeline.execution.instance_lost` and leaves an execution alone while its waiter is `WAITING`.
 
 **Dashboard refreshes ride the same tick (#10 L2).** After the events, the step deletes `dashboard_refreshes` rows that FINISHED before the same cutoff — `DELETE FROM dashboard_refreshes WHERE finished_at IS NOT NULL AND finished_at < NOW() - make_interval(days => :eventRetentionDays)` — and the cascade takes their `dashboard_refresh_executions` links (never the executions, which are never deleted). Before this rule the spec said "the executions' own policy"; `pipeline_executions` has none, so refreshes are retained like the events that describe them (§18 premise 7). A `RUNNING` row is never deleted by retention. The DELETE is bounded at 25 s like the events' DELETE (#636, below).
 
@@ -3616,7 +3820,10 @@ UPDATE pipeline_executions
        error_json = CAST(:instanceLostError AS jsonb)
  WHERE status = 'RUNNING'
    AND (heartbeat_at < :heartbeatCutoff
-        OR (heartbeat_at IS NULL AND started_at < NOW() - make_interval(mins => :staleTimeoutMinutes)));
+        OR (heartbeat_at IS NULL AND started_at < NOW() - make_interval(mins => :staleTimeoutMinutes)))
+   -- V75 (#1289): an execution that waits for a shared result inside its deadline is settled by §8.1's recovery
+   AND NOT EXISTS (SELECT 1 FROM result_waiters w WHERE w.execution_id = pipeline_executions.execution_id
+                    AND w.state = 'WAITING' AND w.deadline > clock_timestamp());
 ```
 
 `:staleTimeoutMinutes` ← [`datapipelines.executions.stale-timeout-minutes`](configuration.md#311-execution-history). `:instanceLostError` is the standard error envelope with code `pipeline.execution.instance_lost`. The UPDATE is bounded (#326): a JDBC `queryTimeout` of `SWEEP_STATEMENT_TIMEOUT_SECONDS` (10 s, a code constant beside the 15 s cadence, not a key), so an UPDATE queued behind a lock is cancelled with SQLState `57014`, marks nothing, and the next tick retries.
@@ -3732,6 +3939,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.87 | V75 (#1289, R02b result recovery) | **V75.** New **§4.75 `result_restore_state`**, **§4.76 `result_fill_heads`**, **§4.77 `result_fill_attempts`**, **§4.78 `result_waiters`**, **§4.79 `result_purge_targets`** and **§4.80 `result_purge_markers`** in `public` under V70's DML grants (no triggers): the restore epoch shared results are trusted under, one active computation per result with its lease, fixed deadline and single retry, an execution's assignment, and removals that outlive the bytes. Waiter assignments include `min_eviction_generation BIGINT NOT NULL` with `chk_result_waiters_generation` to enforce the generation floor in binding and recovery. Partial unique index on the active attempt; `ON DELETE RESTRICT` to attempts, `CASCADE` from the execution. §3 ERD, §5 nineteen index rows, §5A (`environment-local` for all six), §8.1 retention and recovery steps and **§7.13** rollback added. |
 | 2026-12-15 | v1.86 | V74 (#1288, R02a result references) | **V74.** New **§4.74 `execution_result_references`** in `public` under V70's DML grants (no triggers): the stored content an execution's caller result is, its access and route pins and its fixed expiry; locator-grammar, kind, audience, version, non-blank and object-shape CHECKs; `ON DELETE CASCADE` from the execution. §4.6 gains **`result_reference_required`** (default `FALSE` for every existing row). §3 ERD, §5 two index rows, §5A (`environment-local`), §8.1's binding step and **§7.12** rollback added. |
 | 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`**, **§4.72 `write_restore_holds`** (with `hold_epoch`), and **§4.73 `write_hold_permits`** (non-expiring decision-linked commit-window permits) in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority (constraining `authority_kind` and `'shared'`/`'upstream'` rules), pins, restore-hold, and hold-permit CHECKs, partial `idx_write_transitions_pending`, `idx_write_hold_permits_datasource`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 thirteen index rows, §5A (`environment-local` for all six) and **§7.11** rollback added. |
 | 2026-12-15 | v1.84 | V72 (#1285, F02a write admission) | **V72.** New **§4.65 `write_fences`**, **§4.66 `write_admissions`**, and **§4.67 `write_admission_fences`** in `public` under V70's DML grants (no triggers; `customer_auth` stays empty). Keyed 32-byte digests, F01 caller/channel/scope/acting/session CHECK constraints, partial `idx_write_admissions_admitted`, reverse `idx_write_admission_fences_fence`, and `ON DELETE RESTRICT` foreign keys. §3 ERD, §5 six index rows, §5A (`environment-local` for all three), and **§7.10** rollback/reversal procedure added. |

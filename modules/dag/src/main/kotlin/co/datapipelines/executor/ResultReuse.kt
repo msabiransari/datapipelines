@@ -4,14 +4,17 @@ import co.datapipelines.pipeline.CallerNodeResolver
 import co.datapipelines.pipeline.ContextKeys
 import java.util.UUID
 
-/** One run's admitted reuse decision: the grant, the resolved graph's digest and the slot it looks in. */
-internal class ReusePlan(
+/** One run's admitted reuse decision: the grant, the resolved graph's digest and what the result is made from and for. */
+data class ReusePlan(
     val grant: ResultSharingGrant,
     val digest: ResultDigest,
-    private val retention: ResolvedResultRetention,
+    val retention: ResolvedResultRetention,
+    /** The epoch the digest was made under; null when the two stores could not be confirmed and nothing may be shared. */
+    val restore: ResultRestoreState?,
+    val targets: Set<TrustedHash>,
 ) {
-    /** A fresh fill: the id is minted per attempt, so two attempts never write the same keys. */
-    fun newFill(): ReusableFillWrite = ReusableFillWrite(ResultReference.Reusable(digest, UUID.randomUUID()), retention, grant.generations)
+    /** The scope this result is invalidated with. */
+    val scope: ResultCacheScope get() = ResultCacheScope(grant.pins.workspaceId, grant.pins.scope)
 
     fun hasSameAuthorityAs(admitted: ReusePlan): Boolean =
         grant.pins == admitted.grant.pins &&
@@ -33,6 +36,7 @@ internal class ResultReusePlanner(
         request: ExecuteRequest,
         context: RunContext,
         retention: ResolvedResultRetention?,
+        restore: ResultRestoreState?,
     ): ReusePlan? {
         if (retention?.profile == null || !retention.cacheDeclared || !hasShareableShape(request)) return null
         val values = context.inputSnapshot()
@@ -40,12 +44,40 @@ internal class ResultReusePlanner(
         if (!grant.identity.keys.containsAll(ResultIdentityFields.REQUIRED_CONTEXT)) return null
         val dependencies = sharing.dependencies.resolve(request) ?: return null
         return try {
-            val fields = ResultIdentityFields.assemble(request, values, context.callerSupplied, grant, dependencies)
-            ReusePlan(grant.copy(pins = grant.pins.copy(policyGranted = true)), ResultIdentityEncoder.digest(fields), retention)
+            val granted = grant.copy(pins = grant.pins.copy(policyGranted = true), identity = grant.identity + restoreFields(restore))
+            val fields = ResultIdentityFields.assemble(request, values, context.callerSupplied, granted, dependencies)
+            ReusePlan(granted, ResultIdentityEncoder.digest(fields), retention, restore, targetsOf(granted.pins, dependencies))
         } catch (_: UnsupportedIdentityValueException) {
             null
         }
     }
+
+    /**
+     * The installation and the restore epoch are the metadata primary's to state (#1289), whatever a policy says of
+     * them. Same field names, same text encoding: the version 1 bytes of equal values are unchanged.
+     */
+    private fun restoreFields(restore: ResultRestoreState?): Map<String, IdentityValue> =
+        restore
+            ?.let {
+                mapOf(
+                    "installation_id" to IdentityValue.of(it.installationId),
+                    "restore_epoch" to IdentityValue.of(it.epoch.toString()),
+                )
+            }.orEmpty()
+
+    /** Everything a removal may name this content by. The set is fixed before anything is computed. */
+    private fun targetsOf(
+        pins: ResultAccessPins,
+        dependencies: ResultDependencies,
+    ): Set<TrustedHash> =
+        buildSet {
+            add(ResultTarget.Workspace(pins.workspaceId).hash())
+            add(ResultTarget.Subject(pins.callerId).hash())
+            add(ResultTarget.Subject(pins.actorId).hash())
+            add(ResultTarget.Scope(pins.scope).hash())
+            dependencies.pipelines.forEach { add(ResultTarget.Pipeline(it.id).hash()) }
+            dependencies.datasources.forEach { add(ResultTarget.Datasource(it.name).hash()) }
+        }
 
     /**
      * A bounded, read-only root run of a released pipeline whose result goes to the store. Everything else keeps its own

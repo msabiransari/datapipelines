@@ -12,6 +12,7 @@ import co.datapipelines.executor.ExecutionEventRetention
 import co.datapipelines.executor.ExecutionResultReferenceRepository
 import co.datapipelines.executor.ResultReferenceRetention
 import co.datapipelines.executor.ResultRetentionCleanup
+import co.datapipelines.executor.ResultWaiterRecovery
 import co.datapipelines.parameters.ParameterEvaluationRepository
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.persistence.FailureShape
@@ -172,6 +173,7 @@ class RetentionSchedulingConfiguration {
         mfaRetention: MfaRetentionPurge,
         resultRetentionCleanup: org.springframework.beans.factory.ObjectProvider<ResultRetentionCleanup>,
         resultReferenceRetention: ResultReferenceRetention,
+        waiterRecovery: ObjectProvider<ResultWaiterRecovery>,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
             retention,
@@ -185,6 +187,7 @@ class RetentionSchedulingConfiguration {
             mfaRetention,
             resultRetentionCleanup.ifAvailable,
             resultReferenceRetention,
+            waiterRecovery.ifAvailable,
         )
 
     /**
@@ -253,6 +256,8 @@ class ExecutionEventRetentionScheduler(
     private val resultRetentionCleanup: ResultRetentionCleanup? = null,
     /** #1288: result bindings long past their content's expiry; null (direct constructions in tests) skips the step. */
     private val resultReferenceRetention: ResultReferenceRetention? = null,
+    /** #1289: records of shared results past their retention, and owed removals; null (no engine wired) skips the step. */
+    private val waiterRecovery: ResultWaiterRecovery? = null,
 ) {
     private val failedTicks: Map<ScheduledJob, Counter> =
         metrics?.let { registry ->
@@ -281,6 +286,8 @@ class ExecutionEventRetentionScheduler(
         resultRetentionCleanup?.let { step("result_retention", ScheduledJob.RESULT_RETENTION) { it.sweepOnce() } }
         // #1288: bindings outlive the event record they guard, so they go after it, on their own cutoff.
         resultReferenceRetention?.let { step("result_references", ScheduledJob.RESULT_RETENTION) { it.purgeOnce() } }
+        // #1289: a shared result's records go last, once neither its content nor a binding needs them.
+        waiterRecovery?.let { step("result_fills", ScheduledJob.RESULT_RETENTION) { it.cleanUpOnce() } }
         step("keys", ScheduledJob.KEYS_PURGE) { keyPurge.purgeOnce() }
         step("audit_log", ScheduledJob.AUDIT_RETENTION) { auditRetention.purgeOnce() }
     }

@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.94
+**Status:** v1.95
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-16
 
 ---
 
@@ -1239,6 +1239,25 @@ The export renders `/`-rooted links (`/site/...`, `/vendor/design-system/...`), 
 - Persistence (RDB/AOF) is **not required** and not recommended; it buys nothing that a re-run does not.
 - **`maxmemory-policy noeviction` is required regardless** (§4.2.1). "Volatile" means TTL-expiring, not evictable — eviction breaks correctness in a way that restart does not, because it happens silently during normal operation.
 
+#### Restoring PostgreSQL or Redis while results are shared
+
+This concerns only a deployment whose policy shares results (#1289); the shipped configuration shares none, and then there is nothing to do here.
+
+PostgreSQL and Redis each hold half of a shared result: who may read it, and its bytes. A restore of one of them alone is found by the application. The restore marker no longer matches, so it stops serving what was shared, starts a new restore epoch and serves only what is computed under it (`result.restore_quarantined`, then `result.restore_opened`, [Observability §3.4AC](observability.md#34ac-the-shared-result-events-1289)).
+
+**A restore of both, or a restore nobody can date, can match by accident.** A removal made after the backup is then missing from PostgreSQL while the removed bytes are back in Redis. So after any restore of PostgreSQL, before the first instance starts:
+
+1. Keep every instance stopped.
+2. Quarantine the row in the restored database. An empty table needs nothing:
+
+```sql
+UPDATE public.result_restore_state SET mode = 'QUARANTINED';
+```
+
+3. Delete the cached results from Redis (`dp:cache:*`), or flush it. Results are not a record; callers run the request again.
+4. Start the instances. The first one to share a result opens a new epoch. Old execution pages answer `410 result.expired`; new requests compute.
+5. Confirm one `result.restore_opened` line with `mode=READY`. `mode=QUARANTINED` means the sharing policy has not confirmed its own state, and sharing stays off until it does.
+
 ### 7.3 H2 staging
 
 - **In-memory only**. Per-request. No persistence. No backup. No recovery.
@@ -2058,6 +2077,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |
 | 2026-12-13 | v1.94 | 1265 (#1265) — renumbered at merge after #1237's v1.93 | **§6.6:** the process memory admission gains the *writer* term with the lake on: each open delivery's append writer database, `min(staging-memory-limit, 512 MiB)` (2 × 512 MiB = 1 GiB at the shipped defaults), so the enabled non-heap terms total 5 GiB. A container that admitted 4 GiB plus the heap within 90 % of its limit with no more than 1 GiB to spare now refuses to start: raise the limit, or lower `scratch-bytes`, `max-delivery-bytes` or `staging-memory-limit`. |
 | 2026-12-12 | v1.93 | 1237 (#1237, management member MFA, round 8) | **§5.1, rewrap bullet:** `pending` counts every setup still open on an older key; each run first closes those expired more than a minute, waiting for one completing at that moment. Removal is of an additional `encryption-keys` version; version 1 stays configured because the `env` provider refuses to start without it. |
 | 2026-12-12 | v1.92 | 1237 (#1237, management member MFA, round 7) | **§5.1:** `dp-admin mfa-rewrap` now prints `pending=<n>` on both its stdout summary and its stderr incomplete line, explains `remaining` vs `pending`, requires `remaining=0 pending=0` after every replica runs the new current key, and links to the [Datasources §7.3](datasources.md#73-key-rotation) shared-key retirement checklist. |

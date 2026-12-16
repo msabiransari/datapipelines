@@ -17,6 +17,7 @@ import co.datapipelines.executor.ExecutorDispatcher
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.IdempotencyStore
 import co.datapipelines.executor.InMemoryCancellationRegistry
+import co.datapipelines.executor.JdbcResultRestoreGuard
 import co.datapipelines.executor.JdbcWritebackRunner
 import co.datapipelines.executor.LocalWritePlanner
 import co.datapipelines.executor.PipelineExecutor
@@ -29,15 +30,21 @@ import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultDependencyResolver
+import co.datapipelines.executor.ResultFillCoordinator
+import co.datapipelines.executor.ResultFillMaintenance
+import co.datapipelines.executor.ResultFillRepository
 import co.datapipelines.executor.ResultOriginAuthorizer
+import co.datapipelines.executor.ResultRestoreGuard
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultSharing
 import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.ResultWaiterRecovery
 import co.datapipelines.executor.SubPipelineRunner
 import co.datapipelines.executor.WritebackRunner
+import co.datapipelines.executor.fillLease
 import co.datapipelines.executor.pipelineExecutor
 import co.datapipelines.pipeline.ResultPolicyGate
 import co.datapipelines.staging.StagingFactory
@@ -184,14 +191,77 @@ class EngineConfiguration {
     @Bean
     fun resultSharingProvider(): ResultSharingProvider = ResultSharingProvider.NONE
 
-    /** #1288 — the reuse mechanism behind [resultSharingProvider]: the resolved graph and the per-digest pointer. */
+    /** #1289 — whether the metadata store and the cache still belong together; asked before reusable content is shared. */
+    @Bean
+    fun resultRestoreGuard(
+        jdbc: NamedParameterJdbcTemplate,
+        redis: StringRedisTemplate,
+        executor: ExecutorProperties,
+        metrics: ExecutorMetrics,
+        provider: ResultSharingProvider,
+    ): ResultRestoreGuard =
+        JdbcResultRestoreGuard(jdbc, redis, executor.lifecycleWriteTimeoutSeconds, metrics, provider::reconcileAfterRestore)
+
+    /** #1289 — the settlements made from outside a run, and the bounded deletion of what they leave behind. */
+    @Bean
+    fun resultFillMaintenance(
+        jdbc: NamedParameterJdbcTemplate,
+        executor: ExecutorProperties,
+        config: ExecutorConfig,
+    ): ResultFillMaintenance = ResultFillMaintenance(jdbc, config.fillLease().toMillis(), executor.lifecycleWriteTimeoutSeconds)
+
+    /** #1289 — one computation per shared result. Without a [resultSharingProvider] that grants something it has no work. */
+    @Suppress("LongParameterList")
+    @Bean(destroyMethod = "close")
+    fun resultFillCoordinator(
+        jdbc: NamedParameterJdbcTemplate,
+        bindings: ResultBindings,
+        maintenance: ResultFillMaintenance,
+        guard: ResultRestoreGuard,
+        redis: StringRedisTemplate,
+        resultStore: ResultStore,
+        provider: ResultSharingProvider,
+        originAuthorizer: ResultOriginAuthorizer,
+        executor: ExecutorProperties,
+        config: ExecutorConfig,
+        dispatcher: ExecutorDispatcher,
+        cancellations: CancellationRegistry,
+        metrics: ExecutorMetrics,
+        budgetTracker: ResultBudgetTracker,
+    ): ResultFillCoordinator =
+        ResultFillCoordinator(
+            ResultFillRepository(jdbc, bindings, config.fillLease(), executor.lifecycleWriteTimeoutSeconds),
+            maintenance,
+            guard,
+            RedisReusableResultIndex(redis),
+            resultStore,
+            provider,
+            originAuthorizer,
+            config,
+            dispatcher,
+            cancellations,
+            metrics,
+            budgetTracker,
+        )
+
+    /** #1289 — settles executions that wait for a shared result on an instance that is gone; the stale sweep runs it. */
+    @Bean
+    fun resultWaiterRecovery(
+        maintenance: ResultFillMaintenance,
+        coordinator: ResultFillCoordinator,
+        resultStore: ResultStore,
+        budgetTracker: ResultBudgetTracker,
+        metrics: ExecutorMetrics,
+    ): ResultWaiterRecovery = ResultWaiterRecovery(maintenance, coordinator, resultStore, budgetTracker, metrics)
+
+    /** #1288 — the reuse mechanism behind [resultSharingProvider]: the resolved graph and the shared computations. */
     @Bean
     fun resultSharing(
         provider: ResultSharingProvider,
         dependencies: ResultDependencyResolver,
-        redis: StringRedisTemplate,
+        coordinator: ResultFillCoordinator,
         originAuthorizer: ResultOriginAuthorizer,
-    ): ResultSharing = ResultSharing(provider, dependencies, RedisReusableResultIndex(redis), originAuthorizer)
+    ): ResultSharing = ResultSharing(provider, dependencies, coordinator, originAuthorizer)
 
     /** #1288 — the one reader of stored results: binding, access, expiry, then the bytes. */
     @Bean
@@ -202,7 +272,9 @@ class EngineConfiguration {
         provider: ResultSharingProvider,
         metrics: ExecutorMetrics,
         originAuthorizer: ResultOriginAuthorizer,
-    ): ExecutionResults = ExecutionResults(resultStore, bindings, policy, provider, metrics, originAuthorizer = originAuthorizer)
+        fills: ResultFillCoordinator,
+    ): ExecutionResults =
+        ExecutionResults(resultStore, bindings, policy, provider, metrics, originAuthorizer = originAuthorizer, fills = fills)
 
     @Bean
     fun resultRetentionCleanup(

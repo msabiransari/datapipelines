@@ -350,7 +350,7 @@ class WebEventEmitter(
     private suspend fun createExecutionRow(event: ExecutionStarted): Boolean =
         runCatching {
             withinLifecycleBound {
-                executionRepository.create(recordFor(event), protectIdentity = context.protectIdentity)
+                executionRepository.create(recordFor(event), protectIdentity = context.protectIdentity, admission = event.admission)
             }
         }.onFailure {
             if (it is LifecycleWriteUnconfirmedException) unconfirmedInsert.set(it.pending)

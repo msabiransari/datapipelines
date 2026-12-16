@@ -34,8 +34,8 @@ import java.util.UUID
  *    is stable across pages (REST §7.1).
  *  - `<base>:meta` — the schema, totals, warnings, expiry, and (for policy-controlled
  *    results) retention metadata (`writtenAt`, `originalExpiresAt`, `profile`, `workspaceId`,
- *    `pipelineName`, `bodyHash`). A reusable fill's header also carries its `attemptId`, `fillId`, `generations` and
- *    `formatVersion`, and never an execution id, caller or URL.
+ *    `pipelineName`, `bodyHash`). A reusable fill's header also carries its `attemptId`, `fence`, `restoreEpoch`,
+ *    `namespaceId`, `fillId`, `generations`, `formatVersion` and `published`, and never an execution id, caller or URL.
  *
  * ## First-write absolute expiry (R3, #1287)
  *
@@ -147,6 +147,7 @@ class RedisResultStore(
         val ttl: Duration,
         val retention: ResolvedResultRetention?,
         val generations: Map<String, Long>? = null,
+        val manifest: FillManifest? = null,
     ) {
         val key: String get() = reference.locator
 
@@ -158,7 +159,13 @@ class RedisResultStore(
             ) = WriteTarget(ResultReference.ExecutionSpecific(executionId), Duration.ofSeconds(ttlSeconds), retention)
 
             fun fill(write: ReusableFillWrite) =
-                WriteTarget(write.reference, Duration.ofSeconds(write.retention.ttlSeconds), write.retention, write.generations)
+                WriteTarget(
+                    write.reference,
+                    Duration.ofSeconds(write.retention.ttlSeconds),
+                    write.retention,
+                    write.generations,
+                    write.manifest,
+                )
         }
     }
 
@@ -241,6 +248,16 @@ class RedisResultStore(
             writtenAt = meta.writtenAt,
             fillId = meta.fillId,
             generations = meta.generations,
+            manifest = meta.manifest(),
+            published = meta.published == true,
+            retained =
+                ResultAttribution(
+                    triggeredVia = "",
+                    profile = meta.profile,
+                    pipelineName = meta.pipelineName,
+                    bodyHash = meta.bodyHash,
+                    writtenAt = meta.writtenAt,
+                ),
         )
 
     override fun page(
@@ -457,9 +474,13 @@ class RedisResultStore(
             pipelineName = retention?.pipelineName,
             bodyHash = retention?.bodyHash,
             formatVersion = fill?.let { FILL_FORMAT_VERSION },
-            attemptId = fill?.let { UUID.randomUUID() },
+            attemptId = target.manifest?.attemptId,
             fillId = fill?.fillId,
             generations = target.generations,
+            fence = target.manifest?.fence,
+            restoreEpoch = target.manifest?.epoch,
+            namespaceId = target.manifest?.namespaceId,
+            published = fill?.let { false },
         )
     }
 
@@ -602,7 +623,7 @@ class RedisResultStore(
         if (meta.totalRows > 0 && redis.hasKey(rowsKey(key)) != true) return false
         val actualTotal = redis.opsForList().size(rowsKey(key)) ?: 0L
         if (meta.totalRows > 0 && actualTotal == 0L) return false
-        if (actualTotal != meta.totalRows) throw StoredRowIntegrity.unreadable()
+        if (actualTotal != meta.totalRows) throw StoredRowIntegrity.incomplete()
         return true
     }
 
@@ -625,7 +646,7 @@ class RedisResultStore(
         val encoded = redis.opsForList().range(rowsKey(key), offset, end).orEmpty()
         val expected = (meta.totalRows - offset).coerceIn(0L, limit)
         if (expected > 0L && encoded.isEmpty()) return null
-        if (encoded.size.toLong() != expected) throw StoredRowIntegrity.unreadable()
+        if (encoded.size.toLong() != expected) throw StoredRowIntegrity.incomplete()
         return encoded.map { StoredRowIntegrity.decode(it, meta.schema) }
     }
 
@@ -664,7 +685,7 @@ class RedisResultStore(
      * The stored header. Deserialized by the Kotlin module — no `@JsonCreator` needed.
      * Policy metadata fields default to null so legacy stored results deserialize unchanged.
      *
-     * The last four are a fill's own and are left out where they are null: an earlier binary refuses a header with a
+     * The last eight are a fill's own and are left out where they are null: an earlier binary refuses a header with a
      * name it does not know and deletes its content as unreadable, so an execution's own header never carries one.
      */
     internal data class ResultMeta(
@@ -690,7 +711,23 @@ class RedisResultStore(
         val fillId: UUID? = null,
         @get:JsonInclude(JsonInclude.Include.NON_NULL)
         val generations: Map<String, Long>? = null,
-    )
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val fence: Long? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val restoreEpoch: Long? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val namespaceId: UUID? = null,
+        /** False from the write until the one publication script changes it; the rest of a manifest never changes. */
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val published: Boolean? = null,
+    ) {
+        /** The attempt this header names, or null unless it names one completely. */
+        fun manifest(): FillManifest? {
+            val attempt = attemptId ?: return null
+            val namespace = namespaceId ?: return null
+            return if (fence == null || restoreEpoch == null) null else FillManifest(attempt, fence, restoreEpoch, namespace)
+        }
+    }
 
     internal companion object {
         private val LOG = LoggerFactory.getLogger(RedisResultStore::class.java)

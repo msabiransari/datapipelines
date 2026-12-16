@@ -317,6 +317,7 @@ class SubPipelineExecutionRunner(
         parentExecutionId = ctx.executionId,
         parentNodeId = node.id,
         rootExecutionId = ctx.rootExecutionId,
+        sharedComputation = ctx.sharedComputation,
         compositionDepth = ctx.compositionDepth + 1,
         // F5: the family shares the id of the request that started it. Carried on the REQUEST, not
         // just handed to the emitter, so it reaches the child's own `execution_started` payload and
