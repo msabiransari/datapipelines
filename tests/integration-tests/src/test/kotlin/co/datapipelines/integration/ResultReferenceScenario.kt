@@ -35,6 +35,7 @@ internal class ResultReferenceScenario(
     private val api: CommitScenarioApi
 
     val session: String
+    val mcpKey: String
     val callers = mutableMapOf<String, Caller>()
 
     class Caller(
@@ -62,6 +63,22 @@ internal class ResultReferenceScenario(
             )
         }
         session = E2eSession.jwt(jwtSecret, adminId.toString(), "$label@test.local", label)
+        mcpKey =
+            E2eAuth.generateKey("mcp-$label", adminId.toString()).let { key ->
+                onMetadata { connection ->
+                    connection.update(
+                        "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) " +
+                            "VALUES (?, ?, ?, ?, ?, ?, 'mcp', 'workspace_admin')",
+                        key.id,
+                        adminId,
+                        adminId,
+                        key.name,
+                        key.hash,
+                        workspaceId,
+                    )
+                }
+                key.plaintext
+            }
         api = CommitScenarioApi(port, session, SOURCE)
         api.registerDatasource(customer.jdbcUrl, customer.username, customer.password)
         onCustomer("CREATE TABLE orders (id INTEGER PRIMARY KEY, tag TEXT NOT NULL)")
@@ -131,20 +148,93 @@ internal class ResultReferenceScenario(
         node: Map<String, Any?>,
         parameters: Map<String, Any?> = mapOf("n" to mapOf("type" to "INTEGER", "required" to true)),
         timeoutSeconds: Int = 30,
-    ) {
+    ): String? {
         val created = createPipeline(name, node, parameters)
         withClue(created.asString().take(CLUE)) { created.statusCode shouldBe 201 }
         release("/api/v1/pipelines/${created.jsonPath().getString("data.id")}", created.jsonPath().getString("data.body_hash"))
-        if (path == null) return
+        if (path == null) return null
+        return publishRoute(name, path, timeoutSeconds)
+    }
+
+    fun publishRoute(
+        pipelineName: String,
+        path: String,
+        timeoutSeconds: Int = 30,
+    ): String {
         val endpoint =
             json()
                 .body(
-                    """{"path": "/r02/v1/$path", "method": "GET", "pipeline": "$name", "pipeline_version": 1, """ +
+                    """{"path": "/r02/v1/$path", "method": "GET", "pipeline": "$pipelineName", "pipeline_version": 1, """ +
                         """"timeout_seconds": $timeoutSeconds}""",
                 ).post("/api/v1/endpoints")
         withClue(endpoint.asString().take(CLUE)) { endpoint.statusCode shouldBe 201 }
-        val route = "/api/v1/endpoints/${endpoint.jsonPath().getString("data.id")}"
+        val endpointId = endpoint.jsonPath().getString("data.id")
+        val route = "/api/v1/endpoints/$endpointId"
         release(route, json().get("$route/versions/1").jsonPath().getString("data.body_hash"))
+        return endpointId
+    }
+
+    fun discardEndpointVersion(
+        endpointId: String,
+        version: Int,
+    ) {
+        val resp = json().post("/api/v1/endpoints/$endpointId/versions/$version/discard")
+        withClue(resp.asString().take(CLUE)) { resp.statusCode shouldBe 200 }
+    }
+
+    fun retireEndpoint(endpointId: String) {
+        discardEndpointVersion(endpointId, 1)
+        execute("DELETE FROM published_endpoints WHERE id = '$endpointId'")
+    }
+
+    fun releaseEndpointVersion2(
+        endpointId: String,
+        pipelineName: String,
+        pipelineVersion: Int = 1,
+    ) {
+        val route = "/api/v1/endpoints/$endpointId"
+        val currentHash = json().get("$route/versions/1").jsonPath().getString("data.body_hash")
+        val draft =
+            json()
+                .header("If-Match", currentHash)
+                .body("""{"pipeline": "$pipelineName", "pipeline_version": $pipelineVersion}""")
+                .put("$route/draft")
+        withClue(draft.asString().take(CLUE)) { draft.statusCode shouldBe 200 }
+        release(route, draft.jsonPath().getString("data.body_hash"))
+    }
+
+    fun mcpRaw(
+        method: String,
+        params: Map<String, Any?>,
+    ): JsonNode {
+        val body = mapper.writeValueAsString(mapOf("jsonrpc" to "2.0", "id" to 1, "method" to method, "params" to params))
+        val raw =
+            given()
+                .port(port)
+                .header("DP-API-Key", mcpKey)
+                .contentType(ContentType.JSON)
+                .accept("application/json, text/event-stream")
+                .body(body)
+                .`when`()
+                .post("/mcp")
+                .thenReturn()
+                .asString()
+        val envelope = raw.lineSequence().map { it.removePrefix("data:").trim() }.first { it.startsWith("{\"jsonrpc\"") }
+        return mapper.readTree(envelope)
+    }
+
+    fun withCustomerAdvisoryLock(
+        lockId: Long,
+        block: () -> Unit,
+    ) {
+        DriverManager.getConnection(customer.jdbcUrl, customer.username, customer.password).use { conn ->
+            conn.createStatement().use { it.execute("SELECT pg_advisory_lock($lockId)") }
+            try {
+                block()
+            } finally {
+                conn.createStatement().use { it.execute("SELECT pg_advisory_unlock($lockId)") }
+            }
+        }
     }
 
     fun createPipeline(

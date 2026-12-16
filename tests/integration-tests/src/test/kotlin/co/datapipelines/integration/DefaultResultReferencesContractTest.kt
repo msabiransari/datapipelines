@@ -4,8 +4,10 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.restassured.RestAssured.given
 import org.junit.jupiter.api.Test
@@ -16,6 +18,8 @@ import org.springframework.context.ApplicationContext
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * #1288 (R02a) — the application as it ships: the same published, reuse-declaring reads as
@@ -32,7 +36,15 @@ class DefaultResultReferencesContractTest : SharedOneProviderOidcE2eBase() {
     private val scenario by lazy {
         ResultReferenceScenario(port, "r02_default", SharedApp.jwtSecret).also { ready ->
             ready.caller("r02-carol")
+            ready.caller("r02-revoke")
             ready.publish(ORDERS, "orders", ready.query("r02/orders.sql"))
+            ready.template(
+                "r02/locked_orders.sql",
+                "SELECT o.id, o.tag FROM orders o, " +
+                    "(SELECT pg_advisory_lock_shared(881288), pg_advisory_unlock_shared(881288)) l " +
+                    "WHERE o.id <= :n ORDER BY o.id",
+            )
+            ready.publish("r02default/locked", "locked-orders", ready.query("r02/locked_orders.sql"))
         }
     }
 
@@ -99,6 +111,41 @@ class DefaultResultReferencesContractTest : SharedOneProviderOidcE2eBase() {
                 answer.asString().lines().filter { it.isNotEmpty() } shouldHaveSize 241
             }
         }
+    }
+
+    @Test
+    fun `an in-flight published GET whose key binding is revoked delivers no rows and emits no data_ready`() {
+        val caller = scenario.callers.getValue("r02-revoke")
+        var inflight: CompletableFuture<io.restassured.response.Response>? = null
+        var executionId = ""
+        scenario.withCustomerAdvisoryLock(881288L) {
+            inflight = CompletableFuture.supplyAsync { scenario.get(caller, "locked-orders?n=5") }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+            while (executionId.isEmpty() && System.nanoTime() < deadline) {
+                executionId =
+                    scenario.scalar(
+                        "SELECT execution_id::text FROM pipeline_executions " +
+                            "WHERE executed_by = '${caller.id}' AND status = 'RUNNING' ORDER BY started_at DESC LIMIT 1",
+                    )
+                if (executionId.isEmpty()) Thread.sleep(50)
+            }
+            withClue("admitted RUNNING row for in-flight GET") { executionId.isNotEmpty() shouldBe true }
+            scenario.execute("DELETE FROM endpoint_key_bindings WHERE api_key_id = '${caller.keyId}'") shouldBe 1
+        }
+        val response = requireNotNull(inflight).get(20, TimeUnit.SECONDS)
+        withClue(response.asString().take(300)) {
+            response.statusCode shouldBe 403
+            response.asString() shouldNotContain "\"rows\""
+        }
+        scenario.awaitStatus(executionId, "FAILED")
+        scenario.scalar("SELECT COUNT(*) FROM execution_result_references WHERE execution_id = '$executionId'") shouldBe "0"
+        val recordedEvents =
+            scenario
+                .rows("SELECT event_type FROM execution_events WHERE execution_id = '$executionId' ORDER BY event_id")
+                .map { it.single() }
+        recordedEvents shouldNotContain "data_ready"
+        val replay = scenario.screen("/api/v1/executions/$executionId/events")
+        if (replay.statusCode == 200) replay.asString() shouldNotContain "event: data_ready"
     }
 
     @Test

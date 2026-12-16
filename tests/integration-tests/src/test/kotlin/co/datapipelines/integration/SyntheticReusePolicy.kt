@@ -20,7 +20,13 @@ class SyntheticReusePolicy : BeanPostProcessor {
     override fun postProcessAfterInitialization(
         bean: Any,
         beanName: String,
-    ): Any = if (beanName == "resultSharingProvider") proxy() else bean
+    ): Any =
+        when (beanName) {
+            "resultSharingProvider" -> proxy()
+            "resultSharing" -> wrapSharing(bean)
+            "resultStore" -> wrapStore(bean)
+            else -> bean
+        }
 
     /** Who a key's caller is to the policy: the facts a real context provider would resolve per call. */
     data class Subject(
@@ -60,8 +66,23 @@ class SyntheticReusePolicy : BeanPostProcessor {
         @Volatile
         var revokeAfter = Int.MAX_VALUE
 
+        /** Forces `ReusableResultIndex.current` to fail with a `DataAccessException` (D2 lookup fallback). */
+        @Volatile
+        var failLookup = false
+
+        /** Forces the next `ResultStore` read/write call to throw a `RedisSystemException` carrying this diagnostic text (D5). */
+        @Volatile
+        var failStoreMessage: String? = null
+
+        /** Hook invoked right after `ResultStore.page` returns, given the requested offset (D4 mid-stream corruption). */
+        @Volatile
+        var afterPageRead: ((Long) -> Unit)? = null
+
         fun reset() {
             revokeAfter = Int.MAX_VALUE
+            failLookup = false
+            failStoreMessage = null
+            afterPageRead = null
             subjects.clear()
             policyVersion = 1
             generation = 1L
@@ -100,6 +121,52 @@ class SyntheticReusePolicy : BeanPostProcessor {
                 }
             }
         }
+
+        private fun wrapSharing(bean: Any): Any {
+            val indexField = bean.read("index") ?: return bean
+            val indexContract = type("ReusableResultIndex")
+            val wrappedIndex =
+                Proxy.newProxyInstance(indexContract.classLoader, arrayOf(indexContract)) { _, method, args ->
+                    if ((method.name == "current" || method.name.startsWith("current-")) && failLookup) {
+                        throw org.springframework.dao.DataAccessResourceFailureException("synthetic index lookup failure")
+                    }
+                    invokeDelegate(indexField, method, args)
+                }
+            return type("ResultSharing")
+                .constructors
+                .single { !it.isSynthetic && it.parameterCount == 4 }
+                .newInstance(bean.read("provider"), bean.read("dependencies"), wrappedIndex, bean.read("originAuthorizer"))
+        }
+
+        private fun wrapStore(bean: Any): Any {
+            val contract = type("ResultStore")
+            return Proxy.newProxyInstance(contract.classLoader, arrayOf(contract)) { _, method, args ->
+                val diag = failStoreMessage
+                if (diag != null && method.name in STORE_FAILURE_METHODS) {
+                    throw Class
+                        .forName("org.springframework.data.redis.RedisSystemException")
+                        .getConstructor(String::class.java, Throwable::class.java)
+                        .newInstance(diag, RuntimeException(diag)) as Throwable
+                }
+                val result = invokeDelegate(bean, method, args)
+                if (method.name == "page") (args?.getOrNull(1) as? Long)?.let { afterPageRead?.invoke(it) }
+                result
+            }
+        }
+
+        private fun invokeDelegate(
+            target: Any,
+            method: Method,
+            args: Array<Any?>?,
+        ): Any? =
+            try {
+                if (args == null) method.invoke(target) else method.invoke(target, *args)
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                throw e.targetException
+            }
+
+        private val STORE_FAILURE_METHODS =
+            setOf("describe", "verifyComplete", "page", "materialize", "materializeFill", "materializeRows", "materializeFillRows")
 
         private fun objectMethod(
             method: Method,

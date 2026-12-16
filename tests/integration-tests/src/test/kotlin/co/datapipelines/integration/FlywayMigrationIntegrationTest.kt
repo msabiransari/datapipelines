@@ -2435,7 +2435,22 @@ class FlywayMigrationIntegrationTest {
                     "execution_result_references_execution_id_fkey"
             }
         }
+        // V74 chk_executions_result_access_json: non-object JSONB payloads are refused on pipeline_executions.
+        assertSqlChecks(
+            violations =
+                listOf(
+                    "chk_executions_result_access_json" to executionAccessRow("'[]'::jsonb"),
+                    "chk_executions_result_access_json" to executionAccessRow("'\"str\"'::jsonb"),
+                ),
+            accepted = emptyList(),
+        )
     }
+
+    private fun executionAccessRow(accessJson: String): String =
+        "INSERT INTO public.pipeline_executions (execution_id, root_execution_id, pipeline_id, pipeline_version, status, " +
+            "parameters_json, executed_by, triggered_via, started_at, result_access_json) VALUES " +
+            "(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 'RUNNING', '{}'::jsonb, gen_random_uuid(), " +
+            "'ENDPOINT', now(), $accessJson)"
 
     private fun referenceRow(
         kindAndLocator: String,
