@@ -481,10 +481,27 @@ class PipelineExecutor(
             }
         throw when (resolution) {
             is ResultResolution.Ready -> return resolution
-            is ResultResolution.Failed -> resolution.cause ?: refusedFill(run, resolution.failure)
-            is ResultResolution.Pending -> ResultFailure.UNCONFIRMED.exception(run.executionId)
+            is ResultResolution.Failed -> failureOf(run, resolution)
+            is ResultResolution.Pending -> executionTimedOut(run)
         }
     }
+
+    /**
+     * The wait ends at this execution's own deadline, the shared computation at its own, and [runAdmitted]'s timer at
+     * nearly the same moment: whichever is noticed first, the execution timed out and says so.
+     */
+    private fun executionTimedOut(run: ExecutionRun) =
+        PipelineTimeoutException(run.stats.runningNodeIds().firstOrNull(), run.elapsedMsAt(Instant.now()))
+
+    private fun failureOf(
+        run: ExecutionRun,
+        failed: ResultResolution.Failed,
+    ): Throwable =
+        if (failed.code == PipelineErrorCodes.Execution.TIMEOUT) {
+            executionTimedOut(run)
+        } else {
+            failed.cause ?: refusedFill(run, failed.failure)
+        }
 
     private fun refusedFill(
         run: ExecutionRun,
@@ -1498,7 +1515,8 @@ class PipelineExecutor(
                 }
         run.localWriteTransaction?.rollbackQuietly()
         if (!run.bindingUnconfirmed.get()) {
-            run.emitTerminal { emit(pipelineFailed(run, failedAt, failedNodeId = null, error = error)) }
+            val failedNodeId = (failure as? PipelineTimeoutException)?.timedOutNodeId
+            run.emitTerminal { emit(pipelineFailed(run, failedAt, failedNodeId, error)) }
         }
         metrics.executionFinished(run.request.pipelineId, ExecutionStatus.FAILED, run.elapsed(failedAt))
         throw failure
