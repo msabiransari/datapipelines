@@ -710,7 +710,9 @@ class ResultFillCoordinator(
     ): Long {
         val invalidation = maintenance.invalidate(scope, guard.requireReady(), expectedGeneration)
         metrics.resultCoordination(ExecutorMetrics.FILL_INVALIDATED)
-        invalidation.outdated.forEach { fill ->
+        // One still in progress keeps its lease: a publication it was granted is its own waiters' result, and it takes
+        // its pointer back itself once that is recorded.
+        invalidation.outdated.filterNot { it.state.active }.forEach { fill ->
             // The pointer decides nothing: one that could not be removed is stale, not served.
             runCatching { index.withdraw(fill) }
                 .onFailure {
