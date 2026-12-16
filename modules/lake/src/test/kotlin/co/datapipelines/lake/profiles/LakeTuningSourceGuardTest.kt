@@ -35,10 +35,12 @@ import java.io.File
  * a getter or a function returning a number); a number reached by reflection, a resource file or a string parsed at
  * run time; a constant reached through an import alias of its owner; a LakeProperties read through a receiver not
  * named `properties` or `lakeProperties`; a retention value read through a variable typed `Retention` that was
- * filled from elsewhere. Comments and string contents are not scanned, except that (c), (d) and
- * (e) read string literals for keys; the expressions of string templates are scanned as code (#1274), so a
- * size or a constant reference interpolated into a scoped string is red while the same text as literal
- * content is not.
+ * filled from elsewhere. `KotlinText.code` blanks comments and string or character literal contents (outside and
+ * inside `${ ... }`) while scanning `${ ... }` template expressions — backtick-quoted identifiers included — as
+ * Kotlin code (#1274), so a size or constant reference interpolated into a scoped string is red while the same
+ * text in literal string content is not. `KotlinText.withoutComments` strips comments (including comments inside
+ * `${ ... }`) while preserving string and character literals (outside and inside `${ ... }`) and `${ ... }` code,
+ * which rules (c), (d), (e) and `missingAllowlistEntries` read for keys and allowlisted tokens.
  *
  * The fixtures each add or replace sources over the real tree and must turn red on their own rule and on no other.
  */
@@ -164,15 +166,40 @@ class LakeTuningSourceGuardTest {
         what.contains("99") shouldBe false
     }
 
-    /** The comment inside the template is stripped, so the violation names the size, never the comment. */
+    /** Braces in a backtick-quoted identifier neither close an enclosing template early nor leave it unclosed (#1274). */
+    @Test
+    fun `a size after a brace in a backtick-quoted identifier inside a template is red on rule a`() {
+        val closingBrace =
+            "package co.datapipelines.lake.parquet\n\nobject TemplateBackticks {\n" +
+                "    private fun `}`(): Long = 0L\n\n" +
+                "    val sqlLine = \"size \${`}`() + 134_217_728L} SQL 99\"\n}\n"
+        val what = redOnly('a', mapOf("${LAKE}parquet/TemplateBackticks.kt" to closingBrace)).map { it.what }.single()
+        what shouldContain "134_217_728L"
+        what.contains("99") shouldBe false
+        val openingBrace =
+            "package co.datapipelines.lake.parquet\n\nobject TemplateOpenBacktick {\n" +
+                "    private fun `{`(): Long = 0L\n\n" +
+                "    val sqlLine = \"size \${`{`()} SQL 99\"\n}\n"
+        val merged = real + GuardSource("${LAKE}parquet/TemplateOpenBacktick.kt", openingBrace)
+        (LakeTuningSourceGuard.violations(merged) - realViolations.toSet()).shouldBeEmpty()
+    }
+
+    /** The comment inside the template is stripped to one space separator in both modes, so the size stays red (#1274). */
     @Test
     fun `a size inside a commented template branch is red on rule a, the comment never surfacing`() {
         val flags =
             "package co.datapipelines.lake.parquet\n\nobject TemplateFlags {\n" +
-                "    val sqlLine = \"size \${if (flag) 1 else/*units*/ 134_217_728L} SQL 99\"\n}\n"
+                "    val sqlLine = \"size \${if (flag) 1 else/*units*/134_217_728L} SQL 99\"\n}\n"
         val what = redOnly('a', mapOf("${LAKE}parquet/TemplateFlags.kt" to flags)).map { it.what }.single()
         what shouldContain "134_217_728L"
         what.contains("units") shouldBe false
+        what.contains("99") shouldBe false
+        val code = KotlinText.code(flags)
+        val uncommented = KotlinText.withoutComments(flags)
+        code.contains("units") shouldBe false
+        uncommented.contains("units") shouldBe false
+        code shouldContain "else 134_217_728L"
+        uncommented shouldContain "else 134_217_728L"
     }
 
     /**
@@ -358,6 +385,9 @@ class LakeTuningSourceGuardTest {
         val text = "val s = \"a\${dir/* 77 */.name}b\"\n"
         KotlinText.code(text) shouldBe "val s = \" dir .name \"\n"
         KotlinText.withoutComments(text) shouldBe "val s = \"a\${dir .name}b\"\n"
+        val nested = "val s = \"a\${dir/* 77 */.replace(\"'\", \"''\")}b\"\n"
+        KotlinText.code(nested) shouldBe "val s = \" dir .replace(\"\", \"\") \"\n"
+        KotlinText.withoutComments(nested) shouldBe "val s = \"a\${dir .replace(\"'\", \"''\")}b\"\n"
     }
 
     @Test
@@ -375,8 +405,18 @@ class LakeTuningSourceGuardTest {
         val code = KotlinText.code(text)
         code shouldBe "\"\"\nconst val NEXT_LINE = 134_217_728L\n"
         code.lines().size shouldBe text.lines().size
-        KotlinText.withoutComments(text) shouldBe text
-        KotlinText.code("'a\\\nconst val NEXT_LINE = 134_217_728L\n") shouldBe "''\nconst val NEXT_LINE = 134_217_728L\n"
+        val uncommented = KotlinText.withoutComments(text)
+        uncommented shouldBe text
+        uncommented.lines().size shouldBe text.lines().size
+        val charText = "'a\\\nconst val NEXT_LINE = 134_217_728L\n"
+        val charCode = KotlinText.code(charText)
+        charCode shouldBe "''\nconst val NEXT_LINE = 134_217_728L\n"
+        charCode.lines().size shouldBe charText.lines().size
+        val charUncommented = KotlinText.withoutComments(charText)
+        charUncommented shouldBe charText
+        charUncommented.lines().size shouldBe charText.lines().size
+        KotlinText.withoutComments("'a\\\nconst val NEXT_LINE = 134_217_728L /* c */\n") shouldBe
+            "'a\\\nconst val NEXT_LINE = 134_217_728L  \n"
     }
 
     @Test
@@ -407,6 +447,19 @@ class LakeTuningSourceGuardTest {
         code.lines().size shouldBe text.lines().size
         listOf("x", "y").forEach { withClue(it) { code.contains(it) shouldBe false } }
         KotlinText.withoutComments(text) shouldBe text
+    }
+
+    @Test
+    fun `a backtick-quoted identifier in code or a template hides braces, quotes and comment markers`() {
+        val text = "val s = \"size \${`}`(/* 77 */) + `{`() + `\"`() + `/*`()} SQL 99\"\n"
+        val code = KotlinText.code(text)
+        code shouldBe "val s = \" `}`( ) + `{`() + `\"`() + `/*`() \"\n"
+        code.lines().size shouldBe text.lines().size
+        code.contains("99") shouldBe false
+        KotlinText.withoutComments(text) shouldBe "val s = \"size \${`}`( ) + `{`() + `\"`() + `/*`()} SQL 99\"\n"
+        val unterminated = "`unterminated\nconst val NEXT_LINE = 134_217_728L /* c */\n"
+        KotlinText.code(unterminated) shouldBe "`unterminated\nconst val NEXT_LINE = 134_217_728L  \n"
+        KotlinText.withoutComments(unterminated) shouldBe "`unterminated\nconst val NEXT_LINE = 134_217_728L  \n"
     }
 
     /** A class under `maintenance/plan` holding [body] over an injected `LakeProperties` named `properties`. */

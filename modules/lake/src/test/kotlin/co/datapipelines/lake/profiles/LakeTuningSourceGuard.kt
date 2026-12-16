@@ -418,12 +418,14 @@ internal object LakeTuningSourceGuard {
 }
 
 /**
- * Kotlin text with its comments (and, for [code], its string contents) blanked; line structure kept.
- * The expression of a string template is scanned as code in both modes: literals and comments inside it are
- * blanked while its code survives, and a blanked template is replaced by a space on each side so adjacent
- * templates cannot merge into one token. Raw strings keep their newlines in both modes; an unterminated line
- * string or character literal ends at its newline. Only the dollar-brace form of template is scanned; a bare
- * dollar-identifier stays string content.
+ * Kotlin text with its comments (and, for [code], its string and character literal contents) blanked; line
+ * structure kept. A dollar-brace template expression (`${ ... }`) is scanned recursively as code in both modes:
+ * comments inside it are stripped, string and character literals inside it are preserved in [withoutComments]
+ * and blanked in [code], backtick-quoted identifiers are kept as single code tokens in both modes without their
+ * inner characters acting as delimiters, and in [code] mode the template's outer `${` and `}` become one space
+ * each so adjacent templates cannot merge into one token. Raw strings keep their newlines in both modes; an
+ * unterminated line string, character literal or backtick identifier ends before its newline. Bare `$name`
+ * templates stay string content.
  */
 internal object KotlinText {
     fun code(text: String): String = strip(text, keepStrings = false)
@@ -469,9 +471,9 @@ internal object KotlinText {
     }
 
     /**
-     * Consumes the one code token at [i] (a comment or the character [c]) and returns the next index; the
-     * enclosing template's closing brace is reported as [i] itself, unconsumed and unappended, for the caller
-     * to stop on. [depth] is the brace depth around [i].
+     * Consumes the one code token at [i] (a comment, a backtick-quoted identifier or the character [c]) and
+     * returns the next index; the enclosing template's closing brace is reported as [i] itself, unconsumed and
+     * unappended, for the caller to stop on. [depth] is the brace depth around [i].
      */
     private fun scanCodeToken(
         text: String,
@@ -490,6 +492,10 @@ internal object KotlinText {
                 skipLineComment(text, i)
             }
 
+            c == '`' -> {
+                scanBacktickIdentifier(text, i, out)
+            }
+
             c == '{' -> {
                 out.append(c)
                 i + 1
@@ -504,6 +510,28 @@ internal object KotlinText {
                 i + 1
             }
         }
+
+    /**
+     * Scans a backtick-quoted identifier from its opening backtick through its closing backtick on the same line
+     * (or stops before a newline or at end of input if unterminated), keeping it as one code token so braces,
+     * quotes or comment markers inside it never act as delimiters.
+     */
+    private fun scanBacktickIdentifier(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+    ): Int {
+        var i = start + 1
+        while (i < text.length && text[i] != '\n' && text[i] != '\r') {
+            if (text[i] == '`') {
+                out.append(text, start, i + 1)
+                return i + 1
+            }
+            i++
+        }
+        out.append(text, start, i)
+        return i
+    }
 
     /** Skips a line comment from its first slash, stopping before the newline that ends it. */
     private fun skipLineComment(
