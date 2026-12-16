@@ -103,14 +103,36 @@ data class SaveContext(
  */
 @Suppress("TooManyFunctions") // cohesive neutral storage port shared across read, precheck and transactional save
 interface PromotableStoragePort<T : Any> {
+    /**
+     * Whether this port can persist a release: `true` only when every write callback is a real one. Read-only ports (pure
+     * codec and inventory uses) answer `false`, and [PromotableFamilyRegistry.assemble] refuses them in a usable assembly.
+     */
+    val isSaveCapable: Boolean get() = false
+
     /** Scoped grouped inventory of all objects storing at least one RELEASED version, ordered by [LogicalObjectKey]. */
     fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary>
+
+    /**
+     * [listStoredObjects] with its row work counted on [meter], so a caller's deadline also bounds the mapping. A port
+     * whose store can count rows as it maps them overrides this; the default counts each returned row.
+     */
+    fun listStoredObjects(
+        scope: OwnerScope,
+        meter: WorkMeter,
+    ): List<StoredObjectSummary> = listStoredObjects(scope).onEach { meter.unit() }
 
     /** All RELEASED versions of [key] within [scope], ascending numerically. */
     fun listReleasedVersions(
         scope: OwnerScope,
         key: ScopedObjectKey,
     ): List<StoredReleaseSummary>
+
+    /** [listReleasedVersions] with its row work counted on [meter] (the metered twin of [listStoredObjects]). */
+    fun listReleasedVersions(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+        meter: WorkMeter,
+    ): List<StoredReleaseSummary> = listReleasedVersions(scope, key).onEach { meter.unit() }
 
     /** Reads one immutable RELEASED definition at [version], or null when absent or not RELEASED. */
     fun readReleased(

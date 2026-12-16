@@ -41,12 +41,19 @@ class ApplicationPromotableFamiliesTest {
     fun `all eight built-in families assemble into one validated registry with six portable and two local-only`() {
         val providers =
             listOf(
-                TemplatePromotableFamily(templates),
-                ParameterSetPromotableFamily(parameterSets, templates),
-                PipelinePromotableFamily(pipelines, templates),
-                VisualizationPromotableFamily(visualizations, templates),
-                DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations),
-                EndpointPromotableFamily(endpoints, pipelines),
+                TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
+                ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest()),
+                DashboardPromotableFamily(
+                    dashboards,
+                    templates,
+                    parameterSets,
+                    pipelines,
+                    visualizations,
+                    hooks = FamilySaveHooks.readOnlyForUnitTest(),
+                ),
+                EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()),
             ) + BuiltInPromotableFamilies.localOnlyProviders()
 
         val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL, providers, requireBuiltIns = true)
@@ -64,7 +71,7 @@ class ApplicationPromotableFamiliesTest {
 
     @Test
     fun `template family preserves implements sidecar outside legacy hash and rejects unknown fields and bad formats`() {
-        val family = TemplatePromotableFamily(templates)
+        val family = TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
         val hash = "a".repeat(64)
         every {
             templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any())
@@ -112,7 +119,7 @@ class ApplicationPromotableFamiliesTest {
 
     @Test
     fun `endpoint family uses composite path-then-method identity and keeps impact and activation conservative`() {
-        val family = EndpointPromotableFamily(endpoints, pipelines)
+        val family = EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest())
         val hash = "b".repeat(64)
         every { endpoints.hashOf(any()) } returns hash
 

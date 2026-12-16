@@ -444,12 +444,59 @@ class PromotionFamiliesContractTest {
         }.message shouldContain "LOCAL_ONLY pin target"
     }
 
+    @Test
+    fun `a usable assembly refuses a read-only port, a provider at odds with its declaration and a misplaced storage port`() {
+        val (declarations, providers, graphs) = fullBuiltInSet()
+
+        fun refusal(
+            declared: List<PromotableFamilyDescriptor> = declarations,
+            provided: List<PromotableFamily<*>> = providers,
+            usable: Boolean = false,
+        ) = shouldThrow<IllegalArgumentException> {
+            PromotableFamilyRegistry.assemble(declared, provided, graphs, requireUsableStorage = usable)
+        }.message
+
+        refusal(usable = true) shouldContain "portable family 'template' provides a read-only storage port"
+        val relabelled = StubPortableFamily(declarations.first().copy(label = "Other"))
+        refusal(provided = listOf(relabelled) + providers.drop(1)) shouldContain "disagrees with its declaration"
+        val storing = StubPortableFamily(declarations.last())
+        refusal(provided = providers.dropLast(1) + storing) shouldContain "local-only family 'datasource' must not provide a storage port"
+        val unstored = LocalOnlyPromotableFamily(declarations.last())
+        val bare =
+            object : PromotableFamily<Any> by unstored {
+                override val descriptor = declarations.first()
+            }
+        refusal(provided = listOf(bare) + providers.drop(1)) shouldContain "portable family 'template' must provide a non-null storage port"
+        val schedule = declarations.single { it.key == FamilyKey.SCHEDULE }
+        val promoted = portableDescriptor(schedule.key, schedule.rank)
+        refusal(
+            declared = declarations - schedule + promoted,
+            provided = providers.filterNot { it.descriptor == schedule } + StubPortableFamily(promoted),
+        ) shouldContain "built-in family 'schedule' declares"
+    }
+
+    @Test
+    fun `a storage port that cannot meter its own rows counts each row it returns, once`() {
+        val key = ScopedObjectKey(workspace, LogicalObjectKey.of("a"))
+        val object1 = StoredObjectSummary(FamilyKey.TEMPLATE, key, "a", "a", "a", 2, "h", PointerState.RELEASE, 2)
+        val stored = listOf(object1, object1.copy(legacyId = "b"))
+        val port = StubPortableFamily(portableDescriptor(FamilyKey.TEMPLATE, 1), stored).storage
+        var units = 0
+
+        port.listStoredObjects(workspace) { units++ } shouldBe stored
+
+        units shouldBe 2
+        port.isSaveCapable shouldBe false
+        port.precheckAbsent(workspace, listOf("x", "y"), UUID(0L, 1L)) shouldBe listOf(null, null)
+    }
+
     private class StubPortableFamily(
         override val descriptor: PromotableFamilyDescriptor,
+        private val stored: List<StoredObjectSummary> = emptyList(),
     ) : PromotableFamily<String> {
         override val storage: PromotableStoragePort<String> =
             object : PromotableStoragePort<String> {
-                override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = emptyList()
+                override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = stored
 
                 override fun listReleasedVersions(
                     scope: OwnerScope,

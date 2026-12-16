@@ -13,6 +13,7 @@ import co.datapipelines.dependencies.StoredObjectSummary
 import co.datapipelines.dependencies.StoredPointerState
 import co.datapipelines.dependencies.StoredReleaseSummary
 import co.datapipelines.dependencies.StoredVersionState
+import co.datapipelines.dependencies.WorkMeter
 import java.util.UUID
 
 /**
@@ -31,8 +32,8 @@ class StandardVersionedAdapter<T : Any>(
     /** Family-supplied persistence and validation callbacks bound to one [StandardVersionedAdapter]. */
     data class Callbacks<T : Any>(
         val conflictCode: String,
-        val listStoredObjects: (OwnerScope) -> List<StoredObjectSummary>,
-        val listReleasedVersions: (OwnerScope, ScopedObjectKey) -> List<StoredReleaseSummary>,
+        val listStoredObjects: (OwnerScope, WorkMeter) -> List<StoredObjectSummary>,
+        val listReleasedVersions: (OwnerScope, ScopedObjectKey, WorkMeter) -> List<StoredReleaseSummary>,
         val readReleased: (OwnerScope, ScopedObjectKey, Int) -> T?,
         val existsByName: (OwnerScope, String) -> Boolean,
         val findStoredVersion: (OwnerScope, ScopedObjectKey, Int) -> StoredVersionState?,
@@ -46,14 +47,29 @@ class StandardVersionedAdapter<T : Any>(
         /** Inserts the immutable version row (and parent row if absent). Returns true when a new parent row was created. */
         val insertImmutable: (SaveContext, T, String) -> Boolean,
         val setPointerIfNone: (OwnerScope, ScopedObjectKey, Int) -> Boolean,
+        /** False when the write callbacks are the read-only test double's; production assembly then refuses the family. */
+        val usableForSave: Boolean = true,
     )
 
-    override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = callbacks.listStoredObjects(scope)
+    override val isSaveCapable: Boolean get() = callbacks.usableForSave
+
+    override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = listStoredObjects(scope, WorkMeter.NONE)
+
+    override fun listStoredObjects(
+        scope: OwnerScope,
+        meter: WorkMeter,
+    ): List<StoredObjectSummary> = callbacks.listStoredObjects(scope, meter)
 
     override fun listReleasedVersions(
         scope: OwnerScope,
         key: ScopedObjectKey,
-    ): List<StoredReleaseSummary> = callbacks.listReleasedVersions(scope, key)
+    ): List<StoredReleaseSummary> = listReleasedVersions(scope, key, WorkMeter.NONE)
+
+    override fun listReleasedVersions(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+        meter: WorkMeter,
+    ): List<StoredReleaseSummary> = callbacks.listReleasedVersions(scope, key, meter)
 
     override fun readReleased(
         scope: OwnerScope,
@@ -172,8 +188,10 @@ class StandardVersionedAdapter<T : Any>(
             StandardVersionedAdapter(
                 Callbacks(
                     conflictCode = config.conflictCode,
-                    listStoredObjects = bridge::listObjects,
-                    listReleasedVersions = bridge::listReleasedVersions,
+                    listStoredObjects = { scope, meter -> bridge.listObjects(scope).onEach { meter.unit() } },
+                    listReleasedVersions = { scope, key, meter ->
+                        bridge.listReleasedVersions(scope, key).onEach { meter.unit() }
+                    },
                     readReleased = { scope, key, version -> bridge.readReleasedBytes(scope, key, version)?.let(config.decode) },
                     existsByName = bridge::existsByName,
                     findStoredVersion = bridge::findStoredVersion,
@@ -182,6 +200,10 @@ class StandardVersionedAdapter<T : Any>(
                     identityOf = config.identityOf,
                     versionOf = config.versionOf,
                     validateDefinition = config.validate,
+                    precheckAbsent = { scope, absent, actorId ->
+                        bridge.precheckAbsent(scope, absent.map { config.identityOf(scope, it) }, actorId)
+                        absent.map { null }
+                    },
                     lockForSave = bridge::lockForSave,
                     insertImmutable = { ctx, definition, expectedHash ->
                         val key = config.identityOf(ctx.scope, definition)

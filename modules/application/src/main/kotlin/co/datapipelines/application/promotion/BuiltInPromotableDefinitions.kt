@@ -11,33 +11,52 @@ import co.datapipelines.dependencies.SaveContext
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.dependencies.StoredObjectSummary
 import co.datapipelines.dependencies.StoredReleaseSummary
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.templates.Template
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.VisualizationBody
 import com.fasterxml.jackson.core.JsonProcessingException
+import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
-import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 
 /**
- * Optional write-side hooks supplied by `:modules:web`'s per-family adapters so `:modules:application` stays free of
- * web-layer import/validation services while [StandardVersionedAdapter] executes full save semantics when wired.
+ * The write-side hooks of one built-in family, supplied by `:modules:web`'s per-family adapters so `:modules:application`
+ * stays free of web-layer import/validation services while [StandardVersionedAdapter] executes full save semantics.
+ *
+ * Every hook is required: a family wired without one does not compile. [readOnlyForUnitTest] is the one explicit
+ * read-only form, marked [usableForSave] `false`, which a production registry assembly refuses at startup.
  */
 data class FamilySaveHooks<T : Any>(
-    val validate: (OwnerScope, T) -> Unit = { _, _ -> },
-    val precheckAbsent: (OwnerScope, List<T>, UUID) -> List<Any?> = { _, absent, _ -> absent.map { null } },
-    val lockForSave: (OwnerScope, Collection<ScopedObjectKey>) -> Unit = { _, _ -> },
-    val insertImmutable: (SaveContext, T, String) -> Boolean = { _, _, _ ->
-        throw UnsupportedOperationException("write hooks are supplied by the web promotion adapter")
-    },
-    val setPointerIfNone: (OwnerScope, ScopedObjectKey, Int) -> Boolean = { _, _, _ -> false },
-)
+    val validate: (OwnerScope, T) -> Unit,
+    val precheckAbsent: (OwnerScope, List<T>, UUID) -> List<Any?>,
+    val lockForSave: (OwnerScope, Collection<ScopedObjectKey>) -> Unit,
+    val insertImmutable: (SaveContext, T, String) -> Boolean,
+    val setPointerIfNone: (OwnerScope, ScopedObjectKey, Int) -> Boolean,
+    val usableForSave: Boolean = true,
+) {
+    companion object {
+        /** Read-only hooks for codec and inventory reads that never persist; any save through them fails loudly. */
+        fun <T : Any> readOnlyForUnitTest(): FamilySaveHooks<T> =
+            FamilySaveHooks(
+                validate = { _, _ -> refuse() },
+                precheckAbsent = { _, _, _ -> refuse() },
+                lockForSave = { _, _ -> refuse() },
+                insertImmutable = { _, _, _ -> refuse() },
+                setPointerIfNone = { _, _, _ -> refuse() },
+                usableForSave = false,
+            )
+
+        private fun refuse(): Nothing = throw UnsupportedOperationException("this family was assembled read-only: it has no save hooks")
+    }
+}
 
 /** Immutable released definition for `template` (rank 1): carries script blocks in hash and `implements` sidecar outside hash. */
 data class TemplateReleasedDef(
@@ -114,50 +133,58 @@ internal object PromotionCodecSupport {
         require(formatVersion == 1) { "unsupported format version $formatVersion for family '$family' (supported: [1])" }
     }
 
+    /**
+     * Admits [bytes] as one JSON object of [family]'s format 1. Size is judged before a parser opens, then depth, duplicate
+     * keys, the root's shape and trailing content on the token stream ([StrictJsonAdmission]) — all before any tree is
+     * allocated — and the top-level keys against the family's mandatory [allowedFields]. [read] builds the tree of an
+     * admitted payload; a family whose digest covers a number's exact text passes [PromotionPayloadJson.read].
+     */
     fun decodeBoundedObject(
         bytes: ByteArray,
         limits: CodecLimits,
-        allowedFields: Set<String>? = null,
+        allowedFields: Set<String>,
+        read: (ByteArray) -> ObjectNode = { MAPPER.readTree(it) as ObjectNode },
     ): ObjectNode {
-        require(bytes.isNotEmpty()) { "encoded payload must not be empty" }
-        require(bytes.size <= limits.maxBytes) {
-            "encoded payload (${bytes.size} bytes) exceeds codec limit (${limits.maxBytes} bytes)"
-        }
-        val tree =
-            try {
-                MAPPER.readTree(bytes)
-            } catch (e: JsonProcessingException) {
-                throw IllegalArgumentException("malformed JSON payload: ${e.message}", e)
-            } catch (e: IOException) {
-                throw IllegalArgumentException("malformed JSON payload: ${e.message}", e)
-            }
-        require(tree != null && tree.isObject) { "encoded payload root must be a JSON object" }
-        checkDepth(tree, 1, limits.maxDepth)
-        val obj = tree as ObjectNode
-        if (allowedFields != null) {
-            val unknown =
-                obj
-                    .fieldNames()
-                    .asSequence()
-                    .filter { it !in allowedFields }
-                    .toList()
-            require(unknown.isEmpty()) { "undeclared payload fields rejected: ${unknown.sorted().joinToString()}" }
-        }
+        require(allowedFields.isNotEmpty()) { "a family codec declares its allowed fields" }
+        StrictJsonAdmission.admit(bytes, limits)
+        val obj = read(bytes)
+        rejectUndeclared(obj, allowedFields, "payload")
         return obj
     }
 
-    private fun checkDepth(
-        node: JsonNode,
-        depth: Int,
-        maxDepth: Int,
+    /** Refuses any key of [obj] outside [allowed]; [where] names the object, never the offending value. */
+    fun rejectUndeclared(
+        obj: JsonNode,
+        allowed: Set<String>,
+        where: String,
     ) {
-        require(depth <= maxDepth) { "payload JSON nesting depth exceeds limit ($maxDepth)" }
-        if (node.isObject || node.isArray) {
-            for (child in node) {
-                checkDepth(child, depth + 1, maxDepth)
-            }
+        val unknown =
+            obj
+                .fieldNames()
+                .asSequence()
+                .filter { it !in allowed }
+                .toList()
+        require(unknown.isEmpty()) {
+            "undeclared $where fields rejected: ${unknown.sorted().take(MAX_ECHOED_FIELDS).joinToString { it.take(MAX_ECHOED_CHARS) }}"
         }
     }
+
+    /**
+     * Runs a strict [bind]. A Jackson refusal becomes one that names the path and never the payload's values; a family
+     * reader's own validation refusal becomes one that names its code and keeps it as the cause.
+     */
+    fun <R> binding(
+        family: FamilyKey,
+        bind: () -> R,
+    ): R =
+        try {
+            bind()
+        } catch (e: JsonProcessingException) {
+            val path = (e as? JsonMappingException)?.path.orEmpty().joinToString(".") { it.fieldName ?: "[${it.index}]" }
+            throw IllegalArgumentException("payload of family '$family' does not bind at '${path.take(MAX_ECHOED_CHARS)}'", e)
+        } catch (e: DatapipelinesException) {
+            throw IllegalArgumentException("payload of family '$family' is refused by its reader: ${e.code}", e)
+        }
 
     fun toSummary(
         family: FamilyKey,
@@ -176,6 +203,18 @@ internal object PromotionCodecSupport {
             currentVersion = row.currentVersion,
         )
 
+    /** [rows] as inventory summaries, each counted on [meter]. */
+    fun summaries(
+        family: FamilyKey,
+        scope: OwnerScope,
+        rows: List<StoredReleaseRow>,
+        meter: WorkMeter,
+    ): List<StoredObjectSummary> =
+        rows.map {
+            meter.unit()
+            toSummary(family, scope, it)
+        }
+
     fun toReleaseSummary(row: StoredReleaseVersion): StoredReleaseSummary = StoredReleaseSummary(row.version, row.bodyHash, row.name)
 
     fun uuidOrNull(key: ScopedObjectKey): UUID? {
@@ -183,4 +222,7 @@ internal object PromotionCodecSupport {
         val text = key.key.components.first()
         return runCatching { UUID.fromString(text) }.getOrNull()?.takeIf { it.toString() == text }
     }
+
+    private const val MAX_ECHOED_FIELDS = 5
+    private const val MAX_ECHOED_CHARS = 120
 }

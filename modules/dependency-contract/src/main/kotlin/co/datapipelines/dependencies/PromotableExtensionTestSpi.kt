@@ -50,6 +50,7 @@ interface ExtensionStorageAdapterFactory {
  * Neutral storage bridge supplied by the shared test harness (in-memory or PostgreSQL-backed via
  * `StandardVersionedAdapter`) so the test extension module imports zero application, Spring or JDBC types.
  */
+@Suppress("TooManyFunctions") // one function per operation of the storage port the bridge stands behind
 interface ExtensionStorageBridge {
     fun listObjects(scope: OwnerScope): List<StoredObjectSummary>
 
@@ -84,6 +85,13 @@ interface ExtensionStorageBridge {
         scope: OwnerScope,
         lookupKey: String,
     ): ScopedObjectKey?
+
+    /** Told the ABSENT releases' objects before any metadata transaction opens; never told an identical replay. */
+    fun precheckAbsent(
+        scope: OwnerScope,
+        absent: List<ScopedObjectKey>,
+        actorId: UUID,
+    ) = Unit
 
     fun lockForSave(
         scope: OwnerScope,

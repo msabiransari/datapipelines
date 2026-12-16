@@ -90,7 +90,7 @@ class ApplicationPromotableFamiliesCoverageTest {
             }
         every { templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any()) } returns hash
 
-        val family = TemplatePromotableFamily(templates)
+        val family = TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
         val key = ScopedObjectKey(ws, LogicalObjectKey.of("acme/t"))
         family.storage.listStoredObjects(ws) shouldHaveSize 1
         family.storage.listReleasedVersions(ws, key) shouldHaveSize 1
@@ -141,7 +141,7 @@ class ApplicationPromotableFamiliesCoverageTest {
                 every { this@mockk.body } returns body
             }
 
-        val family = ParameterSetPromotableFamily(parameterSets, templates)
+        val family = ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest())
         val key = ScopedObjectKey(ws, LogicalObjectKey.of(objId.toString()))
         family.storage.listStoredObjects(ws) shouldHaveSize 1
         family.storage.listReleasedVersions(ws, key) shouldHaveSize 1
@@ -168,8 +168,18 @@ class ApplicationPromotableFamiliesCoverageTest {
     fun `pipeline family exercises storage port, codec, digest, pins, requirements, impact and activation`() {
         val pipelines = mockk<PipelineRepository>(relaxed = true)
         val templates = mockk<TemplateRepository>(relaxed = true)
-        val bodyJson = """{"name":"orders","nodes":[],"edges":[]}"""
-        val def = PipelineReleasedDef(objId, "orders", "Orders", 2, hash, Instant.EPOCH, bodyJson, """{"mode":"table"}""")
+        val bodyJson = """{"name":"orders","nodes":[]}"""
+        val def =
+            PipelineReleasedDef(
+                objId,
+                "orders",
+                "Orders",
+                2,
+                hash,
+                Instant.EPOCH,
+                bodyJson,
+                """[{"name":"month","type":"DATE","nullable":false}]""",
+            )
         val row = StoredReleaseRow(objId.toString(), "orders", "Orders", 2, hash, StoredReleaseRow.POINTER_RELEASE, 2)
 
         every { pipelines.findStoredReleases(wsId) } returns listOf(row)
@@ -189,13 +199,13 @@ class ApplicationPromotableFamiliesCoverageTest {
             mockk(relaxed = true) {
                 every { status } returns PipelineVersionStatus.RELEASED
                 every { bodyHash } returns hash
-                every { callerOutputJson } returns """{"mode":"table"}"""
+                every { callerOutputJson } returns """[{"name":"month","type":"DATE","nullable":false}]"""
             }
         every { pipelines.findVersionBody(wsId, objId, 2) } returns bodyJson
         every { pipelines.releasedAtFor(wsId, listOf(objId to 2)) } returns mapOf((objId to 2) to Instant.EPOCH)
         every { pipelines.computeBodyHash(any()) } returns hash
 
-        val family = PipelinePromotableFamily(pipelines, templates)
+        val family = PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest())
         val key = ScopedObjectKey(ws, LogicalObjectKey.of(objId.toString()))
         family.storage.listStoredObjects(ws) shouldHaveSize 1
         family.storage.listReleasedVersions(ws, key) shouldHaveSize 1
@@ -244,7 +254,7 @@ class ApplicationPromotableFamiliesCoverageTest {
             }
         every { visualizations.computeBodyHash(any()) } returns hash
 
-        val vizFamily = VisualizationPromotableFamily(visualizations, templates)
+        val vizFamily = VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest())
         val key = ScopedObjectKey(ws, LogicalObjectKey.of(objId.toString()))
         vizFamily.storage.listStoredObjects(ws) shouldHaveSize 1
         vizFamily.storage.listReleasedVersions(ws, key) shouldHaveSize 1
@@ -297,7 +307,15 @@ class ApplicationPromotableFamiliesCoverageTest {
             }
         every { dashboards.computeBodyHash(any()) } returns hash
 
-        val dashFamily = DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations)
+        val dashFamily =
+            DashboardPromotableFamily(
+                dashboards,
+                templates,
+                parameterSets,
+                pipelines,
+                visualizations,
+                hooks = FamilySaveHooks.readOnlyForUnitTest(),
+            )
         dashFamily.storage.listStoredObjects(ws) shouldHaveSize 1
         dashFamily.storage.listReleasedVersions(ws, key) shouldHaveSize 1
         dashFamily.storage.existsByName(ws, "dash_one") shouldBe true
@@ -317,7 +335,7 @@ class ApplicationPromotableFamiliesCoverageTest {
     }
 
     @Test
-    fun `endpoint family storage port, FamilySaveHooks defaults, and PromotionCodecSupport error guards work`() {
+    fun `endpoint family storage port and read-only hooks work`() {
         val endpoints = mockk<PublishedEndpointVersionRepository>(relaxed = true)
         val pipelines = mockk<PipelineRepository>(relaxed = true)
         val epPath = "/sales/v1/orders"
@@ -340,7 +358,7 @@ class ApplicationPromotableFamiliesCoverageTest {
                 every { currentVersion } returns 1
             }
 
-        val epFamily = EndpointPromotableFamily(endpoints, pipelines)
+        val epFamily = EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest())
         val epKey = ScopedObjectKey(ws, LogicalObjectKey.of(epPath, "GET"))
         epFamily.storage.listStoredObjects(ws) shouldHaveSize 1
         epFamily.storage.listReleasedVersions(ws, epKey) shouldHaveSize 1
@@ -354,19 +372,38 @@ class ApplicationPromotableFamiliesCoverageTest {
         epFamily.name(epDef) shouldBe epPath
         epFamily.requirements(ws, epDef) shouldBe emptyList()
 
-        val hooks = FamilySaveHooks<String>()
-        hooks.validate(ws, "x")
-        hooks.precheckAbsent(ws, listOf("x"), actorId) shouldBe listOf(null)
-        hooks.lockForSave(ws, listOf(epKey))
-        hooks.setPointerIfNone(ws, epKey, 1) shouldBe false
-        shouldThrow<UnsupportedOperationException> { hooks.insertImmutable(SaveContext(ws, actorId), "x", hash) }
+        val hooks = FamilySaveHooks.readOnlyForUnitTest<String>()
+        hooks.usableForSave shouldBe false
+        listOf<() -> Any?>(
+            { hooks.validate(ws, "x") },
+            { hooks.precheckAbsent(ws, listOf("x"), actorId) },
+            { hooks.lockForSave(ws, listOf(epKey)) },
+            { hooks.setPointerIfNone(ws, epKey, 1) },
+            { hooks.insertImmutable(SaveContext(ws, actorId), "x", hash) },
+        ).forEach { shouldThrow<UnsupportedOperationException> { it() } }
+        epFamily.storage.isSaveCapable shouldBe false
+    }
 
+    @Test
+    fun `PromotionCodecSupport error guards work`() {
         shouldThrow<IllegalArgumentException> { PromotionCodecSupport.requireWorkspace(OwnerScope.Deployment) }
-        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject(ByteArray(0), CodecLimits.DEFAULT) }
-        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject("{bad".toByteArray(), CodecLimits.DEFAULT) }
-        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject("[1,2]".toByteArray(), CodecLimits.DEFAULT) }
+        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject(ByteArray(0), CodecLimits.DEFAULT, setOf("a")) }
+        shouldThrow<IllegalArgumentException> {
+            PromotionCodecSupport.decodeBoundedObject(
+                "{bad".toByteArray(),
+                CodecLimits.DEFAULT,
+                setOf("a"),
+            )
+        }
+        shouldThrow<IllegalArgumentException> {
+            PromotionCodecSupport.decodeBoundedObject(
+                "[1,2]".toByteArray(),
+                CodecLimits.DEFAULT,
+                setOf("a"),
+            )
+        }
         val deep = """{"a":{"b":{"c":1}}}""".toByteArray()
-        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject(deep, CodecLimits(maxDepth = 2)) }
+        shouldThrow<IllegalArgumentException> { PromotionCodecSupport.decodeBoundedObject(deep, CodecLimits(maxDepth = 2), setOf("a")) }
         PromotionCodecSupport.uuidOrNull(ScopedObjectKey(ws, LogicalObjectKey.of("not-a-uuid"))) shouldBe null
         PromotionCodecSupport
             .toSummary(

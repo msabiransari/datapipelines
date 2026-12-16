@@ -179,6 +179,9 @@ data class PromotableFamilyDescriptor(
     /** Formats a family-prefixed error code using [errorPrefix] and [suffix]. */
     fun errorCode(suffix: String): String = "$errorPrefix.$suffix"
 
+    /** The family's refusal of a stored version number holding other content: its declared code, else its prefixed one. */
+    fun conflictCode(): String = conflictErrorCode ?: errorCode("version_conflict")
+
     /** Highest declared format version for this family, or null when `LOCAL_ONLY`. */
     fun highestFormatVersion(): Int? = supportedFormatVersions.maxOrNull()
 

@@ -1,17 +1,24 @@
 package co.datapipelines.application.promotion
 
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.Capabilities
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GroupingPolicy
 import co.datapipelines.dependencies.LocalOnlyPromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotionCapability
 import co.datapipelines.dependencies.ReleaseCapability
 import co.datapipelines.dependencies.TransferClassification
 import co.datapipelines.parameters.ParameterErrorCodes
+import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardErrorCodes
+import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationErrorCodes
+import co.datapipelines.visualization.VisualizationRepository
 
 /**
  * The eight built-in System family declarations (design record §8, P01a #1290 A1):
@@ -170,4 +177,36 @@ object BuiltInPromotableFamilies {
 
     /** Standard non-transferable providers for `schedule` and `datasource`. */
     fun localOnlyProviders(): List<LocalOnlyPromotableFamily> = LOCAL_ONLY.map(::LocalOnlyPromotableFamily)
+
+    /**
+     * The eight built-in providers over their repositories alone, for inventory and codec reads that save nothing: every
+     * storage port answers `isSaveCapable == false`, so a production assembly refuses them.
+     */
+    @Suppress("LongParameterList") // the six families' repositories
+    fun readOnlyRegistry(
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        parameterSets: ParameterSetRepository,
+        visualizations: VisualizationRepository,
+        dashboards: DashboardRepository,
+        endpoints: PublishedEndpointVersionRepository,
+    ): PromotableFamilyRegistry =
+        PromotableFamilyRegistry.assemble(
+            ALL,
+            listOf(
+                TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
+                ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest()),
+                DashboardPromotableFamily(
+                    dashboards,
+                    templates,
+                    parameterSets,
+                    pipelines,
+                    visualizations,
+                    hooks = FamilySaveHooks.readOnlyForUnitTest(),
+                ),
+                EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()),
+            ) + localOnlyProviders(),
+        )
 }

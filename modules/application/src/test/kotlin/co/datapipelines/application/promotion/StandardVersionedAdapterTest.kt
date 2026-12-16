@@ -84,8 +84,8 @@ class StandardVersionedAdapterTest {
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = "test.version.conflict",
-                listStoredObjects = { emptyList() },
-                listReleasedVersions = { _, _ -> emptyList() },
+                listStoredObjects = { _, _ -> emptyList() },
+                listReleasedVersions = { _, _, _ -> emptyList() },
                 readReleased = { _, _, _ -> null },
                 existsByName = { _, _ -> false },
                 findStoredVersion = { _, key, version -> stored[key to version] },

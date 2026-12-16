@@ -1,15 +1,18 @@
 package co.datapipelines.dependencies
 
 /**
- * Explicit startup-validated registry unifying release/graph declarations and promotion family capabilities.
+ * The ONE startup-validated registry of release/graph declarations and promotion family capabilities. The dependency
+ * graph's [FamilyRegistry] is a projection of it ([toGraphRegistry]), never a second authority.
  *
  * Validation runs BEFORE map construction:
  * - Independent [declarations] and actual [providers] must match 1-to-1 with zero duplicates, missing or stray entries.
- * - Optional [graphDescriptors] must also match 1-to-1 on key and capability pair when supplied.
+ * - [graphDescriptors] must also match 1-to-1 on key and capability pair (optional only for a read-only assembly).
  * - Keys and positive ranks must be unique.
  * - Capabilities, format versions, grouping policies and storage ports must match `PORTABLE` vs `LOCAL_ONLY`.
  * - Every `supportedPinTargets` entry must reference a registered `PORTABLE` family (never unregistered or `LOCAL_ONLY`).
- * - When `requireBuiltIns = true`, all eight built-in keys (`FamilyKey.PRODUCTION`) must be present.
+ * - When `requireBuiltIns = true`, all eight families of [EXPECTED_BUILT_INS] must be present with their capabilities.
+ * - When `requireUsableStorage = true` (production), every portable family's storage must be save-capable and every
+ *   declared family must carry its graph descriptor.
  */
 @Suppress("TooManyFunctions") // cohesive registry query and validation surface
 class PromotableFamilyRegistry private constructor(
@@ -96,15 +99,32 @@ class PromotableFamilyRegistry private constructor(
     }
 
     companion object {
+        private val ARTIFACT = Capabilities(ReleaseCapability.ARTIFACT_RELEASE, PromotionCapability.VERSIONED_ARTIFACT)
+
+        /** The eight System families every production assembly must declare, each with its exact capability pair. */
+        val EXPECTED_BUILT_INS: Map<FamilyKey, Capabilities> =
+            linkedMapOf(
+                FamilyKey.TEMPLATE to ARTIFACT,
+                FamilyKey.PARAMETER_SET to ARTIFACT,
+                FamilyKey.PIPELINE to ARTIFACT,
+                FamilyKey.VISUALIZATION to ARTIFACT,
+                FamilyKey.DASHBOARD to ARTIFACT,
+                FamilyKey.API_ENDPOINT to ARTIFACT,
+                FamilyKey.SCHEDULE to Capabilities.NONE,
+                FamilyKey.DATASOURCE to Capabilities.NONE,
+            )
+
         /**
-         * Validates independent [declarations], [providers] and optional [graphDescriptors] before constructing maps.
-         * Set [requireBuiltIns] to `true` for production assemblies so all eight built-in families are guaranteed.
+         * Validates independent [declarations], [providers] and [graphDescriptors] before constructing maps.
+         * Set [requireBuiltIns] to `true` for production assemblies so all eight built-in families are guaranteed, and
+         * [requireUsableStorage] to `true` so a read-only storage port or a missing graph descriptor fails startup.
          */
         fun assemble(
             declarations: Collection<PromotableFamilyDescriptor>,
             providers: Collection<PromotableFamily<*>>,
             graphDescriptors: Collection<FamilyDescriptor<*>> = emptyList(),
             requireBuiltIns: Boolean = true,
+            requireUsableStorage: Boolean = false,
         ): PromotableFamilyRegistry {
             val declKeys = checkNoDuplicateKeys("declaration", declarations.map { it.key })
             val providerKeys = checkNoDuplicateKeys("provider", providers.map { it.key })
@@ -121,13 +141,14 @@ class PromotableFamilyRegistry private constructor(
                     "provider for family '${provider.descriptor.key}' disagrees with its declaration"
                 }
                 checkStorageConsistency(provider)
+                if (requireUsableStorage) checkUsableStorage(provider)
                 provByKey[provider.descriptor.key] = provider
             }
 
             if (requireBuiltIns) checkBuiltIns(declByKey)
             checkPinTargets(declByKey)
 
-            val graphMap = validateGraphDescriptors(declByKey, graphDescriptors)
+            val graphMap = validateGraphDescriptors(declByKey, graphDescriptors, required = requireUsableStorage)
             return PromotableFamilyRegistry(provByKey, declByKey, graphMap)
         }
 
@@ -189,12 +210,23 @@ class PromotableFamilyRegistry private constructor(
             }
         }
 
+        private fun checkUsableStorage(provider: PromotableFamily<*>) {
+            val desc = provider.descriptor
+            if (desc.classification != TransferClassification.PORTABLE) return
+            require(provider.storage?.isSaveCapable == true) {
+                "portable family '${desc.key}' provides a read-only storage port: its save hooks are not wired"
+            }
+            require(desc.highestFormatVersion() != null) {
+                "portable family '${desc.key}' declares no usable format version"
+            }
+        }
+
         private fun checkBuiltIns(declByKey: Map<FamilyKey, PromotableFamilyDescriptor>) {
-            val missing = FamilyKey.PRODUCTION.keys - declByKey.keys
+            val missing = EXPECTED_BUILT_INS.keys - declByKey.keys
             require(missing.isEmpty()) {
                 "missing required built-in family declarations: ${missing.joinToString { it.wire }}"
             }
-            FamilyKey.PRODUCTION.forEach { (key, expectedCaps) ->
+            EXPECTED_BUILT_INS.forEach { (key, expectedCaps) ->
                 val actual = declByKey.getValue(key)
                 require(actual.capabilities == expectedCaps) {
                     "built-in family '$key' declares ${actual.capabilities}, expected $expectedCaps"
@@ -228,8 +260,9 @@ class PromotableFamilyRegistry private constructor(
         private fun validateGraphDescriptors(
             declByKey: Map<FamilyKey, PromotableFamilyDescriptor>,
             graphDescriptors: Collection<FamilyDescriptor<*>>,
+            required: Boolean,
         ): Map<FamilyKey, FamilyDescriptor<*>> {
-            if (graphDescriptors.isEmpty()) return emptyMap()
+            if (graphDescriptors.isEmpty() && !required) return emptyMap()
             val graphKeys = checkNoDuplicateKeys("registration", graphDescriptors.map { it.key })
             val missing = declByKey.keys - graphKeys
             require(missing.isEmpty()) {

@@ -43,6 +43,11 @@ data class ScannedVersion(
     init {
         require(family in SCANNED_FAMILIES) { "the lake reference index scans pipelines and parameter sets only, not $family" }
     }
+
+    companion object {
+        /** Whether the index scans releases of [family]. */
+        fun covers(family: ReleaseFamily): Boolean = family in SCANNED_FAMILIES
+    }
 }
 
 /**

@@ -3,6 +3,7 @@ package co.datapipelines.application.promotion
 import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
 import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseProvider
 import co.datapipelines.application.dependencies.prerequisites.DatasourceEdges
+import co.datapipelines.application.dependencies.progress
 import co.datapipelines.application.dependencies.template.TemplateReleaseProvider
 import co.datapipelines.application.dependencies.visualization.VisualizationReleaseProvider
 import co.datapipelines.application.endpoints.EndpointMethod
@@ -26,6 +27,7 @@ import co.datapipelines.dependencies.StoredObjectSummary
 import co.datapipelines.dependencies.StoredPointerState
 import co.datapipelines.dependencies.StoredVersionState
 import co.datapipelines.parameters.ParameterSetBody
+import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineRepository
@@ -40,12 +42,13 @@ import co.datapipelines.templates.ScriptInvariant
 import co.datapipelines.templates.ScriptTestCase
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateImport
+import co.datapipelines.templates.TemplateJson
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
-import co.datapipelines.visualization.ArtifactTransferService
-import co.datapipelines.visualization.DashboardBody
+import co.datapipelines.visualization.ArtifactJson
+import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.DashboardRepository
-import co.datapipelines.visualization.VisualizationBody
+import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.visualization.VisualizationRepository
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -58,7 +61,7 @@ import java.util.UUID
  */
 class TemplatePromotableFamily(
     private val templates: TemplateRepository,
-    hooks: FamilySaveHooks<TemplateReleasedDef> = FamilySaveHooks(),
+    hooks: FamilySaveHooks<TemplateReleasedDef>,
 ) : PromotableFamily<TemplateReleasedDef> {
     override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.TEMPLATE
 
@@ -66,13 +69,18 @@ class TemplatePromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    templates.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                    PromotionCodecSupport.summaries(descriptor.key, scope, templates.findStoredReleases(ws, meter.progress()), meter)
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    templates.findReleasedVersions(ws, key.key.singleComponent()).map(PromotionCodecSupport::toReleaseSummary)
+                    templates
+                        .findReleasedVersions(
+                            ws,
+                            key.key.singleComponent(),
+                            meter.progress(),
+                        ).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -103,6 +111,7 @@ class TemplatePromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -133,9 +142,9 @@ class TemplatePromotableFamily(
         node.put("description", stored.description)
         node.put("body", stored.body)
         node.put("is_library", stored.isLibrary)
-        stored.contract?.let { node.set<JsonNode>("contract", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
-        stored.invariants?.let { node.set<JsonNode>("invariants", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
-        stored.tests?.let { node.set<JsonNode>("tests", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
+        stored.contract?.let { node.set<JsonNode>("contract", scriptTree(it)) }
+        stored.invariants?.let { node.set<JsonNode>("invariants", scriptTree(it)) }
+        stored.tests?.let { node.set<JsonNode>("tests", scriptTree(it)) }
         stored.implements?.let { ids -> node.putArray("implements").apply { ids.forEach { add(it) } } }
         node.put("version", stored.version)
         node.put("body_hash", stored.bodyHash)
@@ -156,7 +165,7 @@ class TemplatePromotableFamily(
         limits: CodecLimits,
     ): TemplateReleasedDef {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS, PromotionPayloadJson::read)
         val id = requireNonEmptyText(obj, "id")
         val version = requirePositiveInt(obj, "version")
         val type =
@@ -170,28 +179,20 @@ class TemplatePromotableFamily(
             }
         val imports = parseImports(obj.get("imports"))
         val implements = parseImplementsSidecar(obj.get("implements"))
-        val contract = obj.get("contract")?.takeIf { !it.isNull }?.let { ScriptBlocks.mapper.treeToValue(it, ScriptContract::class.java) }
-        val invariants =
-            obj.get("invariants")?.takeIf { !it.isNull }?.let {
-                require(it.isArray) { "invariants must be an array" }
-                it.map { item -> ScriptBlocks.mapper.treeToValue(item, ScriptInvariant::class.java) }
-            }
-        val tests =
-            obj.get("tests")?.takeIf { !it.isNull }?.let {
-                require(it.isArray) { "tests must be an array" }
-                it.map { item -> ScriptBlocks.mapper.treeToValue(item, ScriptTestCase::class.java) }
-            }
+        val contract = scriptBlock(obj, "contract", ScriptContract::class.java)
+        val invariants = scriptBlocks(obj, "invariants", ScriptInvariant::class.java)
+        val tests = scriptBlocks(obj, "tests", ScriptTestCase::class.java)
         val template =
             Template(
-                schemaVersion = obj.get("schema_version")?.takeIf { it.isIntegralNumber }?.intValue() ?: 1,
+                schemaVersion = if (obj.has("schema_version")) requirePositiveInt(obj, "schema_version") else 1,
                 id = id,
                 engine = requireNonEmptyText(obj, "engine"),
                 type = type,
                 dialect = dialect,
-                displayName = obj.get("display_name")?.asText() ?: id,
-                description = obj.get("description")?.asText() ?: "",
-                body = obj.get("body")?.takeIf { it.isTextual }?.asText() ?: throw IllegalArgumentException("missing template body"),
-                isLibrary = obj.get("is_library")?.takeIf { it.isBoolean }?.booleanValue() ?: false,
+                displayName = optionalText(obj, "display_name") ?: id,
+                description = optionalText(obj, "description") ?: "",
+                body = requireNotNull(optionalText(obj, "body")) { "missing template body" },
+                isLibrary = optionalBoolean(obj, "is_library") ?: false,
                 imports = imports,
                 version = version,
                 status = PipelineVersionStatus.RELEASED,
@@ -212,19 +213,16 @@ class TemplatePromotableFamily(
     ): String {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
         val t = definition.template
-        val importsJson = PromotionCodecSupport.MAPPER.writeValueAsString(t.imports)
-        val contractJson = t.contract?.let { ScriptBlocks.mapper.writeValueAsString(it) }
-        val invariantsJson = t.invariants?.let { ScriptBlocks.mapper.writeValueAsString(it) }
-        val testsJson = t.tests?.let { ScriptBlocks.mapper.writeValueAsString(it) }
         return templates.computeBodyHash(
             engine = t.engine,
             dialect = t.dialect?.wire,
             isLibrary = t.isLibrary,
-            importsJson = importsJson,
+            importsJson = TemplateJson.writeImports(t.imports),
             body = t.body,
-            contractJson = contractJson,
-            invariantsJson = invariantsJson,
-            testsJson = testsJson,
+            // The stored form of each block, as a save writes it: a body input's fixtures are hashed by their exact text.
+            contractJson = ScriptBlocks.writeContract(t.contract),
+            invariantsJson = ScriptBlocks.writeInvariants(t.invariants),
+            testsJson = ScriptBlocks.writeTests(t.tests, t.contract),
         )
     }
 
@@ -265,12 +263,36 @@ class TemplatePromotableFamily(
         require(node.isArray) { "template imports must be an array" }
         return node.map { elem ->
             require(elem.isObject) { "template import entry must be an object" }
+            PromotionCodecSupport.rejectUndeclared(elem, IMPORT_FIELDS, "template import")
             TemplateImport(
                 id = requireNonEmptyText(elem as ObjectNode, "id"),
                 version = requirePositiveInt(elem, "version"),
                 alias = requireNonEmptyText(elem, "alias"),
             )
         }
+    }
+
+    /** A block as its own mapper writes it, a fixture's numbers as they were stored. */
+    private fun scriptTree(block: Any): JsonNode = PromotionPayloadJson.tree(ScriptBlocks.mapper.writeValueAsBytes(block))
+
+    private fun <B : Any> scriptBlock(
+        obj: ObjectNode,
+        field: String,
+        type: Class<B>,
+    ): B? {
+        val node = obj.get(field)?.takeIf { !it.isNull } ?: return null
+        require(node.isObject) { "$field must be an object" }
+        return PromotionCodecSupport.binding(descriptor.key) { ScriptBlocks.mapper.treeToValue(node, type) }
+    }
+
+    private fun <B : Any> scriptBlocks(
+        obj: ObjectNode,
+        field: String,
+        type: Class<B>,
+    ): List<B>? {
+        val node = obj.get(field)?.takeIf { !it.isNull } ?: return null
+        require(node.isArray) { "$field must be an array" }
+        return node.map { item -> PromotionCodecSupport.binding(descriptor.key) { ScriptBlocks.mapper.treeToValue(item, type) } }
     }
 
     private fun parseImplementsSidecar(node: JsonNode?): List<String>? {
@@ -284,6 +306,7 @@ class TemplatePromotableFamily(
 
     private companion object {
         const val UNRESOLVED_HASH = "unresolved"
+        val IMPORT_FIELDS = setOf("id", "version", "alias")
         val ALLOWED_FIELDS =
             setOf(
                 "schema_version",
@@ -310,7 +333,7 @@ class TemplatePromotableFamily(
 class ParameterSetPromotableFamily(
     private val parameterSets: ParameterSetRepository,
     private val templates: TemplateRepository,
-    hooks: FamilySaveHooks<ParameterSetReleasedDef> = FamilySaveHooks(),
+    hooks: FamilySaveHooks<ParameterSetReleasedDef>,
 ) : PromotableFamily<ParameterSetReleasedDef> {
     override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.PARAMETER_SET
 
@@ -318,14 +341,14 @@ class ParameterSetPromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    parameterSets.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                    PromotionCodecSupport.summaries(descriptor.key, scope, parameterSets.findStoredReleases(ws, meter.progress()), meter)
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
                     val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
-                    parameterSets.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                    parameterSets.findReleasedVersions(ws, uuid, meter.progress()).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -373,6 +396,7 @@ class ParameterSetPromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -392,7 +416,7 @@ class ParameterSetPromotableFamily(
         formatVersion: Int,
     ): ByteArray {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        val node = ParameterSetJson.mapper.valueToTree<ObjectNode>(definition.body)
         node.put("id", definition.id.toString())
         node.put("name", definition.name)
         node.put("display_name", definition.displayName)
@@ -408,21 +432,20 @@ class ParameterSetPromotableFamily(
         limits: CodecLimits,
     ): ParameterSetReleasedDef {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
-        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
-        val name = requireNonEmptyText(obj, "name")
-        val version = requirePositiveInt(obj, "version")
-        val bodyHash = requireNonEmptyText(obj, "body_hash")
-        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
-        val releasedAt =
-            obj
-                .get("released_at")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-                ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
-        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, ParameterSetBody::class.java)
-        return ParameterSetReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val envelope = envelopeOf(obj)
+        val bodyNode = obj.deepCopy().apply { remove(ENVELOPE_FIELDS) }
+        val body =
+            PromotionCodecSupport.binding(descriptor.key) { ParameterSetJson.mapper.treeToValue(bodyNode, ParameterSetBody::class.java) }
+        return ParameterSetReleasedDef(
+            id = envelope.id,
+            name = envelope.name,
+            displayName = body.displayName,
+            version = envelope.version,
+            bodyHash = envelope.bodyHash,
+            releasedAt = envelope.releasedAt,
+            body = body,
+        )
     }
 
     override fun digest(
@@ -471,6 +494,7 @@ class ParameterSetPromotableFamily(
 
     private companion object {
         const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS = ENVELOPE_FIELDS + setOf("display_name", "description", "parameters")
     }
 }
 
@@ -478,7 +502,7 @@ class ParameterSetPromotableFamily(
 class PipelinePromotableFamily(
     private val pipelines: PipelineRepository,
     private val templates: TemplateRepository,
-    hooks: FamilySaveHooks<PipelineReleasedDef> = FamilySaveHooks(),
+    hooks: FamilySaveHooks<PipelineReleasedDef>,
 ) : PromotableFamily<PipelineReleasedDef> {
     private val deserializer = PipelineDeserializer()
 
@@ -488,14 +512,14 @@ class PipelinePromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    pipelines.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                    PromotionCodecSupport.summaries(descriptor.key, scope, pipelines.findStoredReleases(ws, meter.progress()), meter)
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
                     val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
-                    pipelines.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                    pipelines.findReleasedVersions(ws, uuid, meter.progress()).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -545,6 +569,7 @@ class PipelinePromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -579,26 +604,20 @@ class PipelinePromotableFamily(
         limits: CodecLimits,
     ): PipelineReleasedDef {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
-        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
-        val name = requireNonEmptyText(obj, "name")
-        val version = requirePositiveInt(obj, "version")
-        val bodyHash = requireNonEmptyText(obj, "body_hash")
-        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
-        val releasedAt =
-            obj
-                .get("released_at")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-                ?.let(Instant::parse)
-        val callerOutputNode = obj.get("caller_output")?.takeIf { !it.isNull }
-        if (callerOutputNode != null) {
-            require(callerOutputNode.isObject) { "caller_output sidecar must be a JSON object" }
-        }
-        val callerOutputJson = callerOutputNode?.let { PromotionCodecSupport.MAPPER.writeValueAsString(it) }
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "version", "body_hash", "released_at", "caller_output")) }
-        val bodyJson = PromotionCodecSupport.MAPPER.writeValueAsString(bodyNode)
-        return PipelineReleasedDef(id, name, displayName, version, bodyHash, releasedAt, bodyJson, callerOutputJson)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val envelope = envelopeOf(obj)
+        val callerOutputJson = StrictPipelineCodec.callerOutput(obj.get("caller_output"))
+        val bodyNode = obj.deepCopy().apply { remove(ENVELOPE_FIELDS - "name" + "caller_output") }
+        return PipelineReleasedDef(
+            id = envelope.id,
+            name = envelope.name,
+            displayName = optionalText(obj, "display_name") ?: envelope.name,
+            version = envelope.version,
+            bodyHash = envelope.bodyHash,
+            releasedAt = envelope.releasedAt,
+            bodyJson = StrictPipelineCodec.canonicalBody(bodyNode),
+            callerOutputJson = callerOutputJson,
+        )
     }
 
     override fun digest(
@@ -684,6 +703,19 @@ class PipelinePromotableFamily(
 
     private companion object {
         const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS =
+            ENVELOPE_FIELDS +
+                setOf(
+                    "schema_version",
+                    "display_name",
+                    "description",
+                    "settings",
+                    "parameters",
+                    "nodes",
+                    "checks",
+                    "request_body",
+                    "caller_output",
+                )
     }
 }
 
@@ -691,8 +723,8 @@ class PipelinePromotableFamily(
 class VisualizationPromotableFamily(
     private val visualizations: VisualizationRepository,
     private val templates: TemplateRepository,
-    private val transfer: ArtifactTransferService? = null,
-    hooks: FamilySaveHooks<VisualizationReleasedDef> = FamilySaveHooks(),
+    private val reader: VisualizationReader = VisualizationReader(),
+    hooks: FamilySaveHooks<VisualizationReleasedDef>,
 ) : PromotableFamily<VisualizationReleasedDef> {
     override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.VISUALIZATION
 
@@ -700,14 +732,14 @@ class VisualizationPromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    visualizations.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                    PromotionCodecSupport.summaries(descriptor.key, scope, visualizations.findStoredReleases(ws, meter.progress()), meter)
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
                     val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
-                    visualizations.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                    visualizations.findReleasedVersions(ws, uuid, meter.progress()).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -755,6 +787,7 @@ class VisualizationPromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -774,7 +807,7 @@ class VisualizationPromotableFamily(
         formatVersion: Int,
     ): ByteArray {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        val node = ArtifactJson.mapper.valueToTree<ObjectNode>(definition.body)
         node.put("id", definition.id.toString())
         node.put("name", definition.name)
         node.put("display_name", definition.displayName)
@@ -790,34 +823,20 @@ class VisualizationPromotableFamily(
         limits: CodecLimits,
     ): VisualizationReleasedDef {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
-        if (transfer != null) {
-            val export = transfer.visualizationEntry(obj)
-            val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: export.name
-            return VisualizationReleasedDef(
-                id = export.id,
-                name = export.name,
-                displayName = displayName,
-                version = requireNotNull(export.version) { "visualization version required" },
-                bodyHash = requireNotNull(export.bodyHash) { "visualization body_hash required" },
-                releasedAt = export.releasedAt,
-                body = export.body,
-            )
-        }
-        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
-        val name = requireNonEmptyText(obj, "name")
-        val version = requirePositiveInt(obj, "version")
-        val bodyHash = requireNonEmptyText(obj, "body_hash")
-        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
-        val releasedAt =
-            obj
-                .get("released_at")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-                ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
-        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, VisualizationBody::class.java)
-        return VisualizationReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val envelope = envelopeOf(obj)
+        optionalText(obj, "display_name")
+        val document =
+            PromotionCodecSupport.binding(descriptor.key) { reader.readOrThrow(obj.deepCopy().apply { remove(ENVELOPE_FIELDS - "name") }) }
+        return VisualizationReleasedDef(
+            id = envelope.id,
+            name = envelope.name,
+            displayName = document.body.displayName,
+            version = envelope.version,
+            bodyHash = envelope.bodyHash,
+            releasedAt = envelope.releasedAt,
+            body = document.body,
+        )
     }
 
     override fun digest(
@@ -857,6 +876,7 @@ class VisualizationPromotableFamily(
 
     private companion object {
         const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS = ENVELOPE_FIELDS + VisualizationReader.DOCUMENT_KEYS
     }
 }
 
@@ -868,8 +888,8 @@ class DashboardPromotableFamily(
     private val parameterSets: ParameterSetRepository,
     private val pipelines: PipelineRepository,
     private val visualizations: VisualizationRepository,
-    private val transfer: ArtifactTransferService? = null,
-    hooks: FamilySaveHooks<DashboardReleasedDef> = FamilySaveHooks(),
+    private val reader: DashboardReader = DashboardReader(),
+    hooks: FamilySaveHooks<DashboardReleasedDef>,
 ) : PromotableFamily<DashboardReleasedDef> {
     override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.DASHBOARD
 
@@ -877,14 +897,14 @@ class DashboardPromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    dashboards.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                    PromotionCodecSupport.summaries(descriptor.key, scope, dashboards.findStoredReleases(ws, meter.progress()), meter)
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
                     val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
-                    dashboards.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                    dashboards.findReleasedVersions(ws, uuid, meter.progress()).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -932,6 +952,7 @@ class DashboardPromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -951,7 +972,7 @@ class DashboardPromotableFamily(
         formatVersion: Int,
     ): ByteArray {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        val node = ArtifactJson.mapper.valueToTree<ObjectNode>(definition.body)
         node.put("id", definition.id.toString())
         node.put("name", definition.name)
         node.put("display_name", definition.displayName)
@@ -967,34 +988,20 @@ class DashboardPromotableFamily(
         limits: CodecLimits,
     ): DashboardReleasedDef {
         PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
-        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
-        if (transfer != null) {
-            val export = transfer.dashboardEntry(obj)
-            val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: export.name
-            return DashboardReleasedDef(
-                id = export.id,
-                name = export.name,
-                displayName = displayName,
-                version = requireNotNull(export.version) { "dashboard version required" },
-                bodyHash = requireNotNull(export.bodyHash) { "dashboard body_hash required" },
-                releasedAt = export.releasedAt,
-                body = export.body,
-            )
-        }
-        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
-        val name = requireNonEmptyText(obj, "name")
-        val version = requirePositiveInt(obj, "version")
-        val bodyHash = requireNonEmptyText(obj, "body_hash")
-        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
-        val releasedAt =
-            obj
-                .get("released_at")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-                ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
-        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, DashboardBody::class.java)
-        return DashboardReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val envelope = envelopeOf(obj)
+        optionalText(obj, "display_name")
+        val document =
+            PromotionCodecSupport.binding(descriptor.key) { reader.readOrThrow(obj.deepCopy().apply { remove(ENVELOPE_FIELDS - "name") }) }
+        return DashboardReleasedDef(
+            id = envelope.id,
+            name = envelope.name,
+            displayName = document.body.displayName,
+            version = envelope.version,
+            bodyHash = envelope.bodyHash,
+            releasedAt = envelope.releasedAt,
+            body = document.body,
+        )
     }
 
     override fun digest(
@@ -1083,6 +1090,7 @@ class DashboardPromotableFamily(
 
     private companion object {
         const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS = ENVELOPE_FIELDS + DashboardReader.DOCUMENT_KEYS
     }
 }
 
@@ -1093,7 +1101,7 @@ class DashboardPromotableFamily(
 class EndpointPromotableFamily(
     private val endpoints: PublishedEndpointVersionRepository,
     private val pipelines: PipelineRepository,
-    hooks: FamilySaveHooks<EndpointReleasedDef> = FamilySaveHooks(),
+    hooks: FamilySaveHooks<EndpointReleasedDef>,
 ) : PromotableFamily<EndpointReleasedDef> {
     override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.API_ENDPOINT
 
@@ -1101,9 +1109,10 @@ class EndpointPromotableFamily(
         StandardVersionedAdapter(
             StandardVersionedAdapter.Callbacks(
                 conflictCode = checkNotNull(descriptor.conflictErrorCode),
-                listStoredObjects = { scope ->
+                listStoredObjects = { scope, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
-                    endpoints.findStoredReleases(ws).map { row ->
+                    endpoints.findStoredReleases(ws, meter.progress()).map { row ->
+                        meter.unit()
                         StoredObjectSummary(
                             family = descriptor.key,
                             key = ScopedObjectKey(scope, LogicalObjectKey.of(row.path, row.method)),
@@ -1118,10 +1127,10 @@ class EndpointPromotableFamily(
                         )
                     }
                 },
-                listReleasedVersions = { scope, key ->
+                listReleasedVersions = { scope, key, meter ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
                     val (path, method) = routeOf(key) ?: return@Callbacks emptyList()
-                    endpoints.findReleasedNumbers(ws, method, path).map(PromotionCodecSupport::toReleaseSummary)
+                    endpoints.findReleasedNumbers(ws, method, path, meter.progress()).map(PromotionCodecSupport::toReleaseSummary)
                 },
                 readReleased = { scope, key, version ->
                     val ws = PromotionCodecSupport.requireWorkspace(scope)
@@ -1162,6 +1171,7 @@ class EndpointPromotableFamily(
                 lockForSave = hooks.lockForSave,
                 insertImmutable = hooks.insertImmutable,
                 setPointerIfNone = hooks.setPointerIfNone,
+                usableForSave = hooks.usableForSave,
             ),
         )
 
@@ -1208,12 +1218,8 @@ class EndpointPromotableFamily(
             EndpointVersionBody(
                 pipelineName = requireNonEmptyText(obj, "pipeline"),
                 pipelineVersion = requirePositiveInt(obj, "pipeline_version"),
-                timeoutSeconds =
-                    obj.get("timeout_seconds")?.takeIf { it.isIntegralNumber }?.intValue()
-                        ?: throw IllegalArgumentException("missing timeout_seconds"),
-                description =
-                    obj.get("description")?.takeIf { it.isTextual }?.asText()
-                        ?: throw IllegalArgumentException("missing description"),
+                timeoutSeconds = requirePositiveInt(obj, "timeout_seconds"),
+                description = requireNotNull(optionalText(obj, "description")) { "missing description" },
             )
         return EndpointReleasedDef(path, method, version, bodyHash, body)
     }
@@ -1310,4 +1316,50 @@ private fun requirePositiveInt(
         "field '$field' must be a positive integer"
     }
     return node.intValue()
+}
+
+/** A present field must be a JSON string (a null is refused too); absent is null. */
+private fun optionalText(
+    obj: ObjectNode,
+    field: String,
+): String? {
+    val node = obj.get(field) ?: return null
+    require(node.isTextual) { "field '$field' must be a string" }
+    return node.asText()
+}
+
+private fun optionalBoolean(
+    obj: ObjectNode,
+    field: String,
+): Boolean? {
+    val node = obj.get(field) ?: return null
+    require(node.isBoolean) { "field '$field' must be a boolean" }
+    return node.booleanValue()
+}
+
+/** The lifecycle fields the four UUID-identified families carry beside their body. */
+private class ReleaseEnvelope(
+    val id: UUID,
+    val name: String,
+    val version: Int,
+    val bodyHash: String,
+    val releasedAt: Instant?,
+)
+
+private val ENVELOPE_FIELDS = setOf("id", "name", "version", "body_hash", "released_at")
+
+private fun envelopeOf(obj: ObjectNode): ReleaseEnvelope {
+    val idText = requireNonEmptyText(obj, "id")
+    val id = runCatching { UUID.fromString(idText) }.getOrNull()?.takeIf { it.toString() == idText.lowercase() }
+    val releasedAt = optionalText(obj, "released_at")
+    return ReleaseEnvelope(
+        id = requireNotNull(id) { "field 'id' must be a UUID" },
+        name = requireNonEmptyText(obj, "name"),
+        version = requirePositiveInt(obj, "version"),
+        bodyHash = requireNonEmptyText(obj, "body_hash"),
+        releasedAt =
+            releasedAt?.let {
+                requireNotNull(runCatching { Instant.parse(it) }.getOrNull()) { "field 'released_at' must be an ISO-8601 instant" }
+            },
+    )
 }
