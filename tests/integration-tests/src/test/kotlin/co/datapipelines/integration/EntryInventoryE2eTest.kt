@@ -834,9 +834,7 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                     var primary: Throwable? = null
                     try {
                         seams.afterLogAllocated()
-                        val builder = launcher(jarFile, tempDir, log)
-                        builder.environment().putAll(environment(appPort, managementPort) + envOverrides)
-                        val process = builder.start()
+                        val process = launch(jarFile, tempDir, log, environment(appPort, managementPort) + envOverrides)
                         launchedProcess = process
                         seams.afterProcessLaunched(process)
                         val app = PackagedApp(process, log, appPort, managementPort)
@@ -907,18 +905,23 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 if (!process.waitFor(STOP_WAIT_S, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
             }
 
-            private fun launcher(
+            private fun launch(
                 jarFile: File,
                 tempDir: Path,
                 log: File,
-            ): ProcessBuilder =
-                ProcessBuilder(
-                    File(System.getProperty("java.home"), "bin/java").absolutePath,
-                    "-Djava.io.tmpdir=$tempDir",
-                    "-jar",
-                    jarFile.absolutePath,
-                ).redirectErrorStream(true)
-                    .redirectOutput(log)
+                env: Map<String, String>,
+            ): Process {
+                val builder =
+                    ProcessBuilder(
+                        File(System.getProperty("java.home"), "bin/java").absolutePath,
+                        "-Djava.io.tmpdir=$tempDir",
+                        "-jar",
+                        jarFile.absolutePath,
+                    ).redirectErrorStream(true)
+                        .redirectOutput(log)
+                builder.environment().putAll(env)
+                return builder.start()
+            }
 
             private fun environment(
                 appPort: Int,
