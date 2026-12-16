@@ -243,9 +243,28 @@ class ExecutionToolsTest {
         val allowed = McpFixtures.executionRecord(executionId = allowedId)
         val bindings = mockk<ResultBindings>()
         every { bindings.locate(deniedId) } returns ResultLocation.Admitted(deniedId, deniedPins, referenceRequired = true)
-        val results = ExecutionResults(mockk(), bindings, ResultRetentionPolicy(ResultConfig()), sharing = ResultSharingProvider.NONE)
-        every { executions.findVisible(any(), McpFixtures.USER, null, null, limit = 1, offset = 0) } returns listOf(denied)
-        every { executions.findVisible(any(), McpFixtures.USER, null, null, limit = 1, offset = 1) } returns listOf(allowed)
+        val denyingSharing =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: co.datapipelines.executor.ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): co.datapipelines.executor.ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: co.datapipelines.executor.ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: co.datapipelines.executor.ExecutionResultBinding,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+            }
+        val results = ExecutionResults(mockk(), bindings, ResultRetentionPolicy(ResultConfig()), sharing = denyingSharing)
+        every { executions.findVisible(any(), McpFixtures.USER, null, null, limit = any(), offset = 0) } returns listOf(denied, allowed)
         every { executions.findById(any(), deniedId) } returns denied
 
         val listed = ExecutionsListTool(executions, results).call(McpArguments(mapOf("limit" to 1)), ctx) as List<*>

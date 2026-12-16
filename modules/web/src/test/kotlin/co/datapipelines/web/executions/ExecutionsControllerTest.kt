@@ -477,14 +477,34 @@ class ExecutionsControllerTest {
             record(
                 ExecutionStatus.SUCCESS,
             ).copy(executionId = allowedId, resultAccess = allowedPins, resultReferenceRequired = true)
-        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 0) } returns listOf(denied, allowed)
-        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 2) } returns emptyList()
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = any(), offset = 0) } returns
+            listOf(denied, allowed)
+        val denyingSharing =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: co.datapipelines.executor.ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): co.datapipelines.executor.ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: co.datapipelines.executor.ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: co.datapipelines.executor.ExecutionResultBinding,
+                    reader: co.datapipelines.executor.ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: co.datapipelines.executor.ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+            }
         val filteredResults =
             ExecutionResults(
                 mockk(),
                 ResultBindings.EXECUTION_OWNED,
                 ResultRetentionPolicy(ResultConfig()),
-                sharing = ResultSharingProvider.NONE,
+                sharing = denyingSharing,
             )
         val filteredController =
             ExecutionsController(
@@ -501,6 +521,20 @@ class ExecutionsControllerTest {
         val page = filteredController.list(null, null, null, null, offset = 0, limit = 1)
         page.data.items.map { it["execution_id"] } shouldBe listOf(allowedId.toString())
         page.data.pagination.hasMore shouldBe false
+    }
+
+    @Test
+    fun `list at a deep offset issues a single repository query in the default configuration`() {
+        authenticate(owner)
+        val first = record(ExecutionStatus.SUCCESS).copy(executionId = UUID.randomUUID())
+        val second = record(ExecutionStatus.SUCCESS).copy(executionId = UUID.randomUUID())
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 10_000) } returns
+            listOf(first, second)
+
+        val page = controller.list(null, null, null, null, offset = 10_000, limit = 1)
+        page.data.items.map { it["execution_id"] } shouldBe listOf(first.executionId.toString())
+        page.data.pagination.hasMore shouldBe true
+        verify(exactly = 1) { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 10_000) }
     }
 
     private fun event(id: Int) =

@@ -326,12 +326,32 @@ class McpResourceCatalogTest {
                 .copy(resultAccess = deniedPins, resultReferenceRequired = true)
         val allowed = McpFixtures.executionRecord(executionId = allowedId, startedAt = now.minusSeconds(20))
         every { executions.findVisible(any(), McpFixtures.USER, any(), any(), any(), any(), any(), 0) } returns listOf(denied, allowed)
+        val denyingSharing =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: co.datapipelines.executor.ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): co.datapipelines.executor.ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: co.datapipelines.executor.ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: co.datapipelines.executor.ExecutionResultBinding,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: co.datapipelines.executor.ResultReader,
+                ) = co.datapipelines.executor.ResultAccessDecision.DENIED
+            }
         val results =
             ExecutionResults(
                 mockk(),
                 ResultBindings.EXECUTION_OWNED,
                 ResultRetentionPolicy(ResultConfig()),
-                sharing = ResultSharingProvider.NONE,
+                sharing = denyingSharing,
             )
         val filteredCatalog =
             McpResourceCatalog(

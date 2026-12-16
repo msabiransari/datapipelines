@@ -156,6 +156,102 @@ class ExecutionResultsTest {
         results(ResultConfig(extendedEnabled = false)).page(executionId, reader, 0, 10).shouldBeNull()
     }
 
+    @Test
+    fun `authorizedPage uses one repository query at any offset in the default configuration`() {
+        val defaultResults =
+            ExecutionResults(store, ResultBindings.EXECUTION_OWNED, ResultRetentionPolicy(ResultConfig(), clock), clock = clock)
+        val row =
+            ExecutionRecord(
+                executionId = executionId,
+                pipelineId = UUID.randomUUID(),
+                pipelineVersion = 1,
+                status = ExecutionStatus.SUCCESS,
+                parametersJson = "{}",
+                executedBy = caller,
+                triggeredVia = ExecutionTrigger.REST,
+                resultReferenceRequired = true,
+                resultAccess = ResultAccessPins(caller, caller, workspace, ResultAudience.WORKSPACE, "REST", "/p", "op", 1),
+            )
+        val cases = listOf(0 to 2, 10_000 to 2, 10_000 to 21, 10_000 to 51)
+        for ((offset, limit) in cases) {
+            withClue("offset=$offset limit=$limit") {
+                var queries = 0
+                val page =
+                    defaultResults.authorizedPage(reader, offset, limit) { lim, off ->
+                        queries++
+                        List(minOf(lim, (20_000 - off).coerceAtLeast(0))) { row }
+                    }
+                queries shouldBe 1
+                page.size shouldBe limit
+            }
+        }
+    }
+
+    @Test
+    fun `authorizedPage under a sharing policy scans in fixed batches, excludes refused rows and caps deep offsets`() {
+        val selectivePolicy =
+            object : ResultSharingProvider {
+                override fun grant(
+                    request: ExecuteRequest,
+                    values: Map<String, Any?>,
+                ): ResultSharingGrant? = null
+
+                override fun currentGenerations(grant: ResultSharingGrant): Map<String, Long> = emptyMap()
+
+                override fun authorize(
+                    binding: ExecutionResultBinding,
+                    reader: ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+
+                override fun authorize(
+                    executionId: UUID,
+                    pins: ResultAccessPins,
+                    reader: ResultReader,
+                ): ResultAccessDecision = ResultAccessDecision.DENIED
+            }
+        val policyResults =
+            ExecutionResults(store, bindings, ResultRetentionPolicy(ResultConfig(), clock), selectivePolicy, clock = clock)
+        val deniedPins =
+            ResultAccessPins(caller, caller, workspace, ResultAudience.WORKSPACE, "REST", "/p", "op", 1, policyGranted = true)
+        val allowedPins = deniedPins.copy(policyGranted = false)
+        val dataset =
+            List(240) { idx ->
+                ExecutionRecord(
+                    executionId = UUID(0L, idx.toLong()),
+                    pipelineId = UUID.randomUUID(),
+                    pipelineVersion = 1,
+                    status = ExecutionStatus.SUCCESS,
+                    parametersJson = "{}",
+                    executedBy = caller,
+                    triggeredVia = ExecutionTrigger.REST,
+                    resultReferenceRequired = true,
+                    resultAccess = if (idx % 2 == 0) deniedPins else allowedPins,
+                )
+            }
+        var filteredQueries = 0
+        val slice =
+            policyResults.authorizedPage(reader, offset = 100, limit = 2) { lim, off ->
+                filteredQueries++
+                dataset.drop(off).take(lim)
+            }
+        filteredQueries shouldBe 1
+        slice.map { it.executionId } shouldBe listOf(UUID(0L, 201L), UUID(0L, 203L))
+
+        val allowedRow = dataset[1]
+        for (deepOffset in listOf(10_000, 1_000_000)) {
+            withClue("deepOffset=$deepOffset") {
+                var cappedQueries = 0
+                val deepPage =
+                    policyResults.authorizedPage(reader, offset = deepOffset, limit = 2) { lim, off ->
+                        cappedQueries++
+                        List(minOf(lim, (50_000 - off).coerceAtLeast(0))) { allowedRow }
+                    }
+                cappedQueries shouldBe ExecutionResults.MAX_AUTHORIZED_SCAN_BATCHES
+                deepPage shouldBe emptyList()
+            }
+        }
+    }
+
     private fun bound(
         reference: ResultReference,
         expiresAt: Instant = now.plusSeconds(60),

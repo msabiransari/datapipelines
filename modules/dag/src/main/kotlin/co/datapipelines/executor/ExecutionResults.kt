@@ -72,7 +72,8 @@ class ExecutionResults(
     }
 
     /**
-     * Reads repository batches until [limit] visible records have been collected after the visible [offset].
+     * Reads visible records after [offset] up to [limit], using a single query at any offset when no sharing policy is
+     * active (the shipped application) and a fixed-batch bounded scan when policy-governed rows may be refused.
      * The fetcher applies the surface's existing SQL visibility predicate.
      */
     fun authorizedPage(
@@ -81,16 +82,33 @@ class ExecutionResults(
         limit: Int,
         fetch: (limit: Int, offset: Int) -> List<ExecutionRecord>,
     ): List<ExecutionRecord> {
+        if (sharing === ResultSharingProvider.NONE && reader.channel != ResultReader.ENDPOINT) {
+            val direct = fetch(limit, offset)
+            if (direct.all { isAuthorized(it, reader) }) return direct
+            if (offset == 0 && direct.size < limit) return direct.filter { isAuthorized(it, reader) }
+        }
+        return scanAuthorizedPage(reader, offset, limit, fetch)
+    }
+
+    private fun scanAuthorizedPage(
+        reader: ResultReader,
+        offset: Int,
+        limit: Int,
+        fetch: (limit: Int, offset: Int) -> List<ExecutionRecord>,
+    ): List<ExecutionRecord> {
+        val batchSize = maxOf(AUTHORIZED_SCAN_BATCH, limit)
         var scanned = 0
         var remainingOffset = offset
+        var batches = 0
         val page = ArrayList<ExecutionRecord>(limit)
-        while (page.size < limit) {
-            val batch = fetch(limit, scanned)
+        while (page.size < limit && batches < MAX_AUTHORIZED_SCAN_BATCHES) {
+            batches++
+            val batch = fetch(batchSize, scanned)
             val visible = batch.filter { isAuthorized(it, reader) }
             val skipped = minOf(remainingOffset, visible.size)
             page.addAll(visible.drop(skipped).take(limit - page.size))
             remainingOffset -= skipped
-            if (batch.size < limit) break
+            if (batch.size < batchSize) break
             scanned += batch.size
         }
         return page
@@ -198,6 +216,11 @@ class ExecutionResults(
     }
 
     private fun unreadable(executionId: UUID) = ResultFailureSanitizer.unavailable(executionId, "content_unreadable")
+
+    internal companion object {
+        internal const val AUTHORIZED_SCAN_BATCH = 250
+        internal const val MAX_AUTHORIZED_SCAN_BATCHES = 20
+    }
 }
 
 /** The one access rule for a bound result, shared by the executor (before it binds) and [ExecutionResults]. */
