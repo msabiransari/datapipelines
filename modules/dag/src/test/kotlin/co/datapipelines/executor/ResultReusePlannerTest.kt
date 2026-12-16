@@ -6,6 +6,7 @@ import co.datapipelines.pipeline.ResultRetentionProfile
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
@@ -24,16 +25,40 @@ class ResultReusePlannerTest {
         retention: ResolvedResultRetention? = this.retention,
         provider: ResultSharingProvider = policy,
         dependencies: ResultDependencies? = ReuseFixtures.DEPENDENCIES,
+        restore: ResultRestoreState? = READY,
     ): ReusePlan? {
         val context = RunContext.create(OrgContext.DEFAULTS, request.pipeline, request.parameters, UUID.randomUUID(), Instant.now())
-        return ResultReusePlanner(ResultSharing(provider, { dependencies }, ReusableResultIndex.NONE)).plan(request, context, retention)
+        return ResultReusePlanner(ResultSharing(provider, { dependencies })).plan(request, context, retention, restore)
     }
 
     @Test
-    fun `an eligible run is planned, and each attempt writes a fill of its own`() {
+    fun `an eligible run is planned under the restore epoch the server stated, whatever the policy says of it`() {
         val plan = plan().shouldNotBeNull()
 
-        plan.newFill().reference shouldNotBe plan.newFill().reference
+        plan.restore shouldBe READY
+        plan.grant.identity["installation_id"] shouldBe IdentityValue.of(READY.installationId)
+        plan.grant.identity["restore_epoch"] shouldBe IdentityValue.of("7")
+        plan.grant.pins.policyGranted shouldBe true
+    }
+
+    @Test
+    fun `another namespace leaves the digest alone, and another epoch or installation changes it`() {
+        val digest = plan().shouldNotBeNull().digest
+
+        plan(restore = READY.copy(namespaceId = UUID.randomUUID())).shouldNotBeNull().digest shouldBe digest
+        plan(restore = READY.copy(epoch = 8)).shouldNotBeNull().digest shouldNotBe digest
+        plan(restore = READY.copy(installationId = UUID.randomUUID())).shouldNotBeNull().digest shouldNotBe digest
+    }
+
+    @Test
+    fun `the targets name everything the result was made from and for`() {
+        plan().shouldNotBeNull().targets shouldBe
+            setOf(
+                ResultTarget.Workspace(request.workspaceId).hash(),
+                ResultTarget.Subject(request.userId).hash(),
+                ResultTarget.Scope(mapOf("tenant" to "tenant-1")).hash(),
+                ResultTarget.Pipeline("p").hash(),
+            )
     }
 
     @Test
@@ -80,5 +105,9 @@ class ResultReusePlannerTest {
             withClue(name) { plan(provider = provider { it.copy(identity = it.identity - name) }).shouldBeNull() }
         }
         plan(provider = provider { it.copy(identity = it.identity + ("scope" to IdentityValue.Text("\uD800"))) }).shouldBeNull()
+    }
+
+    private companion object {
+        val READY = ResultRestoreState(UUID.randomUUID(), 7, UUID.randomUUID(), RestoreMode.READY)
     }
 }

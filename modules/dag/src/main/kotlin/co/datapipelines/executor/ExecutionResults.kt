@@ -3,6 +3,7 @@ package co.datapipelines.executor
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DataAccessException
+import org.springframework.transaction.TransactionException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -17,7 +18,10 @@ import java.util.UUID
  * 2. **Authorize** against the pins the run was started under, before the store is asked anything. A denial is the
  *    family's not-found answer, so it says nothing about whether the content is still there.
  * 3. **Expiry**, from the binding: an authorized read of expired content returns null (`410 result.expired`).
- * 4. **Read.** Content that should still be alive and is missing, short or unreadable is `503
+ * 4. **Proof** (#1289), for a reusable fill, immediately before the bytes are read and again before they are handed
+ *    over: the metadata primary must still name this exact fill a success of the current restore epoch and no removal.
+ *    Removed or of an earlier epoch reads as expired; a primary that cannot say is `503`, reason `authority_unavailable`.
+ * 5. **Read.** Content that should still be alive and is missing, short or unreadable is `503
  *    result.storage_unavailable`, never an expiry and never a shorter result.
  */
 class ExecutionResults(
@@ -28,6 +32,8 @@ class ExecutionResults(
     private val metrics: ExecutorMetrics = ExecutorMetrics.inMemory(),
     private val clock: Clock = Clock.systemUTC(),
     private val originAuthorizer: ResultOriginAuthorizer = ResultOriginAuthorizer.ALLOW_ALL,
+    /** #1289 — the primary's word on reusable content, asked before and after every read of it. */
+    private val fills: ReusableFillAuthority = ReusableFillAuthority.NONE,
 ) {
     /** The stored result's header and first page, or null when it expired (or the run stored none). */
     fun describe(
@@ -55,7 +61,7 @@ class ExecutionResults(
         executionId: UUID,
         reader: ResultReader,
     ) {
-        if (!isAllowed(bindings.locate(executionId), reader)) refuse(executionId)
+        if (!isAllowed(locate(executionId), reader)) refuse(executionId)
     }
 
     /** Applies the current result policy to metadata even when content is unavailable. */
@@ -66,7 +72,7 @@ class ExecutionResults(
         val pins = record.resultAccess
         return when {
             pins != null -> decide(record.executionId, pins, reader)
-            record.resultReferenceRequired -> isAllowed(bindings.locate(record.executionId), reader)
+            record.resultReferenceRequired -> isAllowed(locate(record.executionId), reader)
             else -> true
         }
     }
@@ -119,7 +125,7 @@ class ExecutionResults(
         reader: ResultReader,
         probe: (ResultReference) -> T?,
     ): T? =
-        when (val location = bindings.locate(executionId)) {
+        when (val location = locate(executionId)) {
             is ResultLocation.Legacy -> {
                 probeStore(executionId) { probe(location.reference) }
             }
@@ -139,13 +145,37 @@ class ExecutionResults(
             }
         }?.also { metrics.resultPageRead() }
 
+    /** A primary that does not answer proves nothing about the reader or the content: nothing is released. */
+    private fun locate(executionId: UUID): ResultLocation =
+        try {
+            bindings.locate(executionId)
+        } catch (_: DataAccessException) {
+            throw unproven(executionId)
+        }
+
     private fun <T : Any> readBound(
         binding: ExecutionResultBinding,
         probe: (ResultReference) -> T?,
     ): T? {
-        if (endedEarly(binding)) return expired()
-        return probeStore(binding.executionId) { probe(binding.reference) }
-            ?: if (endedEarly(binding)) expired() else throw unreadable(binding.executionId)
+        if (endedEarly(binding) || withdrawn(binding)) return expired()
+        val content = probeStore(binding.executionId) { probe(binding.reference) }
+        // Asked again after the read: a removal committed meanwhile must not be answered with the bytes it removed.
+        if (withdrawn(binding)) return expired()
+        return content ?: if (endedEarly(binding)) expired() else throw unreadable(binding.executionId)
+    }
+
+    private fun withdrawn(binding: ExecutionResultBinding): Boolean {
+        val fill = binding.reference as? ResultReference.Reusable ?: return false
+        val authority =
+            try {
+                fills.of(fill)
+            } catch (_: DataAccessException) {
+                FillAuthority.UNPROVEN
+            } catch (_: TransactionException) {
+                FillAuthority.UNPROVEN
+            }
+        if (authority == FillAuthority.UNPROVEN) throw unproven(binding.executionId)
+        return authority == FillAuthority.GONE
     }
 
     private fun <T : Any> probeStore(
@@ -217,6 +247,8 @@ class ExecutionResults(
 
     private fun unreadable(executionId: UUID) = ResultFailureSanitizer.unavailable(executionId, "content_unreadable")
 
+    private fun unproven(executionId: UUID) = ResultFailureSanitizer.unavailable(executionId, "authority_unavailable")
+
     internal companion object {
         internal const val AUTHORIZED_SCAN_BATCH = 250
         internal const val MAX_AUTHORIZED_SCAN_BATCHES = 20
@@ -247,18 +279,24 @@ internal object ResultAccess {
     fun binderOf(
         pins: ResultAccessPins,
         request: ExecuteRequest,
+    ) = binderOf(pins, request.triggeredVia.name.lowercase(), request.workspaceId)
+
+    /** [binderOf] from the recorded pins alone, for an instance that does not run the execution (#1289). */
+    fun binderOf(pins: ResultAccessPins): ResultReader {
+        val channel = if (pins.audience == ResultAudience.ENDPOINT) ResultReader.ENDPOINT else pins.method.lowercase()
+        return binderOf(pins, channel, pins.workspaceId)
+    }
+
+    private fun binderOf(
+        pins: ResultAccessPins,
+        channel: String,
+        workspaceId: UUID,
     ) = ResultReader(
         principalId = pins.callerId,
-        workspaceId = request.workspaceId,
-        channel = request.triggeredVia.name.lowercase(),
+        workspaceId = workspaceId,
+        channel = channel,
         route =
-            if (request.triggeredVia ==
-                ExecutionTrigger.ENDPOINT
-            ) {
-                ResultRouteClaim(pins.normalizedRoute, pins.method, pins.operationId)
-            } else {
-                null
-            },
+            if (channel == ResultReader.ENDPOINT) ResultRouteClaim(pins.normalizedRoute, pins.method, pins.operationId) else null,
     )
 }
 

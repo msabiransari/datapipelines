@@ -1,6 +1,7 @@
 package co.datapipelines.events
 
 import co.datapipelines.executor.AbortReason
+import co.datapipelines.executor.ExecutionAdmission
 import co.datapipelines.executor.MappedError
 import co.datapipelines.executor.NodeStats
 import co.datapipelines.executor.OperationSnapshot
@@ -79,6 +80,8 @@ data class ExecutionStarted(
     val storesCallerResult: Boolean = false,
     /** Admission authority for metadata persistence. Kept out of the wire payload. */
     val resultAccess: ResultAccessPins? = null,
+    /** #1289: what has to commit together with the `RUNNING` row. Kept out of the wire payload. */
+    val admission: ExecutionAdmission? = null,
 ) : ExecutionEvent() {
     override val timestamp: Instant get() = startedAt
     override val type: SseEventType get() = SseEventType.EXECUTION_STARTED

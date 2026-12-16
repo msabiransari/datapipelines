@@ -1,0 +1,331 @@
+package co.datapipelines.executor
+
+import co.datapipelines.events.EventEmitter
+import co.datapipelines.events.ExecutionAborted
+import co.datapipelines.events.ExecutionEvent
+import co.datapipelines.events.ExecutionStarted
+import co.datapipelines.events.PipelineCompleted
+import co.datapipelines.events.PipelineFailed
+import co.datapipelines.templates.TemplateEngine
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import io.mockk.every
+import io.mockk.mockk
+import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.io.Closeable
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * One installation's metadata rows, cache and sharing policy over the module's real Postgres and Redis (#1289). Each
+ * [instance] is an application server over them: an executor, a coordinator and a recovery of its own.
+ */
+class FillInstallation(
+    sharing: GrantingPolicy = GrantingPolicy(),
+    time: Clock = Clock.systemUTC(),
+) {
+    val policy: GrantingPolicy = sharing
+    val clock: Clock = time
+    val redis: StringRedisTemplate = RedisSupport.template()
+    val jdbc by lazy { NamedParameterJdbcTemplate(SharedPostgres.dataSource()) }
+    val executions by lazy { ExecutionRepository(jdbc) }
+    val tracker = RedisResultBudgetTracker(redis)
+    val workspaceId: UUID = UUID.fromString("22222222-2222-2222-2222-222222222222")
+    var userId: UUID = UUID.randomUUID()
+    var pipelineId: UUID = UUID.randomUUID()
+
+    fun reset() {
+        RedisSupport.flush(redis)
+        val owner = SharedPostgres.ownerJdbc
+        owner.execute("TRUNCATE users CASCADE")
+        owner.execute(
+            "TRUNCATE result_restore_state, result_fill_heads, result_fill_attempts, result_waiters, " +
+                "result_purge_targets, result_purge_markers CASCADE",
+        )
+        userId = UUID.randomUUID()
+        pipelineId = UUID.randomUUID()
+        owner.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$workspaceId', 'fills', 'Fills') ON CONFLICT DO NOTHING")
+        owner.execute(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
+                " VALUES ('$userId', 'fills@example.com', 'Test User', 'google', 'fills')",
+        )
+        owner.execute(
+            "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id)" +
+                " VALUES ('$pipelineId', 'reports/shared_rows', 'X', '$userId', 1, '$workspaceId')",
+        )
+        owner.execute(
+            "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$pipelineId', 1, CAST('{}' AS jsonb), 'h-p', 'RELEASED', '$userId', '$userId', NOW())",
+        )
+    }
+
+    fun store(config: ResultConfig = ResultConfig()) =
+        RedisResultStore(redis, config, clock = clock, policy = ResultRetentionPolicy(config, clock), budgetTracker = tracker)
+
+    /** [sql] answers every render, so a test can count or hold the computations. */
+    fun instance(
+        sql: () -> String,
+        config: ExecutorConfig = ExecutorConfig(executionTimeoutSeconds = 60),
+        store: ResultStore = store(config.result),
+        meters: SimpleMeterRegistry = SimpleMeterRegistry(),
+        budgetTracker: ResultBudgetTracker = tracker,
+        resultBindings: ResultBindings? = null,
+    ) = FillInstance(this, sql, config, store, meters, budgetTracker, resultBindings)
+
+    fun request(
+        cache: Boolean = true,
+        pageRows: Int? = null,
+        config: ResultConfig = ResultConfig(),
+    ): ExecuteRequest {
+        val pipeline = ReuseFixtures.cachedPipeline(cache)
+        return ExecuteRequest(
+            executionId = UUID.randomUUID(),
+            pipelineId = pipelineId,
+            pipelineVersion = 1,
+            pipeline = pipeline,
+            userId = userId,
+            workspaceId = workspaceId,
+            readOnly = true,
+            resultPageRows = pageRows,
+            resolvedResultRetention =
+                ResultRetentionPolicy(config, clock).resolveForExecution(workspaceId, pipeline.name, "h-p", pipeline.settings.result, null),
+        )
+    }
+
+    fun storedFills(): List<String> =
+        redis
+            .keys("dp:cache:*:meta")
+            .orEmpty()
+            .map { it.removeSuffix(":meta") }
+
+    fun pointers(): Set<String> = redis.keys("dp:cache:*:current").orEmpty()
+
+    fun status(executionId: UUID): String? =
+        strings("SELECT status FROM pipeline_executions WHERE execution_id = '$executionId'").singleOrNull()
+
+    fun attempts(): List<String> = strings("SELECT state FROM result_fill_attempts ORDER BY retry_count, fence")
+
+    fun waiter(executionId: UUID): String? = strings("SELECT state FROM result_waiters WHERE execution_id = '$executionId'").singleOrNull()
+
+    fun strings(sql: String): List<String> = jdbc.jdbcTemplate.queryForList(sql, String::class.java)
+
+    fun sql(statement: String): Int = jdbc.jdbcTemplate.update(statement)
+}
+
+class FillInstance(
+    over: FillInstallation,
+    sql: () -> String,
+    settings: ExecutorConfig,
+    contents: ResultStore,
+    registry: SimpleMeterRegistry,
+    budgetTracker: ResultBudgetTracker,
+    resultBindings: ResultBindings?,
+) : Closeable {
+    private val installation: FillInstallation = over
+    val config: ExecutorConfig = settings
+    val store: ResultStore = contents
+    val meters: SimpleMeterRegistry = registry
+    private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 8)
+    private val metrics = ExecutorMetrics(meters)
+    val cancellations = InMemoryCancellationRegistry()
+    val bindings = HookedBindings(ExecutionResultReferenceRepository(installation.jdbc, writeTimeoutSeconds = 10))
+    val index = FailingIndex(RedisReusableResultIndex(installation.redis, installation.clock))
+    val guard =
+        FailingGuard(
+            JdbcResultRestoreGuard(
+                installation.jdbc,
+                installation.redis,
+                metrics = metrics,
+            ) { installation.policy.reconcileAfterRestore(it) },
+        )
+    val repository = ResultFillRepository(installation.jdbc, bindings, config.fillLease())
+    val maintenance = ResultFillMaintenance(installation.jdbc, config.fillLease().toMillis())
+    val coordinator =
+        ResultFillCoordinator(
+            repository,
+            maintenance,
+            guard,
+            index,
+            store,
+            installation.policy,
+            ResultOriginAuthorizer.ALLOW_ALL,
+            config,
+            dispatcher,
+            cancellations,
+            metrics,
+        )
+    val recovery = ResultWaiterRecovery(maintenance, coordinator, store, budgetTracker, metrics)
+    val sweeper =
+        StaleExecutionSweeper(installation.executions, Duration.ofMinutes(60), Duration.ofSeconds(config.heartbeatSeconds), null, recovery)
+
+    private val harness =
+        ExecutorHarness(
+            templateEngine =
+                mockk<TemplateEngine>().also { engine -> every { engine.render(any(), any(), any()) } answers { sql() } },
+            config = config,
+            resultStore = store,
+            cancellations = cancellations,
+            metrics = metrics,
+            resultRetentionPolicy = ResultRetentionPolicy(config.result, installation.clock),
+            resultBudgetTracker = budgetTracker,
+            emitterOver = { RowEmitter(installation, it) },
+            resultBindings = resultBindings ?: bindings,
+            resultSharing = ResultSharing(installation.policy, { ReuseFixtures.DEPENDENCIES }, coordinator),
+        )
+    val executor get() = harness.executor
+    val emitter get() = harness.emitter
+    val flags get() = harness.flags
+    val results =
+        ExecutionResults(
+            store,
+            bindings,
+            ResultRetentionPolicy(config.result, installation.clock),
+            installation.policy,
+            metrics,
+            clock = installation.clock,
+            fills = coordinator,
+        )
+
+    fun reuse(outcome: String): Double = meters.counter(ExecutorMetrics.RESULT_REUSE, "outcome", outcome).count()
+
+    /** The server is gone: nothing of it runs or reports any more, and nothing is tidied up. */
+    fun crash() = close()
+
+    override fun close() {
+        coordinator.close()
+        harness.close()
+        dispatcher.close()
+    }
+}
+
+/** Writes the rows the web layer's emitter writes, so admission, binding and the terminal status meet a real execution. */
+class RowEmitter(
+    over: FillInstallation,
+    recording: EventEmitter,
+) : EventEmitter {
+    private val installation: FillInstallation = over
+    private val next: EventEmitter = recording
+
+    override suspend fun emit(event: ExecutionEvent) {
+        when (event) {
+            is ExecutionStarted -> installation.executions.create(record(event), admission = event.admission)
+            is PipelineCompleted -> complete(event.executionId, ExecutionStatus.SUCCESS, event.completedAt)
+            is PipelineFailed -> complete(event.executionId, event.status, event.failedAt, ExecutorJson.write(event.error))
+            is ExecutionAborted -> complete(event.executionId, ExecutionStatus.ABORTED, event.abortedAt)
+            else -> Unit
+        }
+        next.emit(event)
+    }
+
+    private fun complete(
+        executionId: UUID,
+        status: ExecutionStatus,
+        at: Instant,
+        error: String? = null,
+    ) = installation.executions.complete(executionId, status, at, 1, "[]", errorJson = error)
+
+    private fun record(event: ExecutionStarted) =
+        ExecutionRecord(
+            executionId = event.executionId,
+            pipelineId = event.pipelineId,
+            pipelineVersion = event.pipelineVersion,
+            status = ExecutionStatus.RUNNING,
+            parametersJson = "{}",
+            executedBy = installation.userId,
+            triggeredVia = ExecutionTrigger.REST,
+            startedAt = event.startedAt,
+            resultReferenceRequired = event.storesCallerResult,
+            resultAccess = event.resultAccess,
+        )
+}
+
+/** The real bindings, with a say before each one and a record of those that took effect. */
+class HookedBindings(
+    private val delegate: ResultBindings,
+) : ResultBindings by delegate {
+    val bound = ConcurrentHashMap<UUID, ExecutionResultBinding>()
+    val successes = ConcurrentHashMap<UUID, BoundSuccess>()
+
+    @Volatile
+    var accepts: () -> Boolean = { true }
+
+    override fun bindSuccess(
+        binding: ExecutionResultBinding,
+        success: BoundSuccess,
+    ): Boolean {
+        if (!accepts() || !delegate.bindSuccess(binding, success)) return false
+        successes[binding.executionId] = success
+        bound[binding.executionId] = binding
+        return true
+    }
+}
+
+/** An index that fails on demand before or after its work, and lets a test act right before a publication. */
+class FailingIndex(
+    private val delegate: ReusableResultIndex,
+) : ReusableResultIndex by delegate {
+    @Volatile
+    var failPublish = false
+
+    @Volatile
+    var failPublishAfterApply = false
+
+    @Volatile
+    var beforePublish: (FillAttempt) -> Unit = { }
+
+    @Volatile
+    var afterPublish: (FillAttempt) -> Unit = { }
+
+    override fun publish(
+        attempt: FillAttempt,
+        generations: Map<String, Long>,
+        totalRows: Long,
+    ): PublishOutcome {
+        beforePublish(attempt)
+        if (failPublish) throw DataAccessResourceFailureException("publish down")
+        val outcome = delegate.publish(attempt, generations, totalRows)
+        afterPublish(attempt)
+        if (failPublishAfterApply) throw DataAccessResourceFailureException("lost publish ack")
+        return outcome
+    }
+}
+
+class FailingGuard(
+    private val delegate: ResultRestoreGuard,
+) : ResultRestoreGuard {
+    @Volatile
+    var failing = false
+
+    override fun requireReady(): ResultRestoreState {
+        if (failing) throw DataAccessResourceFailureException("authority down")
+        return delegate.requireReady()
+    }
+}
+
+/** A computation a test holds: [reached] once per computation that started, all of them going on after [open]. */
+class HeldComputation(
+    private val sql: String = """SELECT "X" AS n FROM SYSTEM_RANGE(1, $ROWS)""",
+) : () -> String {
+    private val gate = CountDownLatch(1)
+    val started = AtomicInteger()
+
+    override fun invoke(): String {
+        started.incrementAndGet()
+        check(gate.await(HOLD_SECONDS, TimeUnit.SECONDS)) { "the computation was never let go" }
+        return sql
+    }
+
+    fun open() = gate.countDown()
+
+    companion object {
+        const val ROWS = 240L
+        private const val HOLD_SECONDS = 40L
+    }
+}

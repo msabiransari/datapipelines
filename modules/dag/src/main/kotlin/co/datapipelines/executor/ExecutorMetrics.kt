@@ -104,6 +104,11 @@ class ExecutorMetrics(
         registry.counter(RESULT_PAGE_READS).increment()
     }
 
+    /** `datapipelines.result.coordination{event}` (#1289) — one step in the life of a shared result, from a closed list. */
+    fun resultCoordination(event: String) {
+        registry.counter(RESULT_COORDINATION, "event", event).increment()
+    }
+
     /** `datapipelines.result.expired_reads` (#1288) — authorized reads of content that had expired. */
     fun resultExpiredRead() {
         registry.counter(RESULT_EXPIRED_READS).increment()
@@ -195,15 +200,30 @@ class ExecutorMetrics(
         const val RESULT_REUSED_BYTES = "datapipelines.result.reused_bytes"
         const val RESULT_PAGE_READS = "datapipelines.result.page_reads"
         const val RESULT_EXPIRED_READS = "datapipelines.result.expired_reads"
+        const val RESULT_COORDINATION = "datapipelines.result.coordination"
         const val RESULT_SOURCE_READS = "datapipelines.result.source_reads"
         const val COMPUTED_ISOLATED = "isolated"
         const val COMPUTED_FILL = "fill"
         const val REUSE_HIT = "hit"
         const val REUSE_MISS = "miss"
+        const val REUSE_JOINED = "joined"
         const val REUSE_DENIED = "denied"
         const val REUSE_GENERATION_CONFLICT = "generation_conflict"
         const val REUSE_LOOKUP_FAILED = "lookup_failed"
-        const val REUSE_NOT_PUBLISHED = "not_published"
+
+        /** `event` tag values of [resultCoordination]; observability.md §4.1 lists the same ones. */
+        const val FILL_PUBLISHED = "published"
+        const val FILL_REFUSED = "publication_refused"
+        const val FILL_RECONCILED = "reconciled"
+        const val FILL_CONTINUED = "continued"
+        const val FILL_ABANDONED = "abandoned"
+        const val FILL_INVALIDATED = "invalidated"
+        const val FILL_PURGED = "purged"
+        const val FILL_WITHHELD = "withheld"
+        const val FILL_ORPHANED = "orphan_cleaned"
+        const val FILL_INITIALIZED = "initialized"
+        const val FILL_QUARANTINED = "quarantined"
+        const val FILL_ROTATED = "rotated"
 
         /**
          * `outcome` tag values for [resultWritten].

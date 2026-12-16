@@ -49,6 +49,8 @@ internal object StoredRowIntegrity {
             details = mapOf("reason" to "content_unreadable"),
         )
 
+    fun incomplete() = IncompleteResultException()
+
     @Suppress("CyclomaticComplexMethod") // one check per wire type
     private fun valid(
         cell: JsonNode,
@@ -85,3 +87,14 @@ internal object StoredRowIntegrity {
             false
         }
 }
+
+/**
+ * Rows of a stored result are missing. To a reader it is the same refusal as any damage; to a caller who found the
+ * result already there it is a miss (#1289), because content that is not whole was never there for it.
+ */
+internal class IncompleteResultException :
+    DatapipelinesException(
+        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+        message = "A stored result is not complete; treat the result as unavailable.",
+        details = mapOf("reason" to "content_unreadable"),
+    )

@@ -103,7 +103,7 @@ interface ResultStore : StoredResultReader {
     /**
      * Writes one unpublished reusable fill (#1288) through the same ordered writer, size cap, reservation commit and
      * fixed first-write expiry as [materialize]. Its stored header names no execution, caller or URL. Nothing can find
-     * the fill until [ReusableResultIndex.publish] makes it current, so a partial write is never visible.
+     * the fill until its attempt is published and recorded as succeeded, so a partial write is never visible.
      */
     suspend fun materializeFill(
         fill: ReusableFillWrite,
@@ -210,6 +210,11 @@ data class StoredResultView(
     val writtenAt: Instant? = null,
     internal val fillId: UUID? = null,
     internal val generations: Map<String, Long>? = null,
+    /** The attempt a fill was written by, and whether it was ever published (#1289). */
+    internal val manifest: FillManifest? = null,
+    internal val published: Boolean = false,
+    /** The stored retention facts, for a binding made by an instance that did not run the execution. */
+    internal val retained: ResultAttribution? = null,
 ) {
     /** True when the stored result holds more rows than the inline first page carries. */
     val hasMore: Boolean get() = totalRows > firstPage.size
@@ -235,6 +240,8 @@ data class ReusableFillWrite(
     val reference: ResultReference.Reusable,
     val retention: ResolvedResultRetention,
     val generations: Map<String, Long>,
+    /** The attempt the fill belongs to; stored in its header and compared before it is published or served. */
+    val manifest: FillManifest,
 )
 
 /**

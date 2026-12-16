@@ -325,10 +325,12 @@ events |= set(re.findall(r"auth\.[a-z_]+(?:\.[a-z_]+)*", enums_txt))
 # structured log events, and `parameter` is ALSO the error-code family of Pipeline Contract §13.20 (`parameter.evaluate.timeout`),
 # so a bare citation of an uncatalogued event fails check C. The §3.4 tables' test against the code is
 # ObservabilityEventCatalogParityTest (#439), which enforces the complete namespaces name-for-name; this regex only catalogs citations.
+# `result` joined at #1289 (§3.4AC), for the same reason: `result.fill_continued` and its siblings are structured log
+# events, and `result` is ALSO the error-code family of Pipeline Contract §13.10.
 obs_txt = texts.get("docs/observability.md", "")
 sec34 = re.search(r"^#### 3\.4A\b.*?(?=^### )", obs_txt, re.M | re.S)
 if sec34:
-    events |= set(re.findall(r"`((?:auth|datasource|mcp|endpoint|pipeline|mail|lake|scheduler|execution|dashboard|parameter)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)`", sec34.group(0)))
+    events |= set(re.findall(r"`((?:auth|datasource|mcp|endpoint|pipeline|mail|lake|scheduler|execution|dashboard|parameter|result)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)`", sec34.group(0)))
 # PERMISSIONS (#215). The auth.md §7.6 catalog's FIRST column defines every
 # `<functionality>.<permission>` name (`pipeline.read`, `workspace.members.manage`). They share
 # the error codes' domain words but are neither codes nor events, and the catalog is their one

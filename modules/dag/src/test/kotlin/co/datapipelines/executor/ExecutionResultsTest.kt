@@ -32,10 +32,13 @@ class ExecutionResultsTest {
     private val reader = ResultReader(caller, workspace, ResultReader.REST)
     private val origin = ResultRouteClaim("/orders/1", "GET", "endpoint:1")
     private val endpointReader = reader.copy(channel = ResultReader.ENDPOINT, route = origin)
+
+    /** What the primary says about the content, asked around every read. */
+    private var authority: () -> FillAuthority = { FillAuthority.SERVABLE }
     private val results = results()
 
     private fun results(config: ResultConfig = ResultConfig()) =
-        ExecutionResults(store, bindings, ResultRetentionPolicy(config, clock), policy, clock = clock)
+        ExecutionResults(store, bindings, ResultRetentionPolicy(config, clock), policy, clock = clock, fills = { authority() })
 
     @Test
     fun `a bound execution is read by its binding and a legacy one by its own id`() {
@@ -113,6 +116,46 @@ class ExecutionResultsTest {
             results.describe(executionId, endpointReader.copy(route = origin.copy(normalizedRoute = "/orders/2")))
         }.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
         verify(exactly = 0) { store.describe(any(), any()) }
+    }
+
+    @Test
+    fun `shared content is withheld without the primary's proof, and a removed one reads as expired`() {
+        bound(fill)
+        every { store.page(fill, 0, 10) } returns page()
+
+        authority = { FillAuthority.GONE }
+        results.page(executionId, reader, 0, 10).shouldBeNull()
+        val unproven = listOf({ FillAuthority.UNPROVEN }, { throw QueryTimeoutException("primary down at 10.0.0.9") })
+        unproven.forEach { answer ->
+            authority = answer
+            val refused = shouldThrow<DatapipelinesException> { results.page(executionId, reader, 0, 10) }
+            refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+            refused.details["reason"] shouldBe "authority_unavailable"
+            (refused.message + refused.details) shouldNotContain "10.0.0.9"
+        }
+        verify(exactly = 0) { store.page(any(), any(), any()) }
+    }
+
+    @Test
+    fun `content that is removed while it is read is not delivered`() {
+        bound(fill)
+        var asked = 0
+        authority = { if (++asked == 1) FillAuthority.SERVABLE else FillAuthority.GONE }
+        every { store.page(fill, 0, 10) } returns page()
+
+        results.page(executionId, reader, 0, 10).shouldBeNull()
+        verify(exactly = 1) { store.page(fill, 0, 10) }
+    }
+
+    @Test
+    fun `an execution's own content needs no proof from the primary`() {
+        authority = { error("not asked") }
+        val own = ResultReference.ExecutionSpecific(executionId)
+        bound(own)
+        val page = page()
+        every { store.page(own, 0, 10) } returns page
+
+        results.page(executionId, reader, 0, 10) shouldBe page
     }
 
     @Test

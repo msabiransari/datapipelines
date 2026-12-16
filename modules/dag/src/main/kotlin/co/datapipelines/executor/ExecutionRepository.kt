@@ -246,45 +246,61 @@ class ExecutionRepository(
     private val sweepJdbc: NamedParameterJdbcTemplate =
         BoundedJdbc.bounded(jdbc, sweepStatementTimeoutSeconds, "sweepStatementTimeoutSeconds")
 
-    /** Inserts the `RUNNING` row at execution start. */
+    /**
+     * Inserts the `RUNNING` row at execution start. [admission] (#1289) runs in the same transaction, after the insert:
+     * the execution and its place in line for a shared result exist together or not at all.
+     */
     fun create(
         record: ExecutionRecord,
         protectIdentity: Boolean = false,
+        admission: ExecutionAdmission? = null,
     ): ExecutionRecord =
         IdentityStatementScope.aroundJdbc(protectIdentity) {
-            lifecycleJdbc.update(
-                """
-                INSERT INTO pipeline_executions (
-                    execution_id, pipeline_id, pipeline_version, status, parameters_json,
-                    executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
-                    parent_execution_id, parent_node_id, root_execution_id, result_reference_required, result_access_json
-                ) VALUES (
-                    :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
-                    :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
-                    :parentExecutionId, :parentNodeId, :rootExecutionId, :resultReferenceRequired, CAST(:resultAccessJson AS jsonb)
-                )
-                """.trimIndent(),
-                mapOf(
-                    "executionId" to record.executionId,
-                    "pipelineId" to record.pipelineId,
-                    "pipelineVersion" to record.pipelineVersion,
-                    "status" to record.status.name,
-                    "parametersJson" to record.parametersJson,
-                    "executedBy" to record.executedBy,
-                    "executedByKeyKind" to record.executedByKeyKind?.wire,
-                    "triggeredVia" to record.triggeredVia.name,
-                    "correlationId" to record.correlationId,
-                    "startedAt" to java.sql.Timestamp.from(record.startedAt),
-                    "parentExecutionId" to record.parentExecutionId,
-                    "parentNodeId" to record.parentNodeId,
-                    // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
-                    "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
-                    "resultReferenceRequired" to record.resultReferenceRequired,
-                    "resultAccessJson" to record.resultAccess?.let(ExecutorJson::write),
-                ),
-            )
+            if (admission == null) {
+                insert(record)
+            } else {
+                val transaction = requireNotNull(terminalTransaction) { "an admission needs a DataSource" }
+                transaction.executeWithoutResult {
+                    insert(record)
+                    admission.admit(record.executionId)
+                }
+            }
             record
         }
+
+    private fun insert(record: ExecutionRecord) {
+        lifecycleJdbc.update(
+            """
+            INSERT INTO pipeline_executions (
+                execution_id, pipeline_id, pipeline_version, status, parameters_json,
+                executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
+                parent_execution_id, parent_node_id, root_execution_id, result_reference_required, result_access_json
+            ) VALUES (
+                :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
+                :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
+                :parentExecutionId, :parentNodeId, :rootExecutionId, :resultReferenceRequired, CAST(:resultAccessJson AS jsonb)
+            )
+            """.trimIndent(),
+            mapOf(
+                "executionId" to record.executionId,
+                "pipelineId" to record.pipelineId,
+                "pipelineVersion" to record.pipelineVersion,
+                "status" to record.status.name,
+                "parametersJson" to record.parametersJson,
+                "executedBy" to record.executedBy,
+                "executedByKeyKind" to record.executedByKeyKind?.wire,
+                "triggeredVia" to record.triggeredVia.name,
+                "correlationId" to record.correlationId,
+                "startedAt" to java.sql.Timestamp.from(record.startedAt),
+                "parentExecutionId" to record.parentExecutionId,
+                "parentNodeId" to record.parentNodeId,
+                // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
+                "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
+                "resultReferenceRequired" to record.resultReferenceRequired,
+                "resultAccessJson" to record.resultAccess?.let(ExecutorJson::write),
+            ),
+        )
+    }
 
     /**
      * The single terminal UPDATE: status, timings, stats, the resolved Context and — when the
@@ -866,6 +882,7 @@ class ExecutionRepository(
                        result_unavailable = result_unavailable OR commit_confirmed_at IS NOT NULL
                  WHERE status = 'RUNNING' AND NOT settlement_pending
                    AND $STALE_PREDICATE
+                   AND $NOT_WAITING
                 RETURNING execution_id, status
                 """.trimIndent(),
                 params,
@@ -912,6 +929,11 @@ class ExecutionRepository(
         /** The two abandonment conditions of the crash sweep (108 §D), shared by its three branches. */
         const val STALE_PREDICATE =
             "(heartbeat_at < :heartbeatOlderThan OR (heartbeat_at IS NULL AND started_at < :olderThan))"
+
+        /** #1289 — an execution still waiting for a shared result, inside its deadline, is not abandoned. */
+        const val NOT_WAITING =
+            "NOT EXISTS (SELECT 1 FROM result_waiters w WHERE w.execution_id = pipeline_executions.execution_id " +
+                "AND w.state = 'WAITING' AND w.deadline > clock_timestamp())"
 
         val SELECT_COLUMNS =
             """

@@ -24,13 +24,6 @@ class NodeStatsCollector {
     /** Whether this execution has emitted node history that a result hit must preserve. */
     fun hasRecordedNodes(): Boolean = startedAt.isNotEmpty() || outcomes.isNotEmpty()
 
-    /** Starts a new computation attempt after every node in the earlier attempt has finished. */
-    internal fun reset() {
-        startedAt.clear()
-        outcomes.clear()
-        rowsSoFar.clear()
-    }
-
     /** Records that [nodeId] began executing (its `node_started` moment). */
     fun started(
         nodeId: String,

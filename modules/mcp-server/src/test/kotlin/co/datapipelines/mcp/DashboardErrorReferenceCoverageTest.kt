@@ -309,6 +309,10 @@ class DashboardErrorReferenceCoverageTest {
             "ResultFailureSanitizer" to
                 DELEGATED_EXECUTION +
                 " (ResultStore's caller-write sanitization; dashboard sources stream via directSink and never write caller results)",
+            "ResultRestoreGuard" to
+                DELEGATED_EXECUTION +
+                " (the shared-computation coordinator's authority over the result store; dashboard sources stream via " +
+                "directSink and never share a result, so no refresh asks it)",
             "TypeMappingWarning" to
                 "ExecuteRequest names the type; its two type_mapping codes are execution WARNINGS on the execution's " +
                 "own events, never a refusal and never a stream frame",

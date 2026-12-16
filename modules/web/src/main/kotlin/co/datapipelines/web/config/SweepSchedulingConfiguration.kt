@@ -4,6 +4,7 @@ import co.datapipelines.executor.ExecutionProgress
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutorMetrics
 import co.datapipelines.executor.JdbcExecutionProgress
+import co.datapipelines.executor.ResultWaiterRecovery
 import co.datapipelines.executor.StaleExecutionSweeper
 import co.datapipelines.web.sse.SseJson
 import io.micrometer.core.instrument.MeterRegistry
@@ -109,6 +110,7 @@ class SweepSchedulingConfiguration {
         properties: ExecutionsProperties,
         executor: ExecutorProperties,
         meterRegistry: MeterRegistry,
+        waiters: org.springframework.beans.factory.ObjectProvider<ResultWaiterRecovery>,
     ): StaleExecutionSweeper =
         StaleExecutionSweeper(
             executions,
@@ -118,6 +120,8 @@ class SweepSchedulingConfiguration {
             Duration.ofSeconds(executor.heartbeatSeconds),
             // #326 — every failed tick counted (`job=stale_sweep`), a cancel at the statement bound included.
             meterRegistry,
+            // #1289 — executions that wait for a shared result are settled by their attempt first; a slice has none.
+            waiters.ifAvailable,
         )
 
     @Bean

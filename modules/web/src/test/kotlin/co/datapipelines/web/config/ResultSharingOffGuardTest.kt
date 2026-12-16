@@ -42,8 +42,11 @@ class ResultSharingOffGuardTest {
     private companion object {
         const val SCANNED_AT_LEAST = 500
 
-        /** The port as a supertype: after a colon or a comma, and followed by a body, another supertype or a delegate. */
+        /**
+         * The port as a supertype: after a spaced colon (ktlint keeps the space there and refuses it before a parameter's
+         * type) or a comma, and followed by a body, another supertype or a delegate.
+         */
         val IMPLEMENTS =
-            Regex("""(?:object|class)[^={}]*[:,]\s*(?:[\w.]+\.)?ResultSharingProvider\s*(?:\{|,|by\b|$)""", RegexOption.MULTILINE)
+            Regex("""(?:object|class)[^={}]*(?:\s:|,)\s*(?:[\w.]+\.)?ResultSharingProvider\s*(?:\{|,|by\b|$)""", RegexOption.MULTILINE)
     }
 }

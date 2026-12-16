@@ -24,6 +24,11 @@ import java.time.Instant
  * updates zero rows. A lock would buy nothing but a new failure mode, so none exists — the
  * next reader reaching for one should re-read this paragraph first.
  *
+ * ## Executions that wait for a shared result (#1289)
+ * Such a row computes nothing itself, so a missed heartbeat says little about it: its result may be computed, or already
+ * finished, on another replica. [ResultWaiterRecovery] settles each one by the attempt it is assigned to first, and the
+ * `UPDATE` then passes over every row whose waiter is still unsettled and inside its deadline.
+ *
  * ## The DELETE-on-a-stale-row secondary failure (ARCH-AUDIT M2, C3)
  * `DELETE /executions/{id}` against a stale `RUNNING` row writes a Redis cancellation flag no
  * live instance polls and returns 204 — a silent no-op. The sweep closes that window **by
@@ -51,6 +56,8 @@ class StaleExecutionSweeper(
     private val heartbeatInterval: Duration,
     /** The failed-tick counter's registry; null (every direct construction, tests) counts nothing. */
     metrics: MeterRegistry? = null,
+    /** #1289 — settles executions that wait for a shared result before the sweep looks at them; null without one. */
+    private val waiters: ResultWaiterRecovery? = null,
 ) {
     private val failedTicks: Counter? =
         metrics?.let { registry ->
@@ -85,6 +92,7 @@ class StaleExecutionSweeper(
      */
     @Suppress("SwallowedException")
     fun sweepOnce(): Int {
+        waiters?.reconcileOnce()
         val now = Instant.now()
         val cutoff = now.minus(staleTimeout)
         val heartbeatCutoff = now.minus(heartbeatInterval.multipliedBy(MISSED_BEATS))
