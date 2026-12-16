@@ -190,15 +190,16 @@ class ResultCursorTest {
                 ColumnSchema("total", LogicalType.BIGDECIMAL, 18, 2),
                 ColumnSchema("note", LogicalType.STRING),
             )
+        val pagedCursor = ResultCursor(executions, ownedResults(resultStore), ResultConfig(pageSizeRows = 2, pageMaxRows = 2), metrics)
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
         every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, schema, emptyList(), 3, 100, expires)
-        every { resultStore.page(key, 0L, 10) } returns
-            ResultPage(schema, listOf(listOf(1, "12345.67", "a,b"), listOf(2, "9.10", null)), 0L, 10, 3, expires)
-        every { resultStore.page(key, 2L, 10) } returns
-            ResultPage(schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 10, 3, expires)
+        every { resultStore.page(key, 0L, 2) } returns
+            ResultPage(schema, listOf(listOf(1, "12345.67", "a,b"), listOf(2, "9.10", null)), 0L, 2, 3, expires)
+        every { resultStore.page(key, 2L, 2) } returns
+            ResultPage(schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 2, 3, expires)
 
         val out = ByteArrayOutputStream()
-        cursor.openCsv(cursor.readable(executionId, principal())).writeTo(out)
+        pagedCursor.openCsv(pagedCursor.readable(executionId, principal())).writeTo(out)
 
         out.toString(Charsets.UTF_8) shouldBe
             "customer_id,total,note\n1,12345.67,\"a,b\"\n2,9.10,\n3,1.00,\"say \"\"hi\"\"\"\n"

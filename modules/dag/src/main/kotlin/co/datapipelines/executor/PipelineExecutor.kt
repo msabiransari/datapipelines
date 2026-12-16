@@ -1388,9 +1388,22 @@ class PipelineExecutor(
     private suspend fun resolveStoredResult(
         run: ExecutionRun,
         resultRef: ResultReference,
-    ): StoredResultView =
-        resultCall(run) { resultStore.verifyComplete(resultRef, run.request.resultPageRows) }
-            ?: throw ResultFailureSanitizer.unavailable(run.executionId, "content_unreadable")
+    ): StoredResultView {
+        val view = resultCall(run) { resultStore.verifyComplete(resultRef, run.request.resultPageRows) }
+        if (view != null) return view
+        val error = ResultFailureSanitizer.unavailable(run.executionId, "content_unreadable")
+        if (!run.stats.hasRecordedNodes()) throw error
+        val callerId = run.plan.callerNodeId ?: ""
+        val record =
+            MappedError(
+                code = error.code,
+                message = error.message.orEmpty(),
+                details = error.details,
+                node = run.plan.callerNodeId?.let { NodeErrorContext.of(run.plan.dag.node(it)) },
+                exception = null,
+            )
+        throw NodeExecutionException(callerId, error.code, error.details, error, record)
+    }
 
     private suspend fun failWithNode(
         run: ExecutionRun,
