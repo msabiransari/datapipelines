@@ -70,7 +70,10 @@ class ResultReferencesContractTest {
         b.path("expires_at").asText() shouldBe a.path("expires_at").asText()
         scenario.locator(second) shouldBe scenario.locator(first)
         withClue("one expiry for both bindings") {
-            scenario.rows("SELECT DISTINCT expires_at FROM execution_result_references WHERE execution_id IN ('$first', '$second')") shouldHaveSize 1
+            scenario.rows(
+                "SELECT DISTINCT expires_at FROM execution_result_references WHERE execution_id IN ('$first', '$second')",
+            ) shouldHaveSize
+                1
         }
         scenario.locator(first) shouldStartWith "dp:cache:{"
 
