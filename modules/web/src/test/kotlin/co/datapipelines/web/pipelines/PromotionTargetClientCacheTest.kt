@@ -454,11 +454,6 @@ class PromotionTargetClientCacheTest {
                     PromotionSourceReads(
                         stored,
                         walk,
-                        pipelines,
-                        templates,
-                        sets,
-                        visualizations,
-                        dashboards,
                         StatementCeiling.NONE,
                     ),
                 payloads = payloads,

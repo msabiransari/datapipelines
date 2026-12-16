@@ -1,47 +1,25 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
-import co.datapipelines.application.promotion.DashboardPromotableFamily
-import co.datapipelines.application.promotion.EndpointPromotableFamily
-import co.datapipelines.application.promotion.ParameterSetPromotableFamily
-import co.datapipelines.application.promotion.PipelinePromotableFamily
 import co.datapipelines.application.promotion.StandardVersionedAdapter
-import co.datapipelines.application.promotion.TemplatePromotableFamily
-import co.datapipelines.application.promotion.VisualizationPromotableFamily
 import co.datapipelines.dependencies.CodecLimits
-import co.datapipelines.dependencies.ExtensionReleaseWrite
-import co.datapipelines.dependencies.ExtensionStorageBridge
 import co.datapipelines.dependencies.FamilyKey
-import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OwnerScope
-import co.datapipelines.dependencies.PointerState
 import co.datapipelines.dependencies.PromotableExtensionTestSpi
 import co.datapipelines.dependencies.PromotableFamily
-import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.SaveContext
-import co.datapipelines.dependencies.SaveOutcome
 import co.datapipelines.dependencies.ScopedObjectKey
-import co.datapipelines.dependencies.StoredObjectSummary
-import co.datapipelines.dependencies.StoredPointerState
-import co.datapipelines.dependencies.StoredReleaseSummary
 import co.datapipelines.dependencies.StoredVersionState
-import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineErrorCodes
-import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.release.StoredReleaseRow
-import co.datapipelines.templates.TemplateRepository
-import co.datapipelines.visualization.DashboardRepository
-import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.api.ApiException
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldNotBeEmpty
-import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.mockk.mockk
@@ -50,201 +28,271 @@ import java.util.ServiceLoader
 import java.util.UUID
 
 /**
- * #1290 P01a A4 — generic SPI-driven extension harness in `:modules:web`.
- *
- * Imports ZERO types from any test-extension module. Discovers every test extension purely through
- * [ServiceLoader] for [PromotableExtensionTestSpi] and proves it plugs into [PromotableFamilyRegistry],
- * [FamilyRegistry], [StandardVersionedAdapter], [PromotableView], [PromotionOrder], and [PromotionWireBridge]
- * without editing a single line of shared promotion code.
+ * #1290 P01a A4 / D2 — every extension family on the test classpath, through the REAL promotion engine over PostgreSQL
+ * ([PromotionEngineRig]): inventory rows and labels read from registered storage, a plan walked over the real dependency
+ * graph, generic steps built by the sender and saved by the receiver. No row, no planned object and no step is built by hand
+ * here, and no type of an extension module is named: the families arrive through [PromotableExtensionTestSpi].
  */
 class PromotionExtensionHarnessTest {
-    private val workspace = OwnerScope.Workspace(UUID.fromString("00000000-0000-0000-0000-000000000701"))
-    private val actorId = UUID.fromString("00000000-0000-0000-0000-000000000702")
+    private class Scene(
+        spi: PromotableExtensionTestSpi,
+    ) {
+        val rig = PromotionEngineRig(spi)
+        val family = spi.declaration().key
+        val spec = spi.fixtureSpec()
+        val pipelineId: UUID = rig.releasePipeline(spec.sampleRecords.first().pinnedPipelineName, RELEASED_PIPELINES)
+        val warehouse =
+            spec.sampleRecords
+                .first()
+                .localRequirement.name
+        val key = spec.ambiguousKeyPair.first
+        val other = spec.ambiguousKeyPair.second
 
-    @Test
-    fun `discovered extension family registers, lists with label, separates ambiguous keys and orders after dependencies`() {
-        val spis = loadSpis()
-        for (spi in spis) {
-            val decl = spi.declaration()
-            val bridge = InMemoryExtensionBridge(decl.key)
-            val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(bridge))
-            val graphDescriptor = spi.createGraphDescriptor(bridge)
-            val registry = assembleWithExtension(decl, family, graphDescriptor)
+        @Suppress("UNCHECKED_CAST")
+        val typed = rig.extension as PromotableFamily<Any>
+        val storage = checkNotNull(typed.storage)
 
-            registry.portableKeys shouldContain decl.key
-            val registered = registry.descriptor(decl.key).shouldNotBeNull()
-            registered.label shouldBe decl.label
-            registered.rank shouldBe decl.rank
+        init {
+            rig.registerDatasource(warehouse)
+            rig.grantDatasource(warehouse, rig.source)
+            val context = SaveContext(OwnerScope.Workspace(rig.source), rig.actor)
+            spec.sampleRecords.forEach { record ->
+                val definition = typed.decode(pinned(record.payloadBytes), record.formatVersion)
+                storage.saveRelease(context, definition, typed.digest(definition, record.formatVersion))
+                storage.setPointerIfNone(context.scope, typed.identity(context.scope, definition), record.version)
+            }
+            rig.bridge.inserts.set(0)
+            rig.bridge.prechecks.set(0)
+        }
 
-            val spec = spi.fixtureSpec()
-            val (ambigA, ambigB) = spec.ambiguousKeyPair
-            (ambigA != ambigB) shouldBe true
-            (ambigA.encode() != ambigB.encode()) shouldBe true
+        /** A fixture record names a placeholder pipeline hash: the released pipeline's own hash takes its place. */
+        private fun pinned(payload: ByteArray): ByteArray {
+            val hash =
+                checkNotNull(
+                    rig.jdbc.queryForObject(
+                        "SELECT body_hash FROM pipeline_versions WHERE pipeline_id = :id AND version = :version",
+                        mapOf("id" to pipelineId, "version" to spec.sampleRecords.first().pinnedPipelineVersion),
+                        String::class.java,
+                    ),
+                )
+            return payload.decodeToString().replace(PLACEHOLDER_HASH, hash).encodeToByteArray()
+        }
 
-            seedAndVerifySaves(family, spec)
-            verifyListingAndAmbiguousKeySeparation(registry, family, spec)
-            verifyDependencyFirstOrderingAndWirePreflight(registry, decl, spec)
+        /** Both ambiguous objects, ticked by their encoded keys. */
+        fun planned(): PromotionPlan = rig.plan(mapOf(family to listOf(key.encode(), other.encode())))
+
+        fun stored(
+            logical: LogicalObjectKey,
+            version: Int,
+        ): StoredVersionState? {
+            val scope = OwnerScope.Workspace(rig.target)
+            return storage.findStoredVersion(scope, ScopedObjectKey(scope, logical), version)
+        }
+
+        fun pointer(logical: LogicalObjectKey): Int? {
+            val scope = OwnerScope.Workspace(rig.target)
+            return storage.findPointer(scope, ScopedObjectKey(scope, logical))?.currentVersion
         }
     }
 
     @Test
-    fun `discovered extension family enforces bounded codec, rejects local fields and corrupt digests, and fails missing registration`() {
-        val spis = loadSpis()
-        for (spi in spis) {
-            val decl = spi.declaration()
-            val bridge = InMemoryExtensionBridge(decl.key)
-            val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(bridge))
+    fun `registered storage lists two ambiguous keys as two rows under the family's own labels`() {
+        forEachExtension { scene ->
+            val view = scene.rig.view()
+
+            view.familyLabels[scene.family] shouldBe scene.typed.descriptor.label
+            view.familyPluralLabels[scene.family] shouldBe scene.typed.descriptor.pluralLabel
+            val rows = view.candidates(scene.family)
+            rows.map { LogicalObjectKey(it.keyComponents) } shouldContainExactlyInAnyOrder listOf(scene.key, scene.other)
+            rows.map { it.familyLabel }.toSet() shouldBe setOf(scene.typed.descriptor.label)
+        }
+    }
+
+    @Test
+    fun `a target without the datasource refuses the plan and with it the pinned pipeline travels first, only to its pinned release`() {
+        forEachExtension { scene ->
+            val refused = shouldThrow<ApiException> { scene.planned() }
+            refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES
+            refused.message shouldContain scene.warehouse
+
+            scene.rig.grantDatasource(scene.warehouse, scene.rig.target)
+            val plan = scene.planned()
+
+            plan.steps.map { it.family } shouldContainExactly listOf(FamilyKey.PIPELINE, scene.family, scene.family)
+            val pinnedVersion =
+                scene.spec.sampleRecords
+                    .first()
+                    .pinnedPipelineVersion
+            plan.steps
+                .first()
+                .releases
+                .map { it.id to it.version } shouldContainExactly (1..pinnedVersion).map { scene.pipelineId.toString() to it }
+            val pins = plan.steps.drop(1).flatMap { step -> step.releases.flatMap { it.pins } }
+            pins.map { Triple(it.family, it.id, it.version) }.toSet() shouldBe
+                setOf(Triple(FamilyKey.PIPELINE, scene.pipelineId.toString(), pinnedVersion))
+            pins.map { it.bodyHash }.toSet() shouldBe
+                setOf(
+                    plan.steps
+                        .first()
+                        .releases
+                        .last()
+                        .bodyHash,
+                )
+
+            val preflight = shouldThrow<ApiException> { PromotionWireBridge.requireWireRepresentable(plan) }
+            preflight.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+            preflight.message shouldContain scene.family.wire
+        }
+    }
+
+    @Test
+    fun `the sender's generic steps install once, keep the sticky pointer, replay without a write and refuse drift`() {
+        forEachExtension { scene ->
+            scene.rig.grantDatasource(scene.warehouse, scene.rig.target)
+            val steps = scene.rig.stepsOf(scene.planned())
+            scene.rig.forgetSourcePipelines()
+            val receiver = scene.rig.receiver
+
+            // The family's releases one step each: a first install serves what it installs, a later release moves nothing.
+            val sent = steps.flatMap { if (it.family == scene.family) singles(it) else listOf(it) }
+            val objects = sent.flatMap { receiver.applyGenericStep(it, scene.rig.peer).objects.orEmpty() }
+            withClue("$objects") {
+                objects.filter { it.family == scene.family.wire }.groupBy({ it.id }, { it.objectCreated to it.servingVersion }) shouldBe
+                    mapOf(
+                        scene.key.encode() to listOf(true to FIRST, false to FIRST),
+                        scene.other.encode() to listOf(true to FIRST),
+                    )
+            }
+            listOf(FIRST, SECOND).map { scene.stored(scene.key, it)?.released } shouldBe listOf(true, true)
+            scene.pointer(scene.key) shouldBe FIRST
+            audited(scene.rig, steps.first().runId) shouldBe sent.size
+
+            val replayed = steps.single { it.family == scene.family && it.entries.first().key == scene.key }
+            scene.rig.bridge.inserts
+                .set(0)
+            scene.rig.bridge.prechecks
+                .set(0)
+            val again =
+                receiver
+                    .applyGenericStep(replayed, scene.rig.peer)
+                    .objects
+                    .orEmpty()
+                    .single()
+            again.objectCreated shouldBe false
+            again.servingVersion shouldBe FIRST
+            again.outcomes.map { it.outcome }.toSet() shouldBe setOf(PromotionWire.AppliedOutcome.UNCHANGED)
+            withClue("an identical replay asks the family for neither a precheck nor an insert") {
+                (
+                    scene.rig.bridge.inserts
+                        .get() to
+                        scene.rig.bridge.prechecks
+                            .get()
+                ) shouldBe (0 to 0)
+            }
+
+            verifyDriftIsRefused(scene, replayed)
+        }
+    }
+
+    private fun singles(step: GenericPromotionStep) = step.entries.map { step.copy(entries = listOf(it)) }
+
+    /** The same number with another body and that body's own hash: refused by the family's conflict, the stored row unchanged. */
+    private fun verifyDriftIsRefused(
+        scene: Scene,
+        step: GenericPromotionStep,
+    ) {
+        val before = listOf(FIRST, SECOND).map { scene.stored(scene.key, it) }
+        val first = step.entries.first()
+        val changed = first.payloadBytes.decodeToString().replace(""""display_name":"""", """"display_name":"Changed """)
+        val definition = scene.typed.decode(changed.encodeToByteArray(), first.formatVersion)
+        val drifted =
+            first.copy(
+                bodyHash = scene.typed.digest(definition, first.formatVersion),
+                payloadBytes = scene.typed.encode(definition, first.formatVersion),
+            )
+        (drifted.bodyHash == first.bodyHash) shouldBe false
+
+        val refused =
+            shouldThrow<ApiException> {
+                scene.rig.receiver.applyGenericStep(step.copy(entries = listOf(drifted)), scene.rig.peer)
+            }
+
+        refused.code shouldBe scene.typed.descriptor.conflictCode()
+        listOf(FIRST, SECOND).map { scene.stored(scene.key, it) } shouldBe before
+        scene.pointer(scene.key) shouldBe FIRST
+        scene.rig.bridge.inserts
+            .get() shouldBe 0
+    }
+
+    @Test
+    fun `a generic step is refused before any write - corrupt hash, unknown format, local family, missing datasource, undeclared pins`() {
+        forEachExtension { scene ->
+            scene.rig.grantDatasource(scene.warehouse, scene.rig.target)
+            val steps = scene.rig.stepsOf(scene.planned())
+            scene.rig.forgetSourcePipelines()
+            val step = steps.last { it.family == scene.family }
+            val entry = step.entries.first()
+            val prefix = scene.typed.descriptor.errorPrefix
+
+            fun refusal(sent: GenericPromotionStep): String =
+                shouldThrow<ApiException> { scene.rig.receiver.applyGenericStep(sent, scene.rig.peer) }.code
+
+            refusal(step.copy(entries = listOf(entry.copy(bodyHash = "f".repeat(HASH_LENGTH))))) shouldBe "$prefix.promotion.hash_mismatch"
+            refusal(step.copy(formatVersion = scene.spec.unsupportedFormatVersion)) shouldBe
+                PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+            refusal(step.copy(family = FamilyKey.DATASOURCE)) shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+            refusal(step.copy(entries = emptyList())) shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+            refusal(step.copy(runId = "run-1")) shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+            refusal(step.copy(entries = listOf(entry.copy(pins = emptyList())))) shouldBe
+                PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+            refusal(step.copy(entries = listOf(entry.copy(version = entry.version + 1)))) shouldBe
+                PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+            withClue("its pipeline has not arrived: the pinning family's own missing-dependency refusal") {
+                refusal(step) shouldBe "$prefix.release.dependency_not_released"
+            }
+            scene.rig.jdbc.update("DELETE FROM datasource_workspaces WHERE workspace_id = :ws", mapOf("ws" to scene.rig.target))
+            refusal(step) shouldBe PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES
+
+            withClue("nothing was stored, and no refused step left an audit row") {
+                scene.rig.bridge.inserts
+                    .get() shouldBe 0
+                audited(scene.rig, step.runId) shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `an extension's codec keeps its bounds and its registration is checked one to one`() {
+        loadSpis().forEach { spi ->
+            val declaration = spi.declaration()
+            val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(InMemoryExtensionBridge(declaration.key)))
             val spec = spi.fixtureSpec()
             val first = spec.sampleRecords.first()
-
             verifyCodecAndSecurityBounds(family, first.payloadBytes, first.formatVersion, spec)
 
-            // Duplicate or missing provider fails startup assembly loudly.
+            val builtIns = BuiltInPromotableFamilies.readOnlyRegistry(mockk(), mockk(), mockk(), mockk(), mockk(), mockk()).all
             shouldThrow<IllegalArgumentException> {
-                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL + decl, builtInProviders(), emptyList())
+                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL + declaration, builtIns)
             }.message shouldContain "declared family missing provider"
             shouldThrow<IllegalArgumentException> {
-                PromotableFamilyRegistry.assemble(
-                    BuiltInPromotableFamilies.ALL + decl + decl,
-                    builtInProviders() + family,
-                    emptyList(),
-                )
+                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL + declaration + declaration, builtIns + family)
             }.message shouldContain "duplicate family declaration"
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun seedAndVerifySaves(
-        family: PromotableFamily<*>,
-        spec: co.datapipelines.dependencies.ExtensionFixtureSpec,
-    ) {
-        val typed = family as PromotableFamily<Any>
-        val port = typed.storage.shouldNotBeNull()
-        val ctx = SaveContext(workspace, actorId)
+    private fun forEachExtension(check: (Scene) -> Unit) = loadSpis().forEach { check(Scene(it)) }
 
-        for (record in spec.sampleRecords) {
-            val def = typed.decode(record.payloadBytes, record.formatVersion)
-            typed.digest(def, record.formatVersion) shouldBe record.expectedBodyHash
-            typed.pins(workspace, def).any { it.family == FamilyKey.PIPELINE && it.version == record.pinnedPipelineVersion } shouldBe true
-            typed.requirements(workspace, def) shouldContain record.localRequirement
-            typed.impact(workspace, def).uncertain shouldBe true
-            typed.activation(workspace, def).requiresApproval shouldBe true
-
-            val added = port.saveRelease(ctx, def, record.expectedBodyHash)
-            (added is SaveOutcome.Added) shouldBe true
-            port.setPointerIfNone(workspace, typed.identity(workspace, def), record.version)
-
-            // Idempotent replay with same hash is Unchanged.
-            val replay = port.saveRelease(ctx, def, record.expectedBodyHash)
-            (replay is SaveOutcome.Unchanged) shouldBe true
-
-            // Drift conflict with mismatched hash is refused without overwriting.
-            val conflict = port.saveRelease(ctx, def, "f".repeat(64))
-            (conflict is SaveOutcome.Conflict) shouldBe true
-        }
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun verifyListingAndAmbiguousKeySeparation(
-        registry: PromotableFamilyRegistry,
-        family: PromotableFamily<*>,
-        spec: co.datapipelines.dependencies.ExtensionFixtureSpec,
-    ) {
-        val typed = family as PromotableFamily<Any>
-        val port = typed.storage.shouldNotBeNull()
-        val listedObjects = port.listStoredObjects(workspace)
-        val listedKeys = listedObjects.map { it.key.key }
-        listedKeys shouldContain spec.ambiguousKeyPair.first
-        listedKeys shouldContain spec.ambiguousKeyPair.second
-
-        val storedRows =
-            listedObjects.map { obj ->
-                StoredReleaseRow(
-                    id = obj.key.key.encode(),
-                    name = obj.name,
-                    displayName = obj.displayName,
-                    newestVersion = obj.newestVersion,
-                    newestHash = obj.newestHash,
-                    pointer = StoredReleaseRow.POINTER_RELEASE,
-                    currentVersion = obj.currentVersion,
-                    keyComponents = obj.key.key.components,
-                )
-            }
-        val sourceProjection =
-            PromotionStoredReleases.Projection(
-                byFamily = mapOf(family.descriptor.key to storedRows),
-                endpoints = emptyList(),
-            )
-        val emptyTarget =
-            PromotionWireBridge.fromProjection(
-                deployment = "prod",
-                authoringEnabled = false,
-                workspace = "default",
-                datasources = emptyList(),
-                byFamily = emptyMap(),
-                supportedFamilies = registry.portableKeys.toSet(),
-            )
-        val view = PromotableView.of(sourceProjection, emptyTarget, registry)
-        view.familyLabels[family.descriptor.key] shouldBe family.descriptor.label
-        view.familyPluralLabels[family.descriptor.key] shouldBe family.descriptor.pluralLabel
-        val candidates = view.candidates(family.descriptor.key)
-        candidates.map { LogicalObjectKey(it.keyComponents) } shouldContain spec.ambiguousKeyPair.first
-        candidates.map { LogicalObjectKey(it.keyComponents) } shouldContain spec.ambiguousKeyPair.second
-        candidates.all { it.familyLabel == family.descriptor.label } shouldBe true
-    }
-
-    private fun verifyDependencyFirstOrderingAndWirePreflight(
-        registry: PromotableFamilyRegistry,
-        decl: PromotableFamilyDescriptor,
-        spec: co.datapipelines.dependencies.ExtensionFixtureSpec,
-    ) {
-        val first = spec.sampleRecords.first()
-        val pipelineObj =
-            PromotionOrder.PlannedObjectReleases(
-                family = FamilyKey.PIPELINE,
-                id = "pipe-1",
-                name = first.pinnedPipelineName,
-                releases =
-                    listOf(
-                        PlannedRelease("pipe-1", first.pinnedPipelineVersion, "p".repeat(64), first.pinnedPipelineName, emptyList()),
-                    ),
-            )
-        val extObj =
-            PromotionOrder.PlannedObjectReleases(
-                family = decl.key,
-                id = first.key.encode(),
-                name = first.name,
-                releases =
-                    listOf(
-                        PlannedRelease(
-                            id = first.key.encode(),
-                            version = first.version,
-                            bodyHash = first.expectedBodyHash,
-                            name = first.name,
-                            pins =
-                                listOf(
-                                    PlannedPin(
-                                        family = FamilyKey.PIPELINE,
-                                        key = first.pinnedPipelineName,
-                                        version = first.pinnedPipelineVersion,
-                                        id = "pipe-1",
-                                        bodyHash = "p".repeat(64),
-                                    ),
-                                ),
-                        ),
-                    ),
-                rank = decl.rank,
-                keyComponents = first.key.components,
-            )
-
-        PromotionOrder.unorderable(listOf(extObj, pipelineObj), registry = registry).shouldBeNull()
-        val steps = PromotionOrder.steps(listOf(extObj, pipelineObj), registry = registry)
-        steps.map { it.family } shouldContainExactly listOf(FamilyKey.PIPELINE, decl.key)
-
-        val preflight = shouldThrow<ApiException> { PromotionWireBridge.requireWireRepresentable(PromotionPlan(steps)) }
-        preflight.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-        preflight.message shouldContain decl.key.wire
-    }
+    private fun audited(
+        rig: PromotionEngineRig,
+        runId: String,
+    ): Int =
+        checkNotNull(
+            rig.jdbc.queryForObject(
+                "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ->> 'run_id' = :run",
+                mapOf("run" to runId),
+                Int::class.java,
+            ),
+        )
 
     @Suppress("UNCHECKED_CAST")
     private fun verifyCodecAndSecurityBounds(
@@ -272,157 +320,17 @@ class PromotionExtensionHarnessTest {
         }
     }
 
-    private fun assembleWithExtension(
-        decl: PromotableFamilyDescriptor,
-        family: PromotableFamily<*>,
-        graphDescriptor: co.datapipelines.dependencies.FamilyDescriptor<*>,
-    ): PromotableFamilyRegistry {
-        val allGraphDescriptors = builtInGraphDescriptors() + graphDescriptor
-        val admitted = LinkedHashMap(FamilyKey.PRODUCTION).apply { put(decl.key, decl.capabilities) }
-        val graphRegistry = FamilyRegistry.assemble(allGraphDescriptors, admitted, label = "declared")
-        graphRegistry.keys shouldContain decl.key
-        return PromotableFamilyRegistry.assemble(
-            declarations = BuiltInPromotableFamilies.ALL + decl,
-            providers = builtInProviders() + family,
-            graphDescriptors = allGraphDescriptors,
-            requireBuiltIns = true,
-        )
-    }
-
-    private fun builtInGraphDescriptors(): List<co.datapipelines.dependencies.FamilyDescriptor<*>> =
-        BuiltInPromotableFamilies.ALL.map { desc ->
-            val provider = mockk<co.datapipelines.dependencies.DependencyProvider<Any>>(relaxed = true)
-            co.datapipelines.dependencies.FamilyDescriptor(
-                key = desc.key,
-                rootSelectors = setOf(co.datapipelines.dependencies.SelectorKind.EXACT_VERSION),
-                capabilities = desc.capabilities,
-                extractorSchemaVersion = 1,
-                provider = provider,
-                safeSummary = co.datapipelines.dependencies.FamilyDescriptor.NO_SAFE_SUMMARY,
-            )
-        }
-
-    private fun builtInProviders(): List<PromotableFamily<*>> {
-        val templates = mockk<TemplateRepository>(relaxed = true)
-        val parameterSets = mockk<ParameterSetRepository>(relaxed = true)
-        val pipelines = mockk<PipelineRepository>(relaxed = true)
-        val visualizations = mockk<VisualizationRepository>(relaxed = true)
-        val dashboards = mockk<DashboardRepository>(relaxed = true)
-        val endpoints = mockk<PublishedEndpointVersionRepository>(relaxed = true)
-        return listOf(
-            TemplatePromotableFamily(templates),
-            ParameterSetPromotableFamily(parameterSets, templates),
-            PipelinePromotableFamily(pipelines, templates),
-            VisualizationPromotableFamily(visualizations, templates, null),
-            DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, null),
-            EndpointPromotableFamily(endpoints, pipelines),
-        ) + BuiltInPromotableFamilies.localOnlyProviders()
-    }
-
     private fun loadSpis(): List<PromotableExtensionTestSpi> {
         val spis = ServiceLoader.load(PromotableExtensionTestSpi::class.java).toList()
         spis.shouldNotBeEmpty()
         return spis
     }
 
-    private class InMemoryExtensionBridge(
-        private val family: FamilyKey,
-    ) : ExtensionStorageBridge {
-        private data class StoredRow(
-            val name: String,
-            val displayName: String,
-            val version: Int,
-            val bodyHash: String,
-            val payloadBytes: ByteArray,
-        )
-
-        private val versions = linkedMapOf<ScopedObjectKey, MutableMap<Int, StoredRow>>()
-        private val pointers = linkedMapOf<ScopedObjectKey, Int>()
-
-        override fun listObjects(scope: OwnerScope): List<StoredObjectSummary> =
-            versions.entries
-                .filter { it.key.scope == scope && it.value.isNotEmpty() }
-                .sortedBy { it.key }
-                .map { (key, rows) ->
-                    val newest = rows.values.maxBy { it.version }
-                    val pointer = pointers[key]
-                    StoredObjectSummary(
-                        family = family,
-                        key = key,
-                        legacyId = key.key.encode(),
-                        name = newest.name,
-                        displayName = newest.displayName,
-                        newestVersion = newest.version,
-                        newestHash = newest.bodyHash,
-                        pointer = if (pointer != null) PointerState.RELEASE else PointerState.NONE,
-                        currentVersion = pointer,
-                    )
-                }
-
-        override fun listReleasedVersions(
-            scope: OwnerScope,
-            key: ScopedObjectKey,
-        ): List<StoredReleaseSummary> =
-            versions[key]
-                ?.values
-                ?.sortedBy { it.version }
-                ?.map { StoredReleaseSummary(it.version, it.bodyHash, it.name) }
-                .orEmpty()
-
-        override fun readReleasedBytes(
-            scope: OwnerScope,
-            key: ScopedObjectKey,
-            version: Int,
-        ): ByteArray? = versions[key]?.get(version)?.payloadBytes
-
-        override fun existsByName(
-            scope: OwnerScope,
-            name: String,
-        ): Boolean = versions.entries.any { (k, rows) -> k.scope == scope && rows.values.any { it.name == name } }
-
-        override fun findStoredVersion(
-            scope: OwnerScope,
-            key: ScopedObjectKey,
-            version: Int,
-        ): StoredVersionState? = versions[key]?.get(version)?.let { StoredVersionState(released = true, bodyHash = it.bodyHash) }
-
-        override fun findPointer(
-            scope: OwnerScope,
-            key: ScopedObjectKey,
-        ): StoredPointerState? = versions[key]?.let { StoredPointerState(pointers[key]) }
-
-        override fun resolvePinTarget(
-            scope: OwnerScope,
-            lookupKey: String,
-        ): ScopedObjectKey? =
-            versions.entries
-                .firstOrNull { (k, rows) ->
-                    k.scope == scope && (k.key.encode() == lookupKey || rows.values.any { it.name == lookupKey })
-                }?.key
-
-        override fun insertReleased(write: ExtensionReleaseWrite): Boolean {
-            val existing = versions[write.key]
-            val created = existing == null
-            val bucket = versions.getOrPut(write.key) { linkedMapOf() }
-            bucket[write.version] =
-                StoredRow(
-                    name = write.name,
-                    displayName = write.displayName,
-                    version = write.version,
-                    bodyHash = write.bodyHash,
-                    payloadBytes = write.payloadBytes.copyOf(),
-                )
-            return created
-        }
-
-        override fun setPointerIfNone(
-            scope: OwnerScope,
-            key: ScopedObjectKey,
-            version: Int,
-        ): Boolean {
-            if (pointers.containsKey(key)) return false
-            pointers[key] = version
-            return true
-        }
+    private companion object {
+        const val RELEASED_PIPELINES = 3
+        const val FIRST = 1
+        const val SECOND = 2
+        const val HASH_LENGTH = 64
+        val PLACEHOLDER_HASH = "1".repeat(HASH_LENGTH)
     }
 }

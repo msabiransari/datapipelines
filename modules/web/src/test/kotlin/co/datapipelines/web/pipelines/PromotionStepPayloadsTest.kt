@@ -1,6 +1,8 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -13,9 +15,6 @@ import co.datapipelines.templates.ScriptOutput
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.LogicalType
-import co.datapipelines.web.parameters.ParameterSetPromotion
-import co.datapipelines.web.visualizations.DashboardPromotion
-import co.datapipelines.web.visualizations.VisualizationPromotion
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -33,12 +32,7 @@ class PromotionStepPayloadsTest {
     private val templates = mockk<TemplateRepository>()
     private val payloads =
         PromotionStepPayloads(
-            pipelines,
-            templates,
-            mockk<ParameterSetPromotion>(),
-            mockk<VisualizationPromotion>(),
-            mockk<DashboardPromotion>(),
-            mockk<EndpointPromotion>(),
+            BuiltInPromotableFamilies.readOnlyRegistry(pipelines, templates, mockk(), mockk(), mockk(), mockk()),
         )
 
     /**
@@ -93,6 +87,8 @@ class PromotionStepPayloadsTest {
                 tests = emptyList(),
             )
 
+        every { templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any()) } returns "hash-xform"
+
         val entry =
             payloads.entryOf(
                 workspace,
@@ -114,6 +110,18 @@ class PromotionStepPayloadsTest {
         version: Int,
         callerOutput: String?,
     ) {
+        every { pipelines.findByIdAnyStatus(workspace, id) } returns
+            PipelineRecord(
+                id = id,
+                name = "acme/p$version",
+                displayName = "P$version",
+                description = "",
+                ownerId = UUID.randomUUID(),
+                currentVersion = version,
+                createdAt = EPOCH,
+                updatedAt = EPOCH,
+            )
+        every { pipelines.computeBodyHash(any()) } returns "hash-$version"
         every { pipelines.findVersionDetail(workspace, id, version) } returns
             PipelineVersionDetail(
                 pipelineId = id,

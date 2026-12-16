@@ -87,11 +87,6 @@ class PromotionSourceReadsBoundTest {
         PromotionSourceReads(
             PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, endpoints),
             mockk<ReleasePlanningWalk>(),
-            mockk<PipelineRepository>(),
-            templates,
-            mockk<ParameterSetRepository>(),
-            mockk<VisualizationRepository>(),
-            mockk<DashboardRepository>(),
             ceiling = ceiling,
             transactions = counting,
             statementLimit = Duration.ofSeconds(STATEMENT_LIMIT_SECONDS),

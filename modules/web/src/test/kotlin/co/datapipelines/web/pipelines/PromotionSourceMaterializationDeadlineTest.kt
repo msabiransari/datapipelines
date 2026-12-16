@@ -274,11 +274,6 @@ class PromotionSourceMaterializationDeadlineTest {
         return PromotionSourceReads(
             PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, noEndpoints()),
             mockk<ReleasePlanningWalk>(),
-            pipelines,
-            templates,
-            parameterSets,
-            visualizations,
-            dashboards,
             ceiling = ceiling,
             transactions = ReleasePlanningWalk.planningTransaction(manager),
             statementLimit = Duration.ofSeconds(STATEMENT_LIMIT_SECONDS),

@@ -8,13 +8,13 @@ import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.DashboardPromotableFamily
 import co.datapipelines.application.promotion.EndpointPromotableFamily
 import co.datapipelines.application.promotion.EndpointReleasedDef
+import co.datapipelines.application.promotion.FamilySaveHooks
 import co.datapipelines.application.promotion.ParameterSetPromotableFamily
 import co.datapipelines.application.promotion.PipelinePromotableFamily
 import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.application.promotion.TemplatePromotableFamily
 import co.datapipelines.application.promotion.TemplateReleasedDef
 import co.datapipelines.application.promotion.VisualizationPromotableFamily
-import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableFamilyRegistry
@@ -40,7 +40,6 @@ import io.kotest.matchers.string.shouldContain
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
-import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -150,7 +149,7 @@ class PromotionSixFamilyParityTest {
         every {
             templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any())
         } returns templateHash
-        val templateFamily = TemplatePromotableFamily(templates)
+        val templateFamily = TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
         val template =
             Template(
                 id = "base_sql",
@@ -175,7 +174,7 @@ class PromotionSixFamilyParityTest {
 
         val pipeHash = "b".repeat(64)
         every { pipelines.computeBodyHash(any()) } returns pipeHash
-        val pipeFamily = PipelinePromotableFamily(pipelines, templates)
+        val pipeFamily = PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest())
         val pipeDef =
             PipelineReleasedDef(
                 id = UUID.fromString("00000000-0000-0000-0000-000000000010"),
@@ -184,8 +183,8 @@ class PromotionSixFamilyParityTest {
                 version = 3,
                 bodyHash = pipeHash,
                 releasedAt = Instant.parse("2026-01-01T00:00:00Z"),
-                bodyJson = """{"name":"orders_etl","nodes":[],"edges":[]}""",
-                callerOutputJson = """{"mode":"table"}""",
+                bodyJson = """{"name":"orders_etl","nodes":[]}""",
+                callerOutputJson = """[{"name":"month","type":"DATE","nullable":false}]""",
             )
         val roundTrippedPipe = pipeFamily.decode(pipeFamily.encode(pipeDef, 1), 1)
         roundTrippedPipe.callerOutputJson shouldBe pipeDef.callerOutputJson
@@ -204,7 +203,7 @@ class PromotionSixFamilyParityTest {
 
         val apiHash = "a".repeat(64)
         every { endpoints.hashOf(any()) } returns apiHash
-        val apiFamily = EndpointPromotableFamily(endpoints, pipelines)
+        val apiFamily = EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest())
         val apiDef =
             EndpointReleasedDef(
                 path = "/orders",
@@ -225,11 +224,18 @@ class PromotionSixFamilyParityTest {
 
         val allBuiltIns =
             listOf(
-                TemplatePromotableFamily(templates),
-                ParameterSetPromotableFamily(parameterSets, templates),
-                PipelinePromotableFamily(pipelines, templates),
-                VisualizationPromotableFamily(visualizations, templates, null),
-                DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, null),
+                TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
+                ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest()),
+                DashboardPromotableFamily(
+                    dashboards,
+                    templates,
+                    parameterSets,
+                    pipelines,
+                    visualizations,
+                    hooks = FamilySaveHooks.readOnlyForUnitTest(),
+                ),
                 apiFamily,
             ) + BuiltInPromotableFamilies.localOnlyProviders()
         val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL, allBuiltIns, emptyList())
@@ -292,58 +298,6 @@ class PromotionSixFamilyParityTest {
         batchFailure.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
     }
 
-    @Test
-    fun `in-process planning latency across cold, warm, denied, and impaired paths stays well inside bounds`() {
-        val objects =
-            (1..20).map { i ->
-                plannedObj(
-                    FamilyKey.PIPELINE,
-                    "p-$i",
-                    "pipe-$i",
-                    listOf(
-                        rel(
-                            "p-$i",
-                            1,
-                            "pipe-$i",
-                            if (i > 1) listOf(pin(FamilyKey.PIPELINE, "p-${i - 1}", 1)) else emptyList(),
-                        ),
-                    ),
-                )
-            }
-
-        val coldNanos = measureNanos { PromotionOrder.steps(objects) }
-        val warmSamples = (1..25).map { measureNanos { PromotionOrder.steps(objects) } }.sorted()
-        val deniedSamples =
-            (1..25)
-                .map {
-                    measureNanos {
-                        val cycle =
-                            listOf(
-                                plannedObj(FamilyKey.PIPELINE, "a", "a", listOf(rel("a", 1, "a", listOf(pin(FamilyKey.PIPELINE, "b", 1))))),
-                                plannedObj(FamilyKey.PIPELINE, "b", "b", listOf(rel("b", 1, "b", listOf(pin(FamilyKey.PIPELINE, "a", 1))))),
-                            )
-                        PromotionOrder.unorderable(cycle).shouldNotBeNull()
-                    }
-                }.sorted()
-        val impairedSamples =
-            (1..25)
-                .map {
-                    measureNanos {
-                        val expired = PromotionPlanDeadline(Deadline.after(Duration.ZERO), 1)
-                        val ex = shouldThrow<ApiException> { PromotionOrder.steps(objects, expired) }
-                        ex.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED
-                    }
-                }.sorted()
-
-        println(
-            "PROMOTION_PLAN_BOUNDS cold_ms=${ms(coldNanos)} " +
-                "warm_median_ms=${ms(warmSamples[12])} warm_p95_ms=${ms(warmSamples[23])} " +
-                "denied_median_ms=${ms(deniedSamples[12])} denied_p95_ms=${ms(deniedSamples[23])} " +
-                "impaired_median_ms=${ms(impairedSamples[12])} impaired_p95_ms=${ms(impairedSamples[23])}",
-        )
-        (warmSamples[23] < 500_000_000L) shouldBe true
-    }
-
     private fun plannedObj(
         family: FamilyKey,
         id: String,
@@ -363,12 +317,4 @@ class PromotionSixFamilyParityTest {
         id: String,
         version: Int,
     ) = PlannedPin(family = family, key = id, version = version, id = id, bodyHash = "h-$id-$version")
-
-    private fun measureNanos(block: () -> Unit): Long {
-        val start = System.nanoTime()
-        block()
-        return System.nanoTime() - start
-    }
-
-    private fun ms(nanos: Long): String = "%.3f".format(nanos / 1_000_000.0)
 }

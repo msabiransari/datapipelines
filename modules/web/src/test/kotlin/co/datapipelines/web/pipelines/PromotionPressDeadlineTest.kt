@@ -502,7 +502,7 @@ class PromotionPressDeadlineTest {
                 deploymentName = "dev",
                 views = views,
                 sourceReads =
-                    PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+                    PromotionSourceReads(stored, walk, StatementCeiling.NONE),
                 payloads = payloads,
                 clock = clock,
                 planningObserver = progress,
