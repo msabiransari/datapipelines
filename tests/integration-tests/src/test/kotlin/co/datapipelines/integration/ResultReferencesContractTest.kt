@@ -212,7 +212,11 @@ class ResultReferencesContractTest {
     fun `a download that loses its access on the way breaks and never ends as a short file`() {
         val run = id(scenario.served(alice, "orders?n=240"))
         val csv = "orders/executions/$run/result?format=csv"
-        scenario.download(alice, csv).body().trim().lines() shouldHaveSize 241
+        scenario
+            .download(alice, csv)
+            .body()
+            .trim()
+            .lines() shouldHaveSize 241
         // The route's own check, the first chunk and the last row were allowed; the second chunk is not.
         SyntheticReusePolicy.revokeAfter = SyntheticReusePolicy.decisions.get() + 3
 

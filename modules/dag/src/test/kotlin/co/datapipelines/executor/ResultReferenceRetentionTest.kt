@@ -37,7 +37,13 @@ class ResultReferenceRetentionTest {
     fun `the cutoff is the event retention plus a day, and a short batch ends the tick`() {
         val bindings = Counting(rows = 25)
 
-        ResultReferenceRetention(bindings, eventRetentionDays = 7, batchSize = 10, clock = Clock.fixed(now, ZoneOffset.UTC)).purgeOnce() shouldBe 25
+        ResultReferenceRetention(
+            bindings,
+            eventRetentionDays = 7,
+            batchSize = 10,
+            clock = Clock.fixed(now, ZoneOffset.UTC),
+        ).purgeOnce() shouldBe
+            25
 
         bindings.cutoffs shouldContainExactly List(3) { Instant.parse("2026-12-07T10:00:00Z") }
     }

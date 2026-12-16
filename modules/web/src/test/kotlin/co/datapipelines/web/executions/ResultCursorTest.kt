@@ -34,7 +34,12 @@ class ResultCursorTest {
     private val executions = mockk<ExecutionRepository>()
     private val resultStore = mockk<ResultStore>()
     private val cursor =
-        ResultCursor(executions, ownedResults(resultStore), ResultConfig(pageSizeRows = 3, pageMaxRows = 10), WebMetrics(SimpleMeterRegistry()))
+        ResultCursor(
+            executions,
+            ownedResults(resultStore),
+            ResultConfig(pageSizeRows = 3, pageMaxRows = 10),
+            WebMetrics(SimpleMeterRegistry()),
+        )
 
     private val owner = UUID.randomUUID()
     private val executionId = UUID.randomUUID()

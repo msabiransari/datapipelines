@@ -44,10 +44,26 @@ class PublishedMutationAnswers(
         pageRows: Int,
     ): Outcome =
         when (record?.status) {
-            null, ExecutionStatus.RUNNING -> running(reservation)
-            ExecutionStatus.SUCCESS -> success(reservation, caller, record.resultUnavailable, pageRows) { nodeSummary(record.nodeStatsJson) }
-            ExecutionStatus.FAILED, ExecutionStatus.OUTCOME_UNKNOWN -> failed(reservation, record.status, codeOf(record.errorJson))
-            ExecutionStatus.ABORTED -> failed(reservation, ExecutionStatus.ABORTED, PipelineErrorCodes.Execution.ABORTED)
+            null, ExecutionStatus.RUNNING -> {
+                running(reservation)
+            }
+
+            ExecutionStatus.SUCCESS -> {
+                success(
+                    reservation,
+                    caller,
+                    record.resultUnavailable,
+                    pageRows,
+                ) { nodeSummary(record.nodeStatsJson) }
+            }
+
+            ExecutionStatus.FAILED, ExecutionStatus.OUTCOME_UNKNOWN -> {
+                failed(reservation, record.status, codeOf(record.errorJson))
+            }
+
+            ExecutionStatus.ABORTED -> {
+                failed(reservation, ExecutionStatus.ABORTED, PipelineErrorCodes.Execution.ABORTED)
+            }
         }
 
     /** The first answer of a SUCCESS run, from the executor's own result (the record's result columns are write-behind). */
@@ -57,7 +73,8 @@ class PublishedMutationAnswers(
         resultUnavailable: Boolean,
         nodeStats: List<NodeStats>,
         pageRows: Int,
-    ): Outcome = success(reservation, caller, resultUnavailable, pageRows) { nodeStats.map { summary(it.nodeId, it.status.name, it.rowsOut) } }
+    ): Outcome =
+        success(reservation, caller, resultUnavailable, pageRows) { nodeStats.map { summary(it.nodeId, it.status.name, it.rowsOut) } }
 
     /** `202`: the execution is admitted and not finished; come back on the status URL. */
     fun running(reservation: PublishedMutationReservation): Outcome =

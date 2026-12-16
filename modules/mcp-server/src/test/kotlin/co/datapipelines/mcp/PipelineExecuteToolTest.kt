@@ -70,7 +70,13 @@ class PipelineExecuteToolTest {
     private fun lakeTool(): PipelineExecuteTool {
         val validator = mockk<PipelineValidator>()
         every { validator.writesManagedLake(any(), any()) } returns true
-        return PipelineExecuteTool(McpFixtures.pipelineService(pipelines, validator), executor, executions, ownedResults(resultStore), resultUrls)
+        return PipelineExecuteTool(
+            McpFixtures.pipelineService(pipelines, validator),
+            executor,
+            executions,
+            ownedResults(resultStore),
+            resultUrls,
+        )
     }
 
     @Test

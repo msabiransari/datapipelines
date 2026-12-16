@@ -222,7 +222,15 @@ class ResultSettingsMcpToolTest {
         every { resultStore.describe(ResultReference.ExecutionSpecific(execId)) } returns view
         every { launcher.releaseNeverStarted(any(), any(), any()) } just Runs
         coEvery { executor.execute(any<ExecuteRequest>()) } returns
-            ExecutionResult(execId, ExecutionStatus.SUCCESS, emptyList(), ResultReference.ExecutionSpecific(execId), Instant.EPOCH, Instant.EPOCH, 5L)
+            ExecutionResult(
+                execId,
+                ExecutionStatus.SUCCESS,
+                emptyList(),
+                ResultReference.ExecutionSpecific(execId),
+                Instant.EPOCH,
+                Instant.EPOCH,
+                5L,
+            )
         every { executions.findById(workspaceId, execId) } returns executionRecord(execId)
         return ExecuteFixture(parsed.name, execId, expiresAt, pipelineService, executor, executions, resultStore, launcher)
     }

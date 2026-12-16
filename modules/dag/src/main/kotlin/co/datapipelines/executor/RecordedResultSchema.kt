@@ -3,7 +3,10 @@ package co.datapipelines.executor
 import co.datapipelines.typesystem.ColumnSchema
 import org.slf4j.LoggerFactory
 
-/** The `pipeline_executions.result_schema_json` record (#328), shared by its two writers ([ExecutionRepository], [ExecutionResultReferenceRepository]). */
+/**
+ * The `pipeline_executions.result_schema_json` record (#328), shared by its two writers:
+ * [ExecutionRepository] and [ExecutionResultReferenceRepository].
+ */
 internal object RecordedResultSchema {
     private val log = LoggerFactory.getLogger(ExecutionRepository::class.java)
 

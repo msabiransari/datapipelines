@@ -147,7 +147,9 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
     fun `expired bindings go oldest first and at most the batch, and their executions then answer as expired`() {
         val ids =
             (1..3).map { n ->
-                running(required = true).also { bindings.bindSuccess(binding(it).copy(expiresAt = expiresAt.plusSeconds(n.toLong())), success()) }
+                running(
+                    required = true,
+                ).also { bindings.bindSuccess(binding(it).copy(expiresAt = expiresAt.plusSeconds(n.toLong())), success()) }
             }
 
         bindings.deleteExpiredBefore(expiresAt.plusSeconds(3), limit = 1) shouldBe 1
@@ -178,8 +180,7 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
         jdbc.queryForObject("SELECT COUNT(*) FROM execution_result_references WHERE execution_id = :id", mapOf("id" to id), Int::class.java)
             ?: -1
 
-    private fun success() =
-        BoundSuccess(Instant.now(), 12, 240, 4_096, listOf(ColumnSchema("n", LogicalType.INTEGER)))
+    private fun success() = BoundSuccess(Instant.now(), 12, 240, 4_096, listOf(ColumnSchema("n", LogicalType.INTEGER)))
 
     private fun binding(
         id: UUID,

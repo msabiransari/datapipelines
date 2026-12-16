@@ -38,11 +38,11 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import java.time.Instant
-import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.springframework.mock.web.MockHttpServletRequest
+import java.time.Instant
+import java.util.UUID
 
 /**
  * **ARCH-AUDIT-2026-08 D6, the behavioural half** — the one item on the eight-entry web↔MCP drift
@@ -88,15 +88,14 @@ class McpExecuteIdempotencyTest {
     private fun tool(
         launcher: ExecutionLauncher?,
         results: ExecutionResults = ownedResults(resultStore),
-    ) =
-        PipelineExecuteTool(
-            pipelines = service,
-            executor = executor,
-            executions = executions,
-            results = results,
-            resultUrls = resultUrls,
-            launcher = launcher,
-        )
+    ) = PipelineExecuteTool(
+        pipelines = service,
+        executor = executor,
+        executions = executions,
+        results = results,
+        resultUrls = resultUrls,
+        launcher = launcher,
+    )
 
     private fun launcher() = ExecutionLauncher(idempotencyStore = store, idempotencyTtlSeconds = TTL_SECONDS)
 

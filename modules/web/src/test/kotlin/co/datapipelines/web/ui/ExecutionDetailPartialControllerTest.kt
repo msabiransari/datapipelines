@@ -86,8 +86,7 @@ class ExecutionDetailPartialControllerTest {
             errorJson = """{"code":"node.failed","message":"boom"}""",
         )
 
-    private fun readable() =
-        ReadableResult(record(ExecutionStatus.SUCCESS), ResultReader(userId, workspaceId, ResultReader.SCREEN))
+    private fun readable() = ReadableResult(record(ExecutionStatus.SUCCESS), ResultReader(userId, workspaceId, ResultReader.SCREEN))
 
     private fun page(
         rows: Int,

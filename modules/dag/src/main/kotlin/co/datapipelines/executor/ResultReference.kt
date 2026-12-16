@@ -102,8 +102,7 @@ sealed interface ResultReference {
                 canonicalUuid(fill)?.let { Reusable(ResultDigest(digest), it) }
             }
 
-        private fun canonicalUuid(text: String): UUID? =
-            runCatching { UUID.fromString(text) }.getOrNull()?.takeIf { it.toString() == text }
+        private fun canonicalUuid(text: String): UUID? = runCatching { UUID.fromString(text) }.getOrNull()?.takeIf { it.toString() == text }
 
         private val REUSABLE_LOCATOR = Regex("dp:cache:\\{([0-9a-f]{64})}:([0-9a-f-]{36})")
     }

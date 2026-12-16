@@ -180,7 +180,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             succeeded(firstArg<ExecuteRequest>().executionId ?: error("the serve request carries no execution id"))
         }
         every { resultStore.describe(any(), any()) } returns view()
-        every { resultStore.page(any(), 0, any()) } returns page(UUID.randomUUID())
+        every { resultStore.page(any(), 0, any()) } returns page()
 
         val outcome = service().serve("/x/v1/p", EndpointMethod.GET, principal, request)
 
@@ -279,7 +279,7 @@ class PublishedEndpointServeAuditOutcomeTest {
             expiresAt = Instant.now().plusSeconds(60),
         )
 
-    private fun page(executionId: UUID): ResultPage =
+    private fun page(): ResultPage =
         ResultPage(
             schema = emptyList(),
             rows = listOf(listOf(1)),

@@ -25,10 +25,10 @@ import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
-import co.datapipelines.executor.materializeCallerRows
 import co.datapipelines.executor.StagingObserverBridge
 import co.datapipelines.executor.SubPipelineRunner
 import co.datapipelines.executor.WritebackRunner
+import co.datapipelines.executor.materializeCallerRows
 import co.datapipelines.executor.pipelineExecutor
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.Pipeline
@@ -646,24 +646,7 @@ class SubPipelineExecutionRunner(
                         outcome.delivered = true
                     }
                 } else {
-                    DirectResultSink { schema, rows ->
-                        val op = ctx.operations.observerFor(node.id)
-                        val stored =
-                            resultStore.materializeCallerRows(
-                                ctx.executionId,
-                                ctx.resultFill,
-                                schema,
-                                rows,
-                                ctx.resultTtlSeconds,
-                                op,
-                                ctx.resultRetention,
-                            )
-                        ctx.warnings.addAll(stored.warnings)
-                        outcome.rowsOut = stored.totalRows
-                        outcome.callerResultRef = stored.reference
-                        outcome.bytesOutEstimate = stored.bytes
-                        outcome.delivered = true
-                    }
+                    storedSink(node, ctx, outcome)
                 }
             }
 
@@ -678,6 +661,31 @@ class SubPipelineExecutionRunner(
                     outcome.delivered = true
                 }
             }
+        }
+
+    /** The child's rows become this run's own caller result, written to the bytes the run's fill names. */
+    private fun storedSink(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        outcome: SinkOutcome,
+    ): DirectResultSink =
+        DirectResultSink { schema, rows ->
+            val op = ctx.operations.observerFor(node.id)
+            val stored =
+                resultStore.materializeCallerRows(
+                    ctx.executionId,
+                    ctx.resultFill,
+                    schema,
+                    rows,
+                    ctx.resultTtlSeconds,
+                    op,
+                    ctx.resultRetention,
+                )
+            ctx.warnings.addAll(stored.warnings)
+            outcome.rowsOut = stored.totalRows
+            outcome.callerResultRef = stored.reference
+            outcome.bytesOutEstimate = stored.bytes
+            outcome.delivered = true
         }
 
     /**

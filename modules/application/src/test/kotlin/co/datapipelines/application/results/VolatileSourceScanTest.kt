@@ -52,16 +52,31 @@ class VolatileSourceScanTest {
             "\$now()" to "\$now",
             "rows.(\$millis() - at)" to "\$millis",
             "\$shuffle(rows)" to "\$shuffle",
-        ).forEach { (body, name) -> withClue(body) { VolatileSourceScan.namesIn(TemplateType.JSONATA, body) shouldContainExactly listOf(name) } }
+        ).forEach { (body, name) ->
+            withClue(body) {
+                VolatileSourceScan.namesIn(TemplateType.JSONATA, body) shouldContainExactly
+                    listOf(name)
+            }
+        }
         mapOf(
             "return Date.now();" to "Date.now",
             "return new Date().getTime();" to "Date",
             "const d = new Date;" to "Date",
             "return Date ( );" to "Date",
             "return Math . random();" to "Math.random",
-        ).forEach { (body, name) -> withClue(body) { VolatileSourceScan.namesIn(TemplateType.JAVASCRIPT, body) shouldContainExactly listOf(name) } }
+        ).forEach { (body, name) ->
+            withClue(body) {
+                VolatileSourceScan.namesIn(TemplateType.JAVASCRIPT, body) shouldContainExactly
+                    listOf(name)
+            }
+        }
 
-        listOf("return new Date(row.at);", "// Date.now()\nreturn 1;", "return 'Math.random()';", "return Date.parse(row.at);").forEach { body ->
+        listOf(
+            "return new Date(row.at);",
+            "// Date.now()\nreturn 1;",
+            "return 'Math.random()';",
+            "return Date.parse(row.at);",
+        ).forEach { body ->
             withClue(body) { VolatileSourceScan.namesIn(TemplateType.JAVASCRIPT, body).shouldBeEmpty() }
         }
         VolatileSourceScan.namesIn(TemplateType.JSONATA, "\$nowhere & '\$now()'").shouldBeEmpty()
@@ -77,14 +92,19 @@ class VolatileSourceScanTest {
             )
 
         VolatileSourceScan.scan(registry, TemplateRef("root", 1)) shouldContainExactly listOf("now")
-        ImportClosure.complete(registry, TemplateRef("root", 1)).shouldNotBeNull().map { it.id } shouldContainExactly listOf("root", "a", "b")
+        ImportClosure.complete(registry, TemplateRef("root", 1)).shouldNotBeNull().map { it.id } shouldContainExactly
+            listOf("root", "a", "b")
     }
 
     @Test
     fun `a closure with a missing or a wrong pin is not complete, and what resolves is still scanned`() {
         val missing = MapRegistry(template("root", imports = listOf("gone"), body = "SELECT now()"))
         val notALibrary = MapRegistry(template("root", imports = listOf("plain")), template("plain"))
-        val deep = MapRegistry(*(0..40).map { template("l$it", library = it > 0, imports = listOf("l${it + 1}")) }.toTypedArray(), template("l41", true))
+        val deep =
+            MapRegistry(
+                *(0..40).map { template("l$it", library = it > 0, imports = listOf("l${it + 1}")) }.toTypedArray(),
+                template("l41", true),
+            )
 
         ImportClosure.complete(missing, TemplateRef("root", 1)).shouldBeNull()
         ImportClosure.complete(missing, TemplateRef("absent", 1)).shouldBeNull()

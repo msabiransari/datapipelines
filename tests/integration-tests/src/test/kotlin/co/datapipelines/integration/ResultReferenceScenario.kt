@@ -55,7 +55,11 @@ internal class ResultReferenceScenario(
                 "$label@test.local",
                 label,
             )
-            connection.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", workspaceId, adminId)
+            connection.update(
+                "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')",
+                workspaceId,
+                adminId,
+            )
         }
         session = E2eSession.jwt(jwtSecret, adminId.toString(), "$label@test.local", label)
         api = CommitScenarioApi(port, session, SOURCE)
@@ -233,7 +237,8 @@ internal class ResultReferenceScenario(
         val deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos()
         var found = emptyList<String>()
         while (last !in found && System.nanoTime() < deadline) {
-            found = rows("SELECT event_type FROM execution_events WHERE execution_id = '$executionId' ORDER BY event_id").map { it.single() }
+            found =
+                rows("SELECT event_type FROM execution_events WHERE execution_id = '$executionId' ORDER BY event_id").map { it.single() }
             if (last !in found) Thread.sleep(POLL_MS)
         }
         return found
@@ -259,8 +264,7 @@ internal class ResultReferenceScenario(
         withClue("status of $executionId") { status shouldBe wanted }
     }
 
-    fun locator(executionId: String): String =
-        scalar("SELECT locator FROM execution_result_references WHERE execution_id = '$executionId'")
+    fun locator(executionId: String): String = scalar("SELECT locator FROM execution_result_references WHERE execution_id = '$executionId'")
 
     fun scalar(sql: String): String = rows(sql).singleOrNull()?.single().orEmpty()
 

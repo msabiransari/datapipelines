@@ -20,7 +20,8 @@ import java.util.UUID
 /** A value that has no single unambiguous version 1 encoding. Callers treat it as "not shareable", never as a guess. */
 class UnsupportedIdentityValueException(
     message: String,
-) : IllegalArgumentException(message)
+    cause: Throwable? = null,
+) : IllegalArgumentException(message, cause)
 
 /**
  * One typed value of a version 1 result identity (#1288).
@@ -223,8 +224,7 @@ object ResultIdentityEncoder {
             framed(utf8(plain(value.value)))
         }
 
-    private fun plain(value: BigDecimal): String =
-        if (value.signum() == 0) "0" else value.stripTrailingZeros().toPlainString()
+    private fun plain(value: BigDecimal): String = if (value.signum() == 0) "0" else value.stripTrailingZeros().toPlainString()
 
     private fun sequencePayload(value: IdentityValue.Sequence): ByteArray =
         payload {
@@ -261,7 +261,7 @@ object ResultIdentityEncoder {
             val buffer = encoder.encode(CharBuffer.wrap(text))
             ByteArray(buffer.remaining()).also(buffer::get)
         } catch (e: CharacterCodingException) {
-            throw UnsupportedIdentityValueException("a text value is not valid Unicode (${e.javaClass.simpleName})")
+            throw UnsupportedIdentityValueException("a text value is not valid Unicode (${e.javaClass.simpleName})", e)
         }
     }
 }

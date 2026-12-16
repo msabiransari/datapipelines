@@ -95,7 +95,9 @@ class ResultReuseExecutionIntegrationTest {
                 first.executionId shouldNotBe second.executionId
                 second.resultRef.shouldBeInstanceOf<ResultReference.Reusable>() shouldBe first.resultRef
                 storedFills() shouldHaveSize 1
-                bindings.bound.values.map { it.reference }.toSet() shouldBe setOf(first.resultRef)
+                bindings.bound.values
+                    .map { it.reference }
+                    .toSet() shouldBe setOf(first.resultRef)
                 val (a, b) = h.emitter.allOf<DataReady>()
                 listOf(a.rows.size, b.rows.size) shouldContainExactly listOf(50, 20)
                 listOf(a.totalRows, b.totalRows) shouldContainExactly listOf(ROWS, ROWS)
@@ -144,7 +146,11 @@ class ResultReuseExecutionIntegrationTest {
         runBlocking<Unit> {
             harness().use { h ->
                 val first = h.executor.execute(request())
-                val expiresAt = h.emitter.allOf<DataReady>().single().expiresAt
+                val expiresAt =
+                    h.emitter
+                        .allOf<DataReady>()
+                        .single()
+                        .expiresAt
                 now.set(expiresAt.minusMillis(900))
                 val second = h.executor.execute(request())
 
@@ -274,7 +280,10 @@ class ResultReuseExecutionIntegrationTest {
                     running.cancel()
                     true
                 }
-                running = CoroutineScope(Dispatchers.Default).async(start = kotlinx.coroutines.CoroutineStart.LAZY) { h.executor.execute(request()) }
+                running =
+                    CoroutineScope(
+                        Dispatchers.Default,
+                    ).async(start = kotlinx.coroutines.CoroutineStart.LAZY) { h.executor.execute(request()) }
                 running.join()
 
                 h.emitter.count(SseEventType.PIPELINE_COMPLETED) shouldBe 1
@@ -348,7 +357,11 @@ class ResultReuseExecutionIntegrationTest {
 
                 renders.get() shouldBe 1
                 h.emitter.allOf<DataReady>().map { it.totalRows } shouldContainExactly listOf(0L, 0L)
-                store.describe(second.resultRef.shouldNotBeNull()).shouldNotBeNull().firstPage.shouldBeEmpty()
+                store
+                    .describe(second.resultRef.shouldNotBeNull())
+                    .shouldNotBeNull()
+                    .firstPage
+                    .shouldBeEmpty()
             }
         }
 
@@ -406,7 +419,10 @@ class ResultReuseExecutionIntegrationTest {
         shouldThrow<IllegalStateException> { harness(resultBindings = ResultBindings.EXECUTION_OWNED) }
     }
 
-    private fun executionOf(h: ExecutorHarness): UUID = h.emitter.events.first().executionId
+    private fun executionOf(h: ExecutorHarness): UUID =
+        h.emitter.events
+            .first()
+            .executionId
 
     private fun storedFills(): List<String> =
         redis

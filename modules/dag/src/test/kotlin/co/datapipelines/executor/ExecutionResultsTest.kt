@@ -63,7 +63,12 @@ class ExecutionResultsTest {
             bound(fill, expiresAt)
             denials.forEach { (what, readerOf) ->
                 withClue("$what, expires $expiresAt") {
-                    val reads = listOf<(ResultReader) -> Any?>({ results.page(executionId, it, 0, 1) }, { results.describe(executionId, it) })
+                    val reads =
+                        listOf<
+                            (
+                                ResultReader,
+                            ) -> Any?,
+                        >({ results.page(executionId, it, 0, 1) }, { results.describe(executionId, it) })
                     reads.forEach { read ->
                         val refused = shouldThrow<DatapipelinesException> { read(readerOf()) }
                         refused.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND

@@ -32,7 +32,11 @@ class ResultReuseGraphTest {
                 volatile(name) { obstacle(root(), StubTemplates(conditioned = mapOf(SQL to setOf(name)))) }
                 volatile(name, node = "calc") { obstacle(root(reader(name))) }
                 volatile(name, node = "run_child") {
-                    obstacle(root(child(mapOf("as_of" to Fixtures.literal("\${$name}")))), children = mapOf(CHILD to Fixtures.pipeline(name = CHILD)))
+                    obstacle(
+                        root(child(mapOf("as_of" to Fixtures.literal("\${$name}")))),
+                        children =
+                            mapOf(CHILD to Fixtures.pipeline(name = CHILD)),
+                    )
                 }
             }
         }
@@ -44,7 +48,12 @@ class ResultReuseGraphTest {
         val declared = Parameter(type = LogicalType.DATE, required = true)
         obstacle(Fixtures.pipeline(parameters = mapOf("current_date" to declared)), binds).shouldBeNull()
 
-        val writer = Fixtures.calculatorNode(id = "w", inputs = mapOf("date" to Fixtures.literal("2026-01-01")), contextKey = "current_date")
+        val writer =
+            Fixtures.calculatorNode(
+                id = "w",
+                inputs = mapOf("date" to Fixtures.literal("2026-01-01")),
+                contextKey = "current_date",
+            )
         obstacle(root(writer), binds).shouldBeNull()
     }
 
@@ -60,10 +69,21 @@ class ResultReuseGraphTest {
         val declared = mapOf("current_date" to Parameter(type = LogicalType.DATE, required = true))
         val parent = Fixtures.pipeline(nodes = listOf(Fixtures.node(), child()), parameters = declared)
         val middle = Fixtures.pipeline(name = CHILD, nodes = listOf(Fixtures.node(id = "m"), child(name = GRANDCHILD, id = "deeper")))
-        val leaf = Fixtures.pipeline(name = GRANDCHILD, nodes = listOf(Fixtures.node(id = "leaf", template = TemplateRef("test/leaf.sql", 1))))
+        val leaf =
+            Fixtures.pipeline(
+                name = GRANDCHILD,
+                nodes = listOf(Fixtures.node(id = "leaf", template = TemplateRef("test/leaf.sql", 1))),
+            )
 
         val found =
-            obstacle(parent, StubTemplates(bound = mapOf("test/leaf.sql" to listOf("current_date"))), mapOf(CHILD to middle, GRANDCHILD to leaf))
+            obstacle(
+                parent,
+                StubTemplates(bound = mapOf("test/leaf.sql" to listOf("current_date"))),
+                mapOf(
+                    CHILD to middle,
+                    GRANDCHILD to leaf,
+                ),
+            )
 
         found shouldBe ResultReuseGraph.Obstacle(Kind.VOLATILE, GRANDCHILD, "leaf", listOf("current_date"))
     }
@@ -83,7 +103,8 @@ class ResultReuseGraphTest {
         val itself = Fixtures.pipeline(name = CHILD, nodes = listOf(Fixtures.node(), child()))
 
         obstacle(root(child()), children = mapOf(CHILD to writes)) shouldBe ResultReuseGraph.Obstacle(Kind.WRITES, CHILD, "w")
-        obstacle(root(child()), children = mapOf(CHILD to silent)) shouldBe ResultReuseGraph.Obstacle(Kind.NO_OUTPUT_CHILD, ROOT, "run_child")
+        obstacle(root(child()), children = mapOf(CHILD to silent)) shouldBe
+            ResultReuseGraph.Obstacle(Kind.NO_OUTPUT_CHILD, ROOT, "run_child")
         obstacle(root(child())) shouldBe ResultReuseGraph.Obstacle(Kind.UNRESOLVED, ROOT, "run_child")
         obstacle(root(child()), children = mapOf(CHILD to itself)).shouldNotBeNull().kind shouldBe Kind.UNRESOLVED
     }

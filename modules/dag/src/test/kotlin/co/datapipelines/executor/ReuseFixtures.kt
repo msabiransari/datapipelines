@@ -49,8 +49,7 @@ class RecordingBindings : ResultBindings {
         return bound.putIfAbsent(binding.executionId, binding) == null
     }
 
-    override fun locate(executionId: UUID): ResultLocation =
-        bound[executionId]?.let { ResultLocation.Bound(it) } ?: ResultLocation.Unbound
+    override fun locate(executionId: UUID): ResultLocation = bound[executionId]?.let { ResultLocation.Bound(it) } ?: ResultLocation.Unbound
 
     override fun deleteExpiredBefore(
         cutoff: Instant,

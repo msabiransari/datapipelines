@@ -105,9 +105,12 @@ class ResultReuseGraph(
         val child = ref?.takeIf { depth <= maxCompositionDepth }?.let { pipelines.resolve(workspaceId, it.name, it.version)?.pipeline }
         return when {
             ref == null || child == null -> Expansion.Blocked(Obstacle(Kind.UNRESOLVED, parent.pipeline.name, node.id))
+
             !CallerNodeResolver.hasCallerNode(child) -> Expansion.Blocked(Obstacle(Kind.NO_OUTPUT_CHILD, parent.pipeline.name, node.id))
+
             // Re-walked only when a strictly longer path reaches it: the depth bound then caps the whole walk.
             (expandedAt[ref] ?: 0) >= depth -> Expansion.Known
+
             else -> Expansion.Child(Walked(child, depth)).also { expandedAt[ref] = depth }
         }
     }
@@ -139,4 +142,7 @@ private val Node.hasTemplate: Boolean get() = type == NodeType.DQL || type == No
 
 /** Every Context key a CALCULATOR or a value-mode SCRIPT other than [reader] writes. */
 private fun Pipeline.keysWrittenBesides(reader: Node): Set<String> =
-    nodes.filter { it.id != reader.id }.flatMapTo(mutableSetOf()) { node -> listOfNotNull(node.contextKey) + node.contextKeys?.values.orEmpty() }
+    nodes.filter { it.id != reader.id }.flatMapTo(mutableSetOf()) { node ->
+        listOfNotNull(node.contextKey) +
+            node.contextKeys?.values.orEmpty()
+    }

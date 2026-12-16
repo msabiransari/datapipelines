@@ -230,6 +230,15 @@ class PipelineExecutor(
         }
     }
 
+    /** The run's own computation, or the shared path when a plan was made for it. */
+    private suspend fun deliver(
+        run: ExecutionRun,
+        handle: CancellationHandle,
+    ): ExecutionResult {
+        val plan = run.reusePlan
+        return if (plan == null) succeed(run, computeNodes(run, handle)) else reuseOrCompute(run, handle, plan)
+    }
+
     /**
      * An admitted execution, from `execution_started` to its one terminal event. The start event is emitted
      * OUTSIDE the `try` below: an execution whose start could not be announced has no terminal event either.
@@ -312,8 +321,7 @@ class PipelineExecutor(
             }
             withTimeout(config.executionTimeoutSeconds.seconds) {
                 handle.bind(coroutineContext.job)
-                val plan = run.reusePlan
-                if (plan == null) succeed(run, computeNodes(run, handle)) else reuseOrCompute(run, handle, plan)
+                deliver(run, handle)
             }
         } catch (e: NodeExecutionException) {
             settledOr(run, e) {
@@ -411,7 +419,8 @@ class PipelineExecutor(
                 reserveResultBudgetIfNeeded(run, ResultReference.ExecutionSpecific(run.executionId))
                 return succeed(run, computeNodes(run, handle))
             }
-            val result = slot.fill?.let { serveFill(run, plan, it) } ?: if (slot.fill == null) computeFill(run, handle, plan, slot) else null
+            val result =
+                slot.fill?.let { serveFill(run, plan, it) } ?: if (slot.fill == null) computeFill(run, handle, plan, slot) else null
             if (result != null) return result
             metrics.resultReuse(ExecutorMetrics.REUSE_GENERATION_CONFLICT)
         }
@@ -922,7 +931,11 @@ class PipelineExecutor(
             return settleCommitted(run)
         }
 
-        if (view != null) metrics.resultComputed(if (run.reusePlan == null) ExecutorMetrics.COMPUTED_ISOLATED else ExecutorMetrics.COMPUTED_FILL)
+        if (view !=
+            null
+        ) {
+            metrics.resultComputed(if (run.reusePlan == null) ExecutorMetrics.COMPUTED_ISOLATED else ExecutorMetrics.COMPUTED_FILL)
+        }
         return completeSuccess(run, view, run.stats.snapshot(run.plan.dag.nodeIds), afterBinding)
     }
 
@@ -1870,7 +1883,13 @@ class PipelineExecutor(
         executionId: UUID,
     ) {
         val leaseExpiresAt = Instant.now().plusSeconds(config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS)
-        runCatching { resultBudgetTracker.holdAbandoned(reservation.workspaceId, reservation.reference.contentId, leaseExpiresAt) }.onFailure {
+        runCatching {
+            resultBudgetTracker.holdAbandoned(
+                reservation.workspaceId,
+                reservation.reference.contentId,
+                leaseExpiresAt,
+            )
+        }.onFailure {
             LOG.warn("Reservation of abandoned caller of execution {} was not renewed ({})", executionId, it.javaClass.simpleName)
         }
     }

@@ -37,7 +37,11 @@ class RedisReusableResultIndexIntegrationTest {
 
             index.publish(fill, empty, generations, totalRows = 3) shouldBe PublishOutcome.PUBLISHED
 
-            index.current(digest, generations).fill.shouldNotBeNull().reference shouldBe fill
+            index
+                .current(digest, generations)
+                .fill
+                .shouldNotBeNull()
+                .reference shouldBe fill
             // One atomic read: two separate TTL calls can straddle a millisecond and compare two different moments.
             val lead =
                 redis.execute(
@@ -53,7 +57,11 @@ class RedisReusableResultIndexIntegrationTest {
             val fill = write(rows = 0)
 
             index.publish(fill, empty, generations, totalRows = 0) shouldBe PublishOutcome.PUBLISHED
-            index.current(digest, generations).fill.shouldNotBeNull().reference shouldBe fill
+            index
+                .current(digest, generations)
+                .fill
+                .shouldNotBeNull()
+                .reference shouldBe fill
         }
 
     @Test
@@ -98,7 +106,11 @@ class RedisReusableResultIndexIntegrationTest {
 
             index.publish(slower, empty, generations, 2) shouldBe PublishOutcome.POINTER_MOVED
 
-            index.current(digest, generations).fill.shouldNotBeNull().reference shouldBe faster
+            index
+                .current(digest, generations)
+                .fill
+                .shouldNotBeNull()
+                .reference shouldBe faster
             store.describe(slower).shouldNotBeNull().totalRows shouldBe 2
         }
 
@@ -111,8 +123,15 @@ class RedisReusableResultIndexIntegrationTest {
 
             index.publish(newer, index.current(digest, generations), generations, 2) shouldBe PublishOutcome.PUBLISHED
 
-            index.current(digest, generations).fill.shouldNotBeNull().reference shouldBe newer
-            store.page(older, 0, 10).shouldNotBeNull().rows.size shouldBe 2
+            index
+                .current(digest, generations)
+                .fill
+                .shouldNotBeNull()
+                .reference shouldBe newer
+            store
+                .page(older, 0, 10)
+                .shouldNotBeNull()
+                .rows.size shouldBe 2
         }
 
     @Test

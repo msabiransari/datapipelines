@@ -553,7 +553,13 @@ class WebPersistenceIntegrationTest {
         )
         executions.complete(executionId, ExecutionStatus.SUCCESS, Instant.now(), 1L, "[]", null, null, 5L, 100L)
 
-        val cursor = ResultCursor(executions, ownedResults(store), ResultConfig(pageSizeRows = 2, pageMaxRows = 10), WebMetrics(SimpleMeterRegistry()))
+        val cursor =
+            ResultCursor(
+                executions,
+                ownedResults(store),
+                ResultConfig(pageSizeRows = 2, pageMaxRows = 10),
+                WebMetrics(SimpleMeterRegistry()),
+            )
         val principal =
             co.datapipelines.auth.AuthenticatedPrincipal(
                 userId,

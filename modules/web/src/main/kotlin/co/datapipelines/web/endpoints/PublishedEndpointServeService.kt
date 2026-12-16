@@ -36,7 +36,6 @@ import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.executions.ResultReaders
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.pipelines.executedByKeyKind
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +51,7 @@ import org.springframework.http.MediaType
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Serving one request on the published subtree (published-endpoints design §5, R-EP5; the method era of #1037,
@@ -505,6 +505,22 @@ class PublishedEndpointServeService(
         )
     }
 
+    /** The run, owned by [scope]; [recorded] completes when its RUNNING row is committed. */
+    private fun launch(
+        request: ExecuteRequest,
+        endpoint: PublishedEndpoint,
+        recorded: CompletableDeferred<Unit>,
+    ): Deferred<ExecutionResult> =
+        scope.async {
+            runner.run(
+                request,
+                endpoint.workspaceId,
+                ExecutionTrigger.ENDPOINT,
+                failClosed = true,
+                onRecorded = { recorded.complete(Unit) },
+            )
+        }
+
     /** Launch, await with the endpoint's timeout, and shape the answer (§5.4). */
     @Suppress("ReturnCount")
     private fun run(
@@ -525,16 +541,7 @@ class PublishedEndpointServeService(
 
         // #1288: the run starts only on a committed RUNNING row, and a `202` names an execution only once that row exists.
         val recorded = CompletableDeferred<Unit>()
-        val deferred: Deferred<ExecutionResult> =
-            scope.async {
-                runner.run(
-                    request,
-                    endpoint.workspaceId,
-                    ExecutionTrigger.ENDPOINT,
-                    failClosed = true,
-                    onRecorded = { recorded.complete(Unit) },
-                )
-            }
+        val deferred = launch(request, endpoint, recorded)
         val timeout = endpointsProperties.clampTimeout(pointed.api.body.timeoutSeconds)
 
         // #192 — the audit tells the truth about WHAT HAPPENED, in two rows. The first is

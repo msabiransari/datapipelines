@@ -43,6 +43,7 @@ class ResultSharingOffGuardTest {
         const val SCANNED_AT_LEAST = 500
 
         /** The port as a supertype: after a colon or a comma, and followed by a body, another supertype or a delegate. */
-        val IMPLEMENTS = Regex("""(?:object|class)[^={}]*[:,]\s*(?:[\w.]+\.)?ResultSharingProvider\s*(?:\{|,|by\b|$)""", RegexOption.MULTILINE)
+        val IMPLEMENTS =
+            Regex("""(?:object|class)[^={}]*[:,]\s*(?:[\w.]+\.)?ResultSharingProvider\s*(?:\{|,|by\b|$)""", RegexOption.MULTILINE)
     }
 }

@@ -407,7 +407,8 @@ class WebSurfaceConfiguration {
             eventRecorder = eventRecorder,
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
-            resultBudgetTracker = resultBudgetTracker,            resultBindings = resultBindings,
+            resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
             resultSharing = resultSharing,
             results = results,
         )
@@ -478,7 +479,8 @@ class WebSurfaceConfiguration {
             // endpoints and the scheduler — same planner, same run-admission gate.
             localWritePlanner = localWritePlanner,
             resultRetentionPolicy = resultRetentionPolicy,
-            resultBudgetTracker = resultBudgetTracker,            resultBindings = resultBindings,
+            resultBudgetTracker = resultBudgetTracker,
+            resultBindings = resultBindings,
             resultSharing = resultSharing,
         )
 

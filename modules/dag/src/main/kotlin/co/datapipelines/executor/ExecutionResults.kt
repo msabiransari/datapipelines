@@ -77,17 +77,23 @@ class ExecutionResults(
         probe: (ResultReference) -> T?,
     ): T? {
         if (!binding.expiresAt.isAfter(clock.instant())) return expired()
-        val found =
-            try {
-                probe(binding.reference)
-            } catch (e: DataAccessException) {
-                throw unreadable(binding, e)
-            } catch (e: DatapipelinesException) {
-                // The store names the key it could not read; a shared locator never reaches a client.
-                throw if (e.code == PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) unreadable(binding, e) else e
-            }
-        return found ?: if (endedEarly(binding)) expired() else throw unreadable(binding, cause = null)
+        val found = probeStore(binding, probe)
+        if (found == null && !endedEarly(binding)) throw unreadable(binding, cause = null)
+        return found ?: expired()
     }
+
+    /** What the store holds for [binding]. The store names the key it could not read; a shared locator never reaches a client. */
+    private fun <T : Any> probeStore(
+        binding: ExecutionResultBinding,
+        probe: (ResultReference) -> T?,
+    ): T? =
+        try {
+            probe(binding.reference)
+        } catch (e: DataAccessException) {
+            throw unreadable(binding, e)
+        } catch (e: DatapipelinesException) {
+            throw if (e.code == PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) unreadable(binding, e) else e
+        }
 
     /** Gone for a reason the server chose: the last moment of its life, or a retention policy narrowed since. */
     private fun endedEarly(binding: ExecutionResultBinding): Boolean {

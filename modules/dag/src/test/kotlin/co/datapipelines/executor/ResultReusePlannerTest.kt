@@ -16,7 +16,8 @@ import java.util.UUID
 class ResultReusePlannerTest {
     private val policy = GrantingPolicy()
     private val request = Fixtures.request(ReuseFixtures.cachedPipeline(), readOnly = true)
-    private val retention = ResolvedResultRetention(300, ResultRetentionProfile.SHORT, cacheDeclared = true, workspaceId = request.workspaceId)
+    private val retention =
+        ResolvedResultRetention(300, ResultRetentionProfile.SHORT, cacheDeclared = true, workspaceId = request.workspaceId)
 
     private fun plan(
         request: ExecuteRequest = this.request,

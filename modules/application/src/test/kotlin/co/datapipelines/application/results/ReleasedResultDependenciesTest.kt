@@ -64,7 +64,14 @@ class ReleasedResultDependenciesTest {
                 "a draft child" to { statuses = statuses + (childId to PipelineVersionStatus.DRAFT) },
                 "a root with no hash" to { hashes = hashes + (rootId to "") },
                 "a child that is gone" to { childBody = null },
-                "a child that writes" to { childBody = child.copy(nodes = child.nodes + dql("w", "c.sql", "orders").copy(type = NodeType.DML, output = NodeOutput.Discard)) },
+                "a child that writes" to
+                    {
+                        childBody =
+                            child.copy(
+                                nodes =
+                                    child.nodes + dql("w", "c.sql", "orders").copy(type = NodeType.DML, output = NodeOutput.Discard),
+                            )
+                    },
                 "a draft library" to {
                     registry =
                         MapRegistry(

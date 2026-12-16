@@ -36,7 +36,6 @@ import co.datapipelines.lake.LakeProperties
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.DatasourceFacts
-import co.datapipelines.pipeline.DatasourceRegistry as ContractDatasourceRegistry
 import co.datapipelines.pipeline.PipelineNames
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineResolver
@@ -67,6 +66,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.nio.file.Path
+import co.datapipelines.pipeline.DatasourceRegistry as ContractDatasourceRegistry
 
 /**
  * The domain collaborators the surface assembles (module-structure §5.9 — `web` is the aggregation
@@ -600,6 +600,7 @@ class DomainConfiguration {
     fun pipelineResolver(repository: PipelineRepository): PipelineResolver = repositoryPipelineResolver(repository)
 
     @Bean
+    @Suppress("LongParameterList") // one collaborator per rule family; #1288 added the volatile-read scan
     fun pipelineValidator(
         datasources: ContractDatasourceRegistry,
         dryRenderer: TemplateDryRenderer,

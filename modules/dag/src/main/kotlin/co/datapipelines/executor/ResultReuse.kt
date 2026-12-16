@@ -11,8 +11,7 @@ internal class ReusePlan(
     private val retention: ResolvedResultRetention,
 ) {
     /** A fresh fill: the id is minted per attempt, so two attempts never write the same keys. */
-    fun newFill(): ReusableFillWrite =
-        ReusableFillWrite(ResultReference.Reusable(digest, UUID.randomUUID()), retention, grant.generations)
+    fun newFill(): ReusableFillWrite = ReusableFillWrite(ResultReference.Reusable(digest, UUID.randomUUID()), retention, grant.generations)
 }
 
 /**

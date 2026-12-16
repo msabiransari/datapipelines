@@ -352,7 +352,9 @@ class ResultRetentionCleanupIntegrationTest {
         return id
     }
 
-    private fun isStored(id: UUID): Boolean = redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:meta") || redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:rows")
+    private fun isStored(id: UUID): Boolean =
+        redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:meta") ||
+            redis.hasKey("${ResultReference.ExecutionSpecific(id).locator}:rows")
 
     private companion object {
         const val KEPT = "keep"
