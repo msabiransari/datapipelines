@@ -1,0 +1,1313 @@
+package co.datapipelines.application.promotion
+
+import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
+import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseProvider
+import co.datapipelines.application.dependencies.prerequisites.DatasourceEdges
+import co.datapipelines.application.dependencies.template.TemplateReleaseProvider
+import co.datapipelines.application.dependencies.visualization.VisualizationReleaseProvider
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.application.endpoints.EndpointVersionBody
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
+import co.datapipelines.dependencies.ActivationConstraints
+import co.datapipelines.dependencies.CodecLimits
+import co.datapipelines.dependencies.ExactPin
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.ImpactFacts
+import co.datapipelines.dependencies.LocalRequirement
+import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PointerState
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.ScopedObjectKey
+import co.datapipelines.dependencies.StoredObjectSummary
+import co.datapipelines.dependencies.StoredPointerState
+import co.datapipelines.dependencies.StoredVersionState
+import co.datapipelines.parameters.ParameterSetBody
+import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.pipeline.PipelineDeserializer
+import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.TemplateType
+import co.datapipelines.pipeline.release.PipelineDependencySource
+import co.datapipelines.pipeline.release.ReleaseFamily
+import co.datapipelines.pipeline.release.ReleaseNodeIdentity
+import co.datapipelines.templates.ScriptBlocks
+import co.datapipelines.templates.ScriptContract
+import co.datapipelines.templates.ScriptInvariant
+import co.datapipelines.templates.ScriptTestCase
+import co.datapipelines.templates.Template
+import co.datapipelines.templates.TemplateImport
+import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.typesystem.Dialect
+import co.datapipelines.visualization.ArtifactTransferService
+import co.datapipelines.visualization.DashboardBody
+import co.datapipelines.visualization.DashboardRepository
+import co.datapipelines.visualization.VisualizationBody
+import co.datapipelines.visualization.VisualizationRepository
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Built-in `template` family (rank 1) implementing [PromotableFamily] over [TemplateRepository] and
+ * [StandardVersionedAdapter]. Preserves legacy `body_hash` (including script blocks, excluding `implements` sidecar).
+ */
+class TemplatePromotableFamily(
+    private val templates: TemplateRepository,
+    hooks: FamilySaveHooks<TemplateReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<TemplateReleasedDef> {
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.TEMPLATE
+
+    override val storage: PromotableStoragePort<TemplateReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    templates.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    templates.findReleasedVersions(ws, key.key.singleComponent()).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    templates
+                        .findVersion(ws, key.key.singleComponent(), version)
+                        ?.takeIf { it.status == PipelineVersionStatus.RELEASED }
+                        ?.let(::TemplateReleasedDef)
+                },
+                existsByName = { scope, name -> templates.existsId(PromotionCodecSupport.requireWorkspace(scope), name) },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    templates.findVersionDetail(ws, key.key.singleComponent(), version)?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    templates.findStepObject(ws, key.key.singleComponent())?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { scope, lookupKey ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    lookupKey.takeIf { templates.existsId(ws, it) }?.let { ScopedObjectKey(scope, LogicalObjectKey.of(it)) }
+                },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.template.id))
+
+    override fun version(definition: TemplateReleasedDef): Int = definition.template.version
+
+    override fun name(definition: TemplateReleasedDef): String = definition.template.id
+
+    override fun displayName(definition: TemplateReleasedDef): String = definition.template.displayName
+
+    override fun encode(
+        definition: TemplateReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val stored = definition.template
+        val node = PromotionCodecSupport.MAPPER.createObjectNode()
+        node.put("schema_version", stored.schemaVersion)
+        node.put("id", stored.id)
+        node.put("engine", stored.engine)
+        node.put("type", stored.type.wire)
+        stored.dialect?.let { node.put("dialect", it.wire) }
+        node.put("display_name", stored.displayName)
+        node.put("description", stored.description)
+        node.put("body", stored.body)
+        node.put("is_library", stored.isLibrary)
+        stored.contract?.let { node.set<JsonNode>("contract", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
+        stored.invariants?.let { node.set<JsonNode>("invariants", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
+        stored.tests?.let { node.set<JsonNode>("tests", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
+        stored.implements?.let { ids -> node.putArray("implements").apply { ids.forEach { add(it) } } }
+        node.put("version", stored.version)
+        node.put("body_hash", stored.bodyHash)
+        val imports = node.putArray("imports")
+        stored.imports.forEach { imported ->
+            imports
+                .addObject()
+                .put("id", imported.id)
+                .put("version", imported.version)
+                .put("alias", imported.alias)
+        }
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): TemplateReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val id = requireNonEmptyText(obj, "id")
+        val version = requirePositiveInt(obj, "version")
+        val type =
+            TemplateType.entries.firstOrNull { it.wire == requireNonEmptyText(obj, "type") }
+                ?: throw IllegalArgumentException("unknown template type")
+        val dialect =
+            obj.get("dialect")?.takeIf { !it.isNull }?.let { node ->
+                require(node.isTextual) { "dialect must be textual" }
+                Dialect.entries.firstOrNull { it.wire == node.asText() }
+                    ?: throw IllegalArgumentException("unknown template dialect '${node.asText()}'")
+            }
+        val imports = parseImports(obj.get("imports"))
+        val implements = parseImplementsSidecar(obj.get("implements"))
+        val contract = obj.get("contract")?.takeIf { !it.isNull }?.let { ScriptBlocks.mapper.treeToValue(it, ScriptContract::class.java) }
+        val invariants =
+            obj.get("invariants")?.takeIf { !it.isNull }?.let {
+                require(it.isArray) { "invariants must be an array" }
+                it.map { item -> ScriptBlocks.mapper.treeToValue(item, ScriptInvariant::class.java) }
+            }
+        val tests =
+            obj.get("tests")?.takeIf { !it.isNull }?.let {
+                require(it.isArray) { "tests must be an array" }
+                it.map { item -> ScriptBlocks.mapper.treeToValue(item, ScriptTestCase::class.java) }
+            }
+        val template =
+            Template(
+                schemaVersion = obj.get("schema_version")?.takeIf { it.isIntegralNumber }?.intValue() ?: 1,
+                id = id,
+                engine = requireNonEmptyText(obj, "engine"),
+                type = type,
+                dialect = dialect,
+                displayName = obj.get("display_name")?.asText() ?: id,
+                description = obj.get("description")?.asText() ?: "",
+                body = obj.get("body")?.takeIf { it.isTextual }?.asText() ?: throw IllegalArgumentException("missing template body"),
+                isLibrary = obj.get("is_library")?.takeIf { it.isBoolean }?.booleanValue() ?: false,
+                imports = imports,
+                version = version,
+                status = PipelineVersionStatus.RELEASED,
+                bodyHash = requireNonEmptyText(obj, "body_hash"),
+                createdAt = Instant.EPOCH,
+                createdBy = UUID(0L, 0L),
+                contract = contract,
+                invariants = invariants,
+                tests = tests,
+                implements = implements,
+            )
+        return TemplateReleasedDef(template)
+    }
+
+    override fun digest(
+        definition: TemplateReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val t = definition.template
+        val importsJson = PromotionCodecSupport.MAPPER.writeValueAsString(t.imports)
+        val contractJson = t.contract?.let { ScriptBlocks.mapper.writeValueAsString(it) }
+        val invariantsJson = t.invariants?.let { ScriptBlocks.mapper.writeValueAsString(it) }
+        val testsJson = t.tests?.let { ScriptBlocks.mapper.writeValueAsString(it) }
+        return templates.computeBodyHash(
+            engine = t.engine,
+            dialect = t.dialect?.wire,
+            isLibrary = t.isLibrary,
+            importsJson = importsJson,
+            body = t.body,
+            contractJson = contractJson,
+            invariantsJson = invariantsJson,
+            testsJson = testsJson,
+        )
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return TemplateReleaseProvider.importsOf(ws, definition.template.imports).map { (target, _) ->
+            val stored = templates.findVersionDetail(ws, target.entityId, target.version)
+            ExactPin(
+                family = FamilyKey.TEMPLATE,
+                key = ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
+                lookupKey = target.entityId,
+                version = target.version,
+                bodyHash = stored?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH,
+            )
+        }
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): List<LocalRequirement> = emptyList()
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): ImpactFacts = ImpactFacts(changedDependencies = pins(scope, definition), uncertain = true)
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    private fun parseImports(node: JsonNode?): List<TemplateImport> {
+        if (node == null || node.isNull) return emptyList()
+        require(node.isArray) { "template imports must be an array" }
+        return node.map { elem ->
+            require(elem.isObject) { "template import entry must be an object" }
+            TemplateImport(
+                id = requireNonEmptyText(elem as ObjectNode, "id"),
+                version = requirePositiveInt(elem, "version"),
+                alias = requireNonEmptyText(elem, "alias"),
+            )
+        }
+    }
+
+    private fun parseImplementsSidecar(node: JsonNode?): List<String>? {
+        if (node == null || node.isNull) return null
+        require(node.isArray) { "implements sidecar must be an array of strings" }
+        return node.map { elem ->
+            require(elem.isTextual && elem.asText().isNotBlank()) { "implements sidecar entries must be non-blank strings" }
+            elem.asText()
+        }
+    }
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS =
+            setOf(
+                "schema_version",
+                "id",
+                "engine",
+                "type",
+                "dialect",
+                "display_name",
+                "description",
+                "body",
+                "is_library",
+                "contract",
+                "invariants",
+                "tests",
+                "implements",
+                "version",
+                "body_hash",
+                "imports",
+            )
+    }
+}
+
+/** Built-in `parameter_set` family (rank 2) over [ParameterSetRepository] and [StandardVersionedAdapter]. */
+class ParameterSetPromotableFamily(
+    private val parameterSets: ParameterSetRepository,
+    private val templates: TemplateRepository,
+    hooks: FamilySaveHooks<ParameterSetReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<ParameterSetReleasedDef> {
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.PARAMETER_SET
+
+    override val storage: PromotableStoragePort<ParameterSetReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    parameterSets.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
+                    parameterSets.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    val record = parameterSets.findRecord(ws, uuid) ?: return@Callbacks null
+                    val detail =
+                        parameterSets.findVersionDetail(ws, uuid, version)?.takeIf { it.status == PipelineVersionStatus.RELEASED }
+                            ?: return@Callbacks null
+                    val ver = parameterSets.findVersion(ws, uuid, version) ?: return@Callbacks null
+                    ParameterSetReleasedDef(
+                        id = record.id,
+                        name = record.name,
+                        displayName = record.displayName,
+                        version = version,
+                        bodyHash = detail.bodyHash,
+                        releasedAt = detail.releasedAt,
+                        body = ver.body,
+                    )
+                },
+                existsByName = { scope, name ->
+                    parameterSets.findRecordByName(PromotionCodecSupport.requireWorkspace(scope), name) != null
+                },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    parameterSets.findVersionDetail(ws, uuid, version)?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    parameterSets.findRecord(ws, uuid)?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { scope, lookupKey ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    parameterSets.findRecordByName(ws, lookupKey)?.id?.let {
+                        ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                    }
+                },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.id.toString()))
+
+    override fun version(definition: ParameterSetReleasedDef): Int = definition.version
+
+    override fun name(definition: ParameterSetReleasedDef): String = definition.name
+
+    override fun displayName(definition: ParameterSetReleasedDef): String = definition.displayName
+
+    override fun encode(
+        definition: ParameterSetReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        node.put("id", definition.id.toString())
+        node.put("name", definition.name)
+        node.put("display_name", definition.displayName)
+        node.put("version", definition.version)
+        node.put("body_hash", definition.bodyHash)
+        definition.releasedAt?.let { node.put("released_at", it.toString()) }
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): ParameterSetReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
+        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
+        val name = requireNonEmptyText(obj, "name")
+        val version = requirePositiveInt(obj, "version")
+        val bodyHash = requireNonEmptyText(obj, "body_hash")
+        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
+        val releasedAt =
+            obj
+                .get("released_at")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.let(Instant::parse)
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, ParameterSetBody::class.java)
+        return ParameterSetReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+    }
+
+    override fun digest(
+        definition: ParameterSetReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        return parameterSets.computeBodyHash(definition.body)
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return ParameterSetReleaseProvider.templatePins(ws, definition.body).map { (target, _) ->
+            val stored = templates.findVersionDetail(ws, target.entityId, target.version)
+            ExactPin(
+                family = FamilyKey.TEMPLATE,
+                key = ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
+                lookupKey = target.entityId,
+                version = target.version,
+                bodyHash = stored?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH,
+            )
+        }
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): List<LocalRequirement> =
+        definition.body.parameters
+            .mapNotNull { it.source?.datasource }
+            .distinct()
+            .map { LocalRequirement(LocalRequirement.KIND_DATASOURCE, it) }
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): ImpactFacts = ImpactFacts(changedDependencies = pins(scope, definition), uncertain = true)
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+    }
+}
+
+/** Built-in `pipeline` family (rank 3) over [PipelineRepository] and [StandardVersionedAdapter]. */
+class PipelinePromotableFamily(
+    private val pipelines: PipelineRepository,
+    private val templates: TemplateRepository,
+    hooks: FamilySaveHooks<PipelineReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<PipelineReleasedDef> {
+    private val deserializer = PipelineDeserializer()
+
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.PIPELINE
+
+    override val storage: PromotableStoragePort<PipelineReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    pipelines.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
+                    pipelines.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    val record = pipelines.findByIdAnyStatus(ws, uuid) ?: return@Callbacks null
+                    val detail =
+                        pipelines.findVersionDetail(ws, uuid, version)?.takeIf { it.status == PipelineVersionStatus.RELEASED }
+                            ?: return@Callbacks null
+                    val body = pipelines.findVersionBody(ws, uuid, version) ?: return@Callbacks null
+                    val releasedAt = pipelines.releasedAtFor(ws, listOf(uuid to version))[uuid to version]
+                    PipelineReleasedDef(
+                        id = uuid,
+                        name = record.name,
+                        displayName = record.displayName,
+                        version = version,
+                        bodyHash = detail.bodyHash,
+                        releasedAt = releasedAt,
+                        bodyJson = body,
+                        callerOutputJson = detail.callerOutputJson,
+                    )
+                },
+                existsByName = { scope, name ->
+                    pipelines.findByNameAnyStatus(PromotionCodecSupport.requireWorkspace(scope), name) != null
+                },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    pipelines.findVersionDetail(ws, uuid, version)?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    pipelines.findByIdAnyStatus(ws, uuid)?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { scope, lookupKey ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    pipelines.findByNameAnyStatus(ws, lookupKey)?.id?.let {
+                        ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                    }
+                },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.id.toString()))
+
+    override fun version(definition: PipelineReleasedDef): Int = definition.version
+
+    override fun name(definition: PipelineReleasedDef): String = definition.name
+
+    override fun displayName(definition: PipelineReleasedDef): String = definition.displayName
+
+    override fun encode(
+        definition: PipelineReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val node = PromotionCodecSupport.MAPPER.readTree(definition.bodyJson) as ObjectNode
+        node.put("id", definition.id.toString())
+        node.put("version", definition.version)
+        node.put("body_hash", definition.bodyHash)
+        definition.releasedAt?.let { node.put("released_at", it.toString()) }
+        definition.callerOutputJson?.let { node.set<JsonNode>("caller_output", PromotionCodecSupport.MAPPER.readTree(it)) }
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): PipelineReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
+        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
+        val name = requireNonEmptyText(obj, "name")
+        val version = requirePositiveInt(obj, "version")
+        val bodyHash = requireNonEmptyText(obj, "body_hash")
+        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
+        val releasedAt =
+            obj
+                .get("released_at")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.let(Instant::parse)
+        val callerOutputNode = obj.get("caller_output")?.takeIf { !it.isNull }
+        if (callerOutputNode != null) {
+            require(callerOutputNode.isObject) { "caller_output sidecar must be a JSON object" }
+        }
+        val callerOutputJson = callerOutputNode?.let { PromotionCodecSupport.MAPPER.writeValueAsString(it) }
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "version", "body_hash", "released_at", "caller_output")) }
+        val bodyJson = PromotionCodecSupport.MAPPER.writeValueAsString(bodyNode)
+        return PipelineReleasedDef(id, name, displayName, version, bodyHash, releasedAt, bodyJson, callerOutputJson)
+    }
+
+    override fun digest(
+        definition: PipelineReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        return pipelines.computeBodyHash(definition.bodyJson)
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val pipeline = deserializer.readOrThrow(definition.bodyJson)
+        return PipelineDependencySource.pinsOf(ws, pipeline).map { pin ->
+            toExactPin(ws, scope, pin.target)
+        }
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): List<LocalRequirement> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val pipeline = deserializer.readOrThrow(definition.bodyJson)
+        return DatasourceEdges
+            .ofPipeline(ws, pipeline)
+            .map { it.request.address.lookupKey }
+            .distinct()
+            .map { LocalRequirement(LocalRequirement.KIND_DATASOURCE, it) }
+    }
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): ImpactFacts = ImpactFacts(changedDependencies = pins(scope, definition), uncertain = true)
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    private fun toExactPin(
+        ws: UUID,
+        scope: OwnerScope,
+        target: ReleaseNodeIdentity,
+    ): ExactPin =
+        when (target.family) {
+            ReleaseFamily.TEMPLATE -> {
+                val hash =
+                    templates.findVersionDetail(ws, target.entityId, target.version)?.bodyHash?.ifEmpty { UNRESOLVED_HASH }
+                        ?: UNRESOLVED_HASH
+                ExactPin(
+                    FamilyKey.TEMPLATE,
+                    ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
+                    target.entityId,
+                    target.version,
+                    hash,
+                )
+            }
+
+            ReleaseFamily.PIPELINE -> {
+                val record = pipelines.findByNameAnyStatus(ws, target.entityId)
+                val idText = record?.id?.toString() ?: target.entityId
+                val hash =
+                    record?.let { pipelines.findVersionDetail(ws, it.id, target.version)?.bodyHash }?.ifEmpty { UNRESOLVED_HASH }
+                        ?: UNRESOLVED_HASH
+                ExactPin(FamilyKey.PIPELINE, ScopedObjectKey(scope, LogicalObjectKey.of(idText)), target.entityId, target.version, hash)
+            }
+
+            else -> {
+                ExactPin(
+                    FamilyKey(target.family.wire),
+                    ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
+                    target.entityId,
+                    target.version,
+                    UNRESOLVED_HASH,
+                )
+            }
+        }
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+    }
+}
+
+/** Built-in `visualization` family (rank 4) over [VisualizationRepository] and [StandardVersionedAdapter]. */
+class VisualizationPromotableFamily(
+    private val visualizations: VisualizationRepository,
+    private val templates: TemplateRepository,
+    private val transfer: ArtifactTransferService? = null,
+    hooks: FamilySaveHooks<VisualizationReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<VisualizationReleasedDef> {
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.VISUALIZATION
+
+    override val storage: PromotableStoragePort<VisualizationReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    visualizations.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
+                    visualizations.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    visualizations
+                        .findVersion(ws, uuid, version)
+                        ?.takeIf { it.detail.status == PipelineVersionStatus.RELEASED }
+                        ?.let { stored ->
+                            VisualizationReleasedDef(
+                                id = stored.record.id,
+                                name = stored.record.name,
+                                displayName = stored.record.displayName,
+                                version = stored.detail.version,
+                                bodyHash = stored.detail.bodyHash,
+                                releasedAt = stored.detail.releasedAt,
+                                body = stored.body,
+                            )
+                        }
+                },
+                existsByName = { scope, name ->
+                    visualizations.findRecordByName(PromotionCodecSupport.requireWorkspace(scope), name) != null
+                },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    visualizations.findVersionDetail(ws, uuid, version)?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    visualizations.findRecord(ws, uuid)?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { scope, lookupKey ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    visualizations.findRecordByName(ws, lookupKey)?.id?.let {
+                        ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                    }
+                },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.id.toString()))
+
+    override fun version(definition: VisualizationReleasedDef): Int = definition.version
+
+    override fun name(definition: VisualizationReleasedDef): String = definition.name
+
+    override fun displayName(definition: VisualizationReleasedDef): String = definition.displayName
+
+    override fun encode(
+        definition: VisualizationReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        node.put("id", definition.id.toString())
+        node.put("name", definition.name)
+        node.put("display_name", definition.displayName)
+        node.put("version", definition.version)
+        node.put("body_hash", definition.bodyHash)
+        definition.releasedAt?.let { node.put("released_at", it.toString()) }
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): VisualizationReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
+        if (transfer != null) {
+            val export = transfer.visualizationEntry(obj)
+            val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: export.name
+            return VisualizationReleasedDef(
+                id = export.id,
+                name = export.name,
+                displayName = displayName,
+                version = requireNotNull(export.version) { "visualization version required" },
+                bodyHash = requireNotNull(export.bodyHash) { "visualization body_hash required" },
+                releasedAt = export.releasedAt,
+                body = export.body,
+            )
+        }
+        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
+        val name = requireNonEmptyText(obj, "name")
+        val version = requirePositiveInt(obj, "version")
+        val bodyHash = requireNonEmptyText(obj, "body_hash")
+        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
+        val releasedAt =
+            obj
+                .get("released_at")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.let(Instant::parse)
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, VisualizationBody::class.java)
+        return VisualizationReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+    }
+
+    override fun digest(
+        definition: VisualizationReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        return visualizations.computeBodyHash(definition.body)
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val pin = VisualizationReleaseProvider.scriptPin(ws, definition.body)?.first ?: return emptyList()
+        val hash = templates.findVersionDetail(ws, pin.entityId, pin.version)?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH
+        return listOf(
+            ExactPin(FamilyKey.TEMPLATE, ScopedObjectKey(scope, LogicalObjectKey.of(pin.entityId)), pin.entityId, pin.version, hash),
+        )
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): List<LocalRequirement> = emptyList()
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): ImpactFacts = ImpactFacts(changedDependencies = pins(scope, definition), uncertain = true)
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+    }
+}
+
+/** Built-in `dashboard` family (rank 5) over [DashboardRepository] and [StandardVersionedAdapter]. */
+@Suppress("LongParameterList") // cross-aggregate pin resolution over the 4 pinned repositories
+class DashboardPromotableFamily(
+    private val dashboards: DashboardRepository,
+    private val templates: TemplateRepository,
+    private val parameterSets: ParameterSetRepository,
+    private val pipelines: PipelineRepository,
+    private val visualizations: VisualizationRepository,
+    private val transfer: ArtifactTransferService? = null,
+    hooks: FamilySaveHooks<DashboardReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<DashboardReleasedDef> {
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.DASHBOARD
+
+    override val storage: PromotableStoragePort<DashboardReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    dashboards.findStoredReleases(ws).map { PromotionCodecSupport.toSummary(descriptor.key, scope, it) }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks emptyList()
+                    dashboards.findReleasedVersions(ws, uuid).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    dashboards
+                        .findVersion(ws, uuid, version)
+                        ?.takeIf { it.detail.status == PipelineVersionStatus.RELEASED }
+                        ?.let { stored ->
+                            DashboardReleasedDef(
+                                id = stored.record.id,
+                                name = stored.record.name,
+                                displayName = stored.record.displayName,
+                                version = stored.detail.version,
+                                bodyHash = stored.detail.bodyHash,
+                                releasedAt = stored.detail.releasedAt,
+                                body = stored.body,
+                            )
+                        }
+                },
+                existsByName = { scope, name ->
+                    dashboards.findRecordByName(PromotionCodecSupport.requireWorkspace(scope), name) != null
+                },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    dashboards.findVersionDetail(ws, uuid, version)?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val uuid = PromotionCodecSupport.uuidOrNull(key) ?: return@Callbacks null
+                    dashboards.findRecord(ws, uuid)?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { scope, lookupKey ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    dashboards.findRecordByName(ws, lookupKey)?.id?.let {
+                        ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                    }
+                },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.id.toString()))
+
+    override fun version(definition: DashboardReleasedDef): Int = definition.version
+
+    override fun name(definition: DashboardReleasedDef): String = definition.name
+
+    override fun displayName(definition: DashboardReleasedDef): String = definition.displayName
+
+    override fun encode(
+        definition: DashboardReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val node = PromotionCodecSupport.MAPPER.valueToTree<ObjectNode>(definition.body)
+        node.put("id", definition.id.toString())
+        node.put("name", definition.name)
+        node.put("display_name", definition.displayName)
+        node.put("version", definition.version)
+        node.put("body_hash", definition.bodyHash)
+        definition.releasedAt?.let { node.put("released_at", it.toString()) }
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): DashboardReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits)
+        if (transfer != null) {
+            val export = transfer.dashboardEntry(obj)
+            val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: export.name
+            return DashboardReleasedDef(
+                id = export.id,
+                name = export.name,
+                displayName = displayName,
+                version = requireNotNull(export.version) { "dashboard version required" },
+                bodyHash = requireNotNull(export.bodyHash) { "dashboard body_hash required" },
+                releasedAt = export.releasedAt,
+                body = export.body,
+            )
+        }
+        val id = UUID.fromString(requireNonEmptyText(obj, "id"))
+        val name = requireNonEmptyText(obj, "name")
+        val version = requirePositiveInt(obj, "version")
+        val bodyHash = requireNonEmptyText(obj, "body_hash")
+        val displayName = obj.get("display_name")?.takeIf { it.isTextual }?.asText() ?: name
+        val releasedAt =
+            obj
+                .get("released_at")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.let(Instant::parse)
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, DashboardBody::class.java)
+        return DashboardReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
+    }
+
+    override fun digest(
+        definition: DashboardReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        return dashboards.computeBodyHash(definition.body)
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return DashboardReleaseProvider.pinsOf(ws, definition.body).map { (target, _) ->
+            resolveTargetPin(ws, scope, target)
+        }
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): List<LocalRequirement> =
+        listOfNotNull(definition.body.endUserLookup?.datasource).map { LocalRequirement(LocalRequirement.KIND_DATASOURCE, it) }
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): ImpactFacts = ImpactFacts(changedDependencies = pins(scope, definition), uncertain = true)
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    private fun resolveTargetPin(
+        ws: UUID,
+        scope: OwnerScope,
+        target: ReleaseNodeIdentity,
+    ): ExactPin =
+        when (target.family) {
+            ReleaseFamily.TEMPLATE -> {
+                buildPin(FamilyKey.TEMPLATE, scope, target, target.entityId) {
+                    templates.findVersionDetail(ws, target.entityId, target.version)?.bodyHash
+                }
+            }
+
+            ReleaseFamily.PARAMETER_SET -> {
+                val rec = parameterSets.findRecordByName(ws, target.entityId)
+                buildPin(FamilyKey.PARAMETER_SET, scope, target, rec?.id?.toString()) {
+                    rec?.let { parameterSets.findVersionDetail(ws, it.id, target.version)?.bodyHash }
+                }
+            }
+
+            ReleaseFamily.PIPELINE -> {
+                val rec = pipelines.findByNameAnyStatus(ws, target.entityId)
+                buildPin(FamilyKey.PIPELINE, scope, target, rec?.id?.toString()) {
+                    rec?.let { pipelines.findVersionDetail(ws, it.id, target.version)?.bodyHash }
+                }
+            }
+
+            ReleaseFamily.VISUALIZATION -> {
+                val rec = visualizations.findRecordByName(ws, target.entityId)
+                buildPin(FamilyKey.VISUALIZATION, scope, target, rec?.id?.toString()) {
+                    rec?.let { visualizations.findVersionDetail(ws, it.id, target.version)?.bodyHash }
+                }
+            }
+
+            else -> {
+                buildPin(FamilyKey(target.family.wire), scope, target, null) { null }
+            }
+        }
+
+    private fun buildPin(
+        family: FamilyKey,
+        scope: OwnerScope,
+        target: ReleaseNodeIdentity,
+        resolvedId: String?,
+        hashLookup: () -> String?,
+    ): ExactPin {
+        val id = resolvedId ?: target.entityId
+        val hash = hashLookup()?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH
+        return ExactPin(family, ScopedObjectKey(scope, LogicalObjectKey.of(id)), target.entityId, target.version, hash)
+    }
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+    }
+}
+
+/**
+ * Built-in `api_endpoint` family (rank 6) with composite `(path, method)` identity over
+ * [PublishedEndpointVersionRepository] and [StandardVersionedAdapter]. Keeps grants local.
+ */
+class EndpointPromotableFamily(
+    private val endpoints: PublishedEndpointVersionRepository,
+    private val pipelines: PipelineRepository,
+    hooks: FamilySaveHooks<EndpointReleasedDef> = FamilySaveHooks(),
+) : PromotableFamily<EndpointReleasedDef> {
+    override val descriptor: PromotableFamilyDescriptor = BuiltInPromotableFamilies.API_ENDPOINT
+
+    override val storage: PromotableStoragePort<EndpointReleasedDef> =
+        StandardVersionedAdapter(
+            StandardVersionedAdapter.Callbacks(
+                conflictCode = checkNotNull(descriptor.conflictErrorCode),
+                listStoredObjects = { scope ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    endpoints.findStoredReleases(ws).map { row ->
+                        StoredObjectSummary(
+                            family = descriptor.key,
+                            key = ScopedObjectKey(scope, LogicalObjectKey.of(row.path, row.method)),
+                            legacyId = row.routeKey,
+                            name = row.routeKey,
+                            displayName = row.routeKey,
+                            newestVersion = row.newestVersion,
+                            newestHash = row.newestHash,
+                            pointer = PointerState.fromWire(row.pointer),
+                            currentVersion = row.currentVersion,
+                            legacy = row.legacy,
+                        )
+                    }
+                },
+                listReleasedVersions = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val (path, method) = routeOf(key) ?: return@Callbacks emptyList()
+                    endpoints.findReleasedNumbers(ws, method, path).map(PromotionCodecSupport::toReleaseSummary)
+                },
+                readReleased = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val (path, method) = routeOf(key) ?: return@Callbacks null
+                    endpoints
+                        .findByPath(ws, path, version, method)
+                        ?.second
+                        ?.takeIf { it.status == PipelineVersionStatus.RELEASED }
+                        ?.let { stored -> EndpointReleasedDef(path, method, stored.version, stored.bodyHash, stored.body) }
+                },
+                existsByName = { scope, name ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val parsed = EndpointRouteKey.parse(name) ?: return@Callbacks false
+                    val canonical =
+                        co.datapipelines.application.endpoints.EndpointPath
+                            .parse(parsed.path)
+                            .getOrNull()
+                            ?.pattern == parsed.path
+                    canonical && endpoints.findEntity(ws, parsed.method, parsed.path) != null
+                },
+                findStoredVersion = { scope, key, version ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val (path, method) = routeOf(key) ?: return@Callbacks null
+                    endpoints.findByPath(ws, path, version, method)?.second?.let {
+                        StoredVersionState(it.status == PipelineVersionStatus.RELEASED, it.bodyHash)
+                    }
+                },
+                findPointer = { scope, key ->
+                    val ws = PromotionCodecSupport.requireWorkspace(scope)
+                    val (path, method) = routeOf(key) ?: return@Callbacks null
+                    endpoints.findEntity(ws, method, path)?.let { StoredPointerState(it.currentVersion) }
+                },
+                resolvePinTarget = { _, _ -> null },
+                identityOf = ::identity,
+                versionOf = ::version,
+                validateDefinition = hooks.validate,
+                precheckAbsent = hooks.precheckAbsent,
+                lockForSave = hooks.lockForSave,
+                insertImmutable = hooks.insertImmutable,
+                setPointerIfNone = hooks.setPointerIfNone,
+            ),
+        )
+
+    override fun identity(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition.path, definition.method.name))
+
+    override fun version(definition: EndpointReleasedDef): Int = definition.version
+
+    override fun name(definition: EndpointReleasedDef): String = EndpointRouteKey.of(definition.method, definition.path)
+
+    override fun encode(
+        definition: EndpointReleasedDef,
+        formatVersion: Int,
+    ): ByteArray {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val node = PromotionCodecSupport.MAPPER.createObjectNode()
+        node.put("path", definition.path)
+        node.put("method", definition.method.name)
+        node.put("version", definition.version)
+        node.put("body_hash", definition.bodyHash)
+        node.put("pipeline", definition.body.pipelineName)
+        node.put("pipeline_version", definition.body.pipelineVersion)
+        node.put("timeout_seconds", definition.body.timeoutSeconds)
+        node.put("description", definition.body.description)
+        return PromotionCodecSupport.MAPPER.writeValueAsBytes(node)
+    }
+
+    override fun decode(
+        bytes: ByteArray,
+        formatVersion: Int,
+        limits: CodecLimits,
+    ): EndpointReleasedDef {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        val obj = PromotionCodecSupport.decodeBoundedObject(bytes, limits, ALLOWED_FIELDS)
+        val path = requireNonEmptyText(obj, "path")
+        val method =
+            EndpointMethod.of(requireNonEmptyText(obj, "method"))
+                ?: throw IllegalArgumentException("unsupported endpoint method")
+        val version = requirePositiveInt(obj, "version")
+        val bodyHash = requireNonEmptyText(obj, "body_hash")
+        val body =
+            EndpointVersionBody(
+                pipelineName = requireNonEmptyText(obj, "pipeline"),
+                pipelineVersion = requirePositiveInt(obj, "pipeline_version"),
+                timeoutSeconds =
+                    obj.get("timeout_seconds")?.takeIf { it.isIntegralNumber }?.intValue()
+                        ?: throw IllegalArgumentException("missing timeout_seconds"),
+                description =
+                    obj.get("description")?.takeIf { it.isTextual }?.asText()
+                        ?: throw IllegalArgumentException("missing description"),
+            )
+        return EndpointReleasedDef(path, method, version, bodyHash, body)
+    }
+
+    override fun digest(
+        definition: EndpointReleasedDef,
+        formatVersion: Int,
+    ): String {
+        PromotionCodecSupport.requireFormat1(descriptor.key, formatVersion)
+        return endpoints.hashOf(definition.body)
+    }
+
+    override fun pins(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): List<ExactPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val record = pipelines.findByNameAnyStatus(ws, definition.body.pipelineName)
+        val idText = record?.id?.toString() ?: definition.body.pipelineName
+        val hash =
+            record?.let { pipelines.findVersionDetail(ws, it.id, definition.body.pipelineVersion)?.bodyHash }?.ifEmpty { UNRESOLVED_HASH }
+                ?: UNRESOLVED_HASH
+        return listOf(
+            ExactPin(
+                family = FamilyKey.PIPELINE,
+                key = ScopedObjectKey(scope, LogicalObjectKey.of(idText)),
+                lookupKey = definition.body.pipelineName,
+                version = definition.body.pipelineVersion,
+                bodyHash = hash,
+            ),
+        )
+    }
+
+    override fun requirements(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): List<LocalRequirement> = emptyList()
+
+    override fun impact(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): ImpactFacts =
+        ImpactFacts(
+            bindings = listOf("${definition.method.name} ${definition.path}"),
+            changedDependencies = pins(scope, definition),
+            uncertain = true,
+            notes = listOf("published_route_exposure"),
+        )
+
+    override fun activation(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): ActivationConstraints =
+        ActivationConstraints(
+            requiresApproval = true,
+            routinePresentationOnly = false,
+            stickyPointer = true,
+            firstInstallSelectsHighest = false,
+            notes = listOf("new_or_changed_route_requires_target_review"),
+        )
+
+    private fun routeOf(key: ScopedObjectKey): Pair<String, EndpointMethod>? {
+        val components = key.key.components
+        if (components.size == 2) {
+            val method = EndpointMethod.of(components[1]) ?: return null
+            return components[0] to method
+        }
+        val parsed = EndpointRouteKey.parse(components.first()) ?: return null
+        return parsed.path to parsed.method
+    }
+
+    private companion object {
+        const val UNRESOLVED_HASH = "unresolved"
+        val ALLOWED_FIELDS =
+            setOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
+    }
+}
+
+private fun requireNonEmptyText(
+    obj: ObjectNode,
+    field: String,
+): String {
+    val node = obj.get(field) ?: throw IllegalArgumentException("missing required field '$field'")
+    require(node.isTextual && node.asText().isNotEmpty()) { "field '$field' must be a non-empty string" }
+    return node.asText()
+}
+
+private fun requirePositiveInt(
+    obj: ObjectNode,
+    field: String,
+): Int {
+    val node = obj.get(field) ?: throw IllegalArgumentException("missing required field '$field'")
+    require(node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= 1) {
+        "field '$field' must be a positive integer"
+    }
+    return node.intValue()
+}

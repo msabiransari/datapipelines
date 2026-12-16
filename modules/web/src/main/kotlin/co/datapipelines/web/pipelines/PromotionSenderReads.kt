@@ -3,16 +3,22 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
 import co.datapipelines.application.dependencies.StatementBoundReached
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphSnapshot
+import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.release.ReadProgress
-import co.datapipelines.pipeline.release.ReleaseNodeIdentity
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
@@ -28,22 +34,11 @@ import java.time.Duration
 import java.util.UUID
 
 /**
- * #523 (§B, §C) — what the SENDER reads of itself for one press: the planner's [PromotionSource] (whether a name exists,
- * the RELEASED numbers of an object, the raw tree of one exact release through [ReleasePlanningWalk.snapshot] with the
- * caller's authority), over the stored-release read and the family repositories.
- *
- * ## Every read is bounded by the press's deadline (R1 (1), R11)
- * The walk bounds its own statements. [PromotionSource.exists] and [PromotionSource.releases] are reads of their own, and
- * the planner's LAST data read is often one of them (the RELEASED numbers of a pinned object the walk just reached). Each
- * runs in its own planning transaction ([transactions]) under the [ceiling], every statement bounded by the smaller of
- * [statementLimit] and the press's time left, read when the statement starts — so a read blocked on the database ends at
- * the press's deadline and not when the lock is released. A read the press's deadline ended is [DeadlineExceeded] (the
- * planner's `plan_limit_exceeded`); one the statement limit ended first is the family's `metadata_unavailable`, as the
- * walk answers for its own bound. The [ceiling] has no default: production names it, as every release source does
- * (`ReleaseStatementCeilingWiringTest`). The other two default to no transaction and no statement limit: hand-built
- * unit tests.
+ * #523 / #1290 (P01a A3) — what the SENDER reads of itself for one press, dispatched by registered family key through
+ * [PromotableFamilyRegistry] rather than closed family lists. Every read stays bounded by the press's deadline,
+ * planning transaction, statement ceiling, and per-statement timeout.
  */
-@Suppress("LongParameterList") // the five family repositories and the three bounds of a read
+@Suppress("LongParameterList") // family repositories, registry, and read bounds
 class PromotionSourceReads(
     private val storedReleases: PromotionStoredReleases,
     private val walk: ReleasePlanningWalk,
@@ -55,29 +50,28 @@ class PromotionSourceReads(
     private val ceiling: StatementCeiling,
     private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     private val statementLimit: Duration? = null,
+    private val registry: PromotableFamilyRegistry? = null,
 ) {
     /**
-     * #523 r9 (R11) — the press's source projection (§A's stored-release read on this server): the six grouped reads in
-     * family rank (the API's at level 2 too), ONE data statement each, each a bounded read of its family under the
-     * press's [deadline] (its own planning transaction, the ceiling, the statement limit). The page and the lens keep
-     * [PromotionStoredReleases]'s unbounded entry; only the press reads through here. #523 r11: the read's JVM work —
-     * each row the repository maps and each comparison of its id sort — counts on [progress], which ends it in progress
-     * at the press's deadline (the statement ceiling bounds the database's work, not this).
+     * Bounded source projection for every registered portable family in rank order.
      */
     fun projection(
         workspaceId: UUID,
         deadline: Deadline,
         progress: ReadProgress = ReadProgress.NONE,
     ): PromotionStoredReleases.Projection {
-        fun rows(family: FamilyKey) = bounded(family, deadline) { storedReleases.rowsOf(workspaceId, family, progress) }
-        return PromotionStoredReleases.Projection(
-            templates = rows(FamilyKey.TEMPLATE),
-            parameterSets = rows(FamilyKey.PARAMETER_SET),
-            pipelines = rows(FamilyKey.PIPELINE),
-            visualizations = rows(FamilyKey.VISUALIZATION),
-            dashboards = rows(FamilyKey.DASHBOARD),
-            endpoints = bounded(FamilyKey.API_ENDPOINT, deadline) { storedReleases.endpointRows(workspaceId, progress) },
-        )
+        val portableKeys = registry?.portableKeys ?: PromotionFamilies.ALL
+        val byFamily = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>(portableKeys.size)
+        var rawEndpoints: List<StoredEndpointReleaseRow> = emptyList()
+        for (family in portableKeys) {
+            if (family == FamilyKey.API_ENDPOINT) {
+                rawEndpoints = bounded(family, deadline) { storedReleases.endpointRows(workspaceId, progress) }
+                byFamily[family] = rawEndpoints.filterNot { it.legacy }.map { it.asReleaseRow() }
+            } else {
+                byFamily[family] = bounded(family, deadline) { storedReleases.rowsOf(workspaceId, family, progress) }
+            }
+        }
+        return PromotionStoredReleases.Projection(byFamily = byFamily, endpoints = rawEndpoints)
     }
 
     /** The source of ONE press in [workspaceId], walked as [actor] (`Authority.Member`). */
@@ -92,15 +86,7 @@ class PromotionSourceReads(
                 deadline: Deadline,
             ): Boolean =
                 bounded(family, deadline) {
-                    when (family) {
-                        FamilyKey.TEMPLATE -> templates.existsId(workspaceId, name)
-                        FamilyKey.PARAMETER_SET -> parameterSets.findRecordByName(workspaceId, name) != null
-                        FamilyKey.PIPELINE -> pipelines.findByNameAnyStatus(workspaceId, name) != null
-                        FamilyKey.VISUALIZATION -> visualizations.findRecordByName(workspaceId, name) != null
-                        FamilyKey.DASHBOARD -> dashboards.findRecordByName(workspaceId, name) != null
-                        FamilyKey.API_ENDPOINT -> storedReleases.endpointExists(workspaceId, name)
-                        else -> throw IllegalArgumentException("not a promotion family: $family")
-                    }
+                    existsOnSource(workspaceId, family, name)
                 }
 
             override fun releases(
@@ -122,14 +108,57 @@ class PromotionSourceReads(
                 version: Int,
                 deadline: Deadline,
             ): GraphSnapshot =
-                walk.snapshot(ReleaseNodeIdentity(workspaceId, PromotionFamilies.releaseFamily(family), key, version), actor, deadline)
+                walk.snapshot(
+                    workspaceId = workspaceId,
+                    family = family,
+                    lookupKey = key,
+                    version = version,
+                    errorPrefix = errorPrefixOf(family),
+                    actor = actor,
+                    deadline = deadline,
+                )
         }
 
-    /**
-     * One planner read of [family] under the press's [deadline] (see the class KDoc): refused before it starts when the
-     * deadline is spent, run in its own planning transaction under the ceiling, and refused after it when the deadline
-     * ran out while it ran — a result read past the deadline is never returned.
-     */
+    private fun existsOnSource(
+        workspaceId: UUID,
+        family: FamilyKey,
+        name: String,
+    ): Boolean =
+        when (family) {
+            FamilyKey.TEMPLATE -> {
+                templates.existsId(workspaceId, name)
+            }
+
+            FamilyKey.PARAMETER_SET -> {
+                parameterSets.findRecordByName(workspaceId, name) != null
+            }
+
+            FamilyKey.PIPELINE -> {
+                pipelines.findByNameAnyStatus(workspaceId, name) != null
+            }
+
+            FamilyKey.VISUALIZATION -> {
+                visualizations.findRecordByName(workspaceId, name) != null
+            }
+
+            FamilyKey.DASHBOARD -> {
+                dashboards.findRecordByName(workspaceId, name) != null
+            }
+
+            FamilyKey.API_ENDPOINT -> {
+                storedReleases.endpointExists(workspaceId, name)
+            }
+
+            else -> {
+                val reg = registry ?: throw IllegalArgumentException("not a registered promotion family: $family")
+                val storage = checkNotNull(reg.requirePortable(family).storage)
+                storage.existsByName(OwnerScope.Workspace(workspaceId), name)
+            }
+        }
+
+    private fun errorPrefixOf(family: FamilyKey): String =
+        registry?.descriptor(family)?.errorPrefix ?: PromotionFamilies.errorPrefix(family)
+
     @Suppress("ThrowsCount") // spent before, cancelled in flight, spent after: the three endings by time
     private fun <T : Any> bounded(
         family: FamilyKey,
@@ -146,10 +175,7 @@ class PromotionSourceReads(
                 throw if (deadline.expired()) {
                     ended
                 } else {
-                    ReleasePlanningWalk.metadataUnavailable(
-                        PromotionFamilies.releaseFamily(family),
-                        ended,
-                    )
+                    ReleasePlanningWalk.metadataUnavailable(errorPrefixOf(family), ended)
                 }
             }
         if (deadline.expired()) throw DeadlineExceeded(family)
@@ -158,19 +184,19 @@ class PromotionSourceReads(
 }
 
 /**
- * #523 (§C) — one planned release as the step entry the receiver reads: the same members, built the same way, as the
- * base's sender built that family's entry (the frozen literal step files are the witness), plus the `pins` rows of §B's
- * pin rule. A planned release that is no longer RELEASED here is a planning race the press reports as the root family's
- * not-found, never a half-built entry.
+ * #523 / #1290 (P01a A3) — builds one planned release's step entry JSON (`pins` included) via family-keyed dispatch.
+ * Built-in six families keep exact wire parity; any registered portable extension family dispatches through its
+ * `PromotableFamily.storage.readReleased` + `PromotableFamily.encode`.
  */
+@Suppress("LongParameterList") // built-in payload builders plus optional unified registry
 class PromotionStepPayloads(
     private val pipelines: PipelineRepository,
     private val templates: TemplateRepository,
     private val parameterSets: ParameterSetPromotion,
     private val visualizations: VisualizationPromotion,
     private val dashboards: DashboardPromotion,
-    /** level 2 — an API release's entry: the stored release at the source's number, its stored hash (never recomputed). */
     private val endpoints: EndpointPromotion,
+    private val registry: PromotableFamilyRegistry? = null,
 ) {
     /** The entry of [release] of [family], `pins` included. */
     fun entryOf(
@@ -186,8 +212,8 @@ class PromotionStepPayloads(
                 FamilyKey.VISUALIZATION -> uuid(release)?.let { visualizations.entryAt(workspaceId, it, release.version) }
                 FamilyKey.DASHBOARD -> uuid(release)?.let { dashboards.entryAt(workspaceId, it, release.version) }
                 FamilyKey.API_ENDPOINT -> endpoints.entryOf(workspaceId, release.id, release.version)
-                else -> throw IllegalArgumentException("not a promotion family: $family")
-            } as? ObjectNode ?: throw PromotionFamilies.notFound(family, "${release.name}@${release.version}")
+                else -> extensionPayloadOf(workspaceId, family, release)
+            } as? ObjectNode ?: throw PromotionFamilies.notFound(family, "${release.name}@${release.version}", registry)
         val pins = entry.putArray("pins")
         release.pins.forEach { pin ->
             pins
@@ -201,12 +227,34 @@ class PromotionStepPayloads(
         return entry
     }
 
+    private fun extensionPayloadOf(
+        workspaceId: UUID,
+        family: FamilyKey,
+        release: PlannedRelease,
+    ): JsonNode? {
+        val reg = registry ?: throw IllegalArgumentException("not a registered promotion family: $family")
+        return encodeFromFamily(reg.requirePortable(family), workspaceId, release)
+    }
+
+    private fun <T : Any> encodeFromFamily(
+        family: PromotableFamily<T>,
+        workspaceId: UUID,
+        release: PlannedRelease,
+    ): JsonNode? {
+        val scope = OwnerScope.Workspace(workspaceId)
+        val key = LogicalObjectKey.decodeOrNull(release.id) ?: LogicalObjectKey.of(release.id)
+        val stored = checkNotNull(family.storage).readReleased(scope, ScopedObjectKey(scope, key), release.version) ?: return null
+        val format = checkNotNull(family.descriptor.highestFormatVersion())
+        val bytes = family.encode(stored, format)
+        val node = MAPPER.readTree(bytes) as? ObjectNode ?: return null
+        if (!node.has("id")) node.put("id", release.id)
+        if (!node.has("version")) node.put("version", release.version)
+        if (!node.has("body_hash")) node.put("body_hash", family.digest(stored, format))
+        return node
+    }
+
     private fun uuid(release: PlannedRelease): UUID? = PromotionStepFamilies.uuidOf(release.id)
 
-    /**
-     * One template version, built FIELD BY FIELD (moved unchanged from the base's sender): `created_at` and `created_by`
-     * are the source's and mean nothing on the target, and the import path reads exactly these fields.
-     */
     private fun templatePayloadOf(stored: Template): JsonNode {
         val node = MAPPER.createObjectNode()
         node.put("schema_version", stored.schemaVersion)
@@ -218,11 +266,9 @@ class PromotionStepPayloads(
         node.put("description", stored.description)
         node.put("body", stored.body)
         node.put("is_library", stored.isLibrary)
-        // 7b: the script blocks are version content (inside the hash the receiver recomputes).
         stored.contract?.let { node.set<JsonNode>("contract", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
         stored.invariants?.let { node.set<JsonNode>("invariants", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
         stored.tests?.let { node.set<JsonNode>("tests", ScriptBlocks.mapper.valueToTree<JsonNode>(it)) }
-        // 7e: the cited facts ride OUTSIDE the hash (script-nodes §2.3).
         stored.implements?.let { ids -> node.putArray("implements").apply { ids.forEach { add(it) } } }
         node.put("version", stored.version)
         node.put("body_hash", stored.bodyHash)
@@ -237,10 +283,6 @@ class PromotionStepPayloads(
         return node
     }
 
-    /**
-     * The pipeline's stored body plus `id`, `version`, `body_hash`, `released_at` and #328's `caller_output` (moved
-     * unchanged from the base's sender); null when the version is not RELEASED here.
-     */
     private fun pipelinePayloadOf(
         workspaceId: UUID,
         id: UUID,
@@ -253,7 +295,6 @@ class PromotionStepPayloads(
         node.put("version", version)
         node.put("body_hash", detail.bodyHash)
         pipelines.releasedAtFor(workspaceId, listOf(id to version))[id to version]?.let { node.put("released_at", it.toString()) }
-        // #328 — the record rides OUTSIDE the hash; the receiver validates its shape before storing it.
         detail.callerOutputJson?.let { node.set<JsonNode>("caller_output", MAPPER.readTree(it)) }
         return node
     }

@@ -1,0 +1,201 @@
+package co.datapipelines.application.promotion
+
+import co.datapipelines.dependencies.ExtensionReleaseWrite
+import co.datapipelines.dependencies.ExtensionStorageBridge
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.SaveContext
+import co.datapipelines.dependencies.SaveOutcome
+import co.datapipelines.dependencies.ScopedObjectKey
+import co.datapipelines.dependencies.StoredObjectSummary
+import co.datapipelines.dependencies.StoredPointerState
+import co.datapipelines.dependencies.StoredReleaseSummary
+import co.datapipelines.dependencies.StoredVersionState
+import java.util.UUID
+
+/**
+ * Standard storage adapter implementing [PromotableStoragePort] for ordinary versioned resources (P01a #1290 A1,
+ * design record §8).
+ *
+ * The promotion engine owns transaction demarcation, step ordering, audit and retry. Each family supplies typed
+ * callbacks for scoped inventory, released-version reads, semantic validation, absent-only prechecks outside the
+ * transaction, row locks, locked re-read and immutable insert. [saveRelease] enforces locked re-read, exact-hash
+ * idempotency (`Unchanged`), same-number content drift refusal (`Conflict`), semantic validation, and immutable insert
+ * (`Added`).
+ */
+class StandardVersionedAdapter<T : Any>(
+    private val callbacks: Callbacks<T>,
+) : PromotableStoragePort<T> {
+    /** Family-supplied persistence and validation callbacks bound to one [StandardVersionedAdapter]. */
+    data class Callbacks<T : Any>(
+        val conflictCode: String,
+        val listStoredObjects: (OwnerScope) -> List<StoredObjectSummary>,
+        val listReleasedVersions: (OwnerScope, ScopedObjectKey) -> List<StoredReleaseSummary>,
+        val readReleased: (OwnerScope, ScopedObjectKey, Int) -> T?,
+        val existsByName: (OwnerScope, String) -> Boolean,
+        val findStoredVersion: (OwnerScope, ScopedObjectKey, Int) -> StoredVersionState?,
+        val findPointer: (OwnerScope, ScopedObjectKey) -> StoredPointerState?,
+        val resolvePinTarget: (OwnerScope, String) -> ScopedObjectKey?,
+        val identityOf: (OwnerScope, T) -> ScopedObjectKey,
+        val versionOf: (T) -> Int,
+        val validateDefinition: (OwnerScope, T) -> Unit,
+        val precheckAbsent: (OwnerScope, List<T>, UUID) -> List<Any?> = { _, absent, _ -> absent.map { null } },
+        val lockForSave: (OwnerScope, Collection<ScopedObjectKey>) -> Unit = { _, _ -> },
+        /** Inserts the immutable version row (and parent row if absent). Returns true when a new parent row was created. */
+        val insertImmutable: (SaveContext, T, String) -> Boolean,
+        val setPointerIfNone: (OwnerScope, ScopedObjectKey, Int) -> Boolean,
+    )
+
+    override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = callbacks.listStoredObjects(scope)
+
+    override fun listReleasedVersions(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+    ): List<StoredReleaseSummary> = callbacks.listReleasedVersions(scope, key)
+
+    override fun readReleased(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+        version: Int,
+    ): T? = callbacks.readReleased(scope, key, version)
+
+    override fun existsByName(
+        scope: OwnerScope,
+        name: String,
+    ): Boolean = callbacks.existsByName(scope, name)
+
+    override fun findStoredVersion(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+        version: Int,
+    ): StoredVersionState? = callbacks.findStoredVersion(scope, key, version)
+
+    override fun findPointer(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+    ): StoredPointerState? = callbacks.findPointer(scope, key)
+
+    override fun resolvePinTarget(
+        scope: OwnerScope,
+        lookupKey: String,
+    ): ScopedObjectKey? = callbacks.resolvePinTarget(scope, lookupKey)
+
+    override fun validate(
+        scope: OwnerScope,
+        definition: T,
+    ) = callbacks.validateDefinition(scope, definition)
+
+    override fun precheckAbsent(
+        scope: OwnerScope,
+        absent: List<T>,
+        actorId: UUID,
+    ): List<Any?> = callbacks.precheckAbsent(scope, absent, actorId)
+
+    override fun lockForSave(
+        scope: OwnerScope,
+        keys: Collection<ScopedObjectKey>,
+    ) = callbacks.lockForSave(scope, keys)
+
+    /**
+     * Executes the standard locked re-read + immutable insert sequence for one released definition:
+     * 1. Locks the logical object row(s) via [Callbacks.lockForSave].
+     * 2. Re-reads exact `(key, version)` under lock.
+     * 3. Returns [SaveOutcome.Unchanged] when stored RELEASED with matching [expectedHash], or [SaveOutcome.Conflict]
+     *    when stored with a different hash or non-RELEASED status (never overwriting).
+     * 4. Validates via [Callbacks.validateDefinition] and inserts immutably via [Callbacks.insertImmutable].
+     */
+    override fun saveRelease(
+        context: SaveContext,
+        definition: T,
+        expectedHash: String,
+    ): SaveOutcome {
+        val key = callbacks.identityOf(context.scope, definition)
+        val version = callbacks.versionOf(definition)
+        callbacks.lockForSave(context.scope, listOf(key))
+        val existing = callbacks.findStoredVersion(context.scope, key, version)
+        if (existing != null) {
+            return if (existing.released && existing.bodyHash == expectedHash) {
+                SaveOutcome.Unchanged(version, currentServingVersion(context.scope, key))
+            } else {
+                SaveOutcome.Conflict(
+                    code = callbacks.conflictCode,
+                    message =
+                        if (existing.released) {
+                            "Version $version of '${key.key.encode()}' already exists with different content."
+                        } else {
+                            "Version $version of '${key.key.encode()}' is already taken by a non-released row."
+                        },
+                    details = mapOf("key" to key.key.components, "version" to version),
+                )
+            }
+        }
+        callbacks.validateDefinition(context.scope, definition)
+        val created = callbacks.insertImmutable(context, definition, expectedHash)
+        return SaveOutcome.Added(version, created, currentServingVersion(context.scope, key))
+    }
+
+    override fun setPointerIfNone(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+        version: Int,
+    ): Boolean = callbacks.setPointerIfNone(scope, key, version)
+
+    private fun currentServingVersion(
+        scope: OwnerScope,
+        key: ScopedObjectKey,
+    ): Int? {
+        val pointer = callbacks.findPointer(scope, key)?.currentVersion ?: return null
+        return pointer.takeIf { callbacks.findStoredVersion(scope, key, it)?.released == true }
+    }
+
+    companion object {
+        /**
+         * Wraps a neutral [ExtensionStorageBridge] with [StandardVersionedAdapter] so test extension modules never
+         * import application, Spring or JDBC types while exercising the exact standard adapter save semantics.
+         */
+        @Suppress("LongParameterList") // neutral bridge adapter wiring typed codec and validation hooks
+        fun <T : Any> forExtensionBridge(
+            conflictCode: String,
+            bridge: ExtensionStorageBridge,
+            identityOf: (OwnerScope, T) -> ScopedObjectKey,
+            versionOf: (T) -> Int,
+            nameOf: (T) -> String,
+            displayNameOf: (T) -> String,
+            decode: (ByteArray) -> T,
+            encode: (T) -> ByteArray,
+            validate: (OwnerScope, T) -> Unit,
+        ): StandardVersionedAdapter<T> =
+            StandardVersionedAdapter(
+                Callbacks(
+                    conflictCode = conflictCode,
+                    listStoredObjects = bridge::listObjects,
+                    listReleasedVersions = bridge::listReleasedVersions,
+                    readReleased = { scope, key, version -> bridge.readReleasedBytes(scope, key, version)?.let(decode) },
+                    existsByName = bridge::existsByName,
+                    findStoredVersion = bridge::findStoredVersion,
+                    findPointer = bridge::findPointer,
+                    resolvePinTarget = bridge::resolvePinTarget,
+                    identityOf = identityOf,
+                    versionOf = versionOf,
+                    validateDefinition = validate,
+                    lockForSave = bridge::lockForSave,
+                    insertImmutable = { ctx, definition, expectedHash ->
+                        val key = identityOf(ctx.scope, definition)
+                        bridge.insertReleased(
+                            ExtensionReleaseWrite(
+                                scope = ctx.scope,
+                                key = key,
+                                name = nameOf(definition),
+                                displayName = displayNameOf(definition),
+                                version = versionOf(definition),
+                                bodyHash = expectedHash,
+                                payloadBytes = encode(definition),
+                                actorId = ctx.actorId,
+                            ),
+                        )
+                    },
+                    setPointerIfNone = bridge::setPointerIfNone,
+                ),
+            )
+    }
+}

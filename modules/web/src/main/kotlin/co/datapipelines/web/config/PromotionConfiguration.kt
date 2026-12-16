@@ -1,11 +1,22 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.application.promotion.DashboardPromotableFamily
+import co.datapipelines.application.promotion.EndpointPromotableFamily
+import co.datapipelines.application.promotion.ParameterSetPromotableFamily
+import co.datapipelines.application.promotion.PipelinePromotableFamily
+import co.datapipelines.application.promotion.TemplatePromotableFamily
+import co.datapipelines.application.promotion.VisualizationPromotableFamily
 import co.datapipelines.auth.ApiKeyService
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
@@ -21,6 +32,7 @@ import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.templates.TemplateImportService
 import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
@@ -75,11 +87,47 @@ class PromotionConfiguration {
         )
 
     /**
+     * P01a (#1290) — the ONE unified promotion & release family registry, assembled explicitly from the eight built-in
+     * System declarations/providers (six portable + schedule/datasource local-only) plus any explicitly declared
+     * extension contributions, validated 1-to-1 before map construction and checked against [FamilyRegistry].
+     */
+    @Bean
+    @Suppress("LongParameterList") // composition root wiring the six built-in repositories and explicit extensions
+    fun promotableFamilyRegistry(
+        templates: TemplateRepository,
+        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
+        pipelines: PipelineRepository,
+        visualizations: co.datapipelines.visualization.VisualizationRepository,
+        dashboards: co.datapipelines.visualization.DashboardRepository,
+        endpoints: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
+        transfer: co.datapipelines.visualization.ArtifactTransferService,
+        graphRegistry: FamilyRegistry,
+        extensionDeclarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
+        extensionFamiliesProvider: ObjectProvider<PromotableFamily<*>>,
+    ): PromotableFamilyRegistry {
+        val extensionDeclarations = extensionDeclarationsProvider.orderedStream().toList()
+        val extensionFamilies = extensionFamiliesProvider.orderedStream().toList()
+        val declarations = BuiltInPromotableFamilies.ALL + extensionDeclarations
+        val providers: List<PromotableFamily<*>> =
+            listOf(
+                TemplatePromotableFamily(templates),
+                ParameterSetPromotableFamily(parameterSets, templates),
+                PipelinePromotableFamily(pipelines, templates),
+                VisualizationPromotableFamily(visualizations, templates, transfer),
+                DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, transfer),
+                EndpointPromotableFamily(endpoints, pipelines),
+            ) + BuiltInPromotableFamilies.localOnlyProviders() + extensionFamilies
+        val graphDescriptors = graphRegistry.keys.mapNotNull { graphRegistry[it] }
+        return PromotableFamilyRegistry.assemble(declarations, providers, graphDescriptors, requireBuiltIns = true)
+    }
+
+    /**
      * #523 (promotion-tree-walk R10, §A, §E) — the five grouped stored-release reads (level 2: and the API's, the
      * sixth): the target's `stored_releases` and the source projection the listing, the lens and the planner read. ONE
      * bean for both roles.
      */
     @Bean
+    @Suppress("LongParameterList")
     fun promotionStoredReleases(
         pipelines: PipelineRepository,
         templates: TemplateRepository,
@@ -87,7 +135,9 @@ class PromotionConfiguration {
         visualizations: co.datapipelines.visualization.VisualizationRepository,
         dashboards: co.datapipelines.visualization.DashboardRepository,
         endpoints: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
-    ): PromotionStoredReleases = PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, endpoints)
+        registry: PromotableFamilyRegistry,
+    ): PromotionStoredReleases =
+        PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, endpoints, registry)
 
     /**
      * The receiver. Its `TransactionTemplate` is built over the injected
@@ -150,8 +200,9 @@ class PromotionConfiguration {
         releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
         // level 2 — the API family's port, over the receiver-only import.
         endpointPromotion: EndpointPromotion,
-    ): co.datapipelines.web.pipelines.PromotionStepFamilies =
-        co.datapipelines.web.pipelines.PromotionStepFamilies(
+        registry: PromotableFamilyRegistry,
+    ): co.datapipelines.web.pipelines.PromotionStepFamilies {
+        val builtInPorts =
             listOf(
                 co.datapipelines.web.pipelines
                     .TemplateStepPort(templateImportService, templates),
@@ -164,8 +215,20 @@ class PromotionConfiguration {
                 co.datapipelines.web.pipelines
                     .DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
                 endpointPromotion.stepPort(),
-            ),
+            )
+        val builtInKeys = builtInPorts.mapTo(HashSet()) { it.family }
+        val extensionPorts =
+            registry.portable
+                .filter { it.descriptor.key !in builtInKeys }
+                .map {
+                    co.datapipelines.web.pipelines.PromotionStepFamilies
+                        .portFor(it)
+                }
+        return co.datapipelines.web.pipelines.PromotionStepFamilies(
+            builtInPorts + extensionPorts,
+            registry.portableKeys.toSet(),
         )
+    }
 
     /**
      * #194 lane D — the sender's set payloads and the receiver's validation-and-landing, ONE
@@ -307,7 +370,8 @@ class PromotionConfiguration {
         dashboards: co.datapipelines.visualization.DashboardService,
         // L5 — the `dashboard` key's bindings: the walk's only read behind the lens.
         dashboardKeyBindings: co.datapipelines.application.dashboards.DashboardKeyBindingRepository,
-    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings)
+        registry: PromotableFamilyRegistry,
+    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings, registry)
 
     /**
      * #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. The
@@ -327,6 +391,7 @@ class PromotionConfiguration {
         ceiling: co.datapipelines.application.dependencies.PostgresStatementCeiling,
         metadataTransactionManager: PlatformTransactionManager,
         releaseDependencies: ReleaseDependencyProperties,
+        registry: PromotableFamilyRegistry,
     ): PromotionSourceReads =
         PromotionSourceReads(
             storedReleases,
@@ -341,10 +406,12 @@ class PromotionConfiguration {
                 co.datapipelines.application.dependencies.ReleasePlanningWalk
                     .planningTransaction(metadataTransactionManager),
             statementLimit = releaseDependencies.toPlanningLimits().statementTimeout,
+            registry = registry,
         )
 
     /** #523 (§C) — each planned release as the step entry the receiver reads, `pins` included. */
     @Bean
+    @Suppress("LongParameterList")
     fun promotionStepPayloads(
         pipelines: PipelineRepository,
         templates: TemplateRepository,
@@ -352,8 +419,17 @@ class PromotionConfiguration {
         visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
         dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
         endpointPromotion: EndpointPromotion,
+        registry: PromotableFamilyRegistry,
     ): PromotionStepPayloads =
-        PromotionStepPayloads(pipelines, templates, parameterSetPromotion, visualizationPromotion, dashboardPromotion, endpointPromotion)
+        PromotionStepPayloads(
+            pipelines,
+            templates,
+            parameterSetPromotion,
+            visualizationPromotion,
+            dashboardPromotion,
+            endpointPromotion,
+            registry,
+        )
 
     @Bean
     @Suppress("LongParameterList")
@@ -368,6 +444,7 @@ class PromotionConfiguration {
         lakeReferences: co.datapipelines.web.pipelines.PromotionLakeReferences,
         // #792 §C — the lake question asked once per press, after planning and before the first push; always wired here.
         lakeTablesQuestion: co.datapipelines.web.pipelines.PromotionLakeTablesQuestion,
+        registry: PromotableFamilyRegistry,
     ): PromotionService =
         PromotionService(
             client = client,
@@ -378,6 +455,7 @@ class PromotionConfiguration {
             payloads = payloads,
             lakeReferences = lakeReferences,
             lakeTablesQuestion = lakeTablesQuestion,
+            registry = registry,
         )
 
     /**

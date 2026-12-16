@@ -6,26 +6,25 @@ import co.datapipelines.dependencies.DiagnosticKind
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.dependencies.Lifecycle
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.Node
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.Resolution
 import co.datapipelines.dependencies.Selector
-import co.datapipelines.pipeline.PipelineErrorCodes
-import co.datapipelines.pipeline.release.ReleaseRefusal
+import co.datapipelines.dependencies.TransferClassification
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 
 /**
- * One press's planning (R2, R4.3, R4.4, R4a; #523 §B): from the ticked rows down every planned release's tree, then
- * every offender gathered. Package-private machinery of [PromotionPlanner]; it holds the press's mutable state.
- *
- * #523 r10 (R11): every in-memory pass counts its work on the press's [clock] — release admission, snapshot processing
- * and the planned releases handed to R3 as [Phase.WALK], the offenders as [Phase.OFFENDERS], R3's check as its own two
- * phases — so an expired deadline ends a pass in progress with the standalone refusal, never a partial offender list.
+ * One press's planning (R2, R4.3, R4.4, R4a; #523 §B; #1290 P01a A3): walks selected rows and transitive dependencies
+ * using registered family capabilities rather than closed lists. Refuses `LOCAL_ONLY` families as portable pins even
+ * transitively while resolving local datasource requirements against target inventory without exporting them.
  */
 internal class PromotionPlanWalk(
     private val input: PromotionPlanner.Input,
     private val maxPlanVersions: Int,
     private val clock: PromotionPlanDeadline,
+    private val registry: PromotableFamilyRegistry? = null,
 ) {
     private data class ObjRef(
         val family: FamilyKey,
@@ -37,20 +36,19 @@ internal class PromotionPlanWalk(
         val version: Int,
     )
 
-    /** One object the plan touches: its name on the source, its RELEASED versions, how far it must travel. */
     private class ObjState(
         val ref: ObjRef,
         val name: String,
         val releases: List<SourceRelease>,
-        /** An API root's typed route (its row's); null for the five families. */
         val route: ApiRoute? = null,
+        val rank: Int,
+        val keyComponents: List<String>,
     ) {
         var bound: Int = 0
         val planned = sortedSetOf<Int>()
-        val key: PromotionObjectKey get() = PromotionObjectKey(ref.family, name, ref.id, route)
+        val key: PromotionObjectKey get() = PromotionObjectKey(ref.family, name, ref.id, route, rank, keyComponents)
     }
 
-    /** What a planned release's walk found: its pins and the datasource names it uses directly. */
     private class RelState(
         val release: SourceRelease,
         val pins: List<PlannedPin>,
@@ -63,42 +61,63 @@ internal class PromotionPlanWalk(
     private val found = ArrayList<PromotionOffender>()
     private var count = 0
 
-    /** Plans every ticked row, then every release its trees reach (R2); stops at R11's first limit. */
     fun plan(roots: List<PromotionRow>) {
         clock
             .whole {
                 roots.sortedWith(
                     clock.ticking(
                         Phase.WALK,
-                        compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id, it.route) },
+                        compareBy(PromotionObjectKey.ORDER) { row ->
+                            PromotionObjectKey(
+                                row.family,
+                                row.name,
+                                row.id,
+                                row.route,
+                                PromotionFamilies.rank(row.family, registry),
+                                row.keyComponents,
+                            )
+                        },
                     ),
                 )
             }.forEach {
                 clock.tick(Phase.WALK)
-                require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE, it.route)
+                require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE, it.route, it.keyComponents)
             }
         while (queue.isNotEmpty()) walk(queue.removeFirst())
     }
 
-    /** R2: the object's RELEASED numbers above T, up to [upTo]. Discarded numbers do not travel; no hole is repaired. */
     private fun require(
         ref: ObjRef,
         name: String,
         upTo: Int,
         route: ApiRoute? = null,
+        keyComponents: List<String> = route?.let { listOf(it.path, it.method) } ?: listOf(ref.id),
     ) {
         val state =
             objects.getOrPut(ref) {
+                val sourceRow = sourceRow(ref)
+                val resolvedComponents = sourceRow?.keyComponents ?: keyComponents
+                val resolvedRoute = route ?: PromotionWireBridge.routeFromComponents(ref.family, resolvedComponents)
                 ObjState(
-                    ref,
-                    sourceName(ref) ?: name,
-                    read { input.source.releases(ref.family, ref.id, input.deadline, clock.progress(Phase.SOURCE_RELEASES)) },
-                    route,
+                    ref = ref,
+                    name = sourceRow?.name ?: name,
+                    releases = read { input.source.releases(ref.family, ref.id, input.deadline, clock.progress(Phase.SOURCE_RELEASES)) },
+                    route = resolvedRoute,
+                    rank = PromotionFamilies.rank(ref.family, registry),
+                    keyComponents = resolvedComponents,
                 )
             }
         if (upTo <= state.bound) return
         state.bound = upTo
-        val target = PromotionPlanner.targetVersion(input.inventory, ref.family, ref.id, clock, Phase.WALK, state.route)
+        val target =
+            PromotionPlanner.targetVersion(
+                input.target,
+                ref.family,
+                LogicalObjectKey(state.keyComponents),
+                ref.id,
+                clock,
+                Phase.WALK,
+            )
         state.releases
             .filter {
                 clock.tick(Phase.WALK)
@@ -114,7 +133,6 @@ internal class PromotionPlanWalk(
             }
     }
 
-    /** R1: the tree of one planned release, read through the builder; its pins, datasources and ranks 1 to 5. */
     private fun walk(rel: RelRef) {
         val state = objects.getValue(rel.obj)
         val release =
@@ -127,25 +145,14 @@ internal class PromotionPlanWalk(
         val nodeOf = nodeIndex(snapshot)
         val root = nodeOf(snapshot.roots.single())
         if (root.resolution != Resolution.RESOLVED) {
-            add(PromotionOffender.unresolved(CATEGORY_MISSING, root, reach))
+            add(PromotionOffender.unresolved(CATEGORY_MISSING, root, reach, registry))
             walked[rel] = RelState(release, emptyList(), emptyList())
             return
         }
         scan(snapshot, root, reach, nodeOf)
-        // The root's direct nodes, each once, in the order of the snapshot's edges.
-        val reached = HashSet<String>()
-        val direct = ArrayList<Node>()
-        snapshot.edges.forEach {
-            clock.tick(Phase.WALK)
-            if (it.fromNodeId == root.nodeId && reached.add(it.toNodeId)) direct += nodeOf(it.toNodeId)
-        }
-        val named = LinkedHashSet<String>()
-        val pinned = ArrayList<PlannedPin>()
-        direct.forEach {
-            clock.tick(Phase.WALK)
-            if (it.family == FamilyKey.DATASOURCE) named += it.requestedAddress.lookupKey
-            if (it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED) pinned += pinOf(it)
-        }
+        val direct = directTargets(snapshot, root, nodeOf)
+        val rootDesc = PromotionFamilies.descriptorOf(rel.obj.family, registry)
+        val (named, pinned) = classifyDirectNodes(direct, rootDesc, reach)
         val pins =
             clock.whole {
                 pinned.sortedWith(
@@ -156,22 +163,69 @@ internal class PromotionPlanWalk(
                 )
             }
         walked[rel] = RelState(release, pins, clock.whole { named.toList() })
-        direct
-            .filter {
-                clock.tick(Phase.WALK)
-                it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED && it.lifecycle == Lifecycle.RELEASED
-            }.forEach { node ->
-                clock.tick(Phase.WALK)
-                val pin = pinOf(node)
-                require(ObjRef(pin.family, pin.id), node.name ?: pin.key, pin.version)
-            }
+        enqueuePortableDependencies(direct, rootDesc)
     }
 
-    /**
-     * #523 r11 — the snapshot's nodes by id, built here with one unit of [Phase.WALK] per node, and the one lookup this
-     * walk uses for the root, its direct nodes and a cycle's trail. [GraphSnapshot.node] would index every node in one
-     * uncounted pass on its first call.
-     */
+    private fun directTargets(
+        snapshot: GraphSnapshot,
+        root: Node,
+        nodeOf: (String) -> Node,
+    ): List<Node> {
+        val reached = HashSet<String>()
+        val direct = ArrayList<Node>()
+        snapshot.edges.forEach {
+            clock.tick(Phase.WALK)
+            if (it.fromNodeId == root.nodeId && reached.add(it.toNodeId)) direct += nodeOf(it.toNodeId)
+        }
+        return direct
+    }
+
+    private fun classifyDirectNodes(
+        direct: List<Node>,
+        rootDesc: PromotableFamilyDescriptor?,
+        reach: Reach,
+    ): Pair<Set<String>, List<PlannedPin>> {
+        val named = LinkedHashSet<String>()
+        val pinned = ArrayList<PlannedPin>()
+        direct.forEach { node ->
+            clock.tick(Phase.WALK)
+            when {
+                node.family == FamilyKey.DATASOURCE -> named += node.requestedAddress.lookupKey
+                node.resolution != Resolution.RESOLVED -> Unit
+                isAllowedPortableTarget(node.family, rootDesc) -> pinned += pinOf(node)
+                else -> add(PromotionOffender.unresolved(CATEGORY_UNSUPPORTED, node, reach, registry))
+            }
+        }
+        return named to pinned
+    }
+
+    private fun enqueuePortableDependencies(
+        direct: List<Node>,
+        rootDesc: PromotableFamilyDescriptor?,
+    ) {
+        direct.forEach { node ->
+            clock.tick(Phase.WALK)
+            if (isAllowedPortableTarget(node.family, rootDesc) &&
+                node.resolution == Resolution.RESOLVED &&
+                node.lifecycle == Lifecycle.RELEASED
+            ) {
+                val pin = pinOf(node)
+                val components = LogicalObjectKey.decodeOrNull(pin.id)?.components ?: listOf(pin.id)
+                require(ObjRef(pin.family, pin.id), node.name ?: pin.key, pin.version, keyComponents = components)
+            }
+        }
+    }
+
+    private fun isAllowedPortableTarget(
+        targetFamily: FamilyKey,
+        rootDesc: PromotableFamilyDescriptor?,
+    ): Boolean {
+        val targetDesc = PromotionFamilies.descriptorOf(targetFamily, registry)
+        return targetDesc != null &&
+            targetDesc.classification == TransferClassification.PORTABLE &&
+            (rootDesc == null || targetFamily in rootDesc.supportedPinTargets)
+    }
+
     private fun nodeIndex(snapshot: GraphSnapshot): (String) -> Node {
         val byId = clock.whole { HashMap<String, Node>((snapshot.nodes.size / LOAD_FACTOR).toInt() + 1) }
         snapshot.nodes.forEach {
@@ -181,7 +235,6 @@ internal class PromotionPlanWalk(
         return byId::getValue
     }
 
-    /** Ranks 1 to 5 of one snapshot: every node not RELEASED, unresolved or unsupported; the builder's LIMIT and CYCLE. */
     private fun scan(
         snapshot: GraphSnapshot,
         root: Node,
@@ -194,39 +247,39 @@ internal class PromotionPlanWalk(
                 it.family != FamilyKey.DATASOURCE
             }.forEach { node ->
                 clock.tick(Phase.WALK)
+                val desc = PromotionFamilies.descriptorOf(node.family, registry)
                 when {
                     node.resolution == Resolution.MISSING -> {
-                        add(PromotionOffender.unresolved(CATEGORY_MISSING, node, reach))
+                        add(PromotionOffender.unresolved(CATEGORY_MISSING, node, reach, registry))
                     }
 
                     node.resolution == Resolution.UNSUPPORTED -> {
-                        add(PromotionOffender.unresolved(CATEGORY_UNSUPPORTED, node, reach))
+                        add(PromotionOffender.unresolved(CATEGORY_UNSUPPORTED, node, reach, registry))
+                    }
+
+                    desc != null && desc.classification == TransferClassification.LOCAL_ONLY -> {
+                        add(PromotionOffender.unresolved(CATEGORY_UNSUPPORTED, node, reach, registry))
                     }
 
                     node.lifecycle != null && node.lifecycle != Lifecycle.RELEASED -> {
-                        add(PromotionOffender.notReleased(node, idOf(node), reach))
+                        add(PromotionOffender.notReleased(node, idOf(node), reach, registry))
                     }
                 }
             }
         snapshot.diagnostics.forEach { diagnostic ->
             clock.tick(Phase.WALK)
             when (diagnostic.kind) {
-                DiagnosticKind.LIMIT -> add(PromotionOffender.incomplete(diagnostic, root, idOf(root), reach))
-                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, nodeOf, root, idOf(root), reach, clock))
+                DiagnosticKind.LIMIT -> add(PromotionOffender.incomplete(diagnostic, root, idOf(root), reach, registry))
+                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, nodeOf, root, idOf(root), reach, clock, registry))
                 else -> Unit
             }
         }
     }
 
-    /**
-     * Every offender planning found, de-duplicated and ordered (R4.4); empty when the plan stands. #523 r9 (R11): the
-     * press's deadline is read between the gathering phases; #523 r10: and inside each of them, R3's graph check
-     * included, so a computation that runs past it ends where it stands.
-     */
     fun offenders(): List<PromotionOffender> {
         val planned = planned()
         clock.check()
-        PromotionOrder.unorderable(planned, clock)?.let { add(PromotionOffender.unorderable(it, clock)) }
+        PromotionOrder.unorderable(planned, clock, registry)?.let { add(PromotionOffender.unorderable(it, clock)) }
         clock.check()
         missingDatasources()
         contentDiffers()
@@ -237,7 +290,6 @@ internal class PromotionPlanWalk(
         return PromotionOffender.ordered(found, clock)
     }
 
-    /** The planned objects with their planned releases and pins, the input of R3. */
     fun planned(): List<PromotionOrder.PlannedObjectReleases> =
         objects.values
             .filter {
@@ -249,6 +301,8 @@ internal class PromotionPlanWalk(
                     id = state.ref.id,
                     name = state.name,
                     route = state.route,
+                    rank = state.rank,
+                    keyComponents = state.keyComponents,
                     releases =
                         state.planned.map { version ->
                             clock.tick(Phase.WALK)
@@ -258,10 +312,9 @@ internal class PromotionPlanWalk(
                 )
             }
 
-    /** Rank 7: one offender per datasource name the target does not report (§10.5). */
     private fun missingDatasources() {
         val known = HashSet<String>()
-        input.inventory.datasources.forEach {
+        input.target.datasources.forEach {
             clock.tick(Phase.OFFENDERS)
             known += it
         }
@@ -274,7 +327,6 @@ internal class PromotionPlanWalk(
         }
     }
 
-    /** Rank 8: T(X) stored with another hash than the source's release of that number, when the source holds it as a release. */
     private fun contentDiffers() {
         objects.values.forEach { state ->
             clock.tick(Phase.OFFENDERS)
@@ -285,49 +337,42 @@ internal class PromotionPlanWalk(
                     clock.tick(Phase.OFFENDERS)
                     it.version == row.newestVersion
                 } ?: return@forEach
-            if (source.bodyHash != row.newestHash) add(PromotionOffender.contentDiffers(state.key, row.newestVersion))
+            if (source.bodyHash != row.newestHash) add(PromotionOffender.contentDiffers(state.key, row.newestVersion, registry))
         }
     }
 
-    /**
-     * Rank 9: a step would put a name ON SHOW that the target holds for another identity (R4.4). Never an API: its path
-     * is its identity.
-     */
     private fun namesHeld(planned: List<PromotionOrder.PlannedObjectReleases>) {
         planned.forEach { obj ->
             clock.tick(Phase.OFFENDERS)
-            if (obj.family == FamilyKey.API_ENDPOINT) return@forEach
+            val desc = PromotionFamilies.descriptorOf(obj.family, registry)
+            if (desc?.checksNameHeld != true) return@forEach
             val row = targetRow(ObjRef(obj.family, obj.id))
             if (row != null && row.pointer != StoredReleaseRow.POINTER_NONE) return@forEach
             val highest = obj.releases.last()
             val holder =
-                PromotionStoredReleases.targetRows(input.inventory, obj.family).orEmpty().firstOrNull {
+                input.target.rowsFor(obj.family).orEmpty().firstOrNull {
                     clock.tick(Phase.OFFENDERS)
-                    it.name == highest.name &&
-                        it.id != obj.id
-                }
-                    ?: return@forEach
-            add(PromotionOffender.nameHeld(obj.key, highest.version, highest.name, holder.id))
+                    it.name == highest.name && it.legacyId != obj.id
+                } ?: return@forEach
+            add(PromotionOffender.nameHeld(obj.key, highest.version, highest.name, holder.legacyId))
         }
     }
 
-    /** Rank 10 (R4a): a pin to a pipeline by a name the target will not know it by after this plan. */
     private fun pinNames() {
         walked.forEach { (rel, state) ->
             clock.tick(Phase.OFFENDERS)
             state.pins.forEach { pin ->
                 clock.tick(Phase.OFFENDERS)
-                if (pin.family == FamilyKey.PIPELINE) pinName(rel, pin)
+                if (PromotionFamilies.descriptorOf(pin.family, registry)?.checksPinNames == true) pinName(rel, pin)
             }
         }
     }
 
-    /** Rank 10 for ONE pin of [rel] to a pipeline. */
     private fun pinName(
         rel: RelRef,
         pin: PlannedPin,
     ) {
-        val pinned = ObjRef(FamilyKey.PIPELINE, pin.id)
+        val pinned = ObjRef(pin.family, pin.id)
         val pinnedState = objects[pinned]
         val travels = pinnedState?.planned?.lastOrNull()
         val row = targetRow(pinned)
@@ -344,7 +389,7 @@ internal class PromotionPlanWalk(
                 }.name
         if (predicted == pin.key) return
         val listed =
-            input.rows[FamilyKey.PIPELINE].orEmpty().any {
+            input.rows[pin.family].orEmpty().any {
                 clock.tick(Phase.OFFENDERS)
                 it.id == pin.id
             }
@@ -357,42 +402,22 @@ internal class PromotionPlanWalk(
         return Reach(state.key, rel.version, walked.getValue(rel).release.name)
     }
 
-    private fun targetRow(ref: ObjRef): PromotionWire.StoredRelease? =
-        PromotionStoredReleases.targetRows(input.inventory, ref.family).orEmpty().firstOrNull {
-            clock.tick(Phase.OFFENDERS)
+    private fun targetRow(ref: ObjRef): TargetStoredRelease? = input.target.findByLegacyId(ref.family, ref.id, clock, Phase.OFFENDERS)
+
+    private fun targetRow(state: ObjState): TargetStoredRelease? =
+        input.target.findByKey(state.ref.family, LogicalObjectKey(state.keyComponents), clock, Phase.OFFENDERS)
+            ?: targetRow(state.ref)
+
+    private fun sourceRow(ref: ObjRef): StoredReleaseRow? =
+        input.projection[ref.family].orEmpty().firstOrNull {
+            clock.tick(Phase.WALK)
             it.id == ref.id
         }
-
-    /** Rank 8's target row of [state]: T and its hash; an API's matched by its path and method (R10). */
-    private fun targetRow(state: ObjState): TargetT? {
-        if (state.ref.family == FamilyKey.API_ENDPOINT) {
-            val route = requireNotNull(state.route) { "an API root holds its route" }
-            return PromotionPlanner
-                .targetEndpoint(input.inventory, route, clock, Phase.OFFENDERS)
-                ?.let { TargetT(it.newestVersion, it.newestHash) }
-        }
-        return targetRow(state.ref)?.let { TargetT(it.newestVersion, it.newestHash) }
-    }
-
-    /** T and its stored hash, of any family. */
-    private data class TargetT(
-        val newestVersion: Int,
-        val newestHash: String,
-    )
-
-    private fun sourceName(ref: ObjRef): String? =
-        input.projection[ref.family]
-            .orEmpty()
-            .firstOrNull {
-                clock.tick(Phase.WALK)
-                it.id == ref.id
-            }?.name
 
     private fun add(offender: PromotionOffender) {
         found += offender
     }
 
-    /** One source read under R11's deadline: the clock is read before it starts AND after it returns. */
     private fun <T> read(block: () -> T): T {
         clock.check()
         val result =
@@ -412,7 +437,6 @@ internal class PromotionPlanWalk(
         const val CATEGORY_MISSING = "missing"
         const val CATEGORY_UNSUPPORTED = "unsupported"
 
-        /** §B's pin rule: the pinned node's requested key, number and hash; a template's id is its NAME. */
         fun pinOf(node: Node): PlannedPin =
             PlannedPin(
                 family = node.family,
@@ -425,10 +449,6 @@ internal class PromotionPlanWalk(
                 bodyHash = requireNotNull(node.bodyHash) { "a resolved release node carries its hash" },
             )
 
-        /**
-         * The PROMOTION identity of a resolved node: a template's name (its id); an API's route key (its pin key: no
-         * server's internal id of an API leaves that server); every other family's entity id.
-         */
         fun idOf(node: Node): String =
             when (node.family) {
                 FamilyKey.TEMPLATE -> requireNotNull(node.name) { "a resolved template node carries its name" }
@@ -438,7 +458,6 @@ internal class PromotionPlanWalk(
     }
 }
 
-/** The planned release that REACHED a finding: its object key, number and the name that release bears. */
 internal data class Reach(
     val key: PromotionObjectKey,
     val version: Int,

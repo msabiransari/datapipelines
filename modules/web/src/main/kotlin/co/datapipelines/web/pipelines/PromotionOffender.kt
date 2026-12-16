@@ -4,6 +4,7 @@ import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.dependencies.Diagnostic
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.Node
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.ReleaseRefusal
@@ -43,10 +44,11 @@ internal data class PromotionOffender(
     private val objectKey: PromotionObjectKey
         get() =
             PromotionObjectKey(
-                family,
-                if (id != null) name else key ?: name,
-                id ?: key ?: name,
-                route ?: reach?.key?.takeIf { it.family == family && it.id == id }?.route,
+                family = family,
+                name = if (id != null) name else key ?: name,
+                id = id ?: key ?: name,
+                route = route ?: reach?.key?.takeIf { it.family == family && it.id == id }?.route,
+                rank = reach?.key?.takeIf { it.family == family }?.rank ?: PromotionFamilies.rankOrDefault(family),
             )
 
     fun toWire(): Map<String, Any?> =
@@ -114,14 +116,17 @@ internal data class PromotionOffender(
 
         private fun reachText(reach: Reach): String = "${reach.key.family.wire} '${reach.key.name}' version ${reach.version}"
 
-        private fun notReleasedCode(reach: Reach): String =
-            PromotionFamilies.releaseFamily(reach.key.family).code(ReleaseRefusal.DEPENDENCY_NOT_RELEASED)
+        private fun notReleasedCode(
+            reach: Reach,
+            registry: PromotableFamilyRegistry? = null,
+        ): String = PromotionFamilies.releaseCode(reach.key.family, ReleaseRefusal.DEPENDENCY_NOT_RELEASED, registry)
 
         /** Ranks 2 and 3: a node the source could not resolve — written with `key`, its spelled name, the exact number. */
         fun unresolved(
             category: String,
             node: Node,
             reach: Reach,
+            registry: PromotableFamilyRegistry? = null,
         ): PromotionOffender {
             val key = node.requestedAddress.lookupKey
             val version = (node.requestedSelector as? Selector.ExactVersion)?.number
@@ -136,7 +141,7 @@ internal data class PromotionOffender(
             return PromotionOffender(
                 rank = if (category == PromotionPlanWalk.CATEGORY_MISSING) RANK_MISSING else RANK_UNSUPPORTED,
                 category = category,
-                code = notReleasedCode(reach),
+                code = notReleasedCode(reach, registry),
                 message = "${node.family.wire} '$key'${version?.let { " version $it" } ?: ""}, which ${reachText(reach)} uses, $what.",
                 family = node.family,
                 id = null,
@@ -164,6 +169,7 @@ internal data class PromotionOffender(
             node: Node,
             id: String,
             reach: Reach,
+            registry: PromotableFamilyRegistry? = null,
         ): PromotionOffender {
             val name = node.name ?: node.requestedAddress.lookupKey
             val version = node.versionInfo?.number
@@ -171,7 +177,7 @@ internal data class PromotionOffender(
             return PromotionOffender(
                 rank = RANK_NOT_RELEASED,
                 category = PromotionPlanWalk.CATEGORY_NOT_RELEASED,
-                code = notReleasedCode(reach),
+                code = notReleasedCode(reach, registry),
                 message = "${node.family.wire} '$name' version $version, which ${reachText(reach)} uses, is not released.",
                 family = node.family,
                 id = id,
@@ -200,10 +206,11 @@ internal data class PromotionOffender(
             root: Node,
             id: String,
             reach: Reach,
+            registry: PromotableFamilyRegistry? = null,
         ) = PromotionOffender(
             rank = RANK_INCOMPLETE,
             category = "incomplete",
-            code = PromotionFamilies.releaseFamily(reach.key.family).code(ReleaseRefusal.DEPENDENCY_LIMIT),
+            code = PromotionFamilies.releaseCode(reach.key.family, ReleaseRefusal.DEPENDENCY_LIMIT, registry),
             message = "The dependencies of ${reachText(
                 reach,
             )} exceed the configured ${diagnostic.limit?.wire} bound of ${diagnostic.maximum}.",
@@ -217,6 +224,7 @@ internal data class PromotionOffender(
         )
 
         /** Rank 5: the builder's CYCLE between exact versions — about the root of the walk that reported it. */
+        @Suppress("LongParameterList") // diagnostic, node resolver, root, id, reach, clock and optional registry
         fun cycle(
             diagnostic: Diagnostic,
             nodeOf: (String) -> Node,
@@ -224,6 +232,7 @@ internal data class PromotionOffender(
             id: String,
             reach: Reach,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+            registry: PromotableFamilyRegistry? = null,
         ): PromotionOffender {
             val path =
                 diagnostic.trail.map { nodeId ->
@@ -238,7 +247,7 @@ internal data class PromotionOffender(
             return PromotionOffender(
                 rank = RANK_CYCLE,
                 category = "cycle",
-                code = PromotionFamilies.releaseFamily(reach.key.family).code(ReleaseRefusal.DEPENDENCY_CYCLE),
+                code = PromotionFamilies.releaseCode(reach.key.family, ReleaseRefusal.DEPENDENCY_CYCLE, registry),
                 message = "The dependencies of ${reachText(reach)} form a cycle between exact versions.",
                 family = root.family,
                 id = id,
@@ -293,11 +302,12 @@ internal data class PromotionOffender(
         fun contentDiffers(
             key: PromotionObjectKey,
             version: Int,
+            registry: PromotableFamilyRegistry? = null,
         ) = if (key.family == FamilyKey.API_ENDPOINT) {
             PromotionOffender(
                 rank = RANK_CONTENT,
                 category = "content_differs",
-                code = PromotionFamilies.conflictCode(key.family),
+                code = PromotionFamilies.conflictCode(key.family, registry),
                 message = EndpointPromotion.versionTakenMessage(key.name, version),
                 family = key.family,
                 id = key.id,
@@ -311,7 +321,7 @@ internal data class PromotionOffender(
             PromotionOffender(
                 rank = RANK_CONTENT,
                 category = "content_differs",
-                code = PromotionFamilies.conflictCode(key.family),
+                code = PromotionFamilies.conflictCode(key.family, registry),
                 message =
                     "The two servers hold different content at ${key.family.wire} '${key.name}' version $version; " +
                         "a release of it above that number cannot be promoted here.",

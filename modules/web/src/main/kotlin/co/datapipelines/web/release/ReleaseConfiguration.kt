@@ -16,7 +16,9 @@ import co.datapipelines.application.dependencies.visualization.VisualizationRele
 import co.datapipelines.application.endpoints.EndpointReleaseSteps
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.FamilyDescriptor
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
 import co.datapipelines.pipeline.PipelineReleaseService
@@ -37,6 +39,7 @@ import co.datapipelines.web.schedules.PipelineGraphTarget
 import co.datapipelines.web.schedules.PipelineJobExecutor
 import co.datapipelines.web.templates.TemplateReleaseService
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -167,9 +170,39 @@ class ReleaseConfiguration {
     fun dashboardDependencyFamily(ceiling: PostgresStatementCeiling): FamilyDescriptor<*> =
         DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor()
 
-    /** Every descriptor bean, one registry; a duplicate or non-production key fails the context here. */
+    /**
+     * Every descriptor bean, one registry; a duplicate, a stray undeclared descriptor, or a declared extension missing
+     * its descriptor fails the context at startup.
+     */
     @Bean
-    fun dependencyFamilyRegistry(descriptors: List<FamilyDescriptor<*>>): FamilyRegistry = FamilyRegistry.production(descriptors)
+    fun dependencyFamilyRegistry(
+        descriptors: List<FamilyDescriptor<*>>,
+        extensionDeclarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
+    ): FamilyRegistry {
+        val extensionDeclarations = extensionDeclarationsProvider.orderedStream().toList()
+        val duplicateExtensions = extensionDeclarations.groupBy { it.key }.filterValues { it.size > 1 }.keys
+        require(duplicateExtensions.isEmpty()) {
+            "duplicate family declaration: ${duplicateExtensions.joinToString { it.wire }}"
+        }
+        val admitted = LinkedHashMap(FamilyKey.PRODUCTION)
+        extensionDeclarations.forEach { decl ->
+            val existing = admitted[decl.key]
+            if (existing != null) {
+                require(existing == decl.capabilities) {
+                    "family ${decl.key} declares ${decl.capabilities}, conflicting with built-in $existing"
+                }
+            } else {
+                admitted[decl.key] = decl.capabilities
+            }
+        }
+        val descriptorKeys = descriptors.mapTo(HashSet()) { it.key }
+        val missingExtensions = extensionDeclarations.map { it.key }.filter { it !in descriptorKeys }
+        require(missingExtensions.isEmpty()) {
+            "declared family missing graph descriptor: ${missingExtensions.joinToString { it.wire }}"
+        }
+        val label = if (extensionDeclarations.isEmpty()) "production" else "declared"
+        return FamilyRegistry.assemble(descriptors, admitted, label)
+    }
 
     /**
      * The release planning deadline (#786 §E.3; owner ruling 2026-11-08, 868 review R1-4 option 1): every plan opens a

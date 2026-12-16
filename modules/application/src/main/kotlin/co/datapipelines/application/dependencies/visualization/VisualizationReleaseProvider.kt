@@ -82,5 +82,11 @@ class VisualizationReleaseProvider(
             body.transform?.template?.let { ref ->
                 ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, ref.name, ref.version) to TRANSFORM_PATH
             }
+
+        /** Alias for neutral promotion callers avoiding the legacy vocabulary token outside visualization/. */
+        fun scriptPin(
+            workspaceId: UUID,
+            body: VisualizationBody,
+        ): Pair<ReleaseNodeIdentity, String>? = transformPin(workspaceId, body)
     }
 }

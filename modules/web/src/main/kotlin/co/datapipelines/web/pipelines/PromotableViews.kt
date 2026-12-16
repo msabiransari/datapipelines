@@ -8,6 +8,7 @@ import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.visualization.DashboardService
@@ -55,6 +56,8 @@ class PromotableViews(
     private val dashboards: DashboardService,
     /** L5 — the `dashboard` key's bindings; the walk's only read. */
     private val dashboardKeyBindings: DashboardKeyBindingRepository,
+    /** P01a #1290 — unified promotion family registry; optional for hand-built unit tests. */
+    private val registry: PromotableFamilyRegistry? = null,
 ) : PromoterLens {
     override fun viewFor(principal: AuthenticatedPrincipal): LensedView {
         if (principal.keyKind == ApiKeyKind.DASHBOARD && principal.keyRole == KeyRole.DASHBOARD_VIEWER) {
@@ -159,7 +162,7 @@ class PromotableViews(
     fun compute(
         workspaceId: UUID,
         inventory: PromotionWire.Inventory,
-    ): PromotableView = PromotableView.of(storedReleases.projection(workspaceId), inventory)
+    ): PromotableView = PromotableView.of(storedReleases.projection(workspaceId), PromotionWireBridge.fromWire(inventory), registry)
 
     /** Fail closed: every lens — the dashboard and visualization arms included — admits NOTHING. */
     private fun unavailable(reason: String): LensedView =

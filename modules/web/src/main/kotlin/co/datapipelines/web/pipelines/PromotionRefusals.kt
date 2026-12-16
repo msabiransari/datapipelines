@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiException
 
@@ -56,13 +57,15 @@ object PromotionRefusals {
     fun names(
         failures: List<NameOffender>,
         clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        registry: PromotableFamilyRegistry? = null,
     ): ApiException {
         val ordered =
             clock.whole {
                 failures.sortedWith(
                     clock.ticking(
                         PromotionPlanDeadline.Phase.SELECTION,
-                        compareBy<NameOffender> { PromotionFamilies.rank(it.family) }.thenComparing({ it.name }, PromotionFamilies.BYTES),
+                        compareBy<NameOffender> { PromotionFamilies.rank(it.family, registry) }
+                            .thenComparing({ it.name }, PromotionFamilies.BYTES),
                     ),
                 )
             }
