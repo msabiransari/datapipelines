@@ -8,6 +8,7 @@ import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -89,6 +90,34 @@ class RedisResultStoreIntegrationTest {
             // Total and side-effect free: it answers for an execution that never stored anything,
             // and the absence shows up as a null read rather than as a bad key.
             store.describe(ResultReference.ExecutionSpecific(UUID.randomUUID())).shouldBeNull()
+        }
+
+    @Test
+    fun `an execution's own header carries exactly the fields the binaries before references read`() =
+        runBlocking<Unit> {
+            val executionId = UUID.randomUUID()
+            store().materialize(executionId, rows(1, 2), Dialect.H2, TTL_SECONDS)
+
+            // That reader refuses a header with a field it does not know, and its cleanup then deletes the content as
+            // unreadable: one more name here loses live results on a rollback, and beside an older replica.
+            val header = ExecutorJson.mapper.readTree(redis.opsForValue().get("dp:result:$executionId:meta"))
+            header.fieldNames().asSequence().toList() shouldContainExactlyInAnyOrder
+                listOf(
+                    "executionId",
+                    "schema",
+                    "totalRows",
+                    "bytes",
+                    "expiresAt",
+                    "warnings",
+                    "writtenAt",
+                    "originalExpiresAt",
+                    "ttlSeconds",
+                    "profile",
+                    "workspaceId",
+                    "pipelineName",
+                    "bodyHash",
+                )
+            header["executionId"].asText() shouldBe executionId.toString()
         }
 
     @Test

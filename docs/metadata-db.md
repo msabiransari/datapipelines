@@ -3534,7 +3534,7 @@ There is no destructive down migration shipped for V73, and none may run while a
 
 ### 7.12 Rolling back V74 (durable result references, #1288)
 
-No down migration is shipped. Content an execution owns alone keeps the key an older binary reads (`dp:result:<execution_id>`), so those results survive a return to the older binary; a `REUSABLE` binding does not, because the older binary only knows the execution's own id. In this order:
+No down migration is shipped. Content an execution owns alone keeps the key and the exact header fields an older binary reads (`dp:result:<execution_id>`; a header with a name it does not know would be deleted as unreadable), so those results survive a return to the older binary; a `REUSABLE` binding does not, because the older binary only knows the execution's own id. In this order:
 
 1. **Stop new shared content.** Close admission for the operations that may share and let running ones finish. The shipped configuration shares nothing, so there this step is already done.
 2. **Drain what exists.** Wait until `SELECT count(*) FROM public.execution_result_references WHERE kind = 'REUSABLE' AND expires_at > now()` returns `0`. Never start an older binary while it does not: those executions would answer `410` although their content is alive.

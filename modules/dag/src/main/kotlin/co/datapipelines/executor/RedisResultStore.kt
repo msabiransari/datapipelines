@@ -8,6 +8,7 @@ import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.TypeMappingWarning
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.core.JacksonException
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.springframework.dao.DataAccessException
@@ -645,6 +646,9 @@ class RedisResultStore(
     /**
      * The stored header. Deserialized by the Kotlin module — no `@JsonCreator` needed.
      * Policy metadata fields default to null so legacy stored results deserialize unchanged.
+     *
+     * The last four are a fill's own and are left out where they are null: an earlier binary refuses a header with a
+     * name it does not know and deletes its content as unreadable, so an execution's own header never carries one.
      */
     internal data class ResultMeta(
         /** The owning execution of execution-specific content; null on a reusable fill. */
@@ -661,9 +665,13 @@ class RedisResultStore(
         val workspaceId: UUID? = null,
         val pipelineName: String? = null,
         val bodyHash: String? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
         val formatVersion: Int? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
         val attemptId: UUID? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
         val fillId: UUID? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
         val generations: Map<String, Long>? = null,
     )
 
