@@ -280,8 +280,10 @@ object PromotionWireBridge {
         entry: GenericStepEntry,
         legacyMembers: JsonNode? = null,
     ): ObjectNode {
-        val node = PromotionPayloadJson.read(entry.payloadBytes)
-        legacyMembers?.properties()?.forEach { (name, value) -> if (!node.has(name)) node.set<JsonNode>(name, value) }
+        val payload = PromotionPayloadJson.read(entry.payloadBytes)
+        val node = payload.objectNode()
+        legacyMembers?.properties()?.forEach { (name, value) -> node.set<JsonNode>(name, payload[name] ?: value) }
+        node.setAll<JsonNode>(payload)
         val pins = node.putArray("pins")
         entry.pins.forEach { pin ->
             pins
