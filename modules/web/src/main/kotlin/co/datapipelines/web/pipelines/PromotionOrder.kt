@@ -261,8 +261,9 @@ object PromotionOrder {
                             graph.objects[it].family != family
                         }
                     val disallowedTie =
-                        group.size > 1 &&
-                            PromotionFamilies.descriptorOf(family, registry)?.groupingPolicy != GroupingPolicy.SAME_FAMILY_TIED
+                        registry != null &&
+                            group.size > 1 &&
+                            registry.descriptor(family)?.groupingPolicy != GroupingPolicy.SAME_FAMILY_TIED
                     hasOtherFamily || disallowedTie
                 }.map { group ->
                     clock.tick(phase)
@@ -379,15 +380,15 @@ object PromotionOrder {
         groups.forEachIndexed { g, members ->
             clock.tick(Phase.STEPS_GRAPH)
             val family = graph.objects[members.first()].family
-            if (members.size > 1) {
-                check(PromotionFamilies.descriptorOf(family, registry)?.groupingPolicy == GroupingPolicy.SAME_FAMILY_TIED) {
-                    "family $family does not permit multi-object tied steps"
-                }
-            }
             members.forEach {
                 clock.tick(Phase.STEPS_GRAPH)
                 check(graph.objects[it].family == family) { "a group of more than one family cannot be a step" }
                 groupOf[it] = g
+            }
+            if (registry != null && members.size > 1) {
+                check(registry.descriptor(family)?.groupingPolicy == GroupingPolicy.SAME_FAMILY_TIED) {
+                    "family $family does not permit multi-object tied steps"
+                }
             }
         }
         return groupOf

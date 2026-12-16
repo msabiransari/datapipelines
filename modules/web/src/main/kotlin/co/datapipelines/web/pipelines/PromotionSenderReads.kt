@@ -18,6 +18,8 @@ import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.ReleaseFamily
+import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
@@ -107,16 +109,22 @@ class PromotionSourceReads(
                 key: String,
                 version: Int,
                 deadline: Deadline,
-            ): GraphSnapshot =
-                walk.snapshot(
-                    workspaceId = workspaceId,
-                    family = family,
-                    lookupKey = key,
-                    version = version,
-                    errorPrefix = errorPrefixOf(family),
-                    actor = actor,
-                    deadline = deadline,
-                )
+            ): GraphSnapshot {
+                val legacy = ReleaseFamily.fromWireOrNull(family.wire)
+                return if (legacy != null) {
+                    walk.snapshot(ReleaseNodeIdentity(workspaceId, legacy, key, version), actor, deadline)
+                } else {
+                    walk.snapshot(
+                        workspaceId = workspaceId,
+                        family = family,
+                        lookupKey = key,
+                        version = version,
+                        errorPrefix = errorPrefixOf(family),
+                        actor = actor,
+                        deadline = deadline,
+                    )
+                }
+            }
         }
 
     private fun existsOnSource(
