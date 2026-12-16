@@ -6,12 +6,18 @@ import co.datapipelines.pipeline.LakeAppendSession
 import co.datapipelines.pipeline.LakeOrderKey
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.staging.DuckDbStaging
+import co.datapipelines.staging.StagingEngineMemoryLimitException
+import co.datapipelines.staging.StagingScratchLimitException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import org.slf4j.LoggerFactory
+import java.lang.reflect.Proxy
+import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.SQLFeatureNotSupportedException
 import java.sql.Statement
 import java.time.Instant
 import java.util.UUID
@@ -71,13 +77,14 @@ internal object LakeNodeWriteback {
         }
         val written =
             ctx.staging.withConnection { connection ->
-                connection.createStatement().use { statement ->
-                    statement.queryTimeout = resolved.seconds
-                    ctx.handle.withStatement(node.id, statement) {
+                // One registration for both scans: the ordered one may need several statements in turn (#1306).
+                SwitchingStatement(connection, resolved.seconds).use { holder ->
+                    ctx.handle.withStatement(node.id, holder) {
                         op.phase(OperationPhase.WRITING)
+                        val classify = StableInput.engineFailures(ctx.staging)
                         val input =
-                            StableInput(statement, table, columns, checkActive, StableInput.engineFailures(ctx.staging)) { action ->
-                                runBlocking(job) { ctx.handle.whileExecuting(node.id, statement, action) }
+                            StableInput(holder, table, columns, checkActive, classify, scratchCheck(ctx.staging)) { action ->
+                                runBlocking(job) { ctx.handle.whileExecuting(node.id, holder, action) }
                             }
                         session.append(output, input, checkActive)
                     }
@@ -89,41 +96,165 @@ internal object LakeNodeWriteback {
     }
 
     /**
+     * The disk bound while the lease is still out (#1306): staging itself measures file, WAL and spill only after the lease
+     * returns, and by then publication has committed. Nothing to measure on an engine that is not DuckDB.
+     */
+    internal fun scratchCheck(staging: Any?): () -> Unit {
+        val duck = staging as? DuckDbStaging ?: return {}
+        return {
+            val measured = duck.diskBytes()
+            if (measured > duck.reservationBytes) {
+                throw StagingScratchLimitException(duck.executionId, duck.reservationBytes, measured, engineReading = null)
+            }
+        }
+    }
+
+    /**
      * The materialized relation, scanned once per [scan] (#968 D1, D7). [orderBy] is validated before any statement runs
      * and reaches the text only as integers and the contract's own fixed text ([LakeAppendInput.orderByClause]): a
      * string key is compared by code points whatever collation the author's SQL gave the column (round 2 C1). A
      * [SQLException] of the statement or of reading its rows leaves as what [classify] makes of it (staging's own
      * engine-failure classification: a sort that outgrows the scratch reservation becomes
      * `pipeline.staging.scratch_limit_exceeded`; anything unmatched is unchanged); nothing else is caught.
+     *
+     * One failure is recovered from (#1306): an ordered scan that exhausts the engine's memory limit before it returned a
+     * cursor. Nothing was consumed, so [WideOrderedAppendScan] reads the same rows in the same order in bounded batches,
+     * once. A failure after the cursor opened is never retried, and neither is one inside that second attempt. [execute]
+     * stays the last parameter (a trailing lambda at every call).
      */
     internal class StableInput(
-        private val statement: Statement,
+        private val statements: StatementSource,
         private val table: String,
         override val originalColumns: List<LakeAppendColumn>,
         private val checkActive: () -> Unit,
         private val classify: (SQLException) -> Exception,
+        private val checkScratch: () -> Unit,
         private val execute: (() -> Unit) -> Unit,
     ) : LakeAppendInput {
+        /** One caller-owned [statement] for every scan; it cannot be replaced, so a memory failure is final. */
+        constructor(
+            statement: Statement,
+            table: String,
+            originalColumns: List<LakeAppendColumn>,
+            checkActive: () -> Unit,
+            classify: (SQLException) -> Exception,
+            execute: (() -> Unit) -> Unit,
+        ) : this(SingleStatement(statement), table, originalColumns, checkActive, classify, {}, execute)
+
         override fun scan(
             orderBy: List<LakeOrderKey>,
             consume: (ResultSet) -> Unit,
         ) {
             val sql = "SELECT * FROM $table" + LakeAppendInput.orderByClause(orderBy, originalColumns.size)
+            var cursorOpened = false
             checkActive()
-            execute {
-                try {
-                    statement.executeQuery(sql).use(consume)
-                } catch (e: SQLException) {
-                    throw classify(e)
+            try {
+                execute {
+                    try {
+                        val rows = statements.fresh().executeQuery(sql)
+                        cursorOpened = true
+                        rows.use(consume)
+                    } catch (e: SQLException) {
+                        throw classify(e)
+                    }
                 }
+            } catch (e: StagingEngineMemoryLimitException) {
+                if (cursorOpened || orderBy.isEmpty() || !statements.replaceable) throw e
+                LOG.info("event=lake.append.ordered_scan_batched cause=memory_limit engine_reading=\"{}\"", e.engineReading)
+                val calls = AppendScanCalls(statements, checkActive, classify, execute)
+                WideOrderedAppendScan(calls, table, originalColumns, checkScratch).scan(orderBy, consume)
             }
             checkActive()
         }
 
         companion object {
+            private val LOG = LoggerFactory.getLogger(StableInput::class.java)
+
             /** Staging's own engine-failure classification when the staging is DuckDB; any other engine's failure is unchanged. */
             fun engineFailures(staging: Any?): (SQLException) -> Exception =
                 (staging as? DuckDbStaging)?.let { it::classifyEngineFailure } ?: { it }
         }
+    }
+}
+
+/** Where an append scan takes its statements from: one live at a time, whichever one that is being what a cancel reaches. */
+internal interface StatementSource {
+    /** Whether [fresh] answers a new statement; a source that cannot leaves an engine memory failure final. */
+    val replaceable: Boolean
+
+    /** The statement to run next. The one before it is closed, and its open result with it. */
+    fun fresh(): Statement
+
+    /** Closes the live statement, if any. */
+    fun closeActive()
+
+    /** A statement of its own for cleanup, out of reach of any cancel; null once the connection is closed. */
+    fun cleanup(): Statement?
+}
+
+private class SingleStatement(
+    private val statement: Statement,
+) : StatementSource {
+    override val replaceable = false
+
+    override fun fresh(): Statement = statement
+
+    override fun closeActive() = Unit
+
+    override fun cleanup(): Statement? = null
+}
+
+/**
+ * The one statement the cancellation registry sees while an append runs any number of them in turn on [connection]
+ * (#1306). Cancel and close reach whichever is live. The timeout is answered from here: the engine closes a statement
+ * whose query ran out of memory, and the registry reads the timeout before every driver call.
+ *
+ * It runs no SQL itself: [fresh] hands out the driver's own statement, every other [Statement] member refuses.
+ */
+internal class SwitchingStatement(
+    private val connection: Connection,
+    private val timeoutSeconds: Int,
+) : Statement by refusing(),
+    StatementSource {
+    @Volatile private var active: Statement? = null
+
+    override val replaceable = true
+
+    override fun fresh(): Statement {
+        closeActive()
+        return connection.createStatement().also {
+            it.queryTimeout = timeoutSeconds
+            active = it
+        }
+    }
+
+    override fun closeActive() {
+        val closing = active
+        active = null
+        closing?.close()
+    }
+
+    override fun cleanup(): Statement? =
+        if (connection.isClosed) {
+            null
+        } else {
+            connection.createStatement().also { it.queryTimeout = maxOf(1, timeoutSeconds) }
+        }
+
+    override fun getQueryTimeout(): Int = timeoutSeconds
+
+    override fun cancel() {
+        active?.cancel()
+    }
+
+    override fun close() = closeActive()
+
+    override fun isClosed(): Boolean = active?.isClosed ?: true
+
+    private companion object {
+        fun refusing(): Statement =
+            Proxy.newProxyInstance(Statement::class.java.classLoader, arrayOf(Statement::class.java)) { _, method, _ ->
+                throw SQLFeatureNotSupportedException("an append's statement holder does not support ${method.name}")
+            } as Statement
     }
 }
