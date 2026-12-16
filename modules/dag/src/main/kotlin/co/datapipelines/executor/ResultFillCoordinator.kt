@@ -133,6 +133,7 @@ class ResultFillCoordinator(
     private val dispatcher: ExecutorDispatcher,
     private val cancellations: CancellationRegistry,
     private val metrics: ExecutorMetrics = ExecutorMetrics.inMemory(),
+    private val budget: ResultBudgetTracker = ResultBudgetTracker.NONE,
 ) : ReusableFillAuthority,
     AutoCloseable {
     private val ownerId: UUID = UUID.randomUUID()
@@ -177,6 +178,9 @@ class ResultFillCoordinator(
         var ticket: FillTicket,
     ) {
         var retried = false
+
+        /** Whether the caller has a waiter row. A decision for a parent has none until it waits for something. */
+        var recorded = request.mode != ResultCallerMode.ParentDecision || ticket.role != FillRole.HIT
         val startedAt: Long = System.nanoTime()
 
         val left: Duration get() = request.remaining.minusNanos(System.nanoTime() - startedAt)
@@ -217,8 +221,7 @@ class ResultFillCoordinator(
     }
 
     private suspend fun pursue(pursuit: Pursuit): ResultResolution {
-        count(pursuit.ticket.role)
-        if (pursuit.ticket.role == FillRole.CLAIMED) start(pursuit.ticket.attempt, pursuit.plan, pursuit.request)
+        enter(pursuit, pursuit.ticket)
         var pause = FIRST_POLL_MS
         while (!pursuit.left.isNegative) {
             step(pursuit)?.let { return it }
@@ -227,6 +230,21 @@ class ResultFillCoordinator(
             pause = (pause * 2).coerceAtMost(LAST_POLL_MS)
         }
         return ResultResolution.Pending(pursuit.request.executionId)
+    }
+
+    /**
+     * Takes the place [ticket] gives this caller. What its assignment ended is released first, so a computation that
+     * starts here finds the capacity free. A parked caller has no place yet: it is counted when it gets one.
+     */
+    private suspend fun enter(
+        pursuit: Pursuit,
+        ticket: FillTicket,
+    ) {
+        pursuit.ticket = ticket
+        if (ticket.replaced.isNotEmpty()) io { ticket.replaced.forEach(::releaseFill) }
+        if (ticket.parked) return
+        count(ticket.role)
+        if (ticket.role == FillRole.CLAIMED) start(ticket.attempt, pursuit.plan, pursuit.request)
     }
 
     /** One look at the assignment. Null while there is nothing to answer yet. */
@@ -247,8 +265,7 @@ class ResultFillCoordinator(
     }
 
     private suspend fun assignmentOf(pursuit: Pursuit): FillAssignment? {
-        val unrecorded = pursuit.ticket.role == FillRole.HIT && pursuit.request.mode == ResultCallerMode.ParentDecision
-        if (unrecorded) return FillAssignment(ResultWaiterState.WAITING, null, pursuit.ticket.attempt)
+        if (!pursuit.recorded) return FillAssignment(ResultWaiterState.WAITING, null, pursuit.ticket.attempt)
         return io { repository.assignment(pursuit.request.executionId) }
     }
 
@@ -264,6 +281,7 @@ class ResultFillCoordinator(
         pursuit: Pursuit,
         attempt: FillAttempt,
     ): ResultResolution? {
+        if (pursuit.ticket.parked && attempt.state != FillAttemptState.PUBLISHING) return takeTurn(pursuit, attempt)
         when (attempt.state) {
             FillAttemptState.SUCCEEDED -> {
                 return deliver(pursuit, attempt)
@@ -286,6 +304,20 @@ class ResultFillCoordinator(
                 if (!attempt.leased) orLater(attempt) { continueFor(pursuit, attempt) }
             }
         }
+        return null
+    }
+
+    /**
+     * The publication from before the invalidation is settled, for its own waiters and whatever it came to. This caller
+     * asked later: it gets a result of the slot's generation now, with its second chance still unused.
+     */
+    private suspend fun takeTurn(
+        pursuit: Pursuit,
+        settled: FillAttempt,
+    ): ResultResolution? {
+        val admission = admissionOf(pursuit.request.executionId, pursuit.plan, pursuit.left)
+        val ticket = io { repository.rejoin(settled, admission, retry = 0) } ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
+        enter(pursuit, ticket)
         return null
     }
 
@@ -382,15 +414,13 @@ class ResultFillCoordinator(
         plan: ReusePlan,
     ): ResultResolution? {
         val admission = admissionOf(pursuit.request.executionId, plan, pursuit.left)
-        val unrecorded = pursuit.ticket.role == FillRole.HIT && pursuit.request.mode == ResultCallerMode.ParentDecision
         val ticket =
-            io { if (unrecorded) repository.admitAgain(from, admission) else repository.rejoin(from, admission) }
+            io { if (pursuit.recorded) repository.rejoin(from, admission) else repository.admitAgain(from, admission) }
                 ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
+        pursuit.recorded = pursuit.recorded || ticket.role != FillRole.HIT
         pursuit.retried = true
         pursuit.plan = plan
-        pursuit.ticket = ticket
-        count(ticket.role)
-        if (ticket.role == FillRole.CLAIMED) start(ticket.attempt, plan, pursuit.request)
+        enter(pursuit, ticket)
         return null
     }
 
@@ -398,10 +428,10 @@ class ResultFillCoordinator(
         pursuit: Pursuit,
         expired: FillAttempt,
     ) {
-        val next = io { repository.takeOver(expired, ownerId) } ?: return
+        val takeover = io { repository.takeOver(expired, ownerId) } ?: return
+        io { releaseFill(expired) }
+        val next = takeover.next ?: return
         metrics.resultCoordination(ExecutorMetrics.FILL_CONTINUED)
-        runCatching { io { store.discard(expired.reference) } }
-            .onFailure { LOG.warn("event=result.replaced_fill_left attempt_id={} error={}", expired.attemptId, it.javaClass.simpleName) }
         LOG.warn(
             "event=result.fill_continued attempt_id={} previous_attempt_id={} execution_id={}",
             next.attemptId,
@@ -411,6 +441,27 @@ class ResultFillCoordinator(
         pursuit.retried = true
         pursuit.ticket = FillTicket(next, FillRole.CLAIMED)
         start(next, pursuit.plan, pursuit.request)
+    }
+
+    /**
+     * Gives back what an attempt the primary has ended still holds in Redis: its lease and pointer, its bytes, and then
+     * its workspace charge. Bytes that cannot be deleted stay charged and are marked for the retention cleanup. Its own
+     * producer may do the same later, or be gone; both are safe. Never throws, and never runs under a head's lock.
+     */
+    private fun releaseFill(attempt: FillAttempt) {
+        runCatching { index.withdraw(attempt) }
+            .onFailure { LOG.warn("event=result.lease_not_withdrawn attempt_id={} error={}", attempt.attemptId, it.javaClass.simpleName) }
+        val deleted = runCatching { store.discard(attempt.reference) }
+        if (deleted.isFailure) runCatching { budget.markPendingDiscard(attempt.workspaceId, attempt.fillId) }
+        deleted
+            .mapCatching { forgetCharge(attempt) }
+            .onFailure { LOG.warn("event=result.replaced_fill_left attempt_id={} error={}", attempt.attemptId, it.javaClass.simpleName) }
+    }
+
+    /** Only once the bytes are gone. */
+    private fun forgetCharge(attempt: FillAttempt) {
+        budget.release(attempt.workspaceId, attempt.fillId)
+        budget.forgetFill(attempt.workspaceId, attempt.fillId)
     }
 
     /** The complete, published content of exactly [attempt], or null. */
@@ -623,9 +674,11 @@ class ResultFillCoordinator(
                 LOG.warn("event=result.publication_unreadable attempt_id={} code={}", attempt.attemptId, e.code)
                 false
             }
-        if (proven && repository.confirm(attempt)) return true
-        repository.fail(attempt, ResultFailure.UNCONFIRMED)
-        index.withdraw(attempt)
+        if (proven && repository.confirm(attempt)) {
+            if (repository.outdated(attempt)) runCatching { index.withdraw(attempt) }
+            return true
+        }
+        if (repository.fail(attempt, ResultFailure.UNCONFIRMED)) releaseFill(attempt) else index.withdraw(attempt)
         return false
     }
 
@@ -638,6 +691,11 @@ class ResultFillCoordinator(
         val plan = request.replan()
         if (plan == null) throw GRANT_WITHDRAWN.exception(request.executionId)
         val ticket = io { repository.replaceChurned(attempt, admissionOf(request.executionId, plan, Duration.ofMillis(1))) }
+        // Before the next computation reserves: this one's own cleanup only runs after this call returns.
+        io {
+            releaseFill(attempt)
+            ticket?.replaced?.forEach(::releaseFill)
+        }
         if (ticket?.role == FillRole.CLAIMED) start(ticket.attempt, plan, request)
         return FillPublication.REFUSED
     }
@@ -673,6 +731,8 @@ class ResultFillCoordinator(
         metrics.resultCoordination(ExecutorMetrics.FILL_ABANDONED)
         // Elsewhere the producer learns it from its next renewal.
         cancellations.cancel(abandoned.attemptId, AbortReason.CANCELLED)
+        // Its producer was lost before its last waiter left, so nobody else gives back what it held.
+        if (!abandoned.leased) return releaseFill(abandoned)
         runCatching { index.withdraw(abandoned) }
             .onFailure { LOG.warn("event=result.lease_not_withdrawn attempt_id={} error={}", abandoned.attemptId, it.javaClass.simpleName) }
     }
@@ -755,6 +815,7 @@ class ResultFillCoordinator(
         try {
             index.withdraw(fill)
             store.discard(fill.reference)
+            forgetCharge(fill)
             maintenance.removed(fill)
             true
         } catch (e: DataAccessException) {

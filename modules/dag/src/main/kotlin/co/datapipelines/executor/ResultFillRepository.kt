@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.pipeline.PipelineErrorCodes
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.Timestamp
 import java.time.Duration
@@ -39,6 +40,18 @@ enum class FillRole {
 data class FillTicket(
     val attempt: FillAttempt,
     val role: FillRole,
+    /** Computations the assignment ended; what they hold outside the database is released before anything starts. */
+    val replaced: List<FillAttempt> = emptyList(),
+    /** The slot's generation at the assignment. An [attempt] of an older one is waited for, never served. */
+    val minEvictionGeneration: Long = attempt.evictionGeneration,
+) {
+    /** The slot is still held by a publication from before an invalidation: this execution's turn comes after it. */
+    val parked: Boolean get() = attempt.evictionGeneration < minEvictionGeneration
+}
+
+/** What became of an attempt whose producer was lost: it ended, and [next] continues it unless it could not go on. */
+data class FillTakeover(
+    val next: FillAttempt?,
 )
 
 /** A waiter's own record and the attempt it is assigned to NOW. */
@@ -125,28 +138,36 @@ class ResultFillRepository(
         except: UUID? = null,
     ): FillTicket {
         val current = head.currentAttemptId?.takeIf { it != except }?.let(rows::attempt)
+        val generation = head.evictionGeneration
         return when {
             current == null -> {
-                FillTicket(claim(admission, head, retry), FillRole.CLAIMED)
+                FillTicket(claim(admission, head, retry), FillRole.CLAIMED, minEvictionGeneration = generation)
             }
 
-            current.joinableAt(head) -> {
+            // Its fill may be visible already: whatever its lease, deadline or generation, only its manifest settles it.
+            current.state == FillAttemptState.PUBLISHING -> {
+                FillTicket(current, FillRole.JOINED, minEvictionGeneration = generation)
+            }
+
+            current.joinableProducingAt(head) -> {
                 if (retry > 0) countRetry(current)
-                FillTicket(current, FillRole.JOINED)
+                FillTicket(current, FillRole.JOINED, minEvictionGeneration = generation)
             }
 
             current.servableAt(head) && !rows.purged(current.fillId) -> {
-                FillTicket(current, FillRole.HIT)
+                FillTicket(current, FillRole.HIT, minEvictionGeneration = generation)
             }
 
             else -> {
-                FillTicket(replaceStale(admission, head, current, retry), FillRole.CLAIMED)
+                val next = replaceStale(admission, head, current, retry)
+                FillTicket(next, FillRole.CLAIMED, listOf(current).filter { it.state.active }, generation)
             }
         }
     }
 
-    private fun FillAttempt.joinableAt(head: FillHead) =
-        state.active && evictionGeneration == head.evictionGeneration && deadlineLeftMs > 0 && (leased || retryCount == 0)
+    private fun FillAttempt.joinableProducingAt(head: FillHead) =
+        state == FillAttemptState.PRODUCING && evictionGeneration == head.evictionGeneration &&
+            deadlineLeftMs > 0 && (leased || retryCount == 0)
 
     private fun FillAttempt.servableAt(head: FillHead) =
         state == FillAttemptState.SUCCEEDED && evictionGeneration == head.evictionGeneration &&
@@ -154,7 +175,7 @@ class ResultFillRepository(
 
     /**
      * A new attempt where [stale] can serve nobody new. Its own waiters go along when it was computing and had not been
-     * retried; a possible publication is never replaced for them, it ends unconfirmed.
+     * retried. A possible publication is never replaced: its manifest settles it first.
      */
     private fun replaceStale(
         admission: FillAdmission,
@@ -162,9 +183,10 @@ class ResultFillRepository(
         stale: FillAttempt,
         retry: Int,
     ): FillAttempt {
+        check(stale.state != FillAttemptState.PUBLISHING) { "a possible publication is settled by its manifest, never replaced" }
         if (!stale.state.active) return claim(admission, head, retry)
         val resumable = stale.state == FillAttemptState.PRODUCING && stale.retryCount == 0 && stale.deadlineLeftMs > 0
-        val failure = if (stale.evictionGeneration == head.evictionGeneration) ResultFailure.UNCONFIRMED else ResultFailure.CHURN
+        val failure = if (stale.evictionGeneration == head.evictionGeneration) stale.lossReason() else ResultFailure.CHURN
         rows.end(stale, if (resumable) FillAttemptState.SUPERSEDED else FillAttemptState.FAILED, failure)
         val next = claim(admission, head, if (resumable) 1 else retry)
         if (resumable) reassign(stale, next)
@@ -317,13 +339,13 @@ class ResultFillRepository(
 
     /**
      * Continues an attempt whose producer stopped renewing it: one new attempt under the next fence, for every execution
-     * still waiting, with the original deadline. Null when there is nothing to take over, including when the attempt had
-     * been continued once already, which ends it.
+     * still waiting, with the original deadline. One that had been continued once already, or is past its deadline, ends
+     * without a next one. Null when there was nothing to take over and nothing changed.
      */
     fun takeOver(
         expired: FillAttempt,
         ownerId: UUID,
-    ): FillAttempt? =
+    ): FillTakeover? =
         transition {
             rows.lockTargets(targetsOf(expired))
             rows.requireEpoch(expired.epoch, expired.namespaceId)
@@ -334,16 +356,19 @@ class ResultFillRepository(
                 }
 
                 attempt.retryCount > 0 || attempt.deadlineLeftMs <= 0 -> {
-                    rows.end(attempt, FillAttemptState.FAILED, ResultFailure.UNCONFIRMED)
+                    rows.end(attempt, FillAttemptState.FAILED, attempt.lossReason())
                     if (head.currentAttemptId == attempt.attemptId) rows.point(head, null)
-                    null
+                    FillTakeover(next = null)
                 }
 
                 else -> {
-                    continueAttempt(attempt, ownerId)
+                    FillTakeover(continueAttempt(attempt, ownerId))
                 }
             }
         }
+
+    /** Why an attempt nobody continues has no result: its time was up, or its producer was lost before that. */
+    private fun FillAttempt.lossReason() = if (deadlineLeftMs <= 0) TIMED_OUT else ResultFailure.UNCONFIRMED
 
     private fun continueAttempt(
         expired: FillAttempt,
@@ -410,17 +435,19 @@ class ResultFillRepository(
 
     /**
      * Assigns one waiter again after the outcome it was given could not serve it: the content it met was gone, or its
-     * data generations moved. The finished attempt itself is never changed.
+     * data generations moved. The finished attempt itself is never changed. [retry] is 0 for a waiter that only waited
+     * for [from] to leave the slot and had no outcome of its own yet.
      */
     fun rejoin(
         from: FillAttempt,
         next: FillAdmission,
+        retry: Int = 1,
     ): FillTicket? =
         transition {
             rows.lockTargets(next.targets)
             rows.requireEpoch(next.restore.epoch, next.restore.namespaceId)
             val head = rows.lockHeads(next.restore.epoch, listOf(from.digest, next.digest)).getValue(next.digest)
-            val ticket = assign(next, head, retry = 1, except = from.attemptId)
+            val ticket = assign(next, head, retry = retry, except = from.attemptId)
             ticket.takeIf { reassign(from, it.attempt, next.executionId) == 1 }
                 ?: run {
                     if (ticket.role == FillRole.CLAIMED) {
@@ -654,6 +681,8 @@ class ResultFillRepository(
         val KEPT_AFTER_EXPIRY: Duration = Duration.ofDays(1)
 
         const val MAX_WAITERS_ASKED = 100
+
+        private val TIMED_OUT = ResultFailure(PipelineErrorCodes.Execution.TIMEOUT)
 
         /** Content with less left than this is a miss. */
         const val MIN_LIFETIME_MS = 1_000L

@@ -105,6 +105,7 @@ class ResultWaiterRecovery(
         fills.end(attempt)
         store.discard(attempt.reference)
         budget.release(attempt.workspaceId, attempt.fillId)
+        budget.forgetFill(attempt.workspaceId, attempt.fillId)
         metrics.resultCoordination(ExecutorMetrics.FILL_ORPHANED)
         return true
     }

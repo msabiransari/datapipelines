@@ -227,6 +227,7 @@ class EngineConfiguration {
         dispatcher: ExecutorDispatcher,
         cancellations: CancellationRegistry,
         metrics: ExecutorMetrics,
+        budgetTracker: ResultBudgetTracker,
     ): ResultFillCoordinator =
         ResultFillCoordinator(
             ResultFillRepository(jdbc, bindings, config.fillLease(), executor.lifecycleWriteTimeoutSeconds),
@@ -240,6 +241,7 @@ class EngineConfiguration {
             dispatcher,
             cancellations,
             metrics,
+            budgetTracker,
         )
 
     /** #1289 — settles executions that wait for a shared result on an instance that is gone; the stale sweep runs it. */
