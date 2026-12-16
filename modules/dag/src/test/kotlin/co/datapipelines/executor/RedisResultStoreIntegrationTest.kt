@@ -354,7 +354,31 @@ class RedisResultStoreIntegrationTest {
         }
 
     @Test
-    fun `corrupt json, wrong width, type mismatch and non-null conflict at row 150 fail page 2 and verifyComplete`() =
+    fun `h2 left join over a NOT NULL column with an unmatched null row reads through describe, page and verifyComplete`() =
+        runBlocking<Unit> {
+            val store = store()
+            h2.createStatement().use { stmt ->
+                stmt.execute("DROP TABLE IF EXISTS c1_orders")
+                stmt.execute("DROP TABLE IF EXISTS c1_customers")
+                stmt.execute("CREATE TABLE c1_customers (id INT PRIMARY KEY, name VARCHAR NOT NULL)")
+                stmt.execute("CREATE TABLE c1_orders (id INT PRIMARY KEY, c_id INT)")
+                stmt.execute("INSERT INTO c1_customers VALUES (1, 'a')")
+                stmt.execute("INSERT INTO c1_orders VALUES (1, 1), (2, NULL)")
+                val joinSql = "SELECT o.id, c.name FROM c1_orders o LEFT JOIN c1_customers c ON c.id = o.c_id ORDER BY o.id"
+                stmt.executeQuery(joinSql).use { rs ->
+                    val stored = store.materialize(UUID.randomUUID(), rs, Dialect.H2, TTL_SECONDS)
+                    val expected = listOf(listOf(1, "a"), listOf(2, null))
+                    val described = store.describe(stored.reference).shouldNotBeNull()
+                    described.schema[1].nullable shouldBe false
+                    described.firstPage shouldBe expected
+                    store.page(stored.reference, offset = 0, limit = 10).shouldNotBeNull().rows shouldBe expected
+                    store.verifyComplete(stored.reference).shouldNotBeNull().firstPage shouldBe expected
+                }
+            }
+        }
+
+    @Test
+    fun `corrupt json, wrong width and type conflict at row 150 fail while null in non-nullable column succeeds`() =
         runBlocking<Unit> {
             val store = store()
             val schema =
@@ -367,7 +391,6 @@ class RedisResultStoreIntegrationTest {
                     "corrupt json" to "{bad",
                     "wrong width" to "[1]",
                     "type conflict" to """["not-an-int","first"]""",
-                    "null in non-nullable" to """[null,"first"]""",
                 )
             badRows.forEach { (what, payload) ->
                 withClue(what) {
@@ -384,6 +407,55 @@ class RedisResultStoreIntegrationTest {
                     pageErr.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
                     val verifyErr = shouldThrow<DatapipelinesException> { store.verifyComplete(stored.reference, firstPageRows = 50) }
                     verifyErr.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                }
+            }
+
+            // Type-system §3.5 rule 6: JSON null is valid in any column regardless of JDBC nullable metadata.
+            val nullStored =
+                store.materializeRows(
+                    UUID.randomUUID(),
+                    schema,
+                    (1..240).map { listOf<Any?>(it, "first") }.asSequence(),
+                    TTL_SECONDS,
+                )
+            redis.opsForList().set("${nullStored.reference.locator}:rows", 150L, """[null,"first"]""")
+            store.page(nullStored.reference, offset = 100, limit = 100).shouldNotBeNull().rows[50] shouldBe listOf(null, "first")
+            store.verifyComplete(nullStored.reference, firstPageRows = 50).shouldNotBeNull().totalRows shouldBe 240L
+        }
+
+    @Test
+    fun `non-finite doubles succeed in approximate DECIMAL and fail in exact DECIMAL, INTEGER and BIGDECIMAL`() =
+        runBlocking<Unit> {
+            val store = store()
+            val approxSchema = listOf(ColumnSchema("f", LogicalType.DECIMAL, precision = 15, scale = null))
+            val approx =
+                store.materializeRows(
+                    UUID.randomUUID(),
+                    approxSchema,
+                    sequenceOf(listOf(Double.NaN), listOf(Double.POSITIVE_INFINITY), listOf(Double.NEGATIVE_INFINITY)),
+                    TTL_SECONDS,
+                )
+            val nonFiniteExpected = listOf(listOf("NaN"), listOf("Infinity"), listOf("-Infinity"))
+            store.describe(approx.reference).shouldNotBeNull().firstPage shouldBe nonFiniteExpected
+            store.page(approx.reference, offset = 0, limit = 10).shouldNotBeNull().rows shouldBe nonFiniteExpected
+            store.verifyComplete(approx.reference).shouldNotBeNull().firstPage shouldBe nonFiniteExpected
+
+            val rejectColumns =
+                listOf(
+                    "exact DECIMAL(6,2)" to ColumnSchema("v", LogicalType.DECIMAL, precision = 6, scale = 2),
+                    "INTEGER" to ColumnSchema("v", LogicalType.INTEGER),
+                    "BIGDECIMAL" to ColumnSchema("v", LogicalType.BIGDECIMAL, precision = 20, scale = 2),
+                )
+            for ((colLabel, col) in rejectColumns) {
+                for (token in listOf("NaN", "Infinity", "-Infinity")) {
+                    withClue("$colLabel / $token") {
+                        val stored = store.materializeRows(UUID.randomUUID(), listOf(col), sequenceOf(listOf(null)), TTL_SECONDS)
+                        redis.opsForList().set("${stored.reference.locator}:rows", 0L, """["$token"]""")
+                        shouldThrow<DatapipelinesException> { store.page(stored.reference, offset = 0, limit = 10) }
+                            .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                        shouldThrow<DatapipelinesException> { store.verifyComplete(stored.reference) }
+                            .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                    }
                 }
             }
         }

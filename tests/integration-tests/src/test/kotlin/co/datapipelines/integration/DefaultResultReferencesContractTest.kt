@@ -45,6 +45,13 @@ class DefaultResultReferencesContractTest : SharedOneProviderOidcE2eBase() {
                     "WHERE o.id <= :n ORDER BY o.id",
             )
             ready.publish("r02default/locked", "locked-orders", ready.query("r02/locked_orders.sql"))
+            ready.onCustomer("CREATE TABLE order_notes (order_id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+            ready.onCustomer("INSERT INTO order_notes VALUES (1, 'note-1')")
+            ready.template(
+                "r02/left_join_orders.sql",
+                "SELECT o.id, n.note FROM orders o LEFT JOIN order_notes n ON n.order_id = o.id WHERE o.id <= :n ORDER BY o.id",
+            )
+            ready.publish("r02default/left-join", "left-join-orders", ready.query("r02/left_join_orders.sql"))
         }
     }
 
@@ -146,6 +153,36 @@ class DefaultResultReferencesContractTest : SharedOneProviderOidcE2eBase() {
         recordedEvents shouldNotContain "data_ready"
         val replay = scenario.screen("/api/v1/executions/$executionId/events")
         if (replay.statusCode == 200) replay.asString() shouldNotContain "event: data_ready"
+    }
+
+    @Test
+    fun `published LEFT JOIN over a NOT NULL column returns null on GET, cursor page and CSV`() {
+        val carol = scenario.callers.getValue("r02-carol")
+        val initial = scenario.served(carol, "left-join-orders?n=2", pageRows = 10)
+        val executionId = initial.path("execution_id").asText()
+
+        initial.path("schema")[1].path("nullable").asBoolean() shouldBe false
+        initial.path("rows").size() shouldBe 2
+        initial.path("rows")[0][0].asInt() shouldBe 1
+        initial.path("rows")[0][1].asText() shouldBe "note-1"
+        initial.path("rows")[1][0].asInt() shouldBe 2
+        initial.path("rows")[1][1].isNull shouldBe true
+
+        val pageResponse = scenario.get(carol, "left-join-orders/executions/$executionId/result?offset=0&limit=10")
+        pageResponse.statusCode shouldBe 200
+        val pageRows =
+            scenario.mapper
+                .readTree(pageResponse.asString())
+                .path("data")
+                .path("rows")
+        pageRows.size() shouldBe 2
+        pageRows[0][1].asText() shouldBe "note-1"
+        pageRows[1][1].isNull shouldBe true
+
+        val csvResponse = scenario.get(carol, "left-join-orders/executions/$executionId/result?format=csv")
+        csvResponse.statusCode shouldBe 200
+        csvResponse.contentType shouldStartWith "text/csv"
+        csvResponse.asString().lines().filter { it.isNotEmpty() } shouldBe listOf("id,note", "1,note-1", "2,")
     }
 
     @Test

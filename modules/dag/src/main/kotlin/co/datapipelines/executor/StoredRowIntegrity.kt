@@ -24,6 +24,7 @@ internal object StoredRowIntegrity {
             .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
     private val integer = Regex("-?[0-9]+")
     private val decimal = Regex("-?[0-9]+(\\.[0-9]+)?")
+    private val nonFiniteDoubles = setOf("NaN", "Infinity", "-Infinity")
     private val time = DateTimeFormatter.ofPattern("HH:mm:ss.SSSSSS").withResolverStyle(ResolverStyle.STRICT)
     private val timestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withResolverStyle(ResolverStyle.STRICT)
 
@@ -53,12 +54,12 @@ internal object StoredRowIntegrity {
         cell: JsonNode,
         col: ColumnSchema,
     ): Boolean {
-        if (cell.isNull) return col.nullable != false
+        if (cell.isNull) return true
         return when (col.type) {
             LogicalType.NULL -> false
             LogicalType.BOOLEAN -> cell.isBoolean
             LogicalType.INTEGER -> cell.isIntegralNumber && cell.canConvertToLong()
-            LogicalType.DECIMAL -> cell.isNumber
+            LogicalType.DECIMAL -> cell.isNumber || (col.isApproximateNumeric && cell.textValue() in nonFiniteDoubles)
             LogicalType.BIGINTEGER -> cell.textValue()?.matches(integer) == true
             LogicalType.BIGDECIMAL -> cell.textValue()?.matches(decimal) == true
             LogicalType.STRING -> cell.isTextual

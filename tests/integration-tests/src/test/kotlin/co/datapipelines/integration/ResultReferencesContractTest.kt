@@ -430,7 +430,6 @@ class ResultReferencesContractTest {
                 "{bad",
                 "[1]",
                 """["not-an-int","first"]""",
-                """[null,"first"]""",
             )
         badPayloads.forEach { bad ->
             scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
@@ -440,6 +439,24 @@ class ResultReferencesContractTest {
             refused(scenario.get(alice, "orders/executions/$run/result?offset=100&limit=100"), 503, "result.storage_unavailable")
             refused(scenario.get(alice, "orders/executions/$run/result?format=csv"), 503, "result.storage_unavailable")
         }
+
+        // JSON null in a column whose source metadata reported nullable=false is legal (type-system §3.5 rule 6).
+        scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+        val nullRun = id(scenario.served(alice, "orders?n=240"))
+        val nullLoc = scenario.locator(nullRun)
+        scenario.redis("LSET", "$nullLoc:rows", "150", """[null,"first"]""")
+        val nullPage = scenario.get(alice, "orders/executions/$nullRun/result?offset=100&limit=100")
+        nullPage.statusCode shouldBe 200
+        val nullRow =
+            scenario.mapper
+                .readTree(nullPage.asString())
+                .path("data")
+                .path("rows")[50]
+        nullRow[0].isNull shouldBe true
+        nullRow[1].asText() shouldBe "first"
+        val nullCsv = scenario.get(alice, "orders/executions/$nullRun/result?format=csv")
+        nullCsv.statusCode shouldBe 200
+        nullCsv.asString().lines()[151] shouldBe ",first"
 
         // Mid-stream corruption after chunk 1 flushes aborts the HTTP CSV transfer.
         scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
