@@ -145,8 +145,7 @@ class LakeTuningSourceGuardTest {
                     "val quoted = directory.replace(\"'\", \"''\")\n            val sql =\n                " +
                         "\"COPY (\$querySql) TO '\$quoted' (FORMAT parquet,",
                     "val sql =\n                \"COPY (\$querySql) TO '\${directory.replace(\"'\", \"''\")}' (FORMAT parquet,",
-                )
-                .replaceOnce(
+                ).replaceOnce(
                     "            return DuckDbParquetCopy(sql, directory, stem, names, rowGroup)",
                     "            const val EXTRA_CAP_BYTES = 134_217_728L\n" +
                         "            return DuckDbParquetCopy(sql, directory, stem, names, rowGroup)",
