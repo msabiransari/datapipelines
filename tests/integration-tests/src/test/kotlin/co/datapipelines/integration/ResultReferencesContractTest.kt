@@ -337,6 +337,8 @@ class ResultReferencesContractTest {
             registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
             registry.add("datapipelines.jwt.secret") { JWT_SECRET }
             registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
+            // One key makes every request of the suite; its per-minute budget is not the subject.
+            registry.add("datapipelines.endpoints.key-request-budget.max-requests") { "1000" }
             registry.add("datapipelines.result.max-size-bytes") { "2097152" }
             // Three chunks for the 240 rows of a download.
             registry.add("datapipelines.result.page-size-rows") { "100" }
