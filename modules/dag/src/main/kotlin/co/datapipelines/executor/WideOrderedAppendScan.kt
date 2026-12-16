@@ -65,8 +65,9 @@ internal class AppendScanCalls(
  * ## Its bounds
  *
  * The state lives in `TEMP` tables of the leased connection, so it spills to the reservation like any sort and never
- * grows the database file; nothing of it is held in the JVM. [checkScratch] runs after every pass and around every
- * batch, so an excess of file, WAL and spill present at one of those points fails the scan before anything is published.
+ * grows the database file; nothing of it is held in the JVM. [checkScratch] runs immediately after every temporary table
+ * is created, after every pass, around every batch, and before returning, so an excess of file, WAL and spill present at
+ * one of those points fails the scan before anything is published.
  *
  * ## Its SQL
  *
@@ -96,34 +97,41 @@ internal class WideOrderedAppendScan(
         consume: (ResultSet) -> Unit,
     ) {
         var primary: Throwable? = null
+        var batches: OrderedBatches? = null
         try {
             val rowCount = number()
-            if (rowCount == 0L) {
-                val none = calls.call { calls.statements.fresh().executeQuery("SELECT * FROM $table WHERE FALSE") }
-                consume(none)
-            } else {
-                orderBy.forEach(::refine)
-                finishOrder()
-                val batches = OrderedBatches(rowCount, batchRows())
-                consume(batches.cursor)
-                batches.close()
-                checkScratch()
-            }
+            val opened =
+                if (rowCount == 0L) {
+                    OrderedBatches(0L, 1L)
+                } else {
+                    orderBy.forEach(::refine)
+                    finishOrder()
+                    OrderedBatches(rowCount, batchRows())
+                }
+            batches = opened
+            consume(opened.cursor)
+            opened.close()
+            checkScratch()
         } catch (failure: Throwable) {
             primary = failure
             throw failure
         } finally {
-            cleanUp(primary)
+            cleanUp(batches, primary)
         }
+    }
+
+    /** Creates a temporary ordering table and samples file, WAL and spill before any drop can free intermediate state. */
+    private fun createTemp(sql: String) {
+        calls.run(sql)
+        checkScratch()
     }
 
     /** Every row in one group, numbered in physical order. */
     private fun number(): Long {
-        calls.run(
+        createTemp(
             "CREATE TEMP TABLE $state AS " +
                 "SELECT (row_number() OVER () - 1)::BIGINT AS seq, 0::BIGINT AS grp, __dp_p.rowid AS rid FROM $relation",
         )
-        checkScratch()
         return calls.long("SELECT count(*) FROM temp.main.$state")
     }
 
@@ -137,7 +145,7 @@ internal class WideOrderedAppendScan(
         signedZeroTieBreak: Boolean,
     ) {
         val zeros = if (signedZeroTieBreak) ", (kval = 0.0 AND NOT signbit(kval)) ASC NULLS FIRST" else ""
-        calls.run(
+        createTemp(
             "CREATE TEMP TABLE $next AS WITH extracted AS (" +
                 "SELECT st.seq, st.grp, $ALIGNED_RID, $column AS kval FROM temp.main.$state AS st POSITIONAL JOIN $relation" +
                 "), ranked AS (" +
@@ -163,14 +171,14 @@ internal class WideOrderedAppendScan(
             window = (WINDOW_BUDGET_CHARS / tied).coerceIn(MIN_WINDOW_CHARS, MAX_WINDOW_CHARS)
         }
         // The next key's passes carry no length.
-        calls.run("CREATE TEMP TABLE $next AS SELECT seq, grp, rid FROM temp.main.$state ORDER BY seq ASC")
+        createTemp("CREATE TEMP TABLE $next AS SELECT seq, grp, rid FROM temp.main.$state ORDER BY seq ASC")
         advanceState()
     }
 
     private fun firstWindow(
         column: String,
         window: Long,
-    ) = calls.run(
+    ) = createTemp(
         "CREATE TEMP TABLE $next AS WITH extracted AS (" +
             "SELECT st.seq, st.grp, $ALIGNED_RID, encode(substr($column, 1, $window)) AS pfx, " +
             "coalesce(length($column), -1)::BIGINT AS clen FROM temp.main.$state AS st POSITIONAL JOIN $relation" +
@@ -183,14 +191,13 @@ internal class WideOrderedAppendScan(
         offset: Long,
         window: Long,
     ) {
-        calls.run(
+        createTemp(
             "CREATE TEMP TABLE $marked AS WITH gstats AS (" +
                 "SELECT grp, (count(*) > 1 AND max(clen) >= $offset) AS active FROM temp.main.$state GROUP BY grp" +
                 ") SELECT st.seq, st.grp, st.rid, st.clen, g.active " +
                 "FROM temp.main.$state AS st JOIN gstats AS g USING (grp) ORDER BY st.seq ASC",
         )
-        checkScratch()
-        calls.run(
+        createTemp(
             "CREATE TEMP TABLE $next AS WITH extracted AS (" +
                 "SELECT st.seq, st.grp, $ALIGNED_RID, st.clen, " +
                 "CASE WHEN st.active THEN encode(substr($column, $offset, $window)) ELSE NULL::BLOB END AS pfx " +
@@ -207,7 +214,7 @@ internal class WideOrderedAppendScan(
     }
 
     private fun finishOrder() {
-        calls.run(
+        createTemp(
             "CREATE TEMP TABLE $ordered AS " +
                 "SELECT (row_number() OVER (ORDER BY grp ASC, rid ASC) - 1)::BIGINT AS ord, rid FROM temp.main.$state",
         )
@@ -232,6 +239,13 @@ internal class WideOrderedAppendScan(
 
     private fun baseType(nativeType: String) = nativeType.uppercase(Locale.ROOT).substringBefore('(').trim()
 
+    private fun openEmpty(): ResultSet {
+        checkScratch()
+        return calls.call {
+            calls.statements.fresh().executeQuery("SELECT * FROM $table WHERE FALSE")
+        }
+    }
+
     private fun openBatch(
         from: Long,
         until: Long,
@@ -252,8 +266,12 @@ internal class WideOrderedAppendScan(
      * Runs whatever the run's state: a cancelled run refuses every registered call, so the drops go through a statement
      * the registry never sees. A failure here is attached to [primary], or thrown when the scan itself succeeded.
      */
-    private fun cleanUp(primary: Throwable?) {
+    private fun cleanUp(
+        batches: OrderedBatches?,
+        primary: Throwable?,
+    ) {
         val failures = mutableListOf<Throwable>()
+        attempt(failures) { batches?.closeDirect() }
         attempt(failures) { calls.statements.closeActive() }
         attempt(failures) {
             calls.statements.cleanup()?.use { statement: Statement ->
@@ -290,7 +308,7 @@ internal class WideOrderedAppendScan(
         private val batchRows: Long,
     ) {
         private var until = minOf(rowCount, batchRows)
-        private var open: ResultSet? = openBatch(0, until)
+        private var open: ResultSet? = if (rowCount == 0L) openEmpty() else openBatch(0, until)
 
         val cursor: ResultSet =
             proxy(ResultSet::class.java) { self, method, args ->
@@ -328,6 +346,12 @@ internal class WideOrderedAppendScan(
                 closing.close()
                 calls.statements.closeActive()
             }
+        }
+
+        fun closeDirect() {
+            val closing = open ?: return
+            open = null
+            closing.close()
         }
 
         /** A column asked for by label is asked for by position: the batch's own labels are the generated ones. */

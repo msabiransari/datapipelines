@@ -26,9 +26,11 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.RandomAccessFile
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.ResultSet
@@ -55,38 +57,6 @@ class LakeNodeWritebackWideOrderedScanTest {
     lateinit var scratch: Path
 
     // ------------------------------------------------------------ order
-
-    private data class Row(
-        val rowId: Int?,
-        val label: String?,
-        val note: String?,
-        val metric: Double?,
-    )
-
-    /** Iceberg's order over (label, metric, note): nulls first, text by code points, `-0.0` before `+0.0`, `NaN` last. */
-    private val icebergOrder: Comparator<Row> =
-        compareBy<Row, String?>(nullsFirst(CODE_POINTS)) { it.label }
-            .thenBy(nullsFirst(Comparator<Double> { a, b -> a.compareTo(b) })) { it.metric }
-            .thenBy(nullsFirst(CODE_POINTS)) { it.note }
-
-    private val p256 = text(2, 256)
-
-    /** Every label with every metric and note, shuffled, beside the pair whose second key disagrees with its first. */
-    private fun compositeRows(): List<Row> {
-        val p64 = text(1, 64)
-        val p4352 = text(3, 4_352)
-        val named = listOf(Row(11, p256 + "z", "x", 1.0), Row(11, p256 + "a", "x", 2.0), Row(null, p256, "x", 1.0))
-        val labels =
-            listOf(null, "", "B", "a", "A", "b", p64, p64 + "b", p64 + "B", p256, p256 + "\u0000", p256 + "a", p256 + "z") +
-                listOf(p256.dropLast(1) + "é", p256 + "é", p256 + "\uFFFD", p256 + "𐐷", p4352 + "b", p4352 + "a", p4352)
-        val metrics = listOf(null, -0.0, 0.0, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, Double.NaN, -1.5, 2.0)
-        val notes = listOf(null, "x", "X", p256 + "n", p256 + "N", p256 + "n\u0000")
-        val rowIds = listOf(11, 11, null, 7)
-        var n = 0
-        val crossed =
-            labels.flatMap { l -> metrics.flatMap { m -> notes.flatMap { t -> List(2) { Row(rowIds[n++ % rowIds.size], l, t, m) } } } }
-        return named + crossed.shuffled(Random(SEED))
-    }
 
     /**
      * `metric` is the fourth column but the second key, so a tie-break bound to the key's ordinal would read `label`'s
@@ -174,18 +144,34 @@ class LakeNodeWritebackWideOrderedScanTest {
     fun `an empty relation is consumed once, with no batch`() {
         staging { staging ->
             staging.withConnection { connection ->
-                connection.createStatement().use { it.execute("CREATE TABLE t (k INTEGER, s VARCHAR)") }
+                connection.createStatement().use { it.execute("CREATE TABLE t (\"RowID\" INTEGER, amount DECIMAL(10, 2))") }
                 val spy = Spy(connection)
                 var consumed = 0
-                Run(staging).scan(spy, columns("k" to "INTEGER", "s" to "VARCHAR"), listOf(LakeOrderKey(1))) {
+                val cols = columns("RowID" to "INTEGER", "amount" to "DECIMAL")
+                Run(staging).scan(spy, cols, listOf(LakeOrderKey(1))) { cursor ->
                     consumed++
-                    it.next() shouldBe false
+                    cursor.metaData.columnCount shouldBe 2
+                    cursor.metaData.getColumnLabel(1) shouldBe "RowID"
+                    cursor.metaData.getColumnName(2) shouldBe "amount"
+                    cursor.metaData.getColumnTypeName(2) shouldBe "DECIMAL(10,2)"
+                    cursor.metaData.getPrecision(2) shouldBe 10
+                    cursor.metaData.getScale(2) shouldBe 2
+                    cursor.findColumn("rowid") shouldBe 1
+                    cursor.next() shouldBe false
+                    cursor.isClosed shouldBe true
                 }
                 consumed shouldBe 1
                 spy.batches().shouldBeEmpty()
                 orderTables(connection) shouldBe 0
             }
         }
+    }
+
+    @Test
+    fun `an empty fallback cursor classifies driver errors and honors cancellation at the consumer boundary`() {
+        emptyCursorSpillClassifiedAtConsumerBoundary(scratch)
+        emptyCursorPreLatchedCancellation(scratch)
+        emptyCursorInFlightCancellation(scratch)
     }
 
     // ------------------------------------------------------------ memory
@@ -374,6 +360,52 @@ class LakeNodeWritebackWideOrderedScanTest {
                 withClue("the lease's own check, after the assertions above: $it") {
                     (it is StagingScratchLimitException) shouldBe
                         true
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a scratch overrun after creating a text-refinement rank table is refused before the next drop clears it`() {
+        listOf<Pair<String, (String) -> Boolean>>(
+            "first-window rank" to { "CREATE TEMP TABLE \"dp_ord_nx_" in it && "substr(__dp_p.c2, 1," in it },
+            "later-window marks" to { "CREATE TEMP TABLE \"dp_ord_mk_" in it },
+            "later-window rank" to { "CREATE TEMP TABLE \"dp_ord_nx_" in it && "substr(__dp_p.c2, 257," in it },
+            "post-refinement projection" to { "CREATE TEMP TABLE \"dp_ord_nx_" in it && "SELECT seq, grp, rid FROM temp.main." in it },
+        ).forEach { (where, triggers) ->
+            staging(MIB * 64, reservation = MIB * 32) { staging ->
+                val spillFile = scratch.resolve("exec_${staging.executionId}.tmp/transient-rank-spill.bin")
+                try {
+                    staging.withConnection { connection ->
+                        smallTable(connection, 10, width = 300)
+                        val spy = Spy(connection)
+                        var triggered = false
+                        var consumed = 0
+                        spy.afterExecute = { sql ->
+                            if (triggers(sql)) {
+                                triggered = true
+                                Files.createDirectories(spillFile.parent)
+                                RandomAccessFile(spillFile.toFile(), "rw").use { it.setLength(staging.reservationBytes + MIB) }
+                            } else if (sql.startsWith("DROP TABLE ")) {
+                                Files.deleteIfExists(spillFile)
+                            }
+                        }
+                        withClue(where) {
+                            val failure =
+                                shouldThrow<StagingScratchLimitException> {
+                                    Run(staging).scan(spy, SMALL, listOf(LakeOrderKey(2, binaryText = true))) { consumed++ }
+                                }
+                            triggered shouldBe true
+                            failure.code shouldBe SCRATCH_CODE
+                            failure.engineReading shouldBe null
+                            consumed shouldBe 0
+                            orderTables(connection) shouldBe 0
+                            spy.drops() shouldBe 4
+                        }
+                    }
+                    usable(staging)
+                } finally {
+                    Files.deleteIfExists(spillFile)
                 }
             }
         }
@@ -602,112 +634,11 @@ class LakeNodeWritebackWideOrderedScanTest {
 
     // ------------------------------------------------------------ harness
 
-    /** The production input over one connection: its statement holder, the registry and the scratch check. */
-    private class Run(
-        private val staging: DuckDbStaging,
-    ) {
-        val registry = InMemoryCancellationRegistry()
-
-        fun scan(
-            spy: Spy,
-            columns: List<LakeAppendColumn>,
-            orderBy: List<LakeOrderKey>,
-            consume: (ResultSet) -> Unit,
-        ) {
-            val handle = registry.register(staging.executionId)
-            runBlocking {
-                val job = coroutineContext.job
-                SwitchingStatement(spy.connection, TIMEOUT_SECONDS).use { holder ->
-                    handle.withStatement(NODE, holder) {
-                        val input =
-                            LakeNodeWriteback.StableInput(
-                                holder,
-                                "t",
-                                columns,
-                                { handle.abortReason?.let { throw ExecutionAbortedException(it) } },
-                                staging::classifyEngineFailure,
-                                LakeNodeWriteback.scratchCheck(staging),
-                            ) { action -> runBlocking(job) { handle.whileExecuting(NODE, holder, action) } }
-                        input.scan(orderBy, consume)
-                    }
-                }
-                handle.registeredStatements(NODE) shouldBe 0
-            }
-        }
-    }
-
-    /** A real connection whose statements are recorded and can be made to fail or block at a chosen text. */
-    private class Spy(
-        private val real: Connection,
-        private val refuseFullSort: Boolean = true,
-    ) {
-        val sql = CopyOnWriteArrayList<String>()
-        val cancels = AtomicInteger()
-        val cancelled = CountDownLatch(1)
-        private val live = AtomicInteger()
-        val mostLive = AtomicInteger()
-        var beforeExecute: (String) -> Unit = {}
-        var beforeNext: (String) -> Unit = {}
-
-        val connection: Connection =
-            proxy(Connection::class.java) { method, args ->
-                if (method.name == "createStatement") statement(real.createStatement()) else invoke(method, real, args)
-            }
-
-        fun batches(): List<Pair<Long, Long>> =
-            sql.mapNotNull { text -> BATCH.find(text)?.let { it.groupValues[1].toLong() to it.groupValues[2].toLong() } }
-
-        fun drops(): Int = sql.count { it.startsWith(DROP) }
-
-        private fun statement(delegate: Statement): Statement {
-            mostLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
-            var open = true
-            return proxy(Statement::class.java) { method, args ->
-                when {
-                    method.name.startsWith("execute") -> {
-                        val text = args[0] as String
-                        sql += text
-                        if (refuseFullSort && text.startsWith("SELECT * FROM t ORDER BY")) throw SQLException(MEMORY_LIMIT)
-                        beforeExecute(text)
-                        invoke(method, delegate, args).let { if (it is ResultSet) rows(text, it) else it }
-                    }
-
-                    method.name == "cancel" -> {
-                        cancels.incrementAndGet()
-                        cancelled.countDown()
-                        invoke(method, delegate, args)
-                    }
-
-                    else -> {
-                        if (method.name == "close" && open) {
-                            open = false
-                            live.decrementAndGet()
-                        }
-                        invoke(method, delegate, args)
-                    }
-                }
-            }
-        }
-
-        private fun rows(
-            text: String,
-            delegate: ResultSet,
-        ): ResultSet =
-            proxy(ResultSet::class.java) { method, args ->
-                if (method.name == "next") beforeNext(text)
-                invoke(method, delegate, args)
-            }
-    }
-
     private fun staging(
         memory: Long = MIB * 256,
         reservation: Long = memory * FACTOR,
         block: suspend (DuckDbStaging) -> Unit,
-    ) {
-        val factory = DuckDbStagingFactory(DuckDbStagingProperties(scratch, memory, FACTOR.toInt(), MIB * 1024 * 20))
-        (factory.create(UUID.randomUUID(), reservation) as DuckDbStaging).use { runBlocking { block(it) } }
-        factory.budget.reservedBytes shouldBe 0L
-    }
+    ) = withStaging(scratch, memory, reservation, block)
 
     private fun withSmallTable(
         refuseFullSort: Boolean = true,
@@ -719,141 +650,383 @@ class LakeNodeWritebackWideOrderedScanTest {
             orderTables(connection) shouldBe 0
         }
     }
+}
 
-    /** `t (k, s)` in descending key order; the texts share everything but their last characters. */
-    private fun smallTable(
-        connection: Connection,
-        rows: Int,
-        width: Int = 300,
-    ) = connection.createStatement().use {
-        it.execute("CREATE TABLE t AS SELECT ($rows - i)::INTEGER AS k, repeat('x', $width) || ($rows - i) AS s FROM range($rows) r(i)")
+private data class Row(
+    val rowId: Int?,
+    val label: String?,
+    val note: String?,
+    val metric: Double?,
+)
+
+/** Iceberg's order over (label, metric, note): nulls first, text by code points, `-0.0` before `+0.0`, `NaN` last. */
+private val icebergOrder: Comparator<Row> =
+    compareBy<Row, String?>(nullsFirst(CODE_POINTS)) { it.label }
+        .thenBy(nullsFirst(Comparator<Double> { a, b -> a.compareTo(b) })) { it.metric }
+        .thenBy(nullsFirst(CODE_POINTS)) { it.note }
+
+private val p256 = text(2, 256)
+
+/** Every label with every metric and note, shuffled, beside the pair whose second key disagrees with its first. */
+private fun compositeRows(): List<Row> {
+    val p64 = text(1, 64)
+    val p4352 = text(3, 4_352)
+    val named = listOf(Row(11, p256 + "z", "x", 1.0), Row(11, p256 + "a", "x", 2.0), Row(null, p256, "x", 1.0))
+    val labels =
+        listOf(null, "", "B", "a", "A", "b", p64, p64 + "b", p64 + "B", p256, p256 + "\u0000", p256 + "a", p256 + "z") +
+            listOf(p256.dropLast(1) + "é", p256 + "é", p256 + "\uFFFD", p256 + "𐐷", p4352 + "b", p4352 + "a", p4352)
+    val metrics = listOf(null, -0.0, 0.0, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, Double.NaN, -1.5, 2.0)
+    val notes = listOf(null, "x", "X", p256 + "n", p256 + "N", p256 + "n\u0000")
+    val rowIds = listOf(11, 11, null, 7)
+    var n = 0
+    val crossed =
+        labels.flatMap { l -> metrics.flatMap { m -> notes.flatMap { t -> List(2) { Row(rowIds[n++ % rowIds.size], l, t, m) } } } }
+    return named + crossed.shuffled(Random(SEED))
+}
+
+private fun emptyCursorSpillClassifiedAtConsumerBoundary(scratch: Path) =
+    withStaging(scratch) { staging ->
+        val cols = columns("RowID" to "INTEGER", "amount" to "DECIMAL")
+        val order = listOf(LakeOrderKey(1))
+        staging.withConnection { connection ->
+            connection.createStatement().use { it.execute("CREATE TABLE t (\"RowID\" INTEGER, amount DECIMAL(10, 2))") }
+            val spy = Spy(connection)
+            spy.beforeNext = { if ("WHERE FALSE" in it) throw SQLException(SPILL_LIMIT) }
+            var consumed = 0
+            var seenAtConsumer: StagingScratchLimitException? = null
+            var seenCursor: ResultSet? = null
+            val thrown =
+                shouldThrow<StagingScratchLimitException> {
+                    Run(staging).scan(spy, cols, order) { cursor ->
+                        consumed++
+                        seenCursor = cursor
+                        cursor.metaData.getColumnLabel(1) shouldBe "RowID"
+                        cursor.metaData.getPrecision(2) shouldBe 10
+                        val err = shouldThrow<StagingScratchLimitException> { cursor.next() }
+                        seenAtConsumer = err
+                        throw err
+                    }
+                }
+            consumed shouldBe 1
+            thrown shouldBeSameInstanceAs seenAtConsumer
+            thrown.code shouldBe SCRATCH_CODE
+            requireNotNull(seenCursor).isClosed shouldBe true
+            spy.batches().shouldBeEmpty()
+            spy.drops() shouldBe 4
+            orderTables(connection) shouldBe 0
+        }
+        usable(staging)
     }
 
-    /** `t` from `SELECT [select] FROM range([rows])`, its one parameter bound to [text], a few rows at a time. */
-    private fun load(
-        connection: Connection,
-        rows: Int,
-        select: String,
-        text: String,
+private fun emptyCursorPreLatchedCancellation(scratch: Path) =
+    withStaging(scratch) { staging ->
+        val cols = columns("RowID" to "INTEGER", "amount" to "DECIMAL")
+        val order = listOf(LakeOrderKey(1))
+        staging.withConnection { connection ->
+            connection.createStatement().use { it.execute("CREATE TABLE t (\"RowID\" INTEGER, amount DECIMAL(10, 2))") }
+            val spy = Spy(connection)
+            val run = Run(staging)
+            var consumed = 0
+            val failure =
+                shouldThrow<ExecutionAbortedException> {
+                    run.scan(spy, cols, order) { cursor ->
+                        consumed++
+                        run.registry.cancel(staging.executionId, AbortReason.CANCELLED) shouldBe true
+                        val err = shouldThrow<ExecutionAbortedException> { cursor.next() }
+                        err.reason shouldBe AbortReason.CANCELLED
+                        throw err
+                    }
+                }
+            failure.reason shouldBe AbortReason.CANCELLED
+            consumed shouldBe 1
+            run.registry.registeredFor(staging.executionId) shouldBe 0
+            spy.drops() shouldBe 4
+            orderTables(connection) shouldBe 0
+        }
+        usable(staging)
+    }
+
+private fun emptyCursorInFlightCancellation(scratch: Path) =
+    withStaging(scratch) { staging ->
+        val cols = columns("RowID" to "INTEGER", "amount" to "DECIMAL")
+        val order = listOf(LakeOrderKey(1))
+        staging.withConnection { connection ->
+            connection.createStatement().use { it.execute("CREATE TABLE t (\"RowID\" INTEGER, amount DECIMAL(10, 2))") }
+            val spy = Spy(connection)
+            val entered = CountDownLatch(1)
+            spy.beforeNext = { sql ->
+                if ("WHERE FALSE" in sql) {
+                    entered.countDown()
+                    if (spy.cancelled.await(CANCEL_WAIT_SECONDS, TimeUnit.SECONDS)) throw SQLException("INTERRUPT Error: Interrupted!")
+                }
+            }
+            val run = Run(staging)
+            var consumed = 0
+            val canceller =
+                thread {
+                    entered.await(CANCEL_WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+                    run.registry.registeredFor(staging.executionId) shouldBe 1
+                    run.registry.cancel(staging.executionId, AbortReason.CANCELLED) shouldBe true
+                }
+            val failure =
+                shouldThrow<ExecutionAbortedException> {
+                    run.scan(spy, cols, order) {
+                        consumed++
+                        it.next()
+                    }
+                }
+            canceller.join()
+            failure.reason shouldBe AbortReason.CANCELLED
+            consumed shouldBe 1
+            withClue("the live empty-cursor driver statement was cancelled") { spy.cancels.get() shouldBeGreaterThan 0 }
+            run.registry.registeredFor(staging.executionId) shouldBe 0
+            spy.drops() shouldBe 4
+            orderTables(connection) shouldBe 0
+        }
+        usable(staging)
+    }
+
+private fun withStaging(
+    scratch: Path,
+    memory: Long = MIB * 256,
+    reservation: Long = memory * FACTOR,
+    block: suspend (DuckDbStaging) -> Unit,
+) {
+    val factory = DuckDbStagingFactory(DuckDbStagingProperties(scratch, memory, FACTOR.toInt(), MIB * 1024 * 20))
+    (factory.create(UUID.randomUUID(), reservation) as DuckDbStaging).use { runBlocking { block(it) } }
+    factory.budget.reservedBytes shouldBe 0L
+}
+
+/** The production input over one connection: its statement holder, the registry and the scratch check. */
+private class Run(
+    private val staging: DuckDbStaging,
+) {
+    val registry = InMemoryCancellationRegistry()
+
+    fun scan(
+        spy: Spy,
+        columns: List<LakeAppendColumn>,
+        orderBy: List<LakeOrderKey>,
+        consume: (ResultSet) -> Unit,
     ) {
-        connection.createStatement().use { it.execute("CREATE TABLE t (k BIGINT, s VARCHAR)") }
-        connection.prepareStatement("INSERT INTO t SELECT $select FROM range(?, ?)").use { insert ->
-            for (from in 0 until rows step LOAD_ROWS) {
-                insert.setString(1, text)
-                insert.setLong(2, from.toLong())
-                insert.setLong(3, minOf(rows, from + LOAD_ROWS).toLong())
-                insert.execute()
+        val handle = registry.register(staging.executionId)
+        runBlocking {
+            val job = coroutineContext.job
+            SwitchingStatement(spy.connection, TIMEOUT_SECONDS).use { holder ->
+                handle.withStatement(NODE, holder) {
+                    val input =
+                        LakeNodeWriteback.StableInput(
+                            holder,
+                            "t",
+                            columns,
+                            { handle.abortReason?.let { throw ExecutionAbortedException(it) } },
+                            staging::classifyEngineFailure,
+                            LakeNodeWriteback.scratchCheck(staging),
+                        ) { action -> runBlocking(job) { handle.whileExecuting(NODE, holder, action) } }
+                    input.scan(orderBy, consume)
+                }
             }
+            handle.registeredStatements(NODE) shouldBe 0
         }
-        connection.createStatement().use { it.execute("CHECKPOINT") }
-    }
-
-    private fun orderTables(connection: Connection): Int =
-        connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT count(*) FROM duckdb_tables() WHERE temporary AND table_name LIKE 'dp_ord_%'").use {
-                it.next()
-                it.getInt(1)
-            }
-        }
-
-    private suspend fun usable(staging: DuckDbStaging) {
-        staging.withQuery("SELECT 42") { rows ->
-            rows.next()
-            rows.getInt(1)
-        } shouldBe 42
-    }
-
-    private fun context(staging: DuckDbStaging): NodeExecutionContext =
-        NodeExecutionContext(
-            staging.executionId,
-            staging,
-            InMemoryCancellationRegistry().register(staging.executionId),
-            RunContext.of(emptyMap()),
-            WarningSink(),
-            resultTtlSeconds = 300,
-            renderBudgetChars = 100_000,
-            stagingMaxMemoryMb = 256,
-            tempdbDialect = Dialect.DUCKDB,
-            userId = UUID.randomUUID(),
-            rootExecutionId = staging.executionId,
-            workspaceId = UUID.randomUUID(),
-        )
-
-    private fun session(publish: (LakeAppendInput) -> Long): LakeAppendSession =
-        object : LakeAppendSession {
-            override val datasourceName = "managed"
-            override val deadline: Instant = Instant.now().plusSeconds(300)
-
-            override fun initialize(
-                connection: Connection,
-                statements: LakeStatementExecution,
-            ) = Unit
-
-            override fun readCompleted() = Unit
-
-            override fun append(
-                target: NodeOutput.Datasource,
-                input: LakeAppendInput,
-                checkActive: () -> Unit,
-            ): Long = publish(input)
-
-            override fun failed(code: String?) = Unit
-
-            override fun close() = Unit
-        }
-
-    private companion object {
-        const val MIB = 1_048_576L
-        const val FACTOR = 10L
-        const val SEED = 1306L
-        const val NODE = "append"
-        const val TIMEOUT_SECONDS = 120
-        const val CANCEL_WAIT_SECONDS = 15L
-        const val PARALLEL_ROWS = 250_000L
-        const val SMALL_ROWS = 600
-        const val LOAD_ROWS = 128
-        const val OVERSIZE = 12_582_912
-        const val BATCH_BYTES = 8 * MIB
-        const val SCRATCH_CODE = "pipeline.staging.scratch_limit_exceeded"
-        const val DROP = "DROP TABLE IF EXISTS temp.main.\"dp_ord_"
-
-        /** 320 characters the engine cannot compress away, different in every row. */
-        const val RANDOM_TEXT =
-            "md5(i::VARCHAR) || md5('a' || i) || md5('b' || i) || md5('c' || i) || md5('d' || i) || " +
-                "md5('e' || i) || md5('f' || i) || md5('g' || i) || md5('h' || i) || md5('j' || i)"
-        const val MEMORY_LIMIT = "Out of Memory Error: could not allocate block of size 256.0 KiB (1023.8 MiB/1.0 GiB used)"
-        const val SPILL_LIMIT =
-            "Out of Memory Error: failed to offload data block of size 256.0 KiB (1.0 MiB/1.0 MiB used). " +
-                "This limit was set by the 'max_temp_directory_size' setting."
-        val BATCH = Regex("""WHERE ord >= (\d+) AND ord < (\d+)\)""")
-        val SMALL = columns("k" to "INTEGER", "s" to "VARCHAR")
-
-        /** Code-point order: UTF-8's unsigned byte order. */
-        val CODE_POINTS = Comparator<String> { a, b -> java.util.Arrays.compareUnsigned(a.toByteArray(), b.toByteArray()) }
-
-        fun columns(vararg columns: Pair<String, String>) = columns.map { (name, type) -> LakeAppendColumn(name, type, 0, 0) }
-
-        /** Lower-case text that never repeats: the engine stores it about as large as it is. */
-        fun text(
-            seed: Long,
-            length: Int,
-        ): String = Random(seed).let { random -> String(CharArray(length) { 'a' + random.nextInt(26) }) }
-
-        fun <T> proxy(
-            type: Class<T>,
-            answer: (Method, Array<Any?>) -> Any?,
-        ): T =
-            type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method, args ?: emptyArray()) })
-
-        fun invoke(
-            method: Method,
-            target: Any,
-            args: Array<Any?>,
-        ): Any? =
-            try {
-                method.invoke(target, *args)
-            } catch (e: InvocationTargetException) {
-                throw e.targetException
-            }
     }
 }
+
+/** A real connection whose statements are recorded and can be made to fail or block at a chosen text. */
+private class Spy(
+    private val real: Connection,
+    private val refuseFullSort: Boolean = true,
+) {
+    val sql = CopyOnWriteArrayList<String>()
+    val cancels = AtomicInteger()
+    val cancelled = CountDownLatch(1)
+    private val live = AtomicInteger()
+    val mostLive = AtomicInteger()
+    var beforeExecute: (String) -> Unit = {}
+    var afterExecute: (String) -> Unit = {}
+    var beforeNext: (String) -> Unit = {}
+
+    val connection: Connection =
+        proxy(Connection::class.java) { method, args ->
+            if (method.name == "createStatement") statement(real.createStatement()) else invoke(method, real, args)
+        }
+
+    fun batches(): List<Pair<Long, Long>> =
+        sql.mapNotNull { text -> BATCH.find(text)?.let { it.groupValues[1].toLong() to it.groupValues[2].toLong() } }
+
+    fun drops(): Int = sql.count { it.startsWith(DROP) }
+
+    private fun statement(delegate: Statement): Statement {
+        mostLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
+        var open = true
+        return proxy(Statement::class.java) { method, args ->
+            when {
+                method.name.startsWith("execute") -> {
+                    val text = args[0] as String
+                    sql += text
+                    if (refuseFullSort && text.startsWith("SELECT * FROM t ORDER BY")) throw SQLException(MEMORY_LIMIT)
+                    beforeExecute(text)
+                    val result = invoke(method, delegate, args)
+                    afterExecute(text)
+                    if (result is ResultSet) rows(text, result) else result
+                }
+
+                method.name == "cancel" -> {
+                    cancels.incrementAndGet()
+                    cancelled.countDown()
+                    invoke(method, delegate, args)
+                }
+
+                else -> {
+                    if (method.name == "close" && open) {
+                        open = false
+                        live.decrementAndGet()
+                    }
+                    invoke(method, delegate, args)
+                }
+            }
+        }
+    }
+
+    private fun rows(
+        text: String,
+        delegate: ResultSet,
+    ): ResultSet =
+        proxy(ResultSet::class.java) { method, args ->
+            if (method.name == "next") beforeNext(text)
+            invoke(method, delegate, args)
+        }
+}
+
+/** `t (k, s)` in descending key order; the texts share everything but their last characters. */
+private fun smallTable(
+    connection: Connection,
+    rows: Int,
+    width: Int = 300,
+) = connection.createStatement().use {
+    it.execute("CREATE TABLE t AS SELECT ($rows - i)::INTEGER AS k, repeat('x', $width) || ($rows - i) AS s FROM range($rows) r(i)")
+}
+
+/** `t` from `SELECT [select] FROM range([rows])`, its one parameter bound to [text], a few rows at a time. */
+private fun load(
+    connection: Connection,
+    rows: Int,
+    select: String,
+    text: String,
+) {
+    connection.createStatement().use { it.execute("CREATE TABLE t (k BIGINT, s VARCHAR)") }
+    connection.prepareStatement("INSERT INTO t SELECT $select FROM range(?, ?)").use { insert ->
+        for (from in 0 until rows step LOAD_ROWS) {
+            insert.setString(1, text)
+            insert.setLong(2, from.toLong())
+            insert.setLong(3, minOf(rows, from + LOAD_ROWS).toLong())
+            insert.execute()
+        }
+    }
+    connection.createStatement().use { it.execute("CHECKPOINT") }
+}
+
+private fun orderTables(connection: Connection): Int =
+    connection.createStatement().use { statement ->
+        statement.executeQuery("SELECT count(*) FROM duckdb_tables() WHERE temporary AND table_name LIKE 'dp_ord_%'").use {
+            it.next()
+            it.getInt(1)
+        }
+    }
+
+private suspend fun usable(staging: DuckDbStaging) {
+    staging.withQuery("SELECT 42") { rows ->
+        rows.next()
+        rows.getInt(1)
+    } shouldBe 42
+}
+
+private fun context(staging: DuckDbStaging): NodeExecutionContext =
+    NodeExecutionContext(
+        staging.executionId,
+        staging,
+        InMemoryCancellationRegistry().register(staging.executionId),
+        RunContext.of(emptyMap()),
+        WarningSink(),
+        resultTtlSeconds = 300,
+        renderBudgetChars = 100_000,
+        stagingMaxMemoryMb = 256,
+        tempdbDialect = Dialect.DUCKDB,
+        userId = UUID.randomUUID(),
+        rootExecutionId = staging.executionId,
+        workspaceId = UUID.randomUUID(),
+    )
+
+private fun session(publish: (LakeAppendInput) -> Long): LakeAppendSession =
+    object : LakeAppendSession {
+        override val datasourceName = "managed"
+        override val deadline: Instant = Instant.now().plusSeconds(300)
+
+        override fun initialize(
+            connection: Connection,
+            statements: LakeStatementExecution,
+        ) = Unit
+
+        override fun readCompleted() = Unit
+
+        override fun append(
+            target: NodeOutput.Datasource,
+            input: LakeAppendInput,
+            checkActive: () -> Unit,
+        ): Long = publish(input)
+
+        override fun failed(code: String?) = Unit
+
+        override fun close() = Unit
+    }
+
+private const val MIB = 1_048_576L
+private const val FACTOR = 10L
+private const val SEED = 1306L
+private const val NODE = "append"
+private const val TIMEOUT_SECONDS = 120
+private const val CANCEL_WAIT_SECONDS = 15L
+private const val PARALLEL_ROWS = 250_000L
+private const val SMALL_ROWS = 600
+private const val LOAD_ROWS = 128
+private const val OVERSIZE = 12_582_912
+private const val BATCH_BYTES = 8 * MIB
+private const val SCRATCH_CODE = "pipeline.staging.scratch_limit_exceeded"
+private const val DROP = "DROP TABLE IF EXISTS temp.main.\"dp_ord_"
+
+/** 320 characters the engine cannot compress away, different in every row. */
+private const val RANDOM_TEXT =
+    "md5(i::VARCHAR) || md5('a' || i) || md5('b' || i) || md5('c' || i) || md5('d' || i) || " +
+        "md5('e' || i) || md5('f' || i) || md5('g' || i) || md5('h' || i) || md5('j' || i)"
+private const val MEMORY_LIMIT = "Out of Memory Error: could not allocate block of size 256.0 KiB (1023.8 MiB/1.0 GiB used)"
+private const val SPILL_LIMIT =
+    "Out of Memory Error: failed to offload data block of size 256.0 KiB (1.0 MiB/1.0 MiB used). " +
+        "This limit was set by the 'max_temp_directory_size' setting."
+private val BATCH = Regex("""WHERE ord >= (\d+) AND ord < (\d+)\)""")
+private val SMALL = columns("k" to "INTEGER", "s" to "VARCHAR")
+
+/** Code-point order: UTF-8's unsigned byte order. */
+private val CODE_POINTS = Comparator<String> { a, b -> java.util.Arrays.compareUnsigned(a.toByteArray(), b.toByteArray()) }
+
+private fun columns(vararg columns: Pair<String, String>) = columns.map { (name, type) -> LakeAppendColumn(name, type, 0, 0) }
+
+/** Lower-case text that never repeats: the engine stores it about as large as it is. */
+private fun text(
+    seed: Long,
+    length: Int,
+): String = Random(seed).let { random -> String(CharArray(length) { 'a' + random.nextInt(26) }) }
+
+private fun <T> proxy(
+    type: Class<T>,
+    answer: (Method, Array<Any?>) -> Any?,
+): T = type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method, args ?: emptyArray()) })
+
+private fun invoke(
+    method: Method,
+    target: Any,
+    args: Array<Any?>,
+): Any? =
+    try {
+        method.invoke(target, *args)
+    } catch (e: InvocationTargetException) {
+        throw e.targetException
+    }
