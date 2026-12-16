@@ -226,6 +226,7 @@ GUARDS[":modules:lake"]+=" co.datapipelines.lake.delivery.DeliveryEnumsSpecDrift
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.delivery.LakeDeliveryAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.maintenance.MaintenanceEnumsSpecDriftTest"  # inventory 995: reads docs/enums.md modules/app/src/main/resources/db/migration/V60__lake_maintenance_runs.sql
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.maintenance.cleanup.CleanupEnumsSpecDriftTest"  # inventory 995: reads docs/enums.md
+GUARDS[":modules:lake"]+=" co.datapipelines.lake.maintenance.inventory.InventoryGuardsTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.maintenance.keep.KeepEnumsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.maintenance.plan.PlanEnumsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.profiles.LakeProfileAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
