@@ -93,10 +93,13 @@ class StaleExecutionSweeperTest {
                 mockk<StrandedWaiter> {
                     every { executionId } returns UUID.randomUUID()
                     every { running } returns true
+                    every { minEvictionGeneration } returns 1L
+                    every { parked } answers { callOriginal() }
                     every { attempt } returns
                         mockk {
                             every { state } returns FillAttemptState.FAILED
                             every { failure } returns ResultFailure.EXPIRED
+                            every { evictionGeneration } returns 1L
                         }
                 }
             }

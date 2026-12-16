@@ -2465,6 +2465,7 @@ class FlywayMigrationIntegrationTest {
             "SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal " +
                 "AND tgrelid::regclass::text IN ('${V75_TABLES.joinToString("', '")}')",
         ) { it.getLong(1) } shouldContainExactly listOf(0L)
+        assertWaiterGenerationColumn()
 
         assertSqlChecks(
             violations =
@@ -2489,9 +2490,8 @@ class FlywayMigrationIntegrationTest {
                         "(gen_random_uuid(), decode('ab', 'hex'), gen_random_uuid(), gen_random_uuid(), now())",
                     "chk_result_purge_markers_reason" to
                         "INSERT INTO public.result_purge_markers VALUES (gen_random_uuid(), 1, now(), now(), 'BECAUSE')",
-                    "result_waiters_execution_id_fkey" to
-                        "INSERT INTO public.result_waiters (execution_id, attempt_id, original_context_json, deadline, " +
-                        "heartbeat_at, retain_until) VALUES (gen_random_uuid(), gen_random_uuid(), '{}', now(), now(), now())",
+                    "chk_result_waiters_generation" to waiterRow(generation = 0),
+                    "result_waiters_execution_id_fkey" to waiterRow(generation = 1),
                 ),
             accepted =
                 listOf(
@@ -2510,6 +2510,20 @@ class FlywayMigrationIntegrationTest {
             conn.rollback()
         }
     }
+
+    private fun assertWaiterGenerationColumn() {
+        query(
+            "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema = 'public' " +
+                "AND table_name = 'result_waiters' AND column_name = 'min_eviction_generation'",
+        ) { it.getString("data_type") to it.getString("is_nullable") } shouldContainExactly listOf("bigint" to "NO")
+    }
+
+    private fun waiterRow(generation: Long): String =
+        """
+        INSERT INTO public.result_waiters
+            (execution_id, attempt_id, min_eviction_generation, original_context_json, deadline, heartbeat_at, retain_until)
+        VALUES (gen_random_uuid(), gen_random_uuid(), $generation, '{}', now(), now(), now())
+        """.trimIndent()
 
     private fun restoreRow(
         singleton: Boolean = true,
@@ -3319,6 +3333,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_result_restore_state_singleton",
                 "chk_result_waiters_context",
                 "chk_result_waiters_failure",
+                "chk_result_waiters_generation",
                 "chk_result_waiters_state",
                 // #442b (V51) — the outbox's CHECKs (metadata-db §4.39–§4.40): a delivery's state list, its due/sending/
                 // accepted/failure pairings and counts; an event's checkbox list, its event/outcome pairing and sequence.

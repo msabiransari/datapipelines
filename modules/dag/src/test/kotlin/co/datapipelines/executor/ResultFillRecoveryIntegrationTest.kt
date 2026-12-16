@@ -13,6 +13,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -25,8 +26,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataAccessResourceFailureException
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -89,6 +92,77 @@ class ResultFillRecoveryIntegrationTest {
             installation.waiter(waiting) shouldBe "FAILED"
             error(waiting) shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
         }
+
+    @Test
+    fun `a lost waiter admitted after invalidation cannot bind to the earlier publication`() {
+        runBlocking {
+            val query = AtomicReference("SELECT 11 AS n")
+            val a = server(query::get)
+            val view = PausableDatabase()
+            val b = installation.instance(rows(5), CONFIG, database = view.jdbc).also(open::add)
+            val visible = CountDownLatch(1)
+            val confirm = CountDownLatch(1)
+            a.index.afterPublish = {
+                visible.countDown()
+                check(confirm.await(15, TimeUnit.SECONDS)) { "publication was never released" }
+            }
+            val (first, original) = a.start()
+            try {
+                check(visible.await(15, TimeUnit.SECONDS)) { "publication never reached Redis" }
+                val publishing =
+                    a.repository
+                        .assignment(first)
+                        .shouldNotBeNull()
+                        .attempt
+                publishing.leased shouldBe true
+                a.coordinator.readable(publishing, firstPageRows = 1).shouldNotBeNull()
+                a.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+                val (second, later) = b.start()
+                eventually(WAIT) { installation.waiter(second) shouldBe "WAITING" }
+                installation.strings("SELECT min_eviction_generation::text FROM result_waiters WHERE execution_id = '$second'") shouldBe
+                    listOf("2")
+                installation.attempts() shouldBe listOf("PUBLISHING")
+                view.pause()
+                b.crash()
+                later.cancel()
+
+                confirm.countDown()
+                original.await().status shouldBe ExecutionStatus.SUCCESS
+                installation.waiter(first) shouldBe "BOUND"
+                ageHeartbeats(second)
+                installation.status(second) shouldBe "RUNNING"
+                installation.waiter(second) shouldBe "WAITING"
+
+                a.sweeper.sweepOnce()
+
+                assertLostWithoutResult(a, second)
+                query.set(rows(5)())
+                assertCurrentAndOriginalResult(a, first)
+            } finally {
+                confirm.countDown()
+                view.resume()
+            }
+        }
+    }
+
+    @Test
+    fun `the primary refuses a direct bind below the recorded waiter generation`() {
+        runBlocking {
+            val a = server(rows(1))
+            val waiting = stranded(a)
+            val original =
+                a.bindings.bound.values
+                    .single()
+            val success =
+                a.bindings.successes.values
+                    .single()
+            installation.sql("UPDATE result_waiters SET min_eviction_generation = 2 WHERE execution_id = '$waiting'")
+
+            a.repository.bind(original.copy(executionId = waiting), success) shouldBe WaiterBinding.REFUSED
+            installation.waiter(waiting) shouldBe "WAITING"
+            a.bindings.locate(waiting).shouldBeInstanceOf<ResultLocation.Admitted>()
+        }
+    }
 
     @Test
     fun `a missed heartbeat does not end an execution whose result is still computed elsewhere`() =
@@ -433,13 +507,52 @@ class ResultFillRecoveryIntegrationTest {
         )
         installation.sql(
             """
-            INSERT INTO result_waiters (execution_id, attempt_id, original_context_json, deadline, heartbeat_at, state, retain_until)
-            SELECT '$waiting', attempt_id, original_context_json, clock_timestamp() + INTERVAL '30 s', clock_timestamp(), 'WAITING', retain_until
+            INSERT INTO result_waiters
+                (execution_id, attempt_id, min_eviction_generation, original_context_json, deadline, heartbeat_at, state, retain_until)
+            SELECT '$waiting', attempt_id, min_eviction_generation, original_context_json,
+                   clock_timestamp() + INTERVAL '30 s', clock_timestamp(), 'WAITING', retain_until
               FROM result_waiters WHERE execution_id = '${done.executionId}'
             """.trimIndent(),
         )
         silence(waiting)
         return waiting
+    }
+
+    private fun ageHeartbeats(executionId: UUID) {
+        installation.sql("UPDATE pipeline_executions SET heartbeat_at = now() - INTERVAL '60 s' WHERE execution_id = '$executionId'")
+        installation.sql("UPDATE result_waiters SET heartbeat_at = now() - INTERVAL '60 s' WHERE execution_id = '$executionId'")
+    }
+
+    private fun assertLostWithoutResult(
+        server: FillInstance,
+        executionId: UUID,
+    ) {
+        installation.waiter(executionId) shouldBe "CANCELLED"
+        installation.status(executionId) shouldBe "ABORTED"
+        error(executionId) shouldBe PipelineErrorCodes.Execution.INSTANCE_LOST
+        server.bindings.locate(executionId).shouldBeInstanceOf<ResultLocation.Admitted>()
+        server.results.page(executionId, reader(), 0, 10).shouldBeNull()
+        server.results.describe(executionId, reader()).shouldBeNull()
+    }
+
+    private suspend fun assertCurrentAndOriginalResult(
+        server: FillInstance,
+        first: UUID,
+    ) {
+        val third = server.executor.execute(installation.request())
+        third.status shouldBe ExecutionStatus.SUCCESS
+        server.repository
+            .assignment(third.executionId)
+            .shouldNotBeNull()
+            .attempt.evictionGeneration shouldBe 2
+        server.results
+            .page(third.executionId, reader(), 0, 10)
+            .shouldNotBeNull()
+            .rows shouldHaveSize 5
+        server.results
+            .page(first, reader(), 0, 10)
+            .shouldNotBeNull()
+            .rows shouldBe listOf(listOf(11))
     }
 
     /** Puts the rows of [executionId] back to how a server that vanished a minute ago leaves them. */

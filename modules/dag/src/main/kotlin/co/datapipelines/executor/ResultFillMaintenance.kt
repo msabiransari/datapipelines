@@ -19,7 +19,10 @@ data class StrandedWaiter(
     val correlationId: UUID?,
     val keyKind: String?,
     val startedAt: Instant,
-)
+    val minEvictionGeneration: Long = 1L,
+) {
+    val parked: Boolean get() = attempt.evictionGeneration < minEvictionGeneration
+}
 
 /** How many rows one cleanup pass removed, per table. */
 data class FillCleanupCounts(
@@ -201,7 +204,7 @@ class ResultFillMaintenance(
         db.query(
             """
             SELECT w.execution_id, w.original_context_json::TEXT AS context, w.deadline <= clock_timestamp() AS overdue,
-                   e.status = 'RUNNING' AS running,
+                   w.min_eviction_generation, e.status = 'RUNNING' AS running,
                    EXISTS (SELECT 1 FROM result_waiters o
                             WHERE o.attempt_id = w.attempt_id AND o.state = 'WAITING' AND o.heartbeat_at >= $SILENT_SINCE) AS attended,
                    e.pipeline_id, e.pipeline_version, e.triggered_via, e.correlation_id,
@@ -227,6 +230,7 @@ class ResultFillMaintenance(
                 correlationId = row.getObject("correlation_id", UUID::class.java),
                 keyKind = row.getString("executed_by_key_kind"),
                 startedAt = row.getTimestamp("started_at").toInstant(),
+                minEvictionGeneration = row.getLong("min_eviction_generation"),
             )
         }
 

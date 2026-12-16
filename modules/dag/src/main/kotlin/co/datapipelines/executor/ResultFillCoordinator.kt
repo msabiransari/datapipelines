@@ -259,13 +259,15 @@ class ResultFillCoordinator(
             }
         val attempt = assignment.attempt
         val moved = attempt.attemptId != pursuit.ticket.attempt.attemptId
-        return (if (moved) follow(pursuit, attempt) else null)
+        return (if (moved) follow(pursuit, assignment) else null)
             ?: assignment.ended()
-            ?: outcomeOf(pursuit, attempt)
+            ?: outcomeOf(pursuit, assignment)
     }
 
     private suspend fun assignmentOf(pursuit: Pursuit): FillAssignment? {
-        if (!pursuit.recorded) return FillAssignment(ResultWaiterState.WAITING, null, pursuit.ticket.attempt)
+        if (!pursuit.recorded) {
+            return FillAssignment(ResultWaiterState.WAITING, null, pursuit.ticket.minEvictionGeneration, pursuit.ticket.attempt)
+        }
         return io { repository.assignment(pursuit.request.executionId) }
     }
 
@@ -279,9 +281,12 @@ class ResultFillCoordinator(
 
     private suspend fun outcomeOf(
         pursuit: Pursuit,
-        attempt: FillAttempt,
+        assignment: FillAssignment,
     ): ResultResolution? {
-        if (pursuit.ticket.parked && attempt.state != FillAttemptState.PUBLISHING) return takeTurn(pursuit, attempt)
+        val attempt = assignment.attempt
+        if ((pursuit.ticket.parked || assignment.parked) && attempt.state != FillAttemptState.PUBLISHING) {
+            return takeTurn(pursuit, attempt)
+        }
         when (attempt.state) {
             FillAttemptState.SUCCEEDED -> {
                 return deliver(pursuit, attempt)
@@ -347,10 +352,11 @@ class ResultFillCoordinator(
     /** The waiter was assigned to another attempt: the same result again, or the one its run resolves to now. */
     private suspend fun follow(
         pursuit: Pursuit,
-        attempt: FillAttempt,
+        assignment: FillAssignment,
     ): ResultResolution? {
+        val attempt = assignment.attempt
         pursuit.retried = true
-        pursuit.ticket = FillTicket(attempt, FillRole.JOINED)
+        pursuit.ticket = FillTicket(attempt, FillRole.JOINED, minEvictionGeneration = assignment.minEvictionGeneration)
         if (attempt.digest == pursuit.plan.digest) return null
         val plan = pursuit.request.replan() ?: return ResultResolution.Failed(GRANT_WITHDRAWN)
         if (plan.digest != attempt.digest) return ResultResolution.Failed(ResultFailure.CHURN)
@@ -362,6 +368,7 @@ class ResultFillCoordinator(
         pursuit: Pursuit,
         attempt: FillAttempt,
     ): ResultResolution? {
+        if (pursuit.ticket.parked) return takeTurn(pursuit, attempt)
         if (!io { provider.currentGenerations(pursuit.plan.grant) == pursuit.plan.grant.generations }) return afterChurn(pursuit, attempt)
         withheld(pursuit, attempt)?.let { return it }
         // Content that was there before this execution came and is not whole now is a miss. One it waited for is a failure.

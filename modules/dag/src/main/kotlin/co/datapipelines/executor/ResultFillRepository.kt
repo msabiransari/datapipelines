@@ -58,8 +58,11 @@ data class FillTakeover(
 data class FillAssignment(
     val state: ResultWaiterState,
     val failure: ResultFailure?,
+    val minEvictionGeneration: Long,
     val attempt: FillAttempt,
-)
+) {
+    val parked: Boolean get() = attempt.evictionGeneration < minEvictionGeneration
+}
 
 enum class PublicationVerdict {
     GRANTED,
@@ -110,7 +113,7 @@ class ResultFillRepository(
         rows.requireEpoch(admission.restore.epoch, admission.restore.namespaceId)
         val head = rows.lockHead(admission.restore.epoch, admission.digest)
         val ticket = assign(admission, head, retry = 0)
-        if (ticket.role != FillRole.HIT || admission.recordHit) insertWaiter(admission, ticket.attempt)
+        if (ticket.role != FillRole.HIT || admission.recordHit) insertWaiter(admission, ticket)
         return ticket
     }
 
@@ -127,7 +130,7 @@ class ResultFillRepository(
             rows.requireEpoch(admission.restore.epoch, admission.restore.namespaceId)
             val head = rows.lockHead(admission.restore.epoch, admission.digest)
             assign(admission, head, retry = 1, except = from.attemptId).also {
-                if (it.role != FillRole.HIT) insertWaiter(admission, it.attempt)
+                if (it.role != FillRole.HIT) insertWaiter(admission, it)
             }
         }
 
@@ -189,7 +192,7 @@ class ResultFillRepository(
         val failure = if (stale.evictionGeneration == head.evictionGeneration) stale.lossReason() else ResultFailure.CHURN
         rows.end(stale, if (resumable) FillAttemptState.SUPERSEDED else FillAttemptState.FAILED, failure)
         val next = claim(admission, head, if (resumable) 1 else retry)
-        if (resumable) reassign(stale, next)
+        if (resumable) reassign(stale, next, next.evictionGeneration)
         return next
     }
 
@@ -250,18 +253,20 @@ class ResultFillRepository(
 
     private fun insertWaiter(
         admission: FillAdmission,
-        attempt: FillAttempt,
+        ticket: FillTicket,
     ) {
         db.update(
             """
-            INSERT INTO result_waiters (execution_id, attempt_id, original_context_json, deadline, heartbeat_at, state, retain_until)
-            SELECT :execution, attempt_id, CAST(:context AS jsonb), clock_timestamp() + :remainingMs * INTERVAL '1 millisecond',
-                   clock_timestamp(), 'WAITING', retain_until
+            INSERT INTO result_waiters
+                (execution_id, attempt_id, min_eviction_generation, original_context_json, deadline, heartbeat_at, state, retain_until)
+            SELECT :execution, attempt_id, :minGeneration, CAST(:context AS jsonb),
+                   clock_timestamp() + :remainingMs * INTERVAL '1 millisecond', clock_timestamp(), 'WAITING', retain_until
               FROM result_fill_attempts WHERE attempt_id = :attempt
             """.trimIndent(),
             mapOf(
                 "execution" to admission.executionId,
-                "attempt" to attempt.attemptId,
+                "attempt" to ticket.attempt.attemptId,
+                "minGeneration" to ticket.minEvictionGeneration,
                 "context" to ExecutorJson.write(admission.pins),
                 "remainingMs" to admission.remaining.toMillis().coerceAtLeast(1),
             ),
@@ -275,16 +280,18 @@ class ResultFillRepository(
     private fun reassign(
         from: FillAttempt,
         to: FillAttempt,
+        minEvictionGeneration: Long,
         onlyExecution: UUID? = null,
     ): Int =
         db.update(
             """
-            UPDATE result_waiters w SET attempt_id = :to, retain_until = GREATEST(w.retain_until, a.retain_until)
+            UPDATE result_waiters w SET attempt_id = :to, min_eviction_generation = :minGeneration,
+                                        retain_until = GREATEST(w.retain_until, a.retain_until)
               FROM result_fill_attempts a
              WHERE a.attempt_id = :to AND w.attempt_id = :from AND w.state = 'WAITING'
                AND w.execution_id = COALESCE(CAST(:execution AS uuid), w.execution_id)
             """.trimIndent(),
-            mapOf("to" to to.attemptId, "from" to from.attemptId, "execution" to onlyExecution),
+            mapOf("to" to to.attemptId, "from" to from.attemptId, "minGeneration" to minEvictionGeneration, "execution" to onlyExecution),
         )
 
     /** What [executionId] waits for now: always its own assignment, never the head's current attempt. */
@@ -292,7 +299,8 @@ class ResultFillRepository(
         db
             .query(
                 """
-                SELECT w.state AS waiter_state, w.failure_code AS waiter_failure, ${ResultFillRows.ATTEMPT_COLUMNS}
+                SELECT w.state AS waiter_state, w.failure_code AS waiter_failure, w.min_eviction_generation,
+                       ${ResultFillRows.ATTEMPT_COLUMNS}
                   FROM result_waiters w JOIN result_fill_attempts a ON a.attempt_id = w.attempt_id
                  WHERE w.execution_id = :execution
                 """.trimIndent(),
@@ -301,6 +309,7 @@ class ResultFillRepository(
                 FillAssignment(
                     ResultWaiterState.valueOf(row.getString("waiter_state")),
                     row.getString("waiter_failure")?.let(ResultFailure::parse),
+                    row.getLong("min_eviction_generation"),
                     requireNotNull(ResultFillRows.ATTEMPT.mapRow(row, index)),
                 )
             }.singleOrNull()
@@ -395,7 +404,7 @@ class ResultFillRepository(
             parameters,
         )
         val next = requireNotNull(rows.attempt(attemptId))
-        reassign(expired, next)
+        reassign(expired, next, next.evictionGeneration)
         return next
     }
 
@@ -430,7 +439,7 @@ class ResultFillRepository(
             rows.end(attempt, FillAttemptState.SUPERSEDED, ResultFailure.CHURN)
             val remaining = next.copy(remaining = Duration.ofMillis(attempt.deadlineLeftMs))
             assign(remaining, heads.getValue(next.digest), retry = 1, except = attempt.attemptId)
-                .also { reassign(attempt, it.attempt) }
+                .also { reassign(attempt, it.attempt, it.minEvictionGeneration) }
         }
 
     /**
@@ -448,7 +457,7 @@ class ResultFillRepository(
             rows.requireEpoch(next.restore.epoch, next.restore.namespaceId)
             val head = rows.lockHeads(next.restore.epoch, listOf(from.digest, next.digest)).getValue(next.digest)
             val ticket = assign(next, head, retry = retry, except = from.attemptId)
-            ticket.takeIf { reassign(from, it.attempt, next.executionId) == 1 }
+            ticket.takeIf { reassign(from, it.attempt, it.minEvictionGeneration, next.executionId) == 1 }
                 ?: run {
                     if (ticket.role == FillRole.CLAIMED) {
                         rows.end(ticket.attempt, FillAttemptState.FAILED, ResultFailure.ABANDONED)
@@ -650,10 +659,14 @@ class ResultFillRepository(
         success: BoundSuccess,
     ): WaiterBinding {
         val reference = binding.reference as ResultReference.Reusable
-        val assigned = assignment(binding.executionId)?.attempt?.takeIf { rows.epochOpen(it.epoch, it.namespaceId) }
-        val (_, attempt) = assigned?.let(rows::lockAttempt) ?: return WaiterBinding.REFUSED
-        val usable = attempt.state == FillAttemptState.SUCCEEDED && attempt.reference == reference && !rows.purged(attempt.fillId)
-        if (!usable || !settleWaiter(binding.executionId, attempt.attemptId, ResultWaiterState.BOUND, null)) {
+        val assigned =
+            assignment(binding.executionId)?.takeIf { rows.epochOpen(it.attempt.epoch, it.attempt.namespaceId) }
+                ?: return WaiterBinding.REFUSED
+        val (_, attempt) = rows.lockAttempt(assigned.attempt) ?: return WaiterBinding.REFUSED
+        val usable =
+            attempt.state == FillAttemptState.SUCCEEDED && attempt.reference == reference &&
+                attempt.evictionGeneration >= assigned.minEvictionGeneration && !rows.purged(attempt.fillId)
+        if (!usable || !bindWaiter(binding.executionId, attempt)) {
             return WaiterBinding.REFUSED
         }
         val expiresAt = minOf(binding.expiresAt, requireNotNull(attempt.expiresAt))
@@ -661,6 +674,19 @@ class ResultFillRepository(
         if (!bindings.bindSuccess(binding.copy(expiresAt = expiresAt), success)) throw WaiterBindingRefusedException()
         return WaiterBinding.BOUND
     }
+
+    private fun bindWaiter(
+        executionId: UUID,
+        attempt: FillAttempt,
+    ): Boolean =
+        db.update(
+            """
+            UPDATE result_waiters SET state = 'BOUND'
+             WHERE execution_id = :execution AND attempt_id = :attempt AND state = 'WAITING'
+               AND min_eviction_generation <= :attemptGeneration
+            """.trimIndent(),
+            mapOf("execution" to executionId, "attempt" to attempt.attemptId, "attemptGeneration" to attempt.evictionGeneration),
+        ) == 1
 
     /** The pins of the executions waiting for [attemptId], the first [MAX_WAITERS_ASKED] by age. */
     fun waitingPins(attemptId: UUID): Map<UUID, ResultAccessPins> =

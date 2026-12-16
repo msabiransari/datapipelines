@@ -14,7 +14,8 @@ import java.util.UUID
  * Settles the executions that wait for a shared result on an instance that stopped reporting (#1289). Runs on every replica ahead
  * of the stale sweep, on its thread and cadence; each settlement is conditional, so two replicas cannot both make one.
  *
- * A waiter is judged by the attempt it was assigned to, never by the slot's current one:
+ * A waiter is judged by its recorded generation and the attempt it was assigned to:
+ * - an older publication only held the slot: once it settles, the lost caller is released for the stale sweep;
  * - it succeeded: the execution is bound to it under its own recorded pins, and succeeds;
  * - it failed: the execution fails with the same safe code;
  * - it is still computed, or another instance waits for it too and will continue it: the waiter stays;
@@ -54,6 +55,7 @@ class ResultWaiterRecovery(
 
     private fun settle(waiter: StrandedWaiter): Boolean {
         if (!waiter.running) return release(waiter)
+        if (waiter.parked) return settleParked(waiter)
         return when (waiter.attempt.state) {
             FillAttemptState.SUCCEEDED -> deliver(waiter)
             FillAttemptState.FAILED -> maintenance.settleFailed(waiter, waiter.attempt.failure ?: ResultFailure.UNCONFIRMED)
@@ -70,12 +72,16 @@ class ResultWaiterRecovery(
     }
 
     private fun deliver(waiter: StrandedWaiter): Boolean {
+        if (waiter.parked) return false
         if (!fills.mayRead(waiter.executionId, waiter.pins)) return maintenance.settleFailed(waiter, WITHDRAWN)
         val authority = fills.of(waiter.attempt.reference)
         if (authority == FillAuthority.UNPROVEN) return false
         val view = if (authority == FillAuthority.GONE) null else readable(waiter)
-        if (view == null) return maintenance.settleFailed(waiter, ResultFailure.EXPIRED)
-        return fills.bind(bindingOf(waiter, view), successOf(waiter, view))
+        return if (view == null) {
+            maintenance.settleFailed(waiter, ResultFailure.EXPIRED)
+        } else {
+            fills.bind(bindingOf(waiter, view), successOf(waiter, view))
+        }
     }
 
     private fun readable(waiter: StrandedWaiter): StoredResultView? =
@@ -90,6 +96,15 @@ class ResultWaiterRecovery(
         if (waiter.attempt.leased) return false
         fills.settlePublication(waiter.attempt)
         return false
+    }
+
+    private fun settleParked(waiter: StrandedWaiter): Boolean {
+        if (waiter.attempt.state == FillAttemptState.PUBLISHING) {
+            if (!waiter.attempt.leased) fills.settlePublication(waiter.attempt)
+            if (waiter.attempt.leased && !waiter.overdue) return false
+        }
+        if (waiter.overdue) return maintenance.settleFailed(waiter, ResultFailure(PipelineErrorCodes.Execution.TIMEOUT))
+        return release(waiter)
     }
 
     private fun settleProducing(waiter: StrandedWaiter): Boolean =

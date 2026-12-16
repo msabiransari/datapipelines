@@ -93,6 +93,7 @@ CREATE TABLE public.result_waiters (
         REFERENCES public.pipeline_executions (execution_id) ON DELETE CASCADE,
     attempt_id            UUID        NOT NULL
         REFERENCES public.result_fill_attempts (attempt_id) ON DELETE RESTRICT,
+    min_eviction_generation BIGINT    NOT NULL,
     original_context_json JSONB       NOT NULL,
     deadline              TIMESTAMPTZ NOT NULL,
     heartbeat_at          TIMESTAMPTZ NOT NULL,
@@ -101,6 +102,7 @@ CREATE TABLE public.result_waiters (
     retain_until          TIMESTAMPTZ NOT NULL,
 
     CONSTRAINT chk_result_waiters_context CHECK (jsonb_typeof(original_context_json) = 'object'),
+    CONSTRAINT chk_result_waiters_generation CHECK (min_eviction_generation >= 1),
     CONSTRAINT chk_result_waiters_state CHECK (state IN ('WAITING', 'BOUND', 'FAILED', 'CANCELLED')),
     CONSTRAINT chk_result_waiters_failure
         CHECK (
