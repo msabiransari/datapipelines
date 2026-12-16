@@ -36,7 +36,9 @@ import java.io.File
  * run time; a constant reached through an import alias of its owner; a LakeProperties read through a receiver not
  * named `properties` or `lakeProperties`; a retention value read through a variable typed `Retention` that was
  * filled from elsewhere. Comments and string contents are not scanned, except that (c), (d) and
- * (e) read string literals for keys.
+ * (e) read string literals for keys; the expressions of string templates are scanned as code (#1274), so a
+ * size or a constant reference interpolated into a scoped string is red while the same text as literal
+ * content is not.
  *
  * The fixtures each add or replace sources over the real tree and must turn red on their own rule and on no other.
  */
@@ -111,6 +113,47 @@ class LakeTuningSourceGuardTest {
     }
 
     /**
+     * The shared COPY writer's own inline shape (#1274): the quote-escaping call inside the string template is
+     * scanned as code, so hoisting `val quoted` into the template changes nothing the rules can see.
+     */
+    @Test
+    fun `the inline nested-template COPY shape adds no violation`() {
+        val inline =
+            real
+                .single { it.path == copyPath }
+                .text
+                .replaceOnce(
+                    "val quoted = directory.replace(\"'\", \"''\")\n            val sql =\n                " +
+                        "\"COPY (\$querySql) TO '\$quoted' (FORMAT parquet,",
+                    "val sql =\n                \"COPY (\$querySql) TO '\${directory.replace(\"'\", \"''\")}' (FORMAT parquet,",
+                )
+        val merged = real.filter { it.path != copyPath } + GuardSource(copyPath, inline)
+        (LakeTuningSourceGuard.violations(merged) - realViolations.toSet()).shouldBeEmpty()
+    }
+
+    /** A size interpolated into a scoped string is red on rule (a); the literal text around it is not. */
+    @Test
+    fun `a hard-coded size inside a string template is red on rule a, the literal text around it is not`() {
+        val sizes =
+            "package co.datapipelines.lake.parquet\n\nobject TemplateSizes {\n" +
+                "    val sqlLine = \"size \${run { 1 } + 134_217_728L} SQL 99\"\n}\n"
+        val what = redOnly('a', mapOf("${LAKE}parquet/TemplateSizes.kt" to sizes)).map { it.what }.single()
+        what shouldContain "134_217_728L"
+        what.contains("99") shouldBe false
+    }
+
+    /** The comment inside the template is stripped, so the violation names the size, never the comment. */
+    @Test
+    fun `a size inside a commented template branch is red on rule a, the comment never surfacing`() {
+        val flags =
+            "package co.datapipelines.lake.parquet\n\nobject TemplateFlags {\n" +
+                "    val sqlLine = \"size \${if (flag) 1 else/*units*/ 134_217_728L} SQL 99\"\n}\n"
+        val what = redOnly('a', mapOf("${LAKE}parquet/TemplateFlags.kt" to flags)).map { it.what }.single()
+        what shouldContain "134_217_728L"
+        what.contains("units") shouldBe false
+    }
+
+    /**
      * The base writer's two size constants are red on rule (a). Since #1265 the writer sets no table property, so the
      * allowlist no longer admits the base's two `TableProperties` writes either: rule (c) names exactly those.
      */
@@ -135,6 +178,32 @@ class LakeTuningSourceGuardTest {
                 .replaceOnce(PROFILE_READ, "WriterSizes.FILE_BYTES")
         val found = redOnly('b', mapOf(writerPath to edited, "${LAKE}tuning/WriterSizes.kt" to helper))
         found.map { it.what }.single() shouldContain "WriterSizes.FILE_BYTES"
+    }
+
+    /** The constant interpolated into a scoped string is as red as the bare reference beside it (#1274). */
+    @Test
+    fun `an external constant interpolated into a scoped string is red on rule b`() {
+        val helper = "package co.datapipelines.lake.tuning\n\nobject WriterSizes {\n    const val FILE_BYTES = 64L * 1024 * 1024\n}\n"
+        val edited =
+            writer
+                .replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport co.datapipelines.lake.tuning.WriterSizes")
+                .replaceOnce(PROFILE_READ, "\"target \${WriterSizes.FILE_BYTES} bytes\"")
+        val found = redOnly('b', mapOf(writerPath to edited, "${LAKE}tuning/WriterSizes.kt" to helper))
+        found.map { it.what }.single() shouldContain "WriterSizes.FILE_BYTES"
+    }
+
+    /** The same constant as plain string text is not a reference: code mode blanks it (#1274). */
+    @Test
+    fun `the same constant as plain string text is not a reference`() {
+        val helper = "package co.datapipelines.lake.tuning\n\nobject WriterSizes {\n    const val FILE_BYTES = 64L * 1024 * 1024\n}\n"
+        val edited =
+            writer
+                .replaceOnce(PROFILE_IMPORT, "$PROFILE_IMPORT\nimport co.datapipelines.lake.tuning.WriterSizes")
+                .replaceOnce(PROFILE_READ, "\"WriterSizes.FILE_BYTES\"")
+        val merged =
+            real.filter { it.path != writerPath } +
+                listOf(GuardSource(writerPath, edited), GuardSource("${LAKE}tuning/WriterSizes.kt", helper))
+        (LakeTuningSourceGuard.violations(merged) - realViolations.toSet()).shouldBeEmpty()
     }
 
     @Test
@@ -250,6 +319,52 @@ class LakeTuningSourceGuardTest {
         code.lines().size shouldBe text.lines().size
         listOf("7", "8", "9", "10", "11", "12").forEach { withClue(it) { code.contains(it) shouldBe false } }
         code shouldContain "+ 2"
+    }
+
+    @Test
+    fun `a line string's template is scanned as code and its literal text is blanked`() {
+        val text = "val sql = \"COPY (\$q) TO '\${dir.replace(\"'\", \"''\")}' (COMPRESSION_LEVEL 3, ZSTD 99)\" + tail\n"
+        val code = KotlinText.code(text)
+        code shouldContain "dir.replace(\"\", \"\")"
+        listOf("COMPRESSION", "ZSTD", "3", "99").forEach { withClue(it) { code.contains(it) shouldBe false } }
+        code.lines().size shouldBe text.lines().size
+        KotlinText.withoutComments(text) shouldBe text
+    }
+
+    @Test
+    fun `a comment inside a template is stripped and the expression around it kept`() {
+        val text = "val s = \"a\${dir/* 77 */.name}b\"\n"
+        KotlinText.code(text) shouldBe "val s = \" dir .name \"\n"
+        KotlinText.withoutComments(text) shouldBe "val s = \"a\${dir .name}b\"\n"
+    }
+
+    @Test
+    fun `an escaped dollar and an escaped quote are literal text, not a template or a close`() {
+        val text = "val s = \"a \\\${b(\\\"9\\\")} 7\"\n"
+        val code = KotlinText.code(text)
+        code shouldBe "val s = \"\"\n"
+        listOf("b(", "9", "7").forEach { withClue(it) { code.contains(it) shouldBe false } }
+        KotlinText.withoutComments(text) shouldBe text
+    }
+
+    @Test
+    fun `an unterminated literal before a newline keeps the line count and the next line's code`() {
+        val text = "\"abc\\\nconst val NEXT_LINE = 134_217_728L\n"
+        val code = KotlinText.code(text)
+        code shouldBe "\"\"\nconst val NEXT_LINE = 134_217_728L\n"
+        code.lines().size shouldBe text.lines().size
+        KotlinText.withoutComments(text) shouldBe text
+        KotlinText.code("'a\\\nconst val NEXT_LINE = 134_217_728L\n") shouldBe "''\nconst val NEXT_LINE = 134_217_728L\n"
+    }
+
+    @Test
+    fun `a raw string's templates are code, its text blanked, its newlines kept`() {
+        val text = "val q = \"\"\"a \${fn(\"x\", \"\"\"y\"\"\")} b\n11\n22\"\"\"\n"
+        val code = KotlinText.code(text)
+        code shouldBe "val q = \" fn(\"\", \"\") \n\n\"\n"
+        code.lines().size shouldBe text.lines().size
+        listOf("11", "22").forEach { withClue(it) { code.contains(it) shouldBe false } }
+        KotlinText.withoutComments(text) shouldBe text
     }
 
     /** A class under `maintenance/plan` holding [body] over an injected `LakeProperties` named `properties`. */
