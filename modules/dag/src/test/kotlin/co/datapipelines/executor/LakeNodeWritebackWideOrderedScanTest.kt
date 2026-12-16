@@ -659,6 +659,9 @@ private data class Row(
     val metric: Double?,
 )
 
+/** Code-point order: UTF-8's unsigned byte order. */
+private val CODE_POINTS = Comparator<String> { a, b -> java.util.Arrays.compareUnsigned(a.toByteArray(), b.toByteArray()) }
+
 /** Iceberg's order over (label, metric, note): nulls first, text by code points, `-0.0` before `+0.0`, `NaN` last. */
 private val icebergOrder: Comparator<Row> =
     compareBy<Row, String?>(nullsFirst(CODE_POINTS)) { it.label }
@@ -1003,9 +1006,6 @@ private const val SPILL_LIMIT =
         "This limit was set by the 'max_temp_directory_size' setting."
 private val BATCH = Regex("""WHERE ord >= (\d+) AND ord < (\d+)\)""")
 private val SMALL = columns("k" to "INTEGER", "s" to "VARCHAR")
-
-/** Code-point order: UTF-8's unsigned byte order. */
-private val CODE_POINTS = Comparator<String> { a, b -> java.util.Arrays.compareUnsigned(a.toByteArray(), b.toByteArray()) }
 
 private fun columns(vararg columns: Pair<String, String>) = columns.map { (name, type) -> LakeAppendColumn(name, type, 0, 0) }
 
