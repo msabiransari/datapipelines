@@ -417,20 +417,54 @@ class PipelineExecutor(
                 plan = planReuse(run)?.takeIf { it.hasSameAuthorityAs(admitted) } ?: throw reuseRefused(run, "grant_withdrawn")
                 run.reusePlan = plan
             }
-            val slot = lookUpSlot(run, plan)
-            if (slot == null) {
-                // The index cannot be read; the run still owes its caller an answer if mandatory storage works.
-                run.closeStaging(dispatcher)
-                run.stats.reset()
-                reserveResultBudgetIfNeeded(run, ResultReference.ExecutionSpecific(run.executionId))
-                return succeed(run, computeNodes(run, handle), plan)
-            }
+            val slot = lookUpSlot(run, plan) ?: return computeIsolatedAfterLookupFailure(run, handle, plan)
             val result =
-                slot.fill?.let { serveFill(run, plan, it) } ?: if (slot.fill == null) computeFill(run, handle, plan, slot) else null
+                when (val fill = slot.fill) {
+                    null -> computeFill(run, handle, plan, slot)
+                    else -> serveOrRecoverFill(run, handle, plan, fill)
+                }
             if (result != null) return result
             metrics.resultReuse(ExecutorMetrics.REUSE_GENERATION_CONFLICT)
         }
         throw reuseRefused(run, "generations_changed")
+    }
+
+    private suspend fun serveOrRecoverFill(
+        run: ExecutionRun,
+        handle: CancellationHandle,
+        plan: ReusePlan,
+        fill: ReusableFill,
+    ): ExecutionResult? =
+        when (val served = serveFill(run, plan, fill)) {
+            is ServeFillOutcome.Served -> served.result
+            ServeFillOutcome.GenerationConflict -> null
+            ServeFillOutcome.Vanished -> recoverVanishedFill(run, handle, plan)
+        }
+
+    private suspend fun recoverVanishedFill(
+        run: ExecutionRun,
+        handle: CancellationHandle,
+        plan: ReusePlan,
+    ): ExecutionResult? {
+        val refreshed = lookUpSlot(run, plan) ?: return computeIsolatedAfterLookupFailure(run, handle, plan)
+        val replacement = refreshed.fill ?: return computeFill(run, handle, plan, refreshed)
+        return when (val served = serveFill(run, plan, replacement)) {
+            is ServeFillOutcome.Served -> served.result
+            ServeFillOutcome.GenerationConflict -> null
+            ServeFillOutcome.Vanished -> computeFill(run, handle, plan, SlotSnapshot(refreshed.pointer, fill = null))
+        }
+    }
+
+    private suspend fun computeIsolatedAfterLookupFailure(
+        run: ExecutionRun,
+        handle: CancellationHandle,
+        plan: ReusePlan,
+    ): ExecutionResult {
+        // The index cannot be read; the run still owes its caller an answer if mandatory storage works.
+        run.closeStaging(dispatcher)
+        run.stats.reset()
+        reserveResultBudgetIfNeeded(run, ResultReference.ExecutionSpecific(run.executionId))
+        return succeed(run, computeNodes(run, handle), plan)
     }
 
     private suspend fun lookUpSlot(
@@ -447,19 +481,31 @@ class PipelineExecutor(
             }
         }
 
-    /** Binds this execution to a complete fill someone else computed, with no node run; null when the fill is stale. */
+    /** Binds this execution to a complete fill someone else computed, or reports that it vanished or went stale. */
     private suspend fun serveFill(
         run: ExecutionRun,
         plan: ReusePlan,
         fill: ReusableFill,
-    ): ExecutionResult? {
-        val view = resolveStoredResult(run, fill.reference)
-        if (!settlementCurrent(run, plan, fill.reference, view)) return null
+    ): ServeFillOutcome {
+        val view =
+            resultCall(run) { resultStore.verifyComplete(fill.reference, run.request.resultPageRows) }
+                ?: return ServeFillOutcome.Vanished
+        if (!settlementCurrent(run, plan, fill.reference, view)) return ServeFillOutcome.GenerationConflict
         run.warnings.addAll(view.warnings)
         metrics.resultReuse(ExecutorMetrics.REUSE_HIT)
         metrics.resultBytesReused(view.bytes)
         val stats = if (run.stats.hasRecordedNodes()) run.stats.snapshot(run.plan.dag.nodeIds) else emptyList()
-        return completeSuccess(run, view, stats, plan)
+        return ServeFillOutcome.Served(completeSuccess(run, view, stats, plan))
+    }
+
+    private sealed interface ServeFillOutcome {
+        data class Served(
+            val result: ExecutionResult,
+        ) : ServeFillOutcome
+
+        data object Vanished : ServeFillOutcome
+
+        data object GenerationConflict : ServeFillOutcome
     }
 
     /** Computes, stages, binds and activates a new fill; null when its generations moved before binding, with the fill deleted. */
@@ -1210,6 +1256,11 @@ class PipelineExecutor(
         val completedAt = Instant.now()
         val stats = run.stats.snapshot(run.plan.dag.nodeIds)
         val unavailable = delivery is HeldResultDelivery.Unavailable
+        if (run.bindingUnconfirmed.get()) {
+            run.resultUnavailable.set(true)
+            metrics.executionFinished(run.request.pipelineId, ExecutionStatus.SUCCESS, run.elapsed(completedAt))
+            return run.result(ExecutionStatus.SUCCESS, stats, run.heldResultRef, completedAt, resultUnavailable = true)
+        }
         run.emitTerminal {
             emit(
                 PipelineCompleted(
@@ -1986,7 +2037,9 @@ class PipelineExecutor(
             withContext(NonCancellable + dispatcher.context) { finishUncommitted(run, reservation, refToDiscard) }
             return
         }
-        if (reservation != null) withContext(NonCancellable + dispatcher.context) { holdAbandoned(reservation, run.executionId) }
+        if (stillWriting != null && reservation != null) {
+            withContext(NonCancellable + dispatcher.context) { holdAbandoned(reservation, run.executionId) }
+        }
         if (stillWriting?.isCompleted != false && stillBinding?.isCompleted != false) {
             withContext(NonCancellable + dispatcher.context) { finishUncommitted(run, reservation, refToDiscard) }
             return
@@ -1994,7 +2047,7 @@ class PipelineExecutor(
         CoroutineScope(dispatcher.context + SupervisorJob()).launch {
             try {
                 awaitActive(stillWriting, reservation, run.executionId)
-                awaitActive(stillBinding, reservation, run.executionId)
+                awaitActive(stillBinding, reservation = null, run.executionId)
             } finally {
                 finishUncommitted(run, reservation, refToDiscard)
             }

@@ -633,6 +633,42 @@ class ResultReuseExecutionIntegrationTest {
             }
         }
 
+    @Test
+    fun `a fill that vanishes between lookup and read is recomputed once as a miss and activated`() =
+        runBlocking<Unit> {
+            val first = harness().use { h -> h.executor.execute(request()) }
+            val firstRef = first.resultRef.shouldBeInstanceOf<ResultReference.Reusable>()
+            renders.get() shouldBe 1
+
+            val once = AtomicInteger()
+            val losing =
+                object : ReusableResultIndex by index {
+                    override fun current(
+                        digest: ResultDigest,
+                        generations: Map<String, Long>,
+                    ): SlotSnapshot {
+                        val slot = index.current(digest, generations)
+                        val fill = slot.fill
+                        if (fill != null && once.incrementAndGet() == 1) {
+                            redis.delete(listOf("${fill.reference.locator}:meta", "${fill.reference.locator}:rows"))
+                        }
+                        return slot
+                    }
+                }
+            val second =
+                harness(sharing = ResultSharing(policy, { ReuseFixtures.DEPENDENCIES }, losing)).use { h ->
+                    h.executor.execute(request())
+                }
+            val secondRef = second.resultRef.shouldBeInstanceOf<ResultReference.Reusable>()
+
+            secondRef shouldNotBe firstRef
+            once.get() shouldBe 1
+            renders.get() shouldBe 2
+            bindings.bound.getValue(second.executionId).reference shouldBe secondRef
+            index.current(secondRef.digest, mapOf("data" to 1L)).fill?.reference shouldBe secondRef
+            reuse(ExecutorMetrics.REUSE_GENERATION_CONFLICT) shouldBe 0.0
+        }
+
     private fun executionOf(h: ExecutorHarness): UUID =
         h.emitter.events
             .first()

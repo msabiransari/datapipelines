@@ -47,9 +47,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.sql.DataSource
 
 /** #1288 A.2 — the binding and the success are one commit, and an execution without one is never read as a legacy one. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass") // houses PostgreSQL settlement, Unconfirmed and cursor tests without a new pregate exemption
 class ExecutionResultReferenceRepositoryIntegrationTest {
     private val dataSource by lazy { SharedPostgres.dataSource() }
     private val jdbc by lazy { NamedParameterJdbcTemplate(dataSource) }
@@ -285,6 +288,82 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
         }
 
     @Test
+    fun `postgres cursor round-trips unmatched left join, float8 non-finite doubles and all 11 logical types`() =
+        runBlocking<Unit> {
+            RedisSupport.flush(redis)
+            val store = RedisResultStore(redis, ResultConfig())
+
+            val joinRef =
+                materializePg(
+                    store,
+                    "DROP TABLE IF EXISTS c1_o; DROP TABLE IF EXISTS c1_c; " +
+                        "CREATE TABLE c1_c (id INT PRIMARY KEY, name TEXT NOT NULL); " +
+                        "CREATE TABLE c1_o (id INT PRIMARY KEY, c_id INT); " +
+                        "INSERT INTO c1_c VALUES (1, 'a'); INSERT INTO c1_o VALUES (1, 1), (2, NULL)",
+                    "SELECT o.id, c.name FROM c1_o o LEFT JOIN c1_c c ON c.id = o.c_id ORDER BY o.id",
+                )
+            val joinView = assertAllStoreReads(store, joinRef, listOf(listOf(1, "a"), listOf(2, null)))
+            joinView.schema[1].nullable shouldBe false
+
+            for (token in listOf("NaN", "Infinity", "-Infinity")) {
+                val floatRef = materializePg(store, "", "SELECT '$token'::float8 AS f")
+                val floatView = assertAllStoreReads(store, floatRef, listOf(listOf(token)))
+                floatView.schema[0].isApproximateNumeric shouldBe true
+            }
+
+            val allTypesSql =
+                "SELECT true AS b, 7::int AS i, 9::bigint AS l, 1.50::numeric(6,2) AS d, " +
+                    "1.5e300::float8 AS f, 12345678901234567890.10::numeric(30,2) AS bd, 1e-20::numeric AS ubd, " +
+                    "'x' AS s, '\\x0102'::bytea AS y, DATE '2026-02-28' AS dt, DATE '12026-01-01' AS dt_far, " +
+                    "DATE '0044-03-15 BC' AS dt_bc, TIME '23:59:59.5' AS t, " +
+                    "TIMESTAMPTZ '2026-02-28 10:00:00Z' AS ts, TIMESTAMP '12026-01-01 00:00:00' AS ts_far, " +
+                    "TIMESTAMP '0044-03-15 12:00:00 BC' AS ts_bc, NULL AS nn"
+            val allRef = materializePg(store, "", allTypesSql)
+            val allView = store.describe(allRef).shouldNotBeNull()
+            store.page(allRef, offset = 0, limit = 10).shouldNotBeNull().rows shouldBe allView.firstPage
+            store.verifyComplete(allRef).shouldNotBeNull().firstPage shouldBe allView.firstPage
+            allView.firstPage.size shouldBe 1
+
+            val nullRef =
+                store
+                    .materializeRows(
+                        UUID.randomUUID(),
+                        listOf(ColumnSchema("nn", LogicalType.NULL)),
+                        sequenceOf(listOf(null)),
+                        300,
+                    ).reference
+            val nullView = assertAllStoreReads(store, nullRef, listOf(listOf(null)))
+            val coveredTypes = (allView.schema + nullView.schema).map { it.type }.toSet()
+            coveredTypes shouldBe LogicalType.entries.toSet()
+        }
+
+    private fun materializePg(
+        store: RedisResultStore,
+        setup: String,
+        sql: String,
+    ): ResultReference =
+        DriverManager.getConnection(customerDb.jdbcUrl, customerDb.username, customerDb.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                if (setup.isNotEmpty()) stmt.execute(setup)
+                stmt.executeQuery(sql).use { rs ->
+                    runBlocking { store.materialize(UUID.randomUUID(), rs, Dialect.POSTGRES, 300).reference }
+                }
+            }
+        }
+
+    private fun assertAllStoreReads(
+        store: RedisResultStore,
+        ref: ResultReference,
+        expected: List<List<Any?>>,
+    ): StoredResultView {
+        val described = store.describe(ref).shouldNotBeNull()
+        described.firstPage shouldBe expected
+        store.page(ref, offset = 0, limit = 10).shouldNotBeNull().rows shouldBe expected
+        store.verifyComplete(ref).shouldNotBeNull().firstPage shouldBe expected
+        return described
+    }
+
+    @Test
     fun `confirmed local write settles lost-ack committed binding and fenced failed binding with a single customer write`() =
         runBlocking<Unit> {
             resetCustomerOrders()
@@ -359,26 +438,193 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
             }
         }
 
-    private fun confirmedWritePipeline(datasourceName: String) =
-        Fixtures.pipeline(
-            nodes =
-                listOf(
-                    Fixtures.node(
-                        id = "w",
-                        type = NodeType.DML,
-                        source = datasourceName,
-                        output = NodeOutput.Discard,
-                        template = TemplateRef("write", 1),
-                    ),
-                    Fixtures.node(
-                        id = "r",
-                        source = datasourceName,
-                        dependsOn = listOf("w"),
-                        output = NodeOutput.Caller,
-                        template = TemplateRef("read", 1),
-                    ),
+    @Test
+    fun `unconfirmed first settlement emits no terminal event and second settlement handles Bound, FencedFailed and Unconfirmed`() =
+        runBlocking<Unit> {
+            runOrdinaryUnconfirmedCase(
+                commitOnRelease = true,
+                secondUnreachable = false,
+                expected = BindingSettlement.Bound,
+            )
+            runOrdinaryUnconfirmedCase(
+                commitOnRelease = false,
+                secondUnreachable = false,
+                expected = BindingSettlement.FencedFailed,
+            )
+            runOrdinaryUnconfirmedCase(
+                commitOnRelease = false,
+                secondUnreachable = true,
+                expected = BindingSettlement.Unconfirmed,
+            )
+        }
+
+    @Test
+    fun `confirmed write unconfirmed first settlement emits no terminal event and FencedUnavailable frees bytes`() =
+        runBlocking<Unit> {
+            resetCustomerOrders()
+            RedisSupport.flush(redis)
+            val tracker = RedisResultBudgetTracker(redis)
+            val store = RedisResultStore(redis, ResultConfig(), policy = ResultRetentionPolicy(ResultConfig()), budgetTracker = tracker)
+            val releaseBind = CountDownLatch(1)
+            val secondOutcome = AtomicReference<BindingSettlement?>()
+            val wrapped =
+                unconfirmedBindingsWrapper(
+                    releaseBind = releaseBind,
+                    commitOnRelease = false,
+                    secondUnreachable = false,
+                    secondOutcome = secondOutcome,
+                )
+            val ds = pgCustomerDatasource()
+            val registry = pgCustomerRegistry(ds)
+            val planner =
+                LocalWritePlanner(
+                    PipelineResolver { _, _, _ -> null },
+                    registry,
+                    maxCompositionDepth = 4,
+                    commitLedger = commitLedger(),
+                )
+            confirmedWriteHarness(store, tracker, wrapped, registry, planner).use { h ->
+                val runId = UUID.randomUUID()
+                val pipeline = confirmedWritePipeline(ds.name, ResultRetentionProfile.SHORT)
+                val res = h.executor.execute(confirmedWriteRequest(runId, pipeline, withRetention = true))
+                res.status shouldBe ExecutionStatus.SUCCESS
+                res.resultUnavailable shouldBe true
+                customerOrderCount() shouldBe 1
+                assertFirstUnconfirmedState(runId, tracker)
+
+                releaseBind.countDown()
+                awaitUntil { secondOutcome.get() == BindingSettlement.FencedUnavailable }
+                awaitUntil { redis.keys("dp:result:$runId*").orEmpty().isEmpty() && tracker.retainedExecutions(WORKSPACE, 10).isEmpty() }
+                redis.keys("dp:result:$runId*").orEmpty().shouldBeEmpty()
+                tracker.retainedExecutions(WORKSPACE, 10).shouldBeEmpty()
+                customerOrderCount() shouldBe 1
+                val row = executions.findById(WORKSPACE, runId).shouldNotBeNull()
+                row.status shouldBe ExecutionStatus.SUCCESS
+                row.resultUnavailable shouldBe true
+            }
+        }
+
+    private suspend fun runOrdinaryUnconfirmedCase(
+        commitOnRelease: Boolean,
+        secondUnreachable: Boolean,
+        expected: BindingSettlement,
+    ) {
+        RedisSupport.flush(redis)
+        val tracker = RedisResultBudgetTracker(redis)
+        val store = RedisResultStore(redis, ResultConfig(), policy = ResultRetentionPolicy(ResultConfig()), budgetTracker = tracker)
+        val releaseBind = CountDownLatch(1)
+        val secondOutcome = AtomicReference<BindingSettlement?>()
+        val wrapped =
+            unconfirmedBindingsWrapper(
+                releaseBind = releaseBind,
+                commitOnRelease = commitOnRelease,
+                secondUnreachable = secondUnreachable,
+                secondOutcome = secondOutcome,
+            )
+        val emitter = pgEmitter()
+        d3Harness(store, tracker, wrapped, emitter, lifecycleTimeoutSeconds = 1).use { h ->
+            val runId = UUID.randomUUID()
+            val err = shouldThrow<DatapipelinesException> { h.executor.execute(d3Request(runId)) }
+            err.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+            err.details["reason"] shouldBe "binding_unconfirmed"
+            assertFirstUnconfirmedState(runId, tracker)
+
+            releaseBind.countDown()
+            awaitUntil { secondOutcome.get() == expected }
+            if (expected == BindingSettlement.FencedFailed) {
+                awaitUntil { redis.keys("dp:result:$runId*").orEmpty().isEmpty() && tracker.retainedExecutions(WORKSPACE, 10).isEmpty() }
+                redis.keys("dp:result:$runId*").orEmpty().shouldBeEmpty()
+                tracker.retainedExecutions(WORKSPACE, 10).shouldBeEmpty()
+            } else {
+                Thread.sleep(150)
+                store.describe(ResultReference.ExecutionSpecific(runId)).shouldNotBeNull().totalRows shouldBe 3L
+                tracker.retainedExecutions(WORKSPACE, 10) shouldContain runId
+            }
+        }
+    }
+
+    private fun assertFirstUnconfirmedState(
+        runId: UUID,
+        tracker: RedisResultBudgetTracker,
+    ) {
+        events.findByExecution(runId).map { it.eventType }.none { it in UNCONFIRMED_TERMINAL_EVENTS } shouldBe true
+        redis.hasKey("dp:result:$runId:meta") shouldBe true
+        redis.hasKey("dp:result:$runId:rows") shouldBe true
+        tracker.retainedExecutions(WORKSPACE, 10) shouldContain runId
+    }
+
+    private fun unconfirmedBindingsWrapper(
+        releaseBind: CountDownLatch,
+        commitOnRelease: Boolean,
+        secondUnreachable: Boolean,
+        secondOutcome: AtomicReference<BindingSettlement?>,
+    ): ResultBindings {
+        val settleCalls = AtomicInteger()
+        val unreachable = unreachableBindings()
+        return object : ResultBindings by bindings {
+            override fun bindSuccess(
+                binding: ExecutionResultBinding,
+                success: BoundSuccess,
+            ): Boolean {
+                releaseBind.await(15, TimeUnit.SECONDS) shouldBe true
+                return if (commitOnRelease) bindings.bindSuccess(binding, success) else false
+            }
+
+            override fun settleBinding(
+                executionId: UUID,
+                success: BoundSuccess,
+                commitConfirmed: Boolean,
+            ): BindingSettlement {
+                val call = settleCalls.incrementAndGet()
+                val result =
+                    if (call == 1 || secondUnreachable) {
+                        unreachable.settleBinding(executionId, success, commitConfirmed)
+                    } else {
+                        bindings.settleBinding(executionId, success, commitConfirmed)
+                    }
+                if (call >= 2) secondOutcome.set(result)
+                return result
+            }
+        }
+    }
+
+    private fun unreachableBindings(): ExecutionResultReferenceRepository {
+        val broken =
+            java.lang.reflect.Proxy.newProxyInstance(
+                DataSource::class.java.classLoader,
+                arrayOf(DataSource::class.java),
+            ) { _, method, _ ->
+                if (method.name == "getConnection") {
+                    throw java.sql.SQLTransientConnectionException("metadata database unreachable")
+                }
+                null
+            } as DataSource
+        return ExecutionResultReferenceRepository(NamedParameterJdbcTemplate(broken), writeTimeoutSeconds = 1)
+    }
+
+    private fun confirmedWritePipeline(
+        datasourceName: String,
+        retention: ResultRetentionProfile? = null,
+    ) = Fixtures.pipeline(
+        nodes =
+            listOf(
+                Fixtures.node(
+                    id = "w",
+                    type = NodeType.DML,
+                    source = datasourceName,
+                    output = NodeOutput.Discard,
+                    template = TemplateRef("write", 1),
                 ),
-        )
+                Fixtures.node(
+                    id = "r",
+                    source = datasourceName,
+                    dependsOn = listOf("w"),
+                    output = NodeOutput.Caller,
+                    template = TemplateRef("read", 1),
+                ),
+            ),
+        settings = retention?.let { PipelineSettings(result = ResultSettings(retention = it)) } ?: PipelineSettings(),
+    )
 
     private fun commitLedger() =
         object : CommitLedger {
@@ -416,6 +662,7 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
     private fun confirmedWriteRequest(
         runId: UUID,
         pipeline: co.datapipelines.pipeline.Pipeline,
+        withRetention: Boolean = false,
     ) = ExecuteRequest(
         executionId = runId,
         pipelineId = pipelineId,
@@ -425,6 +672,12 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
         workspaceId = WORKSPACE,
         triggeredVia = ExecutionTrigger.ENDPOINT,
         resultAccess = d3Pins(runId),
+        resolvedResultRetention =
+            if (withRetention) {
+                ResultRetentionPolicy(ResultConfig()).resolveForExecution(WORKSPACE, pipeline.name, "h", pipeline.settings.result, null)
+            } else {
+                null
+            },
     )
 
     private fun assertLockSettlement(
@@ -707,5 +960,6 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
     private companion object {
         val WORKSPACE: UUID = UUID.fromString("defa0000-0000-0000-0000-000000000001")
         val TERMINAL_EVENTS = setOf("pipeline_completed", "pipeline_failed", "execution_aborted")
+        val UNCONFIRMED_TERMINAL_EVENTS = TERMINAL_EVENTS + "data_ready"
     }
 }
