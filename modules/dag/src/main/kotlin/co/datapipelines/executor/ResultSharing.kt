@@ -3,9 +3,15 @@ package co.datapipelines.executor
 import java.time.Instant
 import java.util.UUID
 
-/** A reader's claim on a published route: whether the path it came in by is an instance of a pinned route pattern. */
-fun interface ResultRouteClaim {
-    fun covers(normalizedRoute: String): Boolean
+/** The concrete path, method and currently resolved operation used to reach a published result. */
+data class ResultRouteClaim(
+    val normalizedRoute: String,
+    val method: String,
+    val operationId: String?,
+) {
+    internal fun matches(pins: ResultAccessPins): Boolean =
+        pins.audience == ResultAudience.ENDPOINT && normalizedRoute == pins.normalizedRoute &&
+            method == pins.method && operationId == pins.operationId
 }
 
 /** Who is reading a result, and through which door. Built by the surface from what it authenticated, never from input. */
@@ -26,6 +32,18 @@ data class ResultReader(
 
 /** A live answer to "may this reader have this bound result now?". Anything but [ALLOWED] delivers nothing. */
 enum class ResultAccessDecision { ALLOWED, DENIED }
+
+/** Checks live authority for the surface on which an execution was admitted. */
+fun interface ResultOriginAuthorizer {
+    fun authorize(
+        pins: ResultAccessPins,
+        reader: ResultReader,
+    ): ResultAccessDecision
+
+    companion object {
+        val ALLOW_ALL = ResultOriginAuthorizer { _, _ -> ResultAccessDecision.ALLOWED }
+    }
+}
 
 /**
  * What the server's own sharing policy grants one run (#1288 A.1).
@@ -63,6 +81,24 @@ interface ResultSharingProvider {
         binding: ExecutionResultBinding,
         reader: ResultReader,
     ): ResultAccessDecision
+
+    /** Live decision for an admitted execution whose content reference may not exist. */
+    fun authorize(
+        executionId: UUID,
+        pins: ResultAccessPins,
+        reader: ResultReader,
+    ): ResultAccessDecision =
+        authorize(
+            ExecutionResultBinding(
+                executionId,
+                ResultReference.ExecutionSpecific(executionId),
+                pins,
+                PinnedResource(executionId, pins.operationVersion),
+                ResultAttribution(pins.method),
+                Instant.EPOCH,
+            ),
+            reader,
+        )
 
     companion object {
         val NONE: ResultSharingProvider =
@@ -176,6 +212,7 @@ data class ResultSharing(
     val provider: ResultSharingProvider = ResultSharingProvider.NONE,
     val dependencies: ResultDependencyResolver = ResultDependencyResolver.NONE,
     val index: ReusableResultIndex = ReusableResultIndex.NONE,
+    val originAuthorizer: ResultOriginAuthorizer = ResultOriginAuthorizer.ALLOW_ALL,
 ) {
     companion object {
         val NONE = ResultSharing()

@@ -207,7 +207,7 @@ class PipelineExecutor(
         // #1287: nothing runs between taking the workspace's result reservation and this `finally` — a refused
         // `execution_started` or a cancellation before the first node releases it like any later exit.
         // #1288: a run that may reuse a result reserves only when it has to compute one, under the fill's own id.
-        run.reusePlan = planReuse(run)
+        run.admit(planReuse(run))
         return try {
             if (run.reusePlan == null) reserveResultBudgetIfNeeded(run, ResultReference.ExecutionSpecific(executionId))
             runAdmitted(run)
@@ -263,6 +263,7 @@ class PipelineExecutor(
                 correlationId = request.correlationId,
                 startedAt = startedAt,
                 storesCallerResult = request.directSink == null && run.plan.callerNodeId != null,
+                resultAccess = run.admittedPins,
             ),
         )
 
@@ -412,12 +413,17 @@ class PipelineExecutor(
     ): ExecutionResult {
         var plan = admitted
         repeat(REUSE_ATTEMPTS) { attempt ->
-            if (attempt > 0) plan = planReuse(run) ?: throw reuseRefused(run, "grant_withdrawn")
+            if (attempt > 0) {
+                plan = planReuse(run)?.takeIf { it.hasSameAuthorityAs(admitted) } ?: throw reuseRefused(run, "grant_withdrawn")
+                run.reusePlan = plan
+            }
             val slot = lookUpSlot(run, plan)
             if (slot == null) {
                 // The index cannot be read; the run still owes its caller an answer if mandatory storage works.
+                run.closeStaging(dispatcher)
+                run.stats.reset()
                 reserveResultBudgetIfNeeded(run, ResultReference.ExecutionSpecific(run.executionId))
-                return succeed(run, computeNodes(run, handle))
+                return succeed(run, computeNodes(run, handle), plan)
             }
             val result =
                 slot.fill?.let { serveFill(run, plan, it) } ?: if (slot.fill == null) computeFill(run, handle, plan, slot) else null
@@ -447,12 +453,13 @@ class PipelineExecutor(
         plan: ReusePlan,
         fill: ReusableFill,
     ): ExecutionResult? {
-        val view = withContext(dispatcher.context) { resultStore.describe(fill.reference, run.request.resultPageRows) } ?: return null
-        if (!stillCurrent(plan)) return null
+        val view = resolveStoredResult(run, fill.reference)
+        if (!settlementCurrent(run, plan, fill.reference, view)) return null
         run.warnings.addAll(view.warnings)
         metrics.resultReuse(ExecutorMetrics.REUSE_HIT)
         metrics.resultBytesReused(view.bytes)
-        return completeSuccess(run, view, stats = emptyList())
+        val stats = if (run.stats.hasRecordedNodes()) run.stats.snapshot(run.plan.dag.nodeIds) else emptyList()
+        return completeSuccess(run, view, stats, plan)
     }
 
     /** Computes, binds and publishes a new fill; null when its generations moved meanwhile, with the fill deleted. */
@@ -465,24 +472,83 @@ class PipelineExecutor(
         metrics.resultReuse(ExecutorMetrics.REUSE_MISS)
         val fill = plan.newFill()
         run.closeStaging(dispatcher)
+        run.stats.reset()
         reserveResultBudgetIfNeeded(run, fill.reference)
-        val results = computeNodes(run, handle, fill)
-        if (!stillCurrent(plan)) {
+        computeNodes(run, handle, fill)
+        val view = resolveStoredResult(run, fill.reference)
+        if (!settlementCurrent(run, plan, fill.reference, view)) {
             releaseUncommittedBudget(run)
             return null
         }
-        return succeed(run, results) { view ->
-            val outcome =
-                withContext(dispatcher.context) {
-                    runCatching { resultSharing.index.publish(fill.reference, slot, fill.generations, view.totalRows) }
-                        .getOrDefault(PublishOutcome.NOT_PUBLISHABLE)
-                }
-            if (outcome != PublishOutcome.PUBLISHED) metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
+        metrics.resultComputed(ExecutorMetrics.COMPUTED_FILL)
+        return completeSuccess(run, view, run.stats.snapshot(run.plan.dag.nodeIds), plan) {
+            publishBoundFill(run, fill, slot, view)
         }
     }
 
-    private suspend fun stillCurrent(plan: ReusePlan): Boolean =
-        withContext(dispatcher.context) { resultSharing.provider.currentGenerations(plan.grant) == plan.grant.generations }
+    private suspend fun publishBoundFill(
+        run: ExecutionRun,
+        fill: ReusableFillWrite,
+        slot: SlotSnapshot,
+        view: StoredResultView,
+    ) {
+        val outcome =
+            try {
+                resultCall(run) { resultSharing.index.publish(fill.reference, slot, fill.generations, view.totalRows) }
+            } catch (e: DatapipelinesException) {
+                if (e.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) throw e
+                PublishOutcome.NOT_PUBLISHABLE
+            }
+        if (outcome != PublishOutcome.PUBLISHED) metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
+    }
+
+    private suspend fun settlementCurrent(
+        run: ExecutionRun,
+        plan: ReusePlan,
+        reference: ResultReference.Reusable,
+        view: StoredResultView,
+    ): Boolean {
+        requireLiveBinding(run, run.bindingTo(view, plan))
+        return view.reference == reference && reference.digest == plan.digest && view.fillId == reference.fillId &&
+            view.generations == plan.grant.generations &&
+            resultCall(run) { resultSharing.provider.currentGenerations(plan.grant) == plan.grant.generations }
+    }
+
+    private suspend fun requireLiveBinding(
+        run: ExecutionRun,
+        binding: ExecutionResultBinding,
+    ) {
+        val reader = ResultAccess.binderOf(run.admittedPins, run.request)
+        val decision =
+            resultCall(run) {
+                ResultAccess.decide(
+                    run.executionId,
+                    run.admittedPins,
+                    reader,
+                    resultSharing.provider,
+                    resultSharing.originAuthorizer,
+                    binding,
+                )
+            }
+        if (decision != ResultAccessDecision.ALLOWED) {
+            metrics.resultReuse(ExecutorMetrics.REUSE_DENIED)
+            throw reuseRefused(run, "grant_withdrawn")
+        }
+    }
+
+    private suspend fun <T> resultCall(
+        run: ExecutionRun,
+        call: () -> T,
+    ): T =
+        withContext(dispatcher.context) {
+            try {
+                call()
+            } catch (failure: DataAccessException) {
+                throw ResultFailureSanitizer.sanitize(run.executionId, failure)
+            } catch (failure: DatapipelinesException) {
+                throw ResultFailureSanitizer.sanitize(run.executionId, failure)
+            }
+        }
 
     private fun reuseRefused(
         run: ExecutionRun,
@@ -907,7 +973,7 @@ class PipelineExecutor(
     private suspend fun succeed(
         run: ExecutionRun,
         results: Map<String, NodeResult>,
-        afterBinding: suspend (StoredResultView) -> Unit = {},
+        plan: ReusePlan? = null,
     ): ExecutionResult {
         // §4.1: no caller node → no data_ready at all. Legal, not an error.
         val resultRef = run.plan.callerNodeId?.let { results.getValue(it).callerResultRef }
@@ -934,9 +1000,9 @@ class PipelineExecutor(
         if (view !=
             null
         ) {
-            metrics.resultComputed(if (run.reusePlan == null) ExecutorMetrics.COMPUTED_ISOLATED else ExecutorMetrics.COMPUTED_FILL)
+            metrics.resultComputed(ExecutorMetrics.COMPUTED_ISOLATED)
         }
-        return completeSuccess(run, view, run.stats.snapshot(run.plan.dag.nodeIds), afterBinding)
+        return completeSuccess(run, view, run.stats.snapshot(run.plan.dag.nodeIds), plan)
     }
 
     /**
@@ -952,7 +1018,8 @@ class PipelineExecutor(
         run: ExecutionRun,
         view: StoredResultView?,
         stats: List<NodeStats>,
-        afterBinding: suspend (StoredResultView) -> Unit = {},
+        plan: ReusePlan? = null,
+        afterBinding: suspend () -> Unit = {},
     ): ExecutionResult {
         // (#1035) A CHILD of an enrolled family finished provisionally: its writes are not durable until
         // the root commits. Its record is withheld (pending settlement), no event claims success to a
@@ -961,8 +1028,8 @@ class PipelineExecutor(
         if (view == null) return publishSuccess(run, null, stats, provisional)
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            bindResult(run, view, settlesStatus = !provisional)
-            afterBinding(view)
+            bindResult(run, view, settlesStatus = !provisional, plan = plan)
+            afterBinding()
             publishSuccess(run, view, stats, provisional)
         }
     }
@@ -1010,22 +1077,19 @@ class PipelineExecutor(
         run: ExecutionRun,
         view: StoredResultView,
         settlesStatus: Boolean,
+        plan: ReusePlan? = null,
     ) {
-        val binding = run.bindingTo(view)
+        val binding = run.bindingTo(view, plan)
+        requireLiveBinding(run, binding)
         val confirmed =
             try {
-                val reader = ResultAccess.binderOf(binding.pins, run.request)
-                if (onDispatcher { ResultAccess.decide(binding, reader, resultSharing.provider) } != ResultAccessDecision.ALLOWED) {
-                    metrics.resultReuse(ExecutorMetrics.REUSE_DENIED)
-                    throw reuseRefused(run, "grant_withdrawn")
-                }
                 onDispatcher { resultBindings.bindSuccess(binding, run.boundSuccess(view, settlesStatus)) } == true
             } catch (e: DataAccessException) {
                 LOG.error("Result binding of execution {} failed ({})", run.executionId, e.javaClass.simpleName)
                 false
             }
         if (confirmed) {
-            if (view.reference is ResultReference.Reusable) run.resultCommitted.set(true)
+            run.resultCommitted.set(true)
             return
         }
         throw DatapipelinesException(
@@ -1116,7 +1180,7 @@ class PipelineExecutor(
         return try {
             val url = resultUrls.urlFor(run.executionId)
             // §15.2: a Redis read is blocking I/O and belongs on the executor's own pool.
-            val stored = withContext(dispatcher.context) { resultStore.describe(prepared.reference, run.request.resultPageRows) }
+            val stored = resultCall(run) { resultStore.verifyComplete(prepared.reference, run.request.resultPageRows) }
             if (stored == null) {
                 LOG.error(
                     "Stored result of execution {} is gone after its confirmed commit; status stays SUCCESS, result unavailable",
@@ -1247,52 +1311,13 @@ class PipelineExecutor(
         return failure
     }
 
-    /**
-     * Reads the stored caller result back, or fails the execution.
-     *
-     * The throw is a [NodeExecutionException] against the caller node so it lands on the existing
-     * `failWithNode` path — which emits `pipeline_failed` and nothing else. Deliberately no
-     * `node_failed`: the node itself succeeded and already emitted `node_completed`, and §10
-     * permits exactly one of the two per node.
-     */
+    /** Verifies the whole stored result before the run pays out terminal success. */
     private suspend fun resolveStoredResult(
         run: ExecutionRun,
         resultRef: ResultReference,
-    ): StoredResultView {
-        // §15.2: a Redis read is blocking I/O and belongs on the executor's own pool.
-        val view = withContext(dispatcher.context) { resultStore.describe(resultRef, run.request.resultPageRows) }
-        if (view == null) {
-            LOG.error("Stored result {} vanished before data_ready; failing execution {}", resultRef.locator, run.executionId)
-            val details = mapOf("result_ref" to publicResultRef(run, resultRef))
-            val vanished = IllegalStateException("stored result ${publicResultRef(run, resultRef)} is gone or expired before data_ready")
-            throw NodeExecutionException(
-                nodeId = run.plan.callerNodeId ?: "",
-                errorCode = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-                errorDetails = details,
-                cause = vanished,
-                // 057: this path never passed a recording site, so the record is built here —
-                // node context for the caller node, exception detail per the configured level.
-                errorRecord =
-                    MappedError(
-                        PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-                        vanished.message.orEmpty(),
-                        details,
-                        node = run.plan.callerNodeId?.let { NodeErrorContext.of(run.plan.dag.node(it)) },
-                    ).let { if (config.errorDetail == ErrorDetail.FULL) it.copy(exception = ExceptionDetail.of(vanished)) else it },
-            )
-        }
-        return view
-    }
-
-    /** What a failure may name: the execution's own key, never a shared fill's. */
-    private fun publicResultRef(
-        run: ExecutionRun,
-        reference: ResultReference,
-    ): String =
-        when (reference) {
-            is ResultReference.ExecutionSpecific -> reference.locator
-            is ResultReference.Reusable -> ResultReference.ExecutionSpecific(run.executionId).locator
-        }
+    ): StoredResultView =
+        resultCall(run) { resultStore.verifyComplete(resultRef, run.request.resultPageRows) }
+            ?: throw ResultFailureSanitizer.unavailable(run.executionId, "content_unreadable")
 
     private suspend fun failWithNode(
         run: ExecutionRun,
@@ -1342,16 +1367,23 @@ class PipelineExecutor(
         e: DatapipelinesException,
     ): Nothing {
         val failedAt = Instant.now()
+        val failure = ResultFailureSanitizer.sanitize(run.executionId, e) as DatapipelinesException
         // 057: setup failures carry the exception detail too (no node context, no SQL —
         // neither exists yet); the raised module's own cause chain walks exactly like a
         // driver's.
         val error =
-            MappedError(e.code, e.message.orEmpty(), e.details)
-                .let { if (config.errorDetail == ErrorDetail.FULL) it.copy(exception = ExceptionDetail.of(e)) else it }
+            MappedError(failure.code, failure.message.orEmpty(), failure.details)
+                .let {
+                    if (config.errorDetail == ErrorDetail.FULL && failure.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) {
+                        it.copy(exception = ExceptionDetail.of(failure))
+                    } else {
+                        it
+                    }
+                }
         run.localWriteTransaction?.rollbackQuietly()
         run.emitTerminal { emit(pipelineFailed(run, failedAt, failedNodeId = null, error = error)) }
         metrics.executionFinished(run.request.pipelineId, ExecutionStatus.FAILED, run.elapsed(failedAt))
-        throw e
+        throw failure
     }
 
     private suspend fun abort(
@@ -1980,6 +2012,14 @@ internal class ExecutionRun(
     @Volatile
     var reusePlan: ReusePlan? = null
 
+    var admittedPins: ResultAccessPins = request.resultAccess ?: ResultAccessPins.workspaceRun(request)
+        private set
+
+    fun admit(plan: ReusePlan?) {
+        reusePlan = plan
+        if (plan != null) admittedPins = plan.grant.pins
+    }
+
     /** #1287 — the capacity this run still has to give back; null when it took none or gave it back. */
     @Volatile
     var reservation: ResultReservation? = null
@@ -2068,11 +2108,14 @@ internal class ExecutionRun(
     }
 
     /** The binding of this execution to [view]'s content, under the pins the run was started with. */
-    fun bindingTo(view: StoredResultView): ExecutionResultBinding =
+    fun bindingTo(
+        view: StoredResultView,
+        plan: ReusePlan? = null,
+    ): ExecutionResultBinding =
         ExecutionResultBinding(
             executionId = executionId,
             reference = view.reference,
-            pins = reusePlan?.grant?.pins ?: request.resultAccess ?: ResultAccessPins.workspaceRun(request),
+            pins = plan?.grant?.pins ?: admittedPins,
             resource = PinnedResource(request.pipelineId, request.pipelineVersion, request.lakeExecutionMetadata?.bodyHash),
             attribution =
                 ResultAttribution(

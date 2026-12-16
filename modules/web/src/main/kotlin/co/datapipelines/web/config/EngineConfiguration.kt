@@ -29,6 +29,7 @@ import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultBudgetTracker
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultDependencyResolver
+import co.datapipelines.executor.ResultOriginAuthorizer
 import co.datapipelines.executor.ResultRetentionCleanup
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultSharing
@@ -189,7 +190,8 @@ class EngineConfiguration {
         provider: ResultSharingProvider,
         dependencies: ResultDependencyResolver,
         redis: StringRedisTemplate,
-    ): ResultSharing = ResultSharing(provider, dependencies, RedisReusableResultIndex(redis))
+        originAuthorizer: ResultOriginAuthorizer,
+    ): ResultSharing = ResultSharing(provider, dependencies, RedisReusableResultIndex(redis), originAuthorizer)
 
     /** #1288 — the one reader of stored results: binding, access, expiry, then the bytes. */
     @Bean
@@ -199,7 +201,8 @@ class EngineConfiguration {
         policy: ResultRetentionPolicy,
         provider: ResultSharingProvider,
         metrics: ExecutorMetrics,
-    ): ExecutionResults = ExecutionResults(resultStore, bindings, policy, provider, metrics)
+        originAuthorizer: ResultOriginAuthorizer,
+    ): ExecutionResults = ExecutionResults(resultStore, bindings, policy, provider, metrics, originAuthorizer = originAuthorizer)
 
     @Bean
     fun resultRetentionCleanup(

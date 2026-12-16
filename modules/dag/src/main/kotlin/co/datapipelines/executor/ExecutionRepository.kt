@@ -3,6 +3,7 @@ package co.datapipelines.executor
 import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
+import com.fasterxml.jackson.module.kotlin.readValue
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
@@ -168,10 +169,11 @@ data class ExecutionRecord(
     val resultUnavailable: Boolean = false,
     /**
      * #1288 (V74) — this run stores a caller result, so it needs an `execution_result_references` row before it can
-     * succeed and is never read through its own UUID locator without one. Written by [ExecutionRepository.create] only;
-     * a reader asks [ResultBindings.locate], which is why the read mapper does not carry it.
+     * succeed and is never read through its own UUID locator without one.
      */
     val resultReferenceRequired: Boolean = false,
+    /** Authorization recorded on admission, independent of content and reference retention. */
+    val resultAccess: ResultAccessPins? = null,
 ) {
     /**
      * D11 — is this run [userId]'s OWN, as the own-runs filter defines it.
@@ -239,6 +241,8 @@ class ExecutionRepository(
     private val lifecycleJdbc: NamedParameterJdbcTemplate =
         BoundedJdbc.bounded(jdbc, lifecycleWriteTimeoutSeconds, "lifecycleWriteTimeoutSeconds")
 
+    private val terminalTransaction = BoundedJdbc.readCommitted(jdbc, lifecycleWriteTimeoutSeconds)
+
     private val sweepJdbc: NamedParameterJdbcTemplate =
         BoundedJdbc.bounded(jdbc, sweepStatementTimeoutSeconds, "sweepStatementTimeoutSeconds")
 
@@ -253,11 +257,11 @@ class ExecutionRepository(
                 INSERT INTO pipeline_executions (
                     execution_id, pipeline_id, pipeline_version, status, parameters_json,
                     executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
-                    parent_execution_id, parent_node_id, root_execution_id, result_reference_required
+                    parent_execution_id, parent_node_id, root_execution_id, result_reference_required, result_access_json
                 ) VALUES (
                     :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
                     :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
-                    :parentExecutionId, :parentNodeId, :rootExecutionId, :resultReferenceRequired
+                    :parentExecutionId, :parentNodeId, :rootExecutionId, :resultReferenceRequired, CAST(:resultAccessJson AS jsonb)
                 )
                 """.trimIndent(),
                 mapOf(
@@ -276,6 +280,7 @@ class ExecutionRepository(
                     // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
                     "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
                     "resultReferenceRequired" to record.resultReferenceRequired,
+                    "resultAccessJson" to record.resultAccess?.let(ExecutorJson::write),
                 ),
             )
             record
@@ -297,7 +302,7 @@ class ExecutionRepository(
      * insert, #325) — a plain assignment would overwrite the recorded result with NULL, which every
      * reader takes for "no caller result". `result_schema_json` is [recordResult]'s alone.
      *
-     * @return true when a row was updated; false when [executionId] is unknown.
+     * @return true when a compatible row was updated.
      */
     @Suppress("LongParameterList")
     fun complete(
@@ -315,21 +320,7 @@ class ExecutionRepository(
         protectIdentity: Boolean = false,
     ): Boolean =
         IdentityStatementScope.aroundJdbc(protectIdentity) {
-            lifecycleJdbc.update(
-                """
-                UPDATE pipeline_executions
-                   SET status = :status,
-                       parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
-                       completed_at = :completedAt,
-                       duration_ms = :durationMs,
-                       node_stats_json = CAST(:nodeStatsJson AS jsonb),
-                       failed_node_id = :failedNodeId,
-                       error_json = CAST(:errorJson AS jsonb),
-                       result_row_count = COALESCE(CAST(:resultRowCount AS BIGINT), result_row_count),
-                       result_size_bytes = COALESCE(CAST(:resultSizeBytes AS BIGINT), result_size_bytes),
-                       result_unavailable = result_unavailable OR :resultUnavailable
-                 WHERE execution_id = :executionId
-                """.trimIndent(),
+            val parameters =
                 mapOf(
                     "executionId" to executionId,
                     "resultUnavailable" to resultUnavailable,
@@ -342,9 +333,47 @@ class ExecutionRepository(
                     "resultRowCount" to resultRowCount,
                     "resultSizeBytes" to resultSizeBytes,
                     "contextJson" to contextJson,
-                ),
-            ) == 1
+                )
+            if ((status != ExecutionStatus.SUCCESS || resultUnavailable) && terminalTransaction != null) {
+                terminalTransaction.execute {
+                    lifecycleJdbc.query(
+                        "SELECT status FROM pipeline_executions WHERE execution_id = :executionId FOR UPDATE",
+                        parameters,
+                    ) { row, _ -> row.getString("status") }
+                    completeLocked(parameters)
+                } == true
+            } else {
+                completeLocked(parameters)
+            }
         }
+
+    private fun completeLocked(parameters: Map<String, Any?>): Boolean =
+        lifecycleJdbc.update(
+            """
+            UPDATE pipeline_executions
+               SET status = :status,
+                   parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
+                   completed_at = :completedAt,
+                   duration_ms = :durationMs,
+                   node_stats_json = CAST(:nodeStatsJson AS jsonb),
+                   failed_node_id = :failedNodeId,
+                   error_json = CAST(:errorJson AS jsonb),
+                   result_row_count = COALESCE(CAST(:resultRowCount AS BIGINT), result_row_count),
+                   result_size_bytes = COALESCE(CAST(:resultSizeBytes AS BIGINT), result_size_bytes),
+                   result_unavailable = result_unavailable OR (:resultUnavailable AND NOT EXISTS (
+                       SELECT 1 FROM execution_result_references r WHERE r.execution_id = :executionId
+                   ))
+             WHERE execution_id = :executionId
+               AND ((:status = 'SUCCESS' AND (
+                       status IN ('RUNNING', 'SUCCESS')
+                       OR (status = 'ABORTED' AND error_json ->> 'code' = '${PipelineErrorCodes.Execution.INSTANCE_LOST}')
+                   )) OR (:status <> 'SUCCESS' AND (
+                       status IN ('RUNNING', :status)
+                       OR (status = 'ABORTED' AND error_json ->> 'code' = '${PipelineErrorCodes.Execution.INSTANCE_LOST}')
+                   ) AND NOT EXISTS (SELECT 1 FROM execution_result_references r WHERE r.execution_id = :executionId)))
+            """.trimIndent(),
+            parameters,
+        ) == 1
 
     /**
      * #1035 — the provisional terminal write of a CHILD in an enrolled family: its work finished,
@@ -890,7 +919,8 @@ class ExecutionRepository(
                    executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at, completed_at, duration_ms,
                    failed_node_id, error_json::TEXT AS error_json, node_stats_json::TEXT AS node_stats_json,
                    result_row_count, result_size_bytes, result_schema_json::TEXT AS result_schema_json,
-                   parent_execution_id, parent_node_id, root_execution_id, result_unavailable
+                   parent_execution_id, parent_node_id, root_execution_id, result_unavailable, result_reference_required,
+                   result_access_json::TEXT AS result_access_json
               FROM pipeline_executions
             """.trimIndent()
 
@@ -919,6 +949,8 @@ class ExecutionRepository(
                     parentNodeId = rs.getString("parent_node_id"),
                     rootExecutionId = rs.getObject("root_execution_id", UUID::class.java),
                     resultUnavailable = rs.getBoolean("result_unavailable"),
+                    resultReferenceRequired = rs.getBoolean("result_reference_required"),
+                    resultAccess = rs.getString("result_access_json")?.let { ExecutorJson.mapper.readValue<ResultAccessPins>(it) },
                 )
             }
     }

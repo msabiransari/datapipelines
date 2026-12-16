@@ -94,10 +94,10 @@ class RedisReusableResultIndex(
             DefaultRedisScript(
                 """
                 local current = redis.call('GET', KEYS[1])
-                if current and current ~= ARGV[1] then return 0 end
                 local raw = redis.call('GET', KEYS[2])
                 if not raw then return -1 end
-                local header = cjson.decode(raw)
+                local parsed, header = pcall(cjson.decode, raw)
+                if not parsed or type(header) ~= 'table' then return -1 end
                 local total = tonumber(ARGV[3])
                 if header.fillId ~= ARGV[2] or header.totalRows ~= total then return -1 end
                 if redis.call('LLEN', KEYS[3]) ~= total then return -1 end
@@ -112,6 +112,7 @@ class RedisReusableResultIndex(
                     if rowsTtl < ttl then ttl = rowsTtl end
                 end
                 if ttl < 1000 then return -1 end
+                if current and current ~= ARGV[1] then return 0 end
                 local pointer = '{"fill_id":"' .. ARGV[2] .. '","total_rows":' .. ARGV[3]
                     .. ',"expires_at_ms":' .. string.format('%.0f', tonumber(ARGV[5]) + ttl)
                     .. ',"generations":' .. ARGV[4] .. '}'

@@ -4,6 +4,7 @@ import co.datapipelines.executor.AbortReason
 import co.datapipelines.executor.MappedError
 import co.datapipelines.executor.NodeStats
 import co.datapipelines.executor.OperationSnapshot
+import co.datapipelines.executor.ResultAccessPins
 import co.datapipelines.executor.StoredResultView
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.TypeMappingWarning
@@ -76,6 +77,8 @@ data class ExecutionStarted(
      * marked as needing a result binding. Not part of the wire payload.
      */
     val storesCallerResult: Boolean = false,
+    /** Admission authority for metadata persistence. Kept out of the wire payload. */
+    val resultAccess: ResultAccessPins? = null,
 ) : ExecutionEvent() {
     override val timestamp: Instant get() = startedAt
     override val type: SseEventType get() = SseEventType.EXECUTION_STARTED

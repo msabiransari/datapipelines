@@ -15,12 +15,15 @@
 -- result rows, no change to any Redis byte.
 --
 -- Down path (documented in docs/metadata-db.md §7.12, not shipped): close
--- admissions, let every reference expire, then drop the table and the column.
+-- admissions, let every reference expire, then drop the table and the columns.
 -- Never revert a reader while an unexpired REUSABLE reference exists.
 -- =============================================================================
 
 ALTER TABLE public.pipeline_executions
-    ADD COLUMN result_reference_required BOOLEAN NOT NULL DEFAULT FALSE;
+    ADD COLUMN result_reference_required BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN result_access_json JSONB NULL,
+    ADD CONSTRAINT chk_executions_result_access_json
+        CHECK (result_access_json IS NULL OR jsonb_typeof(result_access_json) = 'object');
 
 CREATE TABLE public.execution_result_references (
     execution_id      UUID        PRIMARY KEY

@@ -2,7 +2,9 @@ package co.datapipelines.web.endpoints
 
 import co.datapipelines.application.endpoints.EndpointAuthorizer
 import co.datapipelines.application.endpoints.EndpointKeyBindingRepository
+import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointPath
+import co.datapipelines.application.endpoints.EndpointRegistry
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.executor.ExecutionRepository
@@ -68,6 +70,7 @@ class PublishedExecutionPagingService(
     private val bindings: EndpointKeyBindingRepository,
     /** #1039 — the mutation-origin rule; null only where a test builds the GET reads alone. */
     private val mutationOrigins: PublishedMutationOrigins? = null,
+    private val registry: EndpointRegistry? = null,
 ) {
     /**
      * `GET …/executions/{id}` — the §10.2 metadata of a run the key started, under the business
@@ -83,13 +86,13 @@ class PublishedExecutionPagingService(
             origins.requireInitiatingGrant(origin, businessPath, principal)
             val workspaceId = principal.requireWorkspace().id
             val record = executions.findById(workspaceId, executionId)
-            val reader = ResultReaders.endpoint(principal, businessPath)
+            val reader = ResultReaders.endpoint(principal, businessPath, origin.method, "endpoint:${origin.endpointId}")
             val projection = record?.let { metadata.project(it, workspaceId, reader, includeResult = false) }
             return ResponseEntity.ok(ApiResponse.of(origins.statusOf(origin, record, projection)))
         }
         requireBound(businessPath, principal)
         val record = ownExecution(executionId, principal)
-        val reader = ResultReaders.endpoint(principal, businessPath)
+        val reader = getReader(principal, businessPath)
         val projection = metadata.project(record, principal.requireWorkspace().id, reader, includeResult = true)
         return ResponseEntity.ok(ApiResponse.of(projection))
     }
@@ -114,7 +117,13 @@ class PublishedExecutionPagingService(
             requireBound(businessPath, principal)
         }
         val chosen = cursor.formatOf(format)
-        val readable = cursor.readable(executionId, principal, ResultReaders.endpoint(principal, businessPath))
+        val reader =
+            if (origin == null) {
+                getReader(principal, businessPath)
+            } else {
+                ResultReaders.endpoint(principal, businessPath, origin.method, "endpoint:${origin.endpointId}")
+            }
+        val readable = cursor.readable(executionId, principal, reader)
         // A zero-caller mutation succeeded and produced no rows by design: nothing to page (published-mutation-apis §4).
         if (origin != null && !origin.hasCaller) return ResponseEntity.noContent().build()
         return if (chosen == ResultCursor.FORMAT_CSV) {
@@ -123,6 +132,20 @@ class PublishedExecutionPagingService(
             val page = cursor.jsonPage(readable, offset ?: 0L, limit)
             ResponseEntity.ok(ApiResponse.of(page))
         }
+    }
+
+    private fun getReader(
+        principal: AuthenticatedPrincipal,
+        businessPath: String,
+    ): co.datapipelines.executor.ResultReader {
+        val path = EndpointPath.normalize(businessPath)
+        val endpoint =
+            registry
+                ?.matcher()
+                ?.matchAll(path, EndpointMethod.GET)
+                ?.singleOrNull()
+                ?.takeIf { it.isEnabled && it.workspaceId == principal.requireWorkspace().id }
+        return ResultReaders.endpoint(principal, path, EndpointMethod.GET, endpoint?.let { "endpoint:${it.id}" })
     }
 
     /**

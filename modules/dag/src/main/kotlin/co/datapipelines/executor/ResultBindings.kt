@@ -35,12 +35,14 @@ data class ResultAccessPins(
     val workspaceId: UUID,
     val audience: ResultAudience,
     val method: String,
-    /** The route PATTERN (`/orders/{id}`), never the concrete path a caller typed. */
+    /** The normalized concrete business path for a published endpoint. */
     val normalizedRoute: String,
     val operationId: String,
     val operationVersion: Int,
     val scope: Map<String, String> = emptyMap(),
     val revisions: Map<String, String> = emptyMap(),
+    val keyId: String? = null,
+    val policyGranted: Boolean = false,
 ) {
     companion object {
         /** The pins of a run started inside the workspace: the pipeline itself is the operation. */
@@ -100,6 +102,14 @@ data class BoundSuccess(
     val settlesStatus: Boolean = true,
 )
 
+/** The durable result of reconciling an ambiguous binding write. */
+enum class BindingSettlement {
+    Bound,
+    FencedFailed,
+    FencedUnavailable,
+    Unconfirmed,
+}
+
 /** What is known about where an execution's content lives. */
 sealed interface ResultLocation {
     /** The execution was admitted before references existed: its content, if any, is under its own UUID. */
@@ -109,6 +119,13 @@ sealed interface ResultLocation {
 
     data class Bound(
         val binding: ExecutionResultBinding,
+    ) : ResultLocation
+
+    /** The original authorization stays available even when there is no content binding. */
+    data class Admitted(
+        val executionId: UUID,
+        val pins: ResultAccessPins,
+        val referenceRequired: Boolean,
     ) : ResultLocation
 
     /**
@@ -135,6 +152,13 @@ interface ResultBindings {
         binding: ExecutionResultBinding,
         success: BoundSuccess,
     ): Boolean
+
+    /** Resolves a binding acknowledgement against the execution row before returning a terminal outcome. */
+    fun settleBinding(
+        executionId: UUID,
+        success: BoundSuccess,
+        commitConfirmed: Boolean,
+    ): BindingSettlement = BindingSettlement.Unconfirmed
 
     fun locate(executionId: UUID): ResultLocation
 

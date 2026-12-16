@@ -61,6 +61,7 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
             (bindings.locate(id) as ResultLocation.Bound).binding shouldBe binding
             val row = executions.findById(WORKSPACE, id).shouldNotBeNull()
             row.status shouldBe ExecutionStatus.SUCCESS
+            row.resultAccess shouldBe binding.pins
             row.resultRowCount shouldBe 240
             row.resultSizeBytes shouldBe 4_096
             row.durationMs shouldBe 12
@@ -152,8 +153,9 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
                 ).also { bindings.bindSuccess(binding(it).copy(expiresAt = expiresAt.plusSeconds(n.toLong())), success()) }
             }
 
+        val firstPins = (bindings.locate(ids[0]) as ResultLocation.Bound).binding.pins
         bindings.deleteExpiredBefore(expiresAt.plusSeconds(3), limit = 1) shouldBe 1
-        bindings.locate(ids[0]) shouldBe ResultLocation.Unbound
+        bindings.locate(ids[0]) shouldBe ResultLocation.Admitted(ids[0], firstPins, referenceRequired = true)
         bindings.deleteExpiredBefore(expiresAt.plusSeconds(3), limit = 10) shouldBe 1
         count(ids[2]) shouldBe 1
         executions.findById(WORKSPACE, ids[0]).shouldNotBeNull().status shouldBe ExecutionStatus.SUCCESS
@@ -195,11 +197,13 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
                 workspaceId = WORKSPACE,
                 audience = ResultAudience.ENDPOINT,
                 method = "GET",
-                normalizedRoute = "/orders/{id}",
+                normalizedRoute = "/orders/1",
                 operationId = "endpoint:7",
                 operationVersion = 3,
                 scope = mapOf("tenant" to "t-1"),
                 revisions = mapOf("role" to "4"),
+                keyId = "fixture-key",
+                policyGranted = true,
             ),
         resource = PinnedResource(pipelineId, 1, "h"),
         attribution =

@@ -2,6 +2,9 @@ package co.datapipelines.executor
 
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Statement
 import java.util.concurrent.Executor
 import javax.sql.DataSource
@@ -35,6 +38,19 @@ import javax.sql.DataSource
  * a transaction's statements on templates of one bound.
  */
 object BoundedJdbc {
+    /** Holds a row lock across separate commands, each with a fresh READ COMMITTED snapshot. */
+    internal fun readCommitted(
+        jdbc: NamedParameterJdbcTemplate,
+        seconds: Int,
+    ): TransactionTemplate? =
+        jdbc.jdbcTemplate.dataSource?.let { dataSource ->
+            TransactionTemplate(DataSourceTransactionManager(dataSource)).apply {
+                isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED
+                propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
+                if (seconds > 0) timeout = seconds
+            }
+        }
+
     /**
      * [jdbc] itself when [seconds] is 0 (or less) — unbounded, every direct construction in the
      * tests — else a new [BoundedJdbcTemplate] over [jdbc]'s DataSource carrying `queryTimeout = seconds` and the

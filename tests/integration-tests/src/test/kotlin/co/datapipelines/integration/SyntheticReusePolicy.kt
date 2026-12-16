@@ -76,10 +76,27 @@ class SyntheticReusePolicy : BeanPostProcessor {
             val contract = type("ResultSharingProvider")
             return Proxy.newProxyInstance(contract.classLoader, arrayOf(contract)) { _, method, args ->
                 when (method.name) {
-                    "grant" -> grant(args[0])
-                    "currentGenerations" -> generations()
-                    "authorize" -> authorize(args[0], args[1])
-                    else -> objectMethod(method, args)
+                    "grant" -> {
+                        grant(args[0])
+                    }
+
+                    "currentGenerations" -> {
+                        generations()
+                    }
+
+                    "authorize" -> {
+                        if (args.size ==
+                            3
+                        ) {
+                            authorize(args[1], args[2])
+                        } else {
+                            authorize(requireNotNull(args[0].read("pins")), args[1])
+                        }
+                    }
+
+                    else -> {
+                        objectMethod(method, args)
+                    }
                 }
             }
         }
@@ -138,7 +155,7 @@ class SyntheticReusePolicy : BeanPostProcessor {
         ): Any =
             type("ResultAccessPins")
                 .constructors
-                .single { it.parameterCount == PIN_FIELDS.size }
+                .single { !it.isSynthetic && it.parameterCount == PIN_FIELDS.size }
                 .newInstance(
                     *PIN_FIELDS
                         .map { field ->
@@ -152,11 +169,10 @@ class SyntheticReusePolicy : BeanPostProcessor {
 
         /** Allowed only while the reader is a known, unrevoked subject with the very scope the result was bound under. */
         private fun authorize(
-            binding: Any,
+            pins: Any,
             reader: Any,
         ): Any {
             val decision = decisions.incrementAndGet()
-            val pins = requireNotNull(binding.read("pins"))
             val caller = pins.read("callerId") as UUID
             val subject = subjects[caller]
             val allowed =
@@ -187,6 +203,8 @@ class SyntheticReusePolicy : BeanPostProcessor {
                 "operationVersion",
                 "scope",
                 "revisions",
+                "keyId",
+                "policyGranted",
             )
     }
 }

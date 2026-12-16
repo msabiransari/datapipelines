@@ -27,6 +27,7 @@ class ExecutionResults(
     private val sharing: ResultSharingProvider = ResultSharingProvider.NONE,
     private val metrics: ExecutorMetrics = ExecutorMetrics.inMemory(),
     private val clock: Clock = Clock.systemUTC(),
+    private val originAuthorizer: ResultOriginAuthorizer = ResultOriginAuthorizer.ALLOW_ALL,
 ) {
     /** The stored result's header and first page, or null when it expired (or the run stored none). */
     fun describe(
@@ -43,13 +44,56 @@ class ExecutionResults(
         limit: Int,
     ): ResultPage? = read(executionId, reader) { store.page(it, offset, limit) }
 
+    /** Authorizes the reader and verifies the entire stored dataset in bounded chunks. */
+    fun verifyComplete(
+        executionId: UUID,
+        reader: ResultReader,
+    ): StoredResultView? = read(executionId, reader) { store.verifyComplete(it) }
+
     /** Throws the not-found refusal unless [reader] may have [executionId]'s result; probes no storage. */
     fun requireAuthorized(
         executionId: UUID,
         reader: ResultReader,
     ) {
-        val location = bindings.locate(executionId)
-        if (location is ResultLocation.Bound) requireAllowed(location.binding, reader)
+        if (!isAllowed(bindings.locate(executionId), reader)) refuse(executionId)
+    }
+
+    /** Applies the current result policy to metadata even when content is unavailable. */
+    fun isAuthorized(
+        record: ExecutionRecord,
+        reader: ResultReader,
+    ): Boolean {
+        val pins = record.resultAccess
+        return when {
+            pins != null -> decide(record.executionId, pins, reader)
+            record.resultReferenceRequired -> isAllowed(bindings.locate(record.executionId), reader)
+            else -> true
+        }
+    }
+
+    /**
+     * Reads repository batches until [limit] visible records have been collected after the visible [offset].
+     * The fetcher applies the surface's existing SQL visibility predicate.
+     */
+    fun authorizedPage(
+        reader: ResultReader,
+        offset: Int,
+        limit: Int,
+        fetch: (limit: Int, offset: Int) -> List<ExecutionRecord>,
+    ): List<ExecutionRecord> {
+        var scanned = 0
+        var remainingOffset = offset
+        val page = ArrayList<ExecutionRecord>(limit)
+        while (page.size < limit) {
+            val batch = fetch(limit, scanned)
+            val visible = batch.filter { isAuthorized(it, reader) }
+            val skipped = minOf(remainingOffset, visible.size)
+            page.addAll(visible.drop(skipped).take(limit - page.size))
+            remainingOffset -= skipped
+            if (batch.size < limit) break
+            scanned += batch.size
+        }
+        return page
     }
 
     private fun <T : Any> read(
@@ -59,15 +103,20 @@ class ExecutionResults(
     ): T? =
         when (val location = bindings.locate(executionId)) {
             is ResultLocation.Legacy -> {
-                probe(location.reference)
+                probeStore(executionId) { probe(location.reference) }
             }
 
             ResultLocation.Unbound -> {
                 expired()
             }
 
+            is ResultLocation.Admitted -> {
+                if (!isAllowed(location, reader)) refuse(executionId)
+                expired()
+            }
+
             is ResultLocation.Bound -> {
-                requireAllowed(location.binding, reader)
+                if (!isAllowed(location, reader)) refuse(executionId)
                 readBound(location.binding, probe)
             }
         }?.also { metrics.resultPageRead() }
@@ -76,52 +125,70 @@ class ExecutionResults(
         binding: ExecutionResultBinding,
         probe: (ResultReference) -> T?,
     ): T? {
-        if (!binding.expiresAt.isAfter(clock.instant())) return expired()
-        val found = probeStore(binding, probe)
-        if (found == null && !endedEarly(binding)) throw unreadable(binding, cause = null)
-        return found ?: expired()
+        if (endedEarly(binding)) return expired()
+        return probeStore(binding.executionId) { probe(binding.reference) }
+            ?: if (endedEarly(binding)) expired() else throw unreadable(binding.executionId)
     }
 
-    /** What the store holds for [binding]. The store names the key it could not read; a shared locator never reaches a client. */
     private fun <T : Any> probeStore(
-        binding: ExecutionResultBinding,
-        probe: (ResultReference) -> T?,
+        executionId: UUID,
+        probe: () -> T?,
     ): T? =
         try {
-            probe(binding.reference)
-        } catch (e: DataAccessException) {
-            throw unreadable(binding, e)
+            probe()
+        } catch (_: DataAccessException) {
+            throw unreadable(executionId)
         } catch (e: DatapipelinesException) {
-            throw if (e.code == PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) unreadable(binding, e) else e
+            throw if (e.code == PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) unreadable(executionId) else e
         }
 
     /** Gone for a reason the server chose: the last moment of its life, or a retention policy narrowed since. */
     private fun endedEarly(binding: ExecutionResultBinding): Boolean {
         val now = clock.instant()
-        if (Duration.between(now, binding.expiresAt) < EXPIRY_GRACE) return true
+        if (!binding.expiresAt.isAfter(now)) return true
         val kept = binding.attribution
         val profile = kept.profile ?: return false
-        return policy.recheckStored(
-            profile = profile,
-            workspaceId = binding.pins.workspaceId,
-            pipelineName = kept.pipelineName.orEmpty(),
-            bodyHash = kept.bodyHash,
-            writtenAt = kept.writtenAt ?: binding.expiresAt,
-            storedExpiresAt = binding.expiresAt,
-            now = now,
-        ) is StoredRetentionRecheck.Remove
+        val retention =
+            policy.recheckStored(
+                profile = profile,
+                workspaceId = binding.pins.workspaceId,
+                pipelineName = kept.pipelineName.orEmpty(),
+                bodyHash = kept.bodyHash,
+                writtenAt = kept.writtenAt ?: binding.expiresAt,
+                storedExpiresAt = binding.expiresAt,
+                now = now,
+            )
+        return when (retention) {
+            is StoredRetentionRecheck.Remove -> true
+            is StoredRetentionRecheck.Tighten -> !retention.newExpiresAt.isAfter(now)
+            is StoredRetentionRecheck.Keep -> false
+        }
     }
 
-    private fun requireAllowed(
-        binding: ExecutionResultBinding,
+    private fun isAllowed(
+        location: ResultLocation,
         reader: ResultReader,
-    ) {
-        if (ResultAccess.decide(binding, reader, sharing) == ResultAccessDecision.ALLOWED) return
+    ): Boolean =
+        when (location) {
+            is ResultLocation.Legacy -> true
+            ResultLocation.Unbound -> false
+            is ResultLocation.Admitted -> decide(location.executionId, location.pins, reader)
+            is ResultLocation.Bound -> decide(location.binding.executionId, location.binding.pins, reader, location.binding)
+        }
+
+    private fun decide(
+        executionId: UUID,
+        pins: ResultAccessPins,
+        reader: ResultReader,
+        binding: ExecutionResultBinding? = null,
+    ): Boolean = ResultAccess.decide(executionId, pins, reader, sharing, originAuthorizer, binding) == ResultAccessDecision.ALLOWED
+
+    private fun refuse(executionId: UUID): Nothing {
         metrics.resultReuse(ExecutorMetrics.REUSE_DENIED)
         throw DatapipelinesException(
             code = PipelineErrorCodes.Result.EXECUTION_NOT_FOUND,
-            message = "Execution '${binding.executionId}' not found.",
-            details = mapOf("execution_id" to binding.executionId.toString()),
+            message = "Execution '$executionId' not found.",
+            details = mapOf("execution_id" to executionId.toString()),
         )
     }
 
@@ -130,34 +197,25 @@ class ExecutionResults(
         return null
     }
 
-    private fun unreadable(
-        binding: ExecutionResultBinding,
-        cause: Throwable?,
-    ) = DatapipelinesException(
-        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-        message = "The stored result of execution ${binding.executionId} could not be read completely.",
-        details = mapOf("execution_id" to binding.executionId.toString(), "reason" to "content_unreadable"),
-        cause = cause,
-    )
-
-    private companion object {
-        /** Redis drops a key at its own clock: content missing this close to its expiry is expired, not lost. */
-        val EXPIRY_GRACE: Duration = Duration.ofSeconds(1)
-    }
+    private fun unreadable(executionId: UUID) = ResultFailureSanitizer.unavailable(executionId, "content_unreadable")
 }
 
 /** The one access rule for a bound result, shared by the executor (before it binds) and [ExecutionResults]. */
 internal object ResultAccess {
     fun decide(
-        binding: ExecutionResultBinding,
+        executionId: UUID,
+        pins: ResultAccessPins,
         reader: ResultReader,
         sharing: ResultSharingProvider,
+        originAuthorizer: ResultOriginAuthorizer,
+        binding: ExecutionResultBinding? = null,
     ): ResultAccessDecision {
-        val pins = binding.pins
-        val ownRoute = reader.route?.let { pins.audience == ResultAudience.ENDPOINT && it.covers(pins.normalizedRoute) } ?: true
+        val ownRoute = reader.channel != ResultReader.ENDPOINT || reader.route?.matches(pins) == true
         return when {
             pins.workspaceId != reader.workspaceId || !ownRoute -> ResultAccessDecision.DENIED
-            binding.reference is ResultReference.Reusable -> sharing.authorize(binding, reader)
+            originAuthorizer.authorize(pins, reader) != ResultAccessDecision.ALLOWED -> ResultAccessDecision.DENIED
+            binding?.reference is ResultReference.Reusable -> sharing.authorize(binding, reader)
+            pins.policyGranted -> sharing.authorize(executionId, pins, reader)
             else -> ResultAccessDecision.ALLOWED
         }
     }
@@ -170,6 +228,14 @@ internal object ResultAccess {
         principalId = pins.callerId,
         workspaceId = request.workspaceId,
         channel = request.triggeredVia.name.lowercase(),
+        route =
+            if (request.triggeredVia ==
+                ExecutionTrigger.ENDPOINT
+            ) {
+                ResultRouteClaim(pins.normalizedRoute, pins.method, pins.operationId)
+            } else {
+                null
+            },
     )
 }
 

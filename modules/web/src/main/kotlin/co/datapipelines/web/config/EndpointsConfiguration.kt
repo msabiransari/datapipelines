@@ -49,6 +49,7 @@ import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.web.bootstrap.DemoManagedEndpointKey
 import co.datapipelines.web.endpoints.CaptureRecorders
+import co.datapipelines.web.endpoints.EndpointOriginAuthorizer
 import co.datapipelines.web.endpoints.MutationRequestRules
 import co.datapipelines.web.endpoints.PublishedEndpointServeService
 import co.datapipelines.web.endpoints.PublishedExecutionPagingService
@@ -321,6 +322,7 @@ class EndpointsConfiguration {
      * [PublishedExecutionPagingService] for why it is not a mapping of its own.
      */
     @Bean
+    @Suppress("LongParameterList") // composition root for published execution paging
     fun publishedExecutionPagingService(
         executions: ExecutionRepository,
         cursor: ResultCursor,
@@ -329,8 +331,24 @@ class EndpointsConfiguration {
         authorizer: EndpointAuthorizer,
         bindings: EndpointKeyBindingRepository,
         mutationOrigins: PublishedMutationOrigins,
+        registry: EndpointRegistry,
     ): PublishedExecutionPagingService =
-        PublishedExecutionPagingService(executions, cursor, visibility, metadata, authorizer, bindings, mutationOrigins)
+        PublishedExecutionPagingService(executions, cursor, visibility, metadata, authorizer, bindings, mutationOrigins, registry)
+
+    /** Live endpoint authority for result settlement and reading. */
+    @Bean
+    @Suppress("LongParameterList") // composition root for live endpoint authority
+    fun endpointOriginAuthorizer(
+        registry: EndpointRegistry,
+        endpoints: PublishedEndpointRepository,
+        versions: PublishedEndpointVersionRepository,
+        pipelines: PipelineRepository,
+        keys: ApiKeyRepository,
+        grants: EndpointGrants,
+        workspaceLiveness: WorkspaceLiveness,
+        authoring: AuthoringGuard,
+    ): EndpointOriginAuthorizer =
+        EndpointOriginAuthorizer(registry, endpoints, versions, pipelines, keys, grants, workspaceLiveness, authoring)
 
     /** #1039 — the durable reservation + origin store of published mutations (Metadata DB §4.61). */
     @Bean
@@ -480,6 +498,7 @@ class EndpointsConfiguration {
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
         executorMetrics: co.datapipelines.executor.ExecutorMetrics,
         executorConfig: co.datapipelines.executor.ExecutorConfig,
+        originAuthorizer: EndpointOriginAuthorizer,
     ): PublishedEndpointServeService =
         PublishedEndpointServeService(
             registry = registry,
@@ -503,6 +522,7 @@ class EndpointsConfiguration {
             resultRetentionPolicy = resultRetentionPolicy,
             executorMetrics = executorMetrics,
             recordConfirmation = Duration.ofSeconds(executorConfig.lifecycleWriteTimeoutSeconds.toLong()),
+            originAuthorizer = originAuthorizer,
         )
 
     private fun timeoutBounds(properties: EndpointsProperties) =

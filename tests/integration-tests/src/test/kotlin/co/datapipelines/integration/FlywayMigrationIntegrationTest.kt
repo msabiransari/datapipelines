@@ -3017,6 +3017,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_execution_result_references_version",
                 // V30 (177, D11): the credential kind behind an execution — 'user' | 'endpoint' | 'server' | NULL.
                 "chk_executions_executed_by_key_kind",
+                "chk_executions_result_access_json",
                 // #798 (V54) — the semantics projection's floors and tags shape (§4.51), then the namespace's name grammar,
                 // description cap, lifecycle stamps and status (§4.48); `c` < `n` < `r`, so both sort before #778's rows.
                 "chk_lake_column_semantics_field",

@@ -11,6 +11,7 @@ import co.datapipelines.typesystem.TypeMappingWarning
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.core.JacksonException
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.StringRedisTemplate
 import java.sql.ResultSet
@@ -194,18 +195,41 @@ class RedisResultStore(
         }
     }
 
-    @Suppress("ReturnCount")
     override fun describe(
+        reference: ResultReference,
+        firstPageRows: Int?,
+    ): StoredResultView? {
+        val meta = readAndRecheckMeta(reference) ?: return null
+        requireLength(reference.locator, meta)
+        val inlineRows = firstPageRows?.let { config.effectiveLimit(it) } ?: config.pageSizeRows
+        return viewOf(reference, meta, readRows(reference.locator, meta, 0, inlineRows.toLong()))
+    }
+
+    override fun verifyComplete(
         reference: ResultReference,
         firstPageRows: Int?,
     ): StoredResultView? {
         val key = reference.locator
         val meta = readAndRecheckMeta(reference) ?: return null
-        if (rowsLost(key, meta)) return null
+        requireLength(key, meta)
         val inlineRows = firstPageRows?.let { config.effectiveLimit(it) } ?: config.pageSizeRows
-        val firstPage = readRows(key, 0, inlineRows.toLong())
-        if (rowsShort(meta, 0, inlineRows.toLong(), firstPage)) return null
-        return StoredResultView(
+        val firstPage = ArrayList<List<Any?>>(minOf(inlineRows.toLong(), meta.totalRows).toInt())
+        var offset = 0L
+        while (offset < meta.totalRows) {
+            val rows = readRows(key, meta, offset, PUSH_BATCH_ROWS.toLong())
+            firstPage.addAll(rows.take(inlineRows - firstPage.size))
+            offset += rows.size
+        }
+        requireLength(key, meta)
+        return viewOf(reference, meta, firstPage)
+    }
+
+    private fun viewOf(
+        reference: ResultReference,
+        meta: ResultMeta,
+        firstPage: List<List<Any?>>,
+    ): StoredResultView =
+        StoredResultView(
             reference = reference,
             schema = meta.schema,
             firstPage = firstPage,
@@ -215,10 +239,10 @@ class RedisResultStore(
             warnings = meta.warnings,
             ttlSeconds = reportedTtlSeconds(reference, meta),
             writtenAt = meta.writtenAt,
+            fillId = meta.fillId,
+            generations = meta.generations,
         )
-    }
 
-    @Suppress("ReturnCount")
     override fun page(
         reference: ResultReference,
         offset: Long,
@@ -226,11 +250,10 @@ class RedisResultStore(
     ): ResultPage? {
         val key = reference.locator
         val meta = readAndRecheckMeta(reference) ?: return null
-        if (rowsLost(key, meta)) return null
+        requireLength(key, meta)
         val effectiveLimit = config.effectiveLimit(limit)
         val effectiveOffset = offset.coerceAtLeast(0)
-        val rows = readRows(key, effectiveOffset, effectiveLimit.toLong())
-        if (rowsShort(meta, effectiveOffset, effectiveLimit.toLong(), rows)) return null
+        val rows = readRows(key, meta, effectiveOffset, effectiveLimit.toLong())
         return ResultPage(
             schema = meta.schema,
             rows = rows,
@@ -566,53 +589,41 @@ class RedisResultStore(
         return try {
             ExecutorJson.mapper.readValue<ResultMeta>(raw)
         } catch (e: JacksonException) {
-            throw corruptMeta(key, e)
+            throw corruptMeta(e)
         } catch (e: DateTimeParseException) {
-            throw corruptMeta(key, e)
+            throw corruptMeta(e)
         }
     }
 
-    private fun rowsLost(
+    private fun requireLength(
         key: String,
         meta: ResultMeta,
-    ): Boolean = meta.totalRows > 0 && redis.hasKey(rowsKey(key)) != true
+    ) {
+        val actualTotal = redis.opsForList().size(rowsKey(key)) ?: 0L
+        if (actualTotal != meta.totalRows) throw StoredRowIntegrity.unreadable()
+    }
 
-    private fun rowsShort(
-        meta: ResultMeta,
-        offset: Long,
-        limit: Long,
-        read: List<List<Any?>>,
-    ): Boolean = read.size.toLong() < (meta.totalRows - offset).coerceIn(0, limit)
-
-    private fun corruptMeta(
-        key: String,
-        cause: Throwable,
-    ) = DatapipelinesException(
-        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-        message = "The stored result header for '$key' could not be read; treat the result as unavailable.",
-        details = mapOf("key" to key),
-        cause = cause,
-    )
+    private fun corruptMeta(cause: Throwable): DatapipelinesException {
+        LOG.debug("Stored result header could not be read ({})", cause.javaClass.simpleName)
+        return DatapipelinesException(
+            code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+            message = "The stored result header could not be read; treat the result as unavailable.",
+            details = mapOf("reason" to "content_unreadable"),
+        )
+    }
 
     private fun readRows(
         key: String,
+        meta: ResultMeta,
         offset: Long,
         limit: Long,
     ): List<List<Any?>> {
-        val encoded = redis.opsForList().range(rowsKey(key), offset, offset + limit - 1).orEmpty()
-        return try {
-            encoded.map { ExecutorJson.mapper.readValue<List<Any?>>(it) }
-        } catch (e: JacksonException) {
-            throw corruptRows(e)
-        }
+        val end = offset + (limit - 1).coerceAtMost(Long.MAX_VALUE - offset)
+        val encoded = redis.opsForList().range(rowsKey(key), offset, end).orEmpty()
+        val expected = (meta.totalRows - offset).coerceIn(0L, limit)
+        if (encoded.size.toLong() != expected) throw StoredRowIntegrity.unreadable()
+        return encoded.map { StoredRowIntegrity.decode(it, meta.schema) }
     }
-
-    private fun corruptRows(cause: Throwable) =
-        DatapipelinesException(
-            code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-            message = "A stored result row could not be read; treat the result as unavailable.",
-            cause = cause,
-        )
 
     private fun tooLarge(bytes: Long) =
         DatapipelinesException(
@@ -626,12 +637,14 @@ class RedisResultStore(
     private fun storageUnavailable(
         target: WriteTarget,
         cause: DataAccessException,
-    ) = DatapipelinesException(
-        code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-        message = "The result store rejected the caller result${target.forExecution()}: ${cause.message}",
-        details = target.executionDetails(),
-        cause = cause,
-    )
+    ): DatapipelinesException {
+        LOG.debug("Result storage did not confirm the write ({})", cause.javaClass.simpleName)
+        return DatapipelinesException(
+            code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
+            message = "Result storage is unavailable; the caller result could not be stored.",
+            details = target.executionDetails() + ("reason" to "storage_unavailable"),
+        )
+    }
 
     private fun WriteTarget.forExecution(): String =
         (reference as? ResultReference.ExecutionSpecific)?.let { " for execution ${it.executionId}" }.orEmpty()
@@ -676,6 +689,8 @@ class RedisResultStore(
     )
 
     internal companion object {
+        private val LOG = LoggerFactory.getLogger(RedisResultStore::class.java)
+
         /** The stored representation of a fill; part of its identity, so a reader never meets bytes it cannot read. */
         const val FILL_FORMAT_VERSION = 1
         internal const val PUSH_BATCH_ROWS = 500

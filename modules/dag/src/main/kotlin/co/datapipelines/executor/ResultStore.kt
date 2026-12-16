@@ -25,7 +25,7 @@ import java.util.UUID
  * execution id can only mean that execution's own content; a fill other executions may read is written by
  * [materializeFill] and found again only through the execution's binding ([ResultBindings]).
  */
-interface ResultStore {
+interface ResultStore : StoredResultReader {
     /**
      * Drains [resultSet] into the store, checking the size cap **as it goes**, and returns the
      * reference the executor carries onward (§6.4.2).
@@ -118,6 +118,24 @@ interface ResultStore {
         observer: OperationObserver = OperationObserver.NONE,
     ): StoredResult = throw UnsupportedOperationException("this result store holds no reusable fills")
 
+    /** Drops a stored result — used to discard a partial result after an aborted drain. */
+    fun discard(reference: ResultReference)
+
+    /**
+     * Rechecks a stored result against current local retention policy (#1287).
+     * Tightens expiry in place when limits narrowed; deletes and returns false when ineligible or absent.
+     */
+    fun recheckPolicy(reference: ResultReference): Boolean = true
+}
+
+/** Reads stored result content by its exact reference. */
+interface StoredResultReader {
+    /** Verifies complete stored content and returns its initial view at the requested inline page size. */
+    fun verifyComplete(
+        reference: ResultReference,
+        firstPageRows: Int? = null,
+    ): StoredResultView? = describe(reference, firstPageRows)
+
     /**
      * Everything `data_ready` needs, read back **from the stored result** rather than from the
      * ResultSet (§6.4.2): schema, the inline first page, totals, and the expiry.
@@ -148,15 +166,6 @@ interface ResultStore {
         offset: Long,
         limit: Int,
     ): ResultPage?
-
-    /** Drops a stored result — used to discard a partial result after an aborted drain. */
-    fun discard(reference: ResultReference)
-
-    /**
-     * Rechecks a stored result against current local retention policy (#1287).
-     * Tightens expiry in place when limits narrowed; deletes and returns false when ineligible or absent.
-     */
-    fun recheckPolicy(reference: ResultReference): Boolean = true
 }
 
 /**
@@ -197,6 +206,8 @@ data class StoredResultView(
     val ttlSeconds: Long? = null,
     /** When the first row was written, the instant the lifetime is counted from; null for legacy/mocked views. */
     val writtenAt: Instant? = null,
+    internal val fillId: UUID? = null,
+    internal val generations: Map<String, Long>? = null,
 ) {
     /** True when the stored result holds more rows than the inline first page carries. */
     val hasMore: Boolean get() = totalRows > firstPage.size

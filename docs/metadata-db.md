@@ -358,9 +358,11 @@ CREATE TABLE pipeline_executions (
     settlement_pending  BOOLEAN     NOT NULL DEFAULT FALSE, -- V66 (#1035): a child of a shared-transaction family finished its work; the root's terminal write settles it
     result_unavailable  BOOLEAN     NOT NULL DEFAULT FALSE, -- V66 (#1035): SUCCESS whose commit is confirmed but whose caller result was never delivered
     result_reference_required BOOLEAN NOT NULL DEFAULT FALSE, -- V74 (#1288): admitted by a binary that binds results; its result is read ONLY through §4.74, never by its own id
+    result_access_json   JSONB,                       -- V74 (#1288): immutable admission authorization, including the exact endpoint origin
     CONSTRAINT chk_status CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED', 'ABORTED', 'OUTCOME_UNKNOWN')),  -- 'OUTCOME_UNKNOWN' added by V66
     CONSTRAINT chk_triggered_via CHECK (triggered_via IN ('UI', 'REST', 'MCP', 'PIPELINE', 'ENDPOINT', 'SCHEDULE', 'DASHBOARD')),  -- 'PIPELINE' added by V3, 'ENDPOINT' by V11, 'SCHEDULE' by V38, 'DASHBOARD' by V43
     CONSTRAINT chk_executions_executed_by_key_kind CHECK (executed_by_key_kind IS NULL OR executed_by_key_kind IN ('user', 'mcp', 'endpoint', 'server', 'dashboard')),  -- V30; 'mcp' added by V37, 'dashboard' by V45
+    CONSTRAINT chk_executions_result_access_json CHECK (result_access_json IS NULL OR jsonb_typeof(result_access_json) = 'object'),
     CONSTRAINT fk_executions_pipeline_version
         FOREIGN KEY (pipeline_id, pipeline_version)
         REFERENCES pipeline_versions (pipeline_id, version)
@@ -389,6 +391,7 @@ CREATE INDEX idx_executions_settlement_pending ON pipeline_executions(root_execu
 - **Lineage columns (V3).** A PIPELINE node's child execution records `parent_execution_id` + `parent_node_id` (NULL for roots); `root_execution_id` is the top ancestor. The migration backfills `root_execution_id = execution_id` for pre-existing rows and sets it NOT NULL from then on — one indexed query (`idx_executions_root`) returns the whole family and cancellation keys off it, with no NULL special-case anywhere. The repository binds `root_execution_id` as the record's own `execution_id` when the caller leaves it null, so roots never have to repeat their id.
 - **The commit boundary (V66, #1035; [pipeline write transactions design](../../datapipelines-orchestration/design-records/pipeline-write-transactions.md) §3.5/§4).** A family that shares ONE local write transaction settles at one moment, the root's commit. `status` gains **`OUTCOME_UNKNOWN`** — terminal; the commit was attempted and its acknowledgement was lost, so the target may or may not hold the writes and the engine never replays them to find out. `commit_attempted_at` is stamped by an autocommit statement on this table BEFORE the customer commit is called (no metadata transaction is held across customer I/O); `commit_confirmed_at` after the driver confirmed it. The stale sweep ([§8.3](#83-stale-execution-sweep)) reads the pair: confirmed → `SUCCESS` (+ `result_unavailable`), attempted but unconfirmed → `OUTCOME_UNKNOWN`, neither → `ABORTED` `instance_lost` (nothing was ever attempted, so the abort is a fact). `settlement_pending` marks a CHILD of an enrolled family that finished its work: its row stays `RUNNING` (so no reader shows a result for writes that are not durable) until the root's terminal write settles every pending child to the root's final status and error. `result_unavailable` reports a delivery failure after a confirmed commit separately — a transport failure never changes an execution's status. All four are NULL / `FALSE` on every row written before V66 and on every execution that enrolled no transaction. Rolling back: [§7.5](#75-rolling-back-v66-execution-commit-outcomes-1035).
 - **`result_reference_required` (V74, #1288)** is written once, at insert. `FALSE` is every row an older binary admitted: its result, if Redis still has it, is under its own UUID. `TRUE` with no [§4.74](#474-execution_result_references) row means the run did not succeed, or its binding was purged long after expiry — **never** "a legacy row", so no reader falls back to a UUID locator.
+- **`result_access_json` (V74, #1288)** records the original caller, actor, workspace, audience and authority on the execution row at admission. Its endpoint origin includes the concrete normalized path, method, route entity, API version and initiating key ID. Reads use these pins even while the run is pending, after failure, and after retention removes the content reference. Rows admitted by earlier binaries leave this column NULL.
 - **No `result_delivery` column.** Under D9 there is exactly one delivery path (every caller result is materialized in Redis and read through the cursor), so the old `'inline' | 'claim_check'` discriminator describes a fork that no longer exists. `result_row_count` and `result_size_bytes` remain as history/observability facts — they describe a result that is very likely already expired, and they are **not** a claim that the result is still retrievable. Retrievability is a Redis TTL question ([§9](#9-what-is-not-in-this-database)).
 - Both result columns are NULL for pipelines with zero caller nodes (legal under D1 — pure write-back pipelines).
 - `updated_at` is absent by design: the row is inserted on start and receives a terminal UPDATE whose timestamp is `completed_at`; `recordResult` separately fills the result-history columns before or after that UPDATE without changing the completion timestamp ([DAG Executor §10.1](dag-executor.md#101-how-an-emitted-event-becomes-durable-266)).
@@ -2843,7 +2846,7 @@ CREATE TABLE public.execution_result_references (
     workspace_id      UUID        NOT NULL,
     audience          TEXT        NOT NULL,       -- 'workspace' | 'endpoint'
     method            TEXT        NOT NULL,
-    normalized_route  TEXT        NOT NULL,       -- the route PATTERN, never the concrete path
+    normalized_route  TEXT        NOT NULL,       -- the normalized concrete path for a published endpoint
     operation_id      TEXT        NOT NULL,
     operation_version INTEGER     NOT NULL,
     resource_json     JSONB       NOT NULL,       -- the pipeline id, version and body hash that ran
@@ -2862,7 +2865,7 @@ CREATE INDEX idx_execution_result_references_expiry
 **Notes:**
 - **The success and the binding are one statement.** A data-modifying CTE moves the execution from `RUNNING` to `SUCCESS` and inserts this row from what it updated, so neither exists without the other. A caller sees `200`, `pipeline_completed` or `data_ready` only after it committed. The statement applies to a `RUNNING` row, and to one the crash sweep (§8.3) recorded as `instance_lost`: a run that is alive after all corrects that record, as its terminal write always could. A child whose family has not committed yet (§4.6, V66) is bound while it stays `RUNNING`; the root's settlement decides its status.
 - **The locator is constrained, not free text.** An `EXECUTION_SPECIFIC` row names its own execution; a `REUSABLE` row names the fill in `fill_id`. Several executions may name one fill, which is why cancelling or discarding one of them never deletes it.
-- **The pins are the access rule of the stored result.** The result routes, the MCP tools, the pages and the event record compare the reader with this row before they look in Redis ([REST API §7](rest-api.md#7-result-delivery)), so a denial never reveals whether the content is still there.
+- **The pins are the access rule of the stored result.** Readers check current authority against the admission pins in `pipeline_executions.result_access_json` before probing Redis ([REST API §7](rest-api.md#7-result-delivery)). Authorization survives removal of the content reference.
 - **`expires_at` may pass while the row stays.** The content goes at its expiry; the row goes with the retention step of [§8.1](#81-execution-event-cleanup).
 
 ## 5. Index Strategy Summary
@@ -3538,12 +3541,12 @@ No down migration is shipped. Content an execution owns alone keeps the key and 
 
 1. **Stop new shared content.** Close admission for the operations that may share and let running ones finish. The shipped configuration shares nothing, so there this step is already done.
 2. **Drain what exists.** Wait until `SELECT count(*) FROM public.execution_result_references WHERE kind = 'REUSABLE' AND expires_at > now()` returns `0`. Never start an older binary while it does not: those executions would answer `410` although their content is alive.
-3. **Start the older binary.** It ignores the table and the marker; its inserts take the marker's default `FALSE`, so a newer binary later reads them as the legacy rows they are.
+3. **Start the older binary.** Its inserts use the marker's default `FALSE` and leave the admission pins NULL, which allows a newer binary to read their results by execution ID.
 4. **Remove the schema only if the newer binary will not return:**
 
 ```sql
 DROP TABLE public.execution_result_references;
-ALTER TABLE public.pipeline_executions DROP COLUMN result_reference_required;
+ALTER TABLE public.pipeline_executions DROP COLUMN result_access_json, DROP COLUMN result_reference_required;
 DELETE FROM public.flyway_schema_history WHERE version = '74';
 ```
 

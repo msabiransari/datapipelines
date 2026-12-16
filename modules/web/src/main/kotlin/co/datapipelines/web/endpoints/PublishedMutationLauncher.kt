@@ -362,7 +362,7 @@ class PublishedMutationLauncher(
                 idempotencyKey = null,
                 resolvedResultRetention = resolvedResultRetention,
                 // The reservation's version: a takeover runs the original admission, not the API's current one.
-                resultAccess = endpointResultAccess(endpoint, reservation.apiVersion, principal),
+                resultAccess = endpointResultAccess(endpoint, reservation.businessPath, reservation.apiVersion, principal),
             )
         }
     }

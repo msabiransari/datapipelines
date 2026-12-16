@@ -127,9 +127,7 @@ class ResultCursor(
      * line per row, big integers and decimals in their wire-string form. Values arrive from the store already
      * wire-encoded, so rendering is quoting, not conversion.
      *
-     * Everything that can refuse is asked here, before the first byte (#1288): the first chunk is read, and when there
-     * are more, the last row, whose position proves that none is missing. So an expired or unreadable result answers
-     * with its own status instead of a broken `200`.
+     * Every stored row is verified before committing the response, so earlier damage receives the corresponding HTTP error.
      *
      * From then on the response streams chunk by chunk and its status is committed: a result whose TTL elapses
      * **mid-download** (fixed expiry, §7.4 — reads never extend it) surfaces as a broken stream, not a retroactive 410.
@@ -138,8 +136,10 @@ class ResultCursor(
     fun openCsv(readable: ReadableResult): CsvDownload {
         // Zero-caller: an empty 200 body.
         if (readable.record.resultRowCount == null) return CsvDownload { }
+        if (results.verifyComplete(readable.record.executionId, readable.reader) == null) {
+            throw ApiErrors.resultExpired(readable.record.executionId.toString())
+        }
         val first = csvPage(readable, 0L, resultConfig.pageMaxRows)
-        if (first.hasMore) csvPage(readable, first.totalRows - 1, 1)
         return CsvDownload { out -> writeCsv(readable, first, out) }
     }
 
@@ -151,16 +151,23 @@ class ResultCursor(
         val writer = OutputStreamWriter(out, StandardCharsets.UTF_8)
         // Column names are server-generated identifiers, not cell data — quote only.
         writer.write(first.schema.joinToString(",") { if (needsQuoting(it.name)) "\"${it.name}\"" else it.name } + "\n")
-        var page = first
+        var page = csvPage(readable, 0L, resultConfig.pageMaxRows)
+        var writtenRows = 0L
         while (true) {
+            val sameDataset = page.totalRows == first.totalRows && page.schema == first.schema
+            val expectedRows = (first.totalRows - writtenRows).coerceIn(0L, resultConfig.pageMaxRows.toLong())
+            if (!sameDataset || page.offset != writtenRows || page.rows.size.toLong() != expectedRows) {
+                throw ApiErrors.resultUnreadable(readable.record.executionId.toString())
+            }
             page.rows.forEach { row ->
                 writer.write(row.mapIndexed { i, value -> csvField(value, page.schema[i]) }.joinToString(",") + "\n")
             }
+            writtenRows += page.rows.size
             writer.flush()
             if (!page.hasMore) break
-            if (page.rows.isEmpty()) throw ApiErrors.resultUnreadable(readable.record.executionId.toString())
-            page = csvPage(readable, page.offset + page.rows.size, resultConfig.pageMaxRows)
+            page = csvPage(readable, writtenRows, resultConfig.pageMaxRows)
         }
+        if (writtenRows != first.totalRows) throw ApiErrors.resultUnreadable(readable.record.executionId.toString())
         metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_HIT)
     }
 

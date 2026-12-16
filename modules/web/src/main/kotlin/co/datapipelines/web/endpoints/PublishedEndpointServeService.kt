@@ -21,6 +21,7 @@ import co.datapipelines.executor.ExecutionResult
 import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessPins
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultReader
 import co.datapipelines.executor.ResultUrlFactory
@@ -149,6 +150,7 @@ class PublishedEndpointServeService(
      * run: the lifecycle write's own bound, past which the row is unconfirmed.
      */
     private val recordConfirmation: Duration = DEFAULT_RECORD_CONFIRMATION,
+    private val originAuthorizer: EndpointOriginAuthorizer? = null,
 ) {
     private val log = LoggerFactory.getLogger(PublishedEndpointServeService::class.java)
 
@@ -228,6 +230,14 @@ class PublishedEndpointServeService(
     ): Outcome {
         val matched = registry.matcher().match(path, EndpointMethod.GET) ?: return notFound()
         val endpoint = matched.endpoint
+        if (registry
+                .matcher()
+                .matchAll(path, EndpointMethod.GET)
+                .singleOrNull()
+                ?.id != endpoint.id
+        ) {
+            return notFound()
+        }
         // §5.6 / D15 — BEFORE the pipeline is resolved: nothing about a deactivated
         // workspace's endpoint is read, and the body is the unmatched path's, byte for byte.
         if (!workspaceLiveness.isActive(endpoint.workspaceId)) return notFound()
@@ -471,6 +481,7 @@ class PublishedEndpointServeService(
 
     @Suppress("LongParameterList")
     private fun buildEndpointRequest(
+        path: String,
         endpoint: PublishedEndpoint,
         pointed: Pointed,
         principal: AuthenticatedPrincipal,
@@ -501,7 +512,7 @@ class PublishedEndpointServeService(
             executionId = executionId,
             readOnly = true,
             resolvedResultRetention = resolvedRetention,
-            resultAccess = endpointResultAccess(endpoint, pointed.api.version, principal),
+            resultAccess = endpointResultAccess(endpoint, path, pointed.api.version, principal),
         )
     }
 
@@ -537,7 +548,7 @@ class PublishedEndpointServeService(
                 is EndpointRetentionResolution.Refused -> return retention.outcome
             }
         val executionId = UUID.randomUUID()
-        val request = buildEndpointRequest(endpoint, pointed, principal, validated, executionId, resolvedRetention)
+        val request = buildEndpointRequest(path, endpoint, pointed, principal, validated, executionId, resolvedRetention)
 
         // #1288: the run starts only on a committed RUNNING row, and a `202` names an execution only once that row exists.
         val recorded = CompletableDeferred<Unit>()
@@ -554,49 +565,19 @@ class PublishedEndpointServeService(
         // (AuditEventSink has no update), same event, `outcome` telling them apart.
         auditServe(endpoint, principal, executionId, OUTCOME_STARTED)
 
-        val waited: Waited =
-            runBlocking {
-                try {
-                    val awaited = awaitRun(deferred, recorded, timeout.seconds)
-                    // Cancels the AWAIT, never the run: the Deferred is owned by `scope`. `Running`
-                    // is the 202 branch — the execution continues without us.
-                    val observed =
-                        when {
-                            awaited is Waited.Running -> OUTCOME_ACCEPTED
-                            awaited !is Waited.Finished -> OUTCOME_FAILED
-                            awaited.result.status == ExecutionStatus.SUCCESS -> OUTCOME_COMPLETED
-                            else -> OUTCOME_FAILED
-                        }
-                    // The terminal write is THIS method's to make, and it must survive the
-                    // awaiting coroutine being cancelled out from under it — a cleanup on an
-                    // already-cancelled job is silently skipped unless it runs NonCancellable.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, observed)
-                    }
-                    awaited
-                } catch (e: CancellationException) {
-                    // The wait was cancelled from outside; the execution itself continues, so
-                    // `accepted` is the truthful terminal even though no answer went out.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, OUTCOME_ACCEPTED)
-                    }
-                    throw e
-                } catch (
-                    // The Deferred may fail with anything the run's coroutine threw; the
-                    // terminal audit row must name it FAILED whichever exception type it is.
-                    @Suppress("TooGenericExceptionCaught") e: Throwable,
-                ) {
-                    // The await died of something else (the run crashed the coroutine): the
-                    // execution is over and it did not succeed.
-                    withContext(NonCancellable) {
-                        auditServe(endpoint, principal, executionId, OUTCOME_FAILED)
-                    }
-                    throw e
-                }
+        val pins = requireNotNull(request.resultAccess)
+        val waited =
+            try {
+                runBlocking { awaitAndAudit(deferred, recorded, timeout.seconds, endpoint, principal, executionId) }
+            } catch (failure: DatapipelinesException) {
+                deliveryRefusal(pins)?.let { return it }
+                throw failure
             }
+        deliveryRefusal(pins)?.let { return it }
         return when (waited) {
             is Waited.Finished -> {
-                served(waited.result, ResultReaders.endpoint(principal, path), validated, resolvedRetention)
+                val reader = ResultReaders.endpoint(principal, path, EndpointMethod.GET, pins.operationId)
+                served(waited.result, reader, validated, resolvedRetention)
             }
 
             Waited.Running -> {
@@ -608,6 +589,68 @@ class PublishedEndpointServeService(
             }
         }
     }
+
+    private fun deliveryRefusal(pins: ResultAccessPins): Outcome.Refused? =
+        when (originAuthorizer?.refusal(pins)) {
+            EndpointOriginAuthorizer.Refusal.ORIGIN_UNAVAILABLE -> {
+                notFound()
+            }
+
+            EndpointOriginAuthorizer.Refusal.KEY_NOT_BOUND -> {
+                Outcome.Refused(HTTP_FORBIDDEN, PipelineErrorCodes.Endpoint.KEY_NOT_BOUND, "The endpoint credential no longer has access.")
+            }
+
+            null -> {
+                null
+            }
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun awaitAndAudit(
+        deferred: Deferred<ExecutionResult>,
+        recorded: CompletableDeferred<Unit>,
+        timeout: kotlin.time.Duration,
+        endpoint: PublishedEndpoint,
+        principal: AuthenticatedPrincipal,
+        executionId: UUID,
+    ): Waited =
+        try {
+            val awaited = awaitRun(deferred, recorded, timeout)
+            // Cancels the AWAIT, never the run: the Deferred is owned by `scope`. `Running`
+            // is the 202 branch — the execution continues without us.
+            val observed =
+                when {
+                    awaited is Waited.Running -> OUTCOME_ACCEPTED
+                    awaited !is Waited.Finished -> OUTCOME_FAILED
+                    awaited.result.status == ExecutionStatus.SUCCESS -> OUTCOME_COMPLETED
+                    else -> OUTCOME_FAILED
+                }
+            // The terminal write is THIS method's to make, and it must survive the
+            // awaiting coroutine being cancelled out from under it — a cleanup on an
+            // already-cancelled job is silently skipped unless it runs NonCancellable.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, observed)
+            }
+            awaited
+        } catch (e: CancellationException) {
+            // The wait was cancelled from outside; the execution itself continues, so
+            // `accepted` is the truthful terminal even though no answer went out.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, OUTCOME_ACCEPTED)
+            }
+            throw e
+        } catch (
+            // The Deferred may fail with anything the run's coroutine threw; the
+            // terminal audit row must name it FAILED whichever exception type it is.
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            // The await died of something else (the run crashed the coroutine): the
+            // execution is over and it did not succeed.
+            withContext(NonCancellable) {
+                auditServe(endpoint, principal, executionId, OUTCOME_FAILED)
+            }
+            throw e
+        }
 
     /** What the bounded wait saw. */
     private sealed interface Waited {

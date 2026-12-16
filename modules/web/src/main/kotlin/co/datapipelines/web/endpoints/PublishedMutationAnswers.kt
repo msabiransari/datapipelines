@@ -112,7 +112,7 @@ class PublishedMutationAnswers(
             )
         }
         return try {
-            val reader = ResultReaders.endpoint(caller, reservation.businessPath)
+            val reader = ResultReaders.endpoint(caller, reservation.businessPath, reservation.method, "endpoint:${reservation.endpointId}")
             val view = results.describe(id, reader) ?: return expired(reservation)
             val page = results.page(id, reader, 0, pageRows) ?: return expired(reservation)
             Outcome.Served(

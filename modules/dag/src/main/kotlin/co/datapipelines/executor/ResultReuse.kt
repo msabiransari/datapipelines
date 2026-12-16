@@ -12,6 +12,10 @@ internal class ReusePlan(
 ) {
     /** A fresh fill: the id is minted per attempt, so two attempts never write the same keys. */
     fun newFill(): ReusableFillWrite = ReusableFillWrite(ResultReference.Reusable(digest, UUID.randomUUID()), retention, grant.generations)
+
+    fun hasSameAuthorityAs(admitted: ReusePlan): Boolean =
+        grant.pins == admitted.grant.pins &&
+            grant.identity.filterKeys { it != "eviction_generation" } == admitted.grant.identity.filterKeys { it != "eviction_generation" }
 }
 
 /**
@@ -37,7 +41,7 @@ internal class ResultReusePlanner(
         val dependencies = sharing.dependencies.resolve(request) ?: return null
         return try {
             val fields = ResultIdentityFields.assemble(request, values, context.callerSupplied, grant, dependencies)
-            ReusePlan(grant, ResultIdentityEncoder.digest(fields), retention)
+            ReusePlan(grant.copy(pins = grant.pins.copy(policyGranted = true)), ResultIdentityEncoder.digest(fields), retention)
         } catch (_: UnsupportedIdentityValueException) {
             null
         }

@@ -30,6 +30,8 @@ class ExecutionResultsTest {
     private val executionId = UUID.randomUUID()
     private val fill = ResultReference.Reusable(ResultDigest("0f".repeat(32)), UUID.randomUUID())
     private val reader = ResultReader(caller, workspace, ResultReader.REST)
+    private val origin = ResultRouteClaim("/orders/1", "GET", "endpoint:1")
+    private val endpointReader = reader.copy(channel = ResultReader.ENDPOINT, route = origin)
     private val results = results()
 
     private fun results(config: ResultConfig = ResultConfig()) =
@@ -53,7 +55,7 @@ class ExecutionResultsTest {
         val denials =
             mapOf<String, () -> ResultReader>(
                 "another workspace" to { reader.copy(workspaceId = UUID.randomUUID()) },
-                "another route" to { reader.copy(route = ResultRouteClaim { false }) },
+                "another route" to { endpointReader.copy(route = origin.copy(normalizedRoute = "/orders/2")) },
                 "the sharing policy" to {
                     policy.decision = ResultAccessDecision.DENIED
                     reader
@@ -82,14 +84,35 @@ class ExecutionResultsTest {
     }
 
     @Test
-    fun `a route claim has to cover the pinned pattern, and never opens a workspace run`() {
+    fun `a route claim has to match the concrete path, method and operation on an endpoint run`() {
         bound(ResultReference.ExecutionSpecific(executionId))
-        results.requireAuthorized(executionId, reader.copy(route = ResultRouteClaim { it == "/orders/{id}" }))
+        results.requireAuthorized(executionId, endpointReader)
+
+        listOf(origin.copy(method = "POST"), origin.copy(operationId = "endpoint:2"), origin.copy(operationId = null)).forEach {
+            shouldThrow<DatapipelinesException> { results.requireAuthorized(executionId, endpointReader.copy(route = it)) }
+                .code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        }
 
         bound(ResultReference.ExecutionSpecific(executionId), audience = ResultAudience.WORKSPACE)
         shouldThrow<DatapipelinesException> {
-            results.requireAuthorized(executionId, reader.copy(route = ResultRouteClaim { true }))
+            results.requireAuthorized(executionId, endpointReader)
         }
+    }
+
+    @Test
+    fun `admission pins authorize even when content has not been bound or was pruned`() {
+        every { bindings.locate(executionId) } returns
+            ResultLocation.Admitted(
+                executionId,
+                ResultAccessPins(caller, caller, workspace, ResultAudience.ENDPOINT, "GET", "/orders/1", "endpoint:1", 1),
+                referenceRequired = true,
+            )
+        results.requireAuthorized(executionId, endpointReader)
+        results.describe(executionId, endpointReader).shouldBeNull()
+        shouldThrow<DatapipelinesException> {
+            results.describe(executionId, endpointReader.copy(route = origin.copy(normalizedRoute = "/orders/2")))
+        }.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        verify(exactly = 0) { store.describe(any(), any()) }
     }
 
     @Test
@@ -122,10 +145,11 @@ class ExecutionResultsTest {
     }
 
     @Test
-    fun `content the policy removed early is an expiry, not a fault`() {
+    fun `missing content one millisecond before expiry is unavailable unless policy removed it`() {
         every { store.page(any(), any(), any()) } returns null
-        bound(fill, now.plusMillis(900))
-        results.page(executionId, reader, 0, 10).shouldBeNull()
+        bound(fill, now.plusMillis(1))
+        shouldThrow<DatapipelinesException> { results.page(executionId, reader, 0, 10) }
+            .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
 
         // The profile is no longer offered, so the cleanup deleted the bytes before their recorded expiry.
         bound(fill, now.plusSeconds(600), profile = ResultRetentionProfile.EXTENDED)
@@ -143,7 +167,7 @@ class ExecutionResultsTest {
                 ExecutionResultBinding(
                     executionId = executionId,
                     reference = reference,
-                    pins = ResultAccessPins(caller, caller, workspace, audience, "GET", "/orders/{id}", "endpoint:1", 1),
+                    pins = ResultAccessPins(caller, caller, workspace, audience, "GET", "/orders/1", "endpoint:1", 1),
                     resource = PinnedResource(UUID.randomUUID(), 1),
                     attribution = ResultAttribution("ENDPOINT", profile = profile, pipelineName = "reports/x", writtenAt = now),
                     expiresAt = expiresAt,

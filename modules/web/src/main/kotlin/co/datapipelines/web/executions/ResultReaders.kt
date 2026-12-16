@@ -1,5 +1,6 @@
 package co.datapipelines.web.executions
 
+import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointPath
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.executor.ResultReader
@@ -14,15 +15,16 @@ object ResultReaders {
     fun screen(principal: AuthenticatedPrincipal): ResultReader = of(principal, ResultReader.SCREEN)
 
     /**
-     * A published endpoint's caller. [businessPath] is the path the read came in under: the run's own route pin has to
-     * cover it, so a key bound to two endpoints cannot read one's run under the other's path.
+     * A published caller's concrete path, method and the operation resolved by that surface.
      */
     fun endpoint(
         principal: AuthenticatedPrincipal,
         businessPath: String,
+        method: EndpointMethod,
+        operationId: String?,
     ): ResultReader =
         of(principal, ResultReader.ENDPOINT)
-            .copy(route = ResultRouteClaim { pattern -> EndpointPath.covers(pattern, businessPath) })
+            .copy(route = ResultRouteClaim(EndpointPath.normalize(businessPath), method.name, operationId))
 
     private fun of(
         principal: AuthenticatedPrincipal,
