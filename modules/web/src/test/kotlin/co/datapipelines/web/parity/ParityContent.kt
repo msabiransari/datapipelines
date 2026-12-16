@@ -169,12 +169,13 @@ internal class ParityContent(
         nodes: String,
         callerOutput: String? = null,
         bodyName: String = name,
+        parameters: String = "{}",
     ) {
         val body =
             PipelineSerializer().write(
                 PipelineDeserializer().readOrThrow(
-                    """{"schema_version":1,"name":"$bodyName","display_name":"$name","description":"v$version","parameters":{},""" +
-                        """"settings":{"tempdb":{"engine":"H2","config":{}}},"nodes":$nodes}""",
+                    """{"schema_version":1,"name":"$bodyName","display_name":"$name","description":"v$version",""" +
+                        """"parameters":$parameters,"settings":{"tempdb":{"engine":"H2","config":{}}},"nodes":$nodes}""",
                 ),
             )
         jdbc.update(

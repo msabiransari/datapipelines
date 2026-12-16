@@ -40,6 +40,7 @@ internal class ParityScenario(
         record("listing_before", listing())
         refusedPresses()
         record("press", press(EVERYTHING))
+        record("press_lookup", press(Ticked(dashboards = listOf("$ROOT/people_board"))))
         record("pushed_steps", scene.target.steps.toList())
         record("target_inventory_after", inventory(target))
         record("listing_after", listing())
@@ -219,7 +220,7 @@ internal class ParityScenario(
                 templates = listOf("a.ftl", "b.ftl", "read.sql", "shape.jsonata", "body.jsonata").map { "$ROOT/$it" },
                 parameterSets = listOf("$ROOT/region"),
                 pipelines = listOf("$ROOT/orders", "$ROOT/parent"),
-                visualizations = listOf("$ROOT/bars"),
+                visualizations = listOf("$ROOT/bars", "$ROOT/scaled"),
                 dashboards = listOf("$ROOT/board"),
                 endpoints = listOf("/parity/v1/orders", "POST /parity/v1/orders"),
             )

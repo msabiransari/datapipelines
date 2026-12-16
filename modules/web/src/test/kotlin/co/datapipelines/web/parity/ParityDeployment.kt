@@ -19,6 +19,7 @@ import co.datapipelines.web.config.ParametersConfiguration
 import co.datapipelines.web.config.PromotionConfiguration
 import co.datapipelines.web.config.ScriptConfiguration
 import co.datapipelines.web.config.VisualizationConfiguration
+import co.datapipelines.web.dashboards.LookupConfiguration
 import co.datapipelines.web.lake.LakeReferenceConfiguration
 import co.datapipelines.web.pipelines.PipelineLifecycleConfiguration
 import co.datapipelines.web.release.ReleaseConfiguration
@@ -153,6 +154,7 @@ internal class ParityDeployment(
                 ChecksConfiguration::class.java,
                 OrgConfiguration::class.java,
                 LakeReferenceConfiguration::class.java,
+                LookupConfiguration::class.java,
                 ReleaseConfiguration::class.java,
                 DependencyGraphNonArtifactConfiguration::class.java,
                 PromotionConfiguration::class.java,

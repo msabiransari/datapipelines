@@ -14,8 +14,11 @@ import java.util.UUID
  * - `region`: a parameter set with a constant release and one whose selector runs on a datasource;
  * - `orders`: three releases, two pinned templates, a recorded `caller_output`; `renamed`: a release bearing another name;
  * - `unrunnable`: a set whose selector fails where it is received;
- * - `bars`, `board`: a chart, and a dashboard pinning a set, a pipeline and the chart;
- * - `GET` and `POST` of one path; `loop_a`/`loop_b`: two templates importing each other; `lake`: a pipeline reading a lake table.
+ * - `bars`, `scaled`, `board`: a chart, one that pins a script template, and a dashboard pinning a set, a pipeline and the
+ *   chart; `people_board`: a dashboard with an end-user lookup, whose template it pins too;
+ * - `own_orders`: a pipeline that reads the end user, the source of `people_board`;
+ * - `GET` and `POST` of one path, and a route today's grammar refuses;
+ * - `loop_a`/`loop_b`: two templates importing each other; `lake`: a pipeline reading a lake table.
  */
 internal class ParityScene : AutoCloseable {
     private val receiver = ParityDeployment("uat", PromotionProperties(serverKey = KEY), authoring = false)
@@ -59,6 +62,9 @@ internal class ParityScene : AutoCloseable {
         content.template(SOURCE, "$ROOT/shape.jsonata", 1, SHAPE_BODY, script = SHAPE)
         content.template(SOURCE, "$ROOT/body.jsonata", 1, BODY_KEYS, script = BODY)
         content.template(SOURCE, "$ROOT/fraction.jsonata", 1, SHAPE_BODY, script = shape("3.10"))
+        content.template(SOURCE, "$ROOT/scaled.jsonata", 1, SCALED_BODY, script = SCALED)
+        content.template(SOURCE, "$ROOT/match.sql", 1, "<#macro search>:search</#macro>", library = true)
+        content.template(SOURCE, "$ROOT/people.sql", 1, PEOPLE, imports = listOf("$ROOT/match.sql" to 1))
         content.implementedFact(SOURCE, "$ROOT/shape.jsonata", 1)
         content.template(SOURCE, "$ROOT/loop_a.ftl", 1, "<#macro x></#macro>", library = true, imports = listOf("$ROOT/loop_b.ftl" to 1))
         content.template(SOURCE, "$ROOT/loop_b.ftl", 1, "<#macro y></#macro>", library = true, imports = listOf("$ROOT/loop_a.ftl" to 1))
@@ -81,15 +87,19 @@ internal class ParityScene : AutoCloseable {
         content.pipeline(SOURCE, "$ROOT/orders", 1, read("$ROOT/read.sql", 1), COLUMNS)
         content.pipeline(SOURCE, "$ROOT/orders", 2, read("$ROOT/read.sql", 1), COLUMNS)
         content.pipeline(SOURCE, "$ROOT/orders", 3, read("$ROOT/read.sql", 2), COLUMNS)
+        content.pipeline(SOURCE, "$ROOT/own_orders", 1, read("$ROOT/read.sql", 1), COLUMNS, parameters = END_USER)
         content.pipeline(SOURCE, "$ROOT/renamed", 1, read("$ROOT/read.sql", 2), bodyName = "$ROOT/before")
         content.pipeline(SOURCE, "$ROOT/parent", 1, child("$ROOT/orders", 2))
         content.pipeline(SOURCE, "$ROOT/of_renamed", 1, child("$ROOT/renamed", 1))
         content.pipeline(SOURCE, "$ROOT/lake", 1, read("$ROOT/read.sql", 2))
         content.lakeReference(SOURCE, "$ROOT/lake", "$ROOT/read.sql")
         content.visualization(SOURCE, "$ROOT/bars", 1, CHART)
+        content.visualization(SOURCE, "$ROOT/scaled", 1, SCALED_CHART)
         content.dashboard(SOURCE, "$ROOT/board", 1, BOARD)
+        content.dashboard(SOURCE, "$ROOT/people_board", 1, PEOPLE_BOARD)
         content.endpoint(SOURCE, "GET" to "/parity/v1/orders", "$ROOT/orders")
         content.endpoint(SOURCE, "POST" to "/parity/v1/orders", "$ROOT/orders")
+        content.endpoint(SOURCE, "GET" to "/legacy", "$ROOT/orders")
     }
 
     override fun close() {
@@ -144,6 +154,35 @@ internal class ParityScene : AutoCloseable {
                                    "inputs":{"revenue":{"source":"rows"}}}],
                 "layout":{"grid":[{"name":"chart","x":0,"y":0,"w":6,"h":4}]}}"""
 
+        /** [CHART] over a script template's output, which the release pins. */
+        private val SCALED_CHART =
+            CHART
+                .replace(
+                    "\"config\":",
+                    "\"transform\":{\"template\":{\"name\":\"$ROOT/scaled.jsonata\",\"version\":1}," +
+                        "\"inputs\":{\"rows\":\"revenue\"}},\"config\":",
+                )
+
+        /** [BOARD] with a search for its end user, whose template it pins: the target prepares the lookup before it saves. */
+        private val PEOPLE_BOARD =
+            BOARD.replace("$ROOT/orders", "$ROOT/own_orders").dropLast(1) +
+                ",\"end_user_lookup\":{\"template\":{\"id\":\"$ROOT/people.sql\",\"version\":1}," +
+                "\"datasource\":\"${ParityContent.DATASOURCE}\"}}"
+        private const val END_USER = """{"end_user_id":{"type":"STRING","required":true}}"""
+        private const val PEOPLE =
+            "SELECT v AS \"value\", d AS \"display_value\" FROM regions" +
+                " WHERE <@lib.search/> IS NOT NULL ORDER BY v"
+        private const val SCALED_BODY = """[ inputs.rows.{ "month": month, "amount": amount * 2 } ]"""
+        private val SCALED =
+            ParityContent.ScriptColumns(
+                contract =
+                    """{"mode":"table","inputs":{"rows":{"kind":"table","columns":[{"name":"month","type":"DATE"},
+                       {"name":"amount","type":"DECIMAL","precision":12,"scale":2}]}},
+                       "output":{"kind":"table","columns":[{"name":"month","type":"DATE"},
+                       {"name":"amount","type":"DECIMAL","precision":12,"scale":2}]}}""",
+                invariants = "[]",
+                tests = """[{"name":"empty","input":{"inputs":{"rows":[]}},"expect":{"output":[]}}]""",
+            )
         private const val BODY_KEYS = "\$join(\$keys(inputs.order), ',')"
         private const val SHAPE_BODY = """[ inputs.days.{ "day": day, "rainy": precipitation_mm >= 2.5 } ]"""
         private val SHAPE = shape("3.5")
