@@ -206,7 +206,7 @@ class MetadataLoginGuardIntegrationTest {
         const val FAR = "guard_far"
         const val BEFORE_SPLIT = 69
         const val SPLIT = 70
-        const val LATEST = 73
+        const val LATEST = 74
         const val DEFAULT_PRIVILEGE_PREFIX =
             "the migration login's default privileges name a role the runtime login is a member of " +
                 "(revoke the default privilege or the membership): "

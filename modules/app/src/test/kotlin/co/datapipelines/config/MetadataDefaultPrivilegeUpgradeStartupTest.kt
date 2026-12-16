@@ -491,7 +491,7 @@ class MetadataDefaultPrivilegeUpgradeStartupTest {
         const val FAR = "defacl_upgrade_far"
         const val BEFORE_SPLIT = 69
         const val SPLIT = 70
-        const val LATEST = 73
+        const val LATEST = 74
         const val INSUFFICIENT_PRIVILEGE = "42501"
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000055"
         const val LEGACY_NAME = "legacy_defacl"
