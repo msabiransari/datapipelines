@@ -612,27 +612,26 @@ class ResultFillCoordinationIntegrationTest {
     // ------------------------------------------------------------ deadlines (round 2, C4)
 
     @Test
-    fun `an execution that reaches its deadline while it waits has timed out, whoever computes`() =
+    fun `an execution that reaches its deadline while it waits has timed out, whichever timer notices first`() =
         runBlocking<Unit> {
-            val short = CONFIG.copy(executionTimeoutSeconds = 2)
-            val work = HeldComputation()
-            val (a, b) = server(work, short) to server(work, short)
-            val first = a.start()
-            eventually(WAIT) { work.started.get() shouldBe 1 }
-            val second = b.start()
-            joined(second)
+            // The run's own timer starts after its admission. Behind a slow start the wait is over a second before that
+            // timer fires, and the second caller meets a computation past its deadline; otherwise they race.
+            listOf(0L, 1_000L).forEach { slowStart ->
+                withClue("start delayed by $slowStart ms") {
+                    installation.reset()
+                    val short = CONFIG.copy(executionTimeoutSeconds = 2)
+                    val work = HeldComputation()
+                    val (a, b) = server(work, short) to server(work, short)
+                    a.slowStartMs = slowStart
+                    val first = a.start()
+                    eventually(WAIT) { work.started.get() shouldBe 1 }
+                    val second = b.start()
+                    joined(second)
 
-            listOf(first, second).forEach { call ->
-                shouldThrow<PipelineTimeoutException> { call.await() }.code shouldBe PipelineErrorCodes.Execution.TIMEOUT
-                installation.status(call.id) shouldBe "FAILED"
-                installation.waiter(call.id) shouldBe "FAILED"
-                installation.strings("SELECT failure_code FROM result_waiters WHERE execution_id = '${call.id}'") shouldContainExactly
-                    listOf(PipelineErrorCodes.Execution.TIMEOUT)
-                installation.strings(
-                    "SELECT error_json->>'code' FROM pipeline_executions WHERE execution_id = '${call.id}'",
-                ) shouldContainExactly listOf(PipelineErrorCodes.Execution.TIMEOUT)
+                    listOf(first, second).forEach { timedOut(it) }
+                    work.open()
+                }
             }
-            work.open()
         }
 
     @Test
@@ -716,6 +715,17 @@ class ResultFillCoordinationIntegrationTest {
         }
 
     // ------------------------------------------------------------ helpers
+
+    private suspend fun timedOut(call: Call) {
+        val timeout = PipelineErrorCodes.Execution.TIMEOUT
+        shouldThrow<PipelineTimeoutException> { call.await() }.code shouldBe timeout
+        installation.status(call.id) shouldBe "FAILED"
+        installation.waiter(call.id) shouldBe "FAILED"
+        installation.strings("SELECT failure_code FROM result_waiters WHERE execution_id = '${call.id}'") shouldContainExactly
+            listOf(timeout)
+        installation.strings("SELECT error_json->>'code' FROM pipeline_executions WHERE execution_id = '${call.id}'") shouldContainExactly
+            listOf(timeout)
+    }
 
     /** The row of a running execution that is like [donor]'s and waits for nothing. */
     private fun parentLike(donor: UUID): UUID {

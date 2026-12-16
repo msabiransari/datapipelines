@@ -10,6 +10,7 @@ import co.datapipelines.templates.TemplateEngine
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.delay
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -186,6 +187,10 @@ class FillInstance(
     val sweeper =
         StaleExecutionSweeper(installation.executions, Duration.ofMinutes(60), Duration.ofSeconds(config.heartbeatSeconds), null, recovery)
 
+    /** How long an execution of this server takes between its admission and its work, as behind a slow database. */
+    @Volatile
+    var slowStartMs = 0L
+
     private val harness =
         ExecutorHarness(
             templateEngine =
@@ -196,7 +201,7 @@ class FillInstance(
             metrics = metrics,
             resultRetentionPolicy = ResultRetentionPolicy(config.result, installation.clock),
             resultBudgetTracker = executorBudget,
-            emitterOver = { RowEmitter(installation.userId, executions, it) },
+            emitterOver = { RowEmitter(installation.userId, executions, it) { slowStartMs } },
             resultBindings = resultBindings ?: bindings,
             resultSharing = ResultSharing(installation.policy, { ReuseFixtures.DEPENDENCIES }, coordinator),
         )
@@ -235,6 +240,7 @@ class RowEmitter(
     user: UUID,
     rows: ExecutionRepository,
     recording: EventEmitter,
+    private val startDelayMs: () -> Long = { 0L },
 ) : EventEmitter {
     private val userId = user
     private val executions = rows
@@ -248,6 +254,7 @@ class RowEmitter(
             is ExecutionAborted -> complete(event.executionId, ExecutionStatus.ABORTED, event.abortedAt)
             else -> Unit
         }
+        if (event is ExecutionStarted) delay(startDelayMs())
         next.emit(event)
     }
 
