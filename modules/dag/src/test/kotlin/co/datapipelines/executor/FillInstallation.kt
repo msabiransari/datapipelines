@@ -80,7 +80,18 @@ class FillInstallation(
         budgetTracker: ResultBudgetTracker = tracker,
         resultBindings: ResultBindings? = null,
         database: NamedParameterJdbcTemplate = jdbc,
-    ) = FillInstance(this, sql, config, store, meters, budgetTracker, resultBindings, database)
+        executorBudget: ResultBudgetTracker = budgetTracker,
+        threads: Int = FillInstance.THREADS,
+    ) = FillInstance(this, sql, config, store, meters, budgetTracker, resultBindings, database, executorBudget, threads)
+
+    /** The tracker as an executor uses it that never gets to give anything back: its server is gone, or slow to tidy up. */
+    fun forgetfulBudget(): ResultBudgetTracker =
+        object : ResultBudgetTracker by tracker {
+            override fun release(
+                workspaceId: UUID,
+                executionId: UUID,
+            ) = Unit
+        }
 
     fun request(
         cache: Boolean = true,
@@ -122,6 +133,7 @@ class FillInstallation(
     fun sql(statement: String): Int = jdbc.jdbcTemplate.update(statement)
 }
 
+@Suppress("LongParameterList") // everything a test may give one server of its own
 class FillInstance(
     over: FillInstallation,
     sql: () -> String,
@@ -131,13 +143,16 @@ class FillInstance(
     budgetTracker: ResultBudgetTracker,
     resultBindings: ResultBindings?,
     database: NamedParameterJdbcTemplate,
+    /** What the executor reserves and releases through; the coordinator always has [budgetTracker]. */
+    executorBudget: ResultBudgetTracker,
+    threads: Int,
 ) : Closeable {
     private val installation: FillInstallation = over
     val config: ExecutorConfig = settings
     val store: ResultStore = contents
     val meters: SimpleMeterRegistry = registry
     private val executions = if (database === installation.jdbc) installation.executions else ExecutionRepository(database)
-    private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 8)
+    private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = threads)
     private val metrics = ExecutorMetrics(meters)
     val cancellations = InMemoryCancellationRegistry()
     val bindings = HookedBindings(ExecutionResultReferenceRepository(database, writeTimeoutSeconds = 10))
@@ -165,6 +180,7 @@ class FillInstance(
             dispatcher,
             cancellations,
             metrics,
+            budgetTracker,
         )
     val recovery = ResultWaiterRecovery(maintenance, coordinator, store, budgetTracker, metrics)
     val sweeper =
@@ -179,7 +195,7 @@ class FillInstance(
             cancellations = cancellations,
             metrics = metrics,
             resultRetentionPolicy = ResultRetentionPolicy(config.result, installation.clock),
-            resultBudgetTracker = budgetTracker,
+            resultBudgetTracker = executorBudget,
             emitterOver = { RowEmitter(installation.userId, executions, it) },
             resultBindings = resultBindings ?: bindings,
             resultSharing = ResultSharing(installation.policy, { ReuseFixtures.DEPENDENCIES }, coordinator),
@@ -207,6 +223,10 @@ class FillInstance(
         coordinator.close()
         harness.close()
         dispatcher.close()
+    }
+
+    companion object {
+        const val THREADS = 8
     }
 }
 
@@ -311,6 +331,12 @@ class FailingIndex(
 
     @Volatile
     var afterPublish: (FillAttempt) -> Unit = { }
+
+    /** Told of every lease that was written, after it was. */
+    @Volatile
+    var onLease: (FillAttempt) -> Unit = { }
+
+    override fun lease(attempt: FillAttempt): Boolean = delegate.lease(attempt).also { onLease(attempt) }
 
     override fun publish(
         attempt: FillAttempt,

@@ -28,6 +28,9 @@ import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataAccessResourceFailureException
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -36,7 +39,7 @@ import kotlin.time.Duration.Companion.seconds
  * the test's own; the one wait on the clock is a lease of three one-second heartbeats running out.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@Suppress("TooManyFunctions") // one test per interleaving
+@Suppress("TooManyFunctions", "LargeClass") // one test per interleaving of one state machine, over one pair of stores
 class ResultFillCoordinationIntegrationTest {
     private val policy = GrantingPolicy()
     private val installation = FillInstallation(policy)
@@ -370,16 +373,315 @@ class ResultFillCoordinationIntegrationTest {
             installation.strings("SELECT count(DISTINCT digest)::text FROM result_fill_attempts") shouldContainExactly listOf("1")
         }
 
+    // ------------------------------------------------------------ capacity of what was replaced (round 2, C1)
+
+    @Test
+    fun `a server takes over with one slot although the lost producer never gave its own back`() =
+        runBlocking<Unit> {
+            val (lost, again) = HeldComputation() to HeldComputation()
+            val a = oneSlotServer(lost, installation.forgetfulBudget())
+            val b = oneSlotServer(again)
+            val first = a.start(config = ONE_SLOT.result)
+            eventually(WAIT) { lost.started.get() shouldBe 1 }
+            installation.storedFills().shouldBeEmpty()
+            val second = b.start(config = ONE_SLOT.result)
+            joined(second)
+            a.cancellations.cancel(first.id, AbortReason.CANCELLED) shouldBe true
+            shouldThrow<ExecutionAbortedException> { first.await() }
+
+            expireProducer()
+            again.open()
+
+            second.await().status shouldBe ExecutionStatus.SUCCESS
+            installation.attempts() shouldContainExactly listOf("SUPERSEDED", "SUCCEEDED")
+            installation.tracker.retainedExecutions(installation.workspaceId, 10) shouldHaveSize 1
+            lost.open()
+        }
+
+    @Test
+    fun `a computation that starts over after an invalidation finds its one slot free`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val a = oneSlotServer(work, installation.forgetfulBudget())
+            val running = a.start(config = ONE_SLOT.result)
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            a.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            work.open()
+
+            running.await().status shouldBe ExecutionStatus.SUCCESS
+            work.started.get() shouldBe 2
+            installation.attempts() shouldContainExactly listOf("SUPERSEDED", "SUCCEEDED")
+            installation.tracker.retainedExecutions(installation.workspaceId, 10) shouldHaveSize 1
+        }
+
+    @Test
+    fun `a caller that arrives after an invalidation replaces the running computation and takes its one slot`() =
+        runBlocking<Unit> {
+            val (old, new) = HeldComputation() to HeldComputation("SELECT 7 AS n")
+            val a = oneSlotServer(old, installation.forgetfulBudget())
+            val b = oneSlotServer(new)
+            val first = a.start(config = ONE_SLOT.result)
+            eventually(WAIT) { old.started.get() shouldBe 1 }
+            b.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            new.open()
+            val second = b.start(config = ONE_SLOT.result)
+
+            second.await().resultRef shouldBe first.await().resultRef
+            installation.attempts() shouldContainExactly listOf("SUPERSEDED", "SUCCEEDED")
+            installation.tracker.retainedExecutions(installation.workspaceId, 10) shouldHaveSize 1
+            old.open()
+        }
+
+    @Test
+    fun `bytes of a replaced computation that cannot be deleted stay charged until the cleanup deletes them`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val failing =
+                object : ResultStore by installation.store() {
+                    override fun discard(reference: ResultReference): Unit = throw DataAccessResourceFailureException("cache down")
+                }
+            val a = installation.instance(work, CONFIG, failing, executorBudget = installation.forgetfulBudget()).also(open::add)
+            val running = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val replaced = installation.strings("SELECT fill_id::text FROM result_fill_attempts").single()
+            a.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            work.open()
+
+            running.await().status shouldBe ExecutionStatus.SUCCESS
+            installation.tracker.isPendingDiscard(installation.workspaceId, UUID.fromString(replaced)) shouldBe true
+            installation.tracker.retainedExecutions(installation.workspaceId, 10) shouldHaveSize 2
+        }
+
+    // ------------------------------------------------------------ a publication nobody confirmed yet (round 2, C2)
+
+    @Test
+    fun `a caller that meets an expired publication waits for its manifest, however late and however often it was retried`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val (settling, look) = CountDownLatch(1) to CountDownLatch(1)
+            // Holds whoever settles the publication on this server, so the new caller is admitted before anyone has.
+            val slow =
+                object : ResultStore by installation.store() {
+                    override fun verifyComplete(
+                        reference: ResultReference,
+                        firstPageRows: Int?,
+                    ): StoredResultView? {
+                        settling.countDown()
+                        look.awaitOpen()
+                        return installation.store().verifyComplete(reference, firstPageRows)
+                    }
+                }
+            val a = server(work)
+            val b = installation.instance(work, CONFIG, slow).also(open::add)
+            a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val waiting = b.start()
+            joined(waiting)
+            val visible = CountDownLatch(1)
+            a.index.afterPublish = {
+                a.crash()
+                visible.countDown()
+                throw DataAccessResourceFailureException("gone")
+            }
+            work.open()
+            visible.awaitOpen()
+            installation.sql(
+                "UPDATE result_fill_attempts SET retry_count = 1, lease_until = clock_timestamp() - INTERVAL '2 s', " +
+                    "deadline = clock_timestamp() - INTERVAL '1 s'",
+            ) shouldBe 1
+            settling.awaitOpen()
+            val late = b.start()
+            joined(late)
+            installation.attempts() shouldContainExactly listOf("PUBLISHING")
+            look.countDown()
+
+            val served = listOf(waiting, late).map { it.await().resultRef.shouldBeInstanceOf<ResultReference.Reusable>() }
+            served.toSet() shouldHaveSize 1
+            work.started.get() shouldBe 1
+            installation.attempts() shouldContainExactly listOf("SUCCEEDED")
+            b.reuse(ExecutorMetrics.REUSE_JOINED) shouldBe 2.0
+        }
+
+    @Test
+    fun `a caller that asks after an invalidation lets the publication before it finish, and gets a result of its own`() =
+        runBlocking<Unit> {
+            val a = server({ "SELECT 11 AS n" })
+            val b = server({ """SELECT "X" AS n FROM SYSTEM_RANGE(1, 5)""" })
+            val (visible, confirm) = CountDownLatch(1) to CountDownLatch(1)
+            a.index.afterPublish = {
+                visible.countDown()
+                confirm.awaitOpen()
+            }
+            val first = a.start()
+            visible.awaitOpen()
+            b.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            val second = b.start()
+            joined(second)
+            installation.attempts() shouldContainExactly listOf("PUBLISHING")
+            confirm.countDown()
+
+            val (before, after) = first.await() to second.await()
+            before.resultRef.shouldBeInstanceOf<ResultReference.Reusable>()
+            after.resultRef.shouldBeInstanceOf<ResultReference.Reusable>() shouldNotBe before.resultRef
+            installation.attempts() shouldContainExactly listOf("SUCCEEDED", "SUCCEEDED")
+            installation.strings("SELECT eviction_generation::text FROM result_fill_attempts ORDER BY fence") shouldContainExactly
+                listOf("1", "2")
+            installation.strings("SELECT retry_count::text FROM result_fill_attempts") shouldContainExactly listOf("0", "0")
+            mapOf(before to 1, after to 5).forEach { (result, rows) ->
+                b.results
+                    .page(result.executionId, reader(), 0, 10)
+                    .shouldNotBeNull()
+                    .rows shouldHaveSize rows
+            }
+            // Counted once, for the place it got and not for the one it waited in.
+            b.reuse(ExecutorMetrics.REUSE_MISS) shouldBe 1.0
+            b.reuse(ExecutorMetrics.REUSE_JOINED) shouldBe 0.0
+        }
+
+    @Test
+    fun `an invalidation right before a granted publication becomes visible does not take its waiters' result away`() =
+        runBlocking<Unit> {
+            val a = server({ "SELECT 11 AS n" })
+            a.index.beforePublish = { a.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2 }
+            val first = a.start()
+
+            first.await().status shouldBe ExecutionStatus.SUCCESS
+            installation.attempts() shouldContainExactly listOf("SUCCEEDED")
+            a.index.beforePublish = { }
+            a.start().await().resultRef shouldNotBe first.await().resultRef
+        }
+
+    @Test
+    fun `a caller that asks after an invalidation settles a publication whose producer is gone, then computes its own`() =
+        runBlocking<Unit> {
+            val a = server({ "SELECT 11 AS n" })
+            val b = server({ "SELECT 7 AS n" })
+            val visible = CountDownLatch(1)
+            a.index.afterPublish = {
+                a.crash()
+                visible.countDown()
+                throw DataAccessResourceFailureException("gone")
+            }
+            a.start()
+            visible.awaitOpen()
+            b.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            val second = b.start()
+            joined(second)
+            installation.sql("UPDATE result_fill_attempts SET lease_until = clock_timestamp() WHERE state = 'PUBLISHING'")
+
+            second.await().status shouldBe ExecutionStatus.SUCCESS
+            installation.attempts() shouldContainExactly listOf("SUCCEEDED", "SUCCEEDED")
+            installation.strings("SELECT eviction_generation::text FROM result_fill_attempts ORDER BY fence") shouldContainExactly
+                listOf("1", "2")
+        }
+
+    // ------------------------------------------------------------ the lease before the work (round 2, C3)
+
+    @Test
+    fun `the lease is visible before the computation starts, however fast that is and however few threads there are`() =
+        runBlocking<Unit> {
+            listOf(FillInstance.THREADS, 1).forEach { threads ->
+                withClue("$threads threads") {
+                    installation.reset()
+                    val events = CopyOnWriteArrayList<String>()
+                    val leases = CopyOnWriteArrayList<Set<String>>()
+                    val a =
+                        installation
+                            .instance({
+                                leases += installation.redis.keys("dp:cache:*:lease").orEmpty()
+                                events += "compute"
+                                "SELECT 7 AS n"
+                            }, CONFIG.copy(heartbeatSeconds = 10), threads = threads)
+                            .also(open::add)
+                    val leased = CopyOnWriteArrayList<String>()
+                    a.index.onLease = {
+                        leased += ResultReference.leaseKey(it.digest)
+                        events += "lease"
+                    }
+                    a.index.beforePublish = { events += "publish" }
+
+                    a.start().await().status shouldBe ExecutionStatus.SUCCESS
+
+                    events.take(3) shouldContainExactly listOf("lease", "compute", "publish")
+                    leases.single() shouldBe setOf(leased.first())
+                    installation.attempts() shouldContainExactly listOf("SUCCEEDED")
+                }
+            }
+        }
+
+    // ------------------------------------------------------------ deadlines (round 2, C4)
+
+    @Test
+    fun `an execution that reaches its deadline while it waits has timed out, whoever computes`() =
+        runBlocking<Unit> {
+            val short = CONFIG.copy(executionTimeoutSeconds = 2)
+            val work = HeldComputation()
+            val (a, b) = server(work, short) to server(work, short)
+            val first = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val second = b.start()
+            joined(second)
+
+            listOf(first, second).forEach { call ->
+                shouldThrow<PipelineTimeoutException> { call.await() }.code shouldBe PipelineErrorCodes.Execution.TIMEOUT
+                installation.status(call.id) shouldBe "FAILED"
+                installation.waiter(call.id) shouldBe "FAILED"
+                installation.strings("SELECT failure_code FROM result_waiters WHERE execution_id = '${call.id}'") shouldContainExactly
+                    listOf(PipelineErrorCodes.Execution.TIMEOUT)
+                installation.strings(
+                    "SELECT error_json->>'code' FROM pipeline_executions WHERE execution_id = '${call.id}'",
+                ) shouldContainExactly listOf(PipelineErrorCodes.Execution.TIMEOUT)
+            }
+            work.open()
+        }
+
+    @Test
+    fun `a computation that outlived its deadline without saying so ends as timed out for whoever still waits`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val a = server(work)
+            val only = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            installation.sql(
+                "UPDATE result_fill_attempts SET owner_id = gen_random_uuid(), lease_until = clock_timestamp() - INTERVAL '2 s', " +
+                    "deadline = clock_timestamp() - INTERVAL '1 s'",
+            ) shouldBe 1
+
+            shouldThrow<PipelineTimeoutException> { only.await() }
+            installation.strings("SELECT failure_code FROM result_fill_attempts") shouldContainExactly
+                listOf(PipelineErrorCodes.Execution.TIMEOUT)
+            work.open()
+        }
+
+    @Test
+    fun `a caller with a shorter wait than the computation is told that it is still pending`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val a = server(work)
+            val first = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val parent = parentLike(first.id)
+            val plan = planFor()
+
+            val resolution =
+                a.coordinator.resolve(
+                    ResultFillRequest(parent, null, plan, ResultCallerMode.ParentDecision, Duration.ofMillis(80), { plan }, { true }) {
+                        error("it joins the computation in progress")
+                    },
+                    firstPageRows = 5,
+                )
+
+            resolution shouldBe ResultResolution.Pending(parent)
+            work.open()
+            first.await().status shouldBe ExecutionStatus.SUCCESS
+        }
+
     @Test
     fun `a decision for a parent leaves no row behind when it is warm, and its one record goes when it is cold`() =
         runBlocking<Unit> {
             val a = server(HeldComputation().also { it.open() })
             val donor = a.start().await()
-            val parent = UUID.randomUUID()
-            installation.executions.create(
-                requireNotNull(installation.executions.findById(installation.workspaceId, donor.executionId))
-                    .copy(executionId = parent, rootExecutionId = parent, status = ExecutionStatus.RUNNING, completedAt = null),
-            )
+            val parent = parentLike(donor.executionId)
             var computed = 0
 
             suspend fun decide(generation: Long): ResultResolution {
@@ -414,6 +716,23 @@ class ResultFillCoordinationIntegrationTest {
         }
 
     // ------------------------------------------------------------ helpers
+
+    /** The row of a running execution that is like [donor]'s and waits for nothing. */
+    private fun parentLike(donor: UUID): UUID {
+        val parent = UUID.randomUUID()
+        installation.executions.create(
+            requireNotNull(installation.executions.findById(installation.workspaceId, donor))
+                .copy(executionId = parent, rootExecutionId = parent, status = ExecutionStatus.RUNNING, completedAt = null),
+        )
+        return parent
+    }
+
+    private fun oneSlotServer(
+        work: () -> String,
+        executorBudget: ResultBudgetTracker = installation.tracker,
+    ): FillInstance = installation.instance(work, ONE_SLOT, executorBudget = executorBudget).also(open::add)
+
+    private fun CountDownLatch.awaitOpen() = check(await(HOLD_SECONDS, TimeUnit.SECONDS)) { "the latch was never opened" }
 
     private fun planFor(): ReusePlan {
         val request = installation.request()
@@ -478,6 +797,20 @@ class ResultFillCoordinationIntegrationTest {
     private companion object {
         val CONFIG = ExecutorConfig(executionTimeoutSeconds = 60, heartbeatSeconds = 1)
         val WAIT = 15.seconds
+        const val HOLD_SECONDS = 40L
+
+        /** One result of one computation at a time is all the workspace may hold. */
+        val ONE_SLOT =
+            CONFIG.copy(
+                result =
+                    ResultConfig(
+                        workspaceBudgets =
+                            mapOf(
+                                "22222222-2222-2222-2222-222222222222" to
+                                    WorkspaceResultBudget(maxBytes = 600_000_000, maxConcurrentFills = 1, maxResults = 1),
+                            ),
+                    ),
+            )
         val SCOPE =
             ResultCacheScope(UUID.fromString("22222222-2222-2222-2222-222222222222"), mapOf("tenant" to "tenant-1"))
     }

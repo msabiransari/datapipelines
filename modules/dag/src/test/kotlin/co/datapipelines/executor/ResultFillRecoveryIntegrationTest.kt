@@ -209,6 +209,55 @@ class ResultFillRecoveryIntegrationTest {
         }
 
     @Test
+    fun `a removal frees the one slot of a computation in progress at once, whatever its producer does`() =
+        runBlocking<Unit> {
+            val one = WorkspaceResultBudget(maxBytes = 600_000_000, maxConcurrentFills = 1, maxResults = 1)
+            val config = CONFIG.copy(result = ResultConfig(workspaceBudgets = mapOf(WORKSPACE.toString() to one)))
+            val work = HeldComputation()
+            val a = installation.instance(work, config, executorBudget = installation.forgetfulBudget()).also(open::add)
+            val b = installation.instance(rows(3), config).also(open::add)
+            val request = installation.request(config = config.result)
+            val running = callers.async { a.executor.execute(request) }
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            installation.storedFills().shouldBeEmpty()
+
+            a.coordinator.purge(SUBJECT, PurgeReason.PRIVACY) shouldBe 1
+            val fresh = b.executor.execute(installation.request(config = config.result))
+
+            fresh.status shouldBe ExecutionStatus.SUCCESS
+            installation.tracker.retainedExecutions(WORKSPACE, 10) shouldContainExactly
+                listOf((fresh.resultRef as ResultReference.Reusable).fillId)
+            shouldThrow<DatapipelinesException> { running.await() }.code shouldBe PipelineErrorCodes.Result.EXPIRED
+            work.open()
+        }
+
+    @Test
+    fun `a computation whose producer was lost gives its slot back when its last waiter leaves`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val view = PausableDatabase()
+            val a =
+                installation
+                    .instance(work, CONFIG, database = view.jdbc, executorBudget = installation.forgetfulBudget())
+                    .also(open::add)
+            val observer = server(rows(1))
+            val running = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            // Its server sees and renews nothing from here on, as if it were gone.
+            view.pause()
+            installation.sql("UPDATE result_fill_attempts SET lease_until = clock_timestamp() - INTERVAL '1 s'")
+            inflight() shouldHaveSize 1
+
+            observer.coordinator.leave(running.first, ResultWaiterState.CANCELLED, null)
+
+            installation.attempts() shouldContainExactly listOf("FAILED")
+            inflight().shouldBeEmpty()
+            view.resume()
+            shouldThrowAny { running.second.await() }
+            work.open()
+        }
+
+    @Test
     fun `bytes that could not be deleted are owed, denied meanwhile, and deleted by the next cleanup`() =
         runBlocking<Unit> {
             var down = true
@@ -355,6 +404,12 @@ class ResultFillRecoveryIntegrationTest {
         }
 
     // ------------------------------------------------------------ helpers
+
+    private fun inflight(): Set<String> =
+        installation.redis
+            .opsForZSet()
+            .range(RedisResultBudgetTracker.inflightKey(WORKSPACE), 0, -1)
+            .orEmpty()
 
     private fun rows(count: Int): () -> String = { """SELECT "X" AS n FROM SYSTEM_RANGE(1, $count)""" }
 
