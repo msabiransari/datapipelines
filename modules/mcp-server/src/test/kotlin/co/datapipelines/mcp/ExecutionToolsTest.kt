@@ -1,8 +1,16 @@
 package co.datapipelines.mcp
 
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultLocation
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
@@ -213,5 +221,38 @@ class ExecutionToolsTest {
             ) as Map<String, Any?>
 
         payload["executed_by"] shouldBe McpFixtures.OTHER_USER.toString()
+    }
+
+    @Test
+    fun `list omits and get refuses executions denied by live result policy`() {
+        val deniedId = UUID.randomUUID()
+        val allowedId = UUID.randomUUID()
+        val deniedPins =
+            ResultAccessPins(
+                McpFixtures.USER,
+                McpFixtures.USER,
+                McpFixtures.WORKSPACE_ID,
+                ResultAudience.WORKSPACE,
+                "MCP",
+                "/pipelines/{id}/execute",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val denied = McpFixtures.executionRecord(executionId = deniedId).copy(resultAccess = deniedPins, resultReferenceRequired = true)
+        val allowed = McpFixtures.executionRecord(executionId = allowedId)
+        val bindings = mockk<ResultBindings>()
+        every { bindings.locate(deniedId) } returns ResultLocation.Admitted(deniedId, deniedPins, referenceRequired = true)
+        val results = ExecutionResults(mockk(), bindings, ResultRetentionPolicy(ResultConfig()), sharing = ResultSharingProvider.NONE)
+        every { executions.findVisible(any(), McpFixtures.USER, null, null, limit = 1, offset = 0) } returns listOf(denied)
+        every { executions.findVisible(any(), McpFixtures.USER, null, null, limit = 1, offset = 1) } returns listOf(allowed)
+        every { executions.findById(any(), deniedId) } returns denied
+
+        val listed = ExecutionsListTool(executions, results).call(McpArguments(mapOf("limit" to 1)), ctx) as List<*>
+        listed.map { (it as Map<*, *>)["execution_id"] } shouldContainExactly listOf(allowedId.toString())
+
+        shouldThrow<DatapipelinesException> {
+            ExecutionsGetTool(executions, results).call(McpArguments(mapOf("execution_id" to deniedId.toString())), ctx)
+        }.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
     }
 }

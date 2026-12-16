@@ -6,9 +6,17 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultLocation
 import co.datapipelines.executor.ResultReference
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.executor.ResultStore
 import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.executor.StoredResultView
@@ -249,5 +257,21 @@ class ExecutionDetailControllerTest {
         controller.detail(executionId, model)
 
         (model["family"] as List<*>).size shouldBe 2
+    }
+
+    @Test
+    fun `detail returns 404 when live result policy denies the execution`() {
+        authenticate()
+        val pins = ResultAccessPins(userId, userId, workspaceId, ResultAudience.WORKSPACE, "REST", "/p", "op", 1, policyGranted = true)
+        val record = record(ExecutionStatus.FAILED, rowCount = null).copy(resultAccess = pins, resultReferenceRequired = true)
+        val bindings = mockk<ResultBindings>()
+        every { bindings.locate(executionId) } returns ResultLocation.Admitted(executionId, pins, referenceRequired = true)
+        every { executions.findById(workspaceId, executionId) } returns record
+        val deniedResults =
+            ExecutionResults(resultStore, bindings, ResultRetentionPolicy(ResultConfig()), sharing = ResultSharingProvider.NONE)
+        val deniedController = ExecutionDetailController(executions, pipelines, deniedResults, resultUrlFactory, events)
+
+        shouldThrow<ResponseStatusException> { deniedController.detail(executionId, ExtendedModelMap()) }.statusCode shouldBe
+            HttpStatus.NOT_FOUND
     }
 }

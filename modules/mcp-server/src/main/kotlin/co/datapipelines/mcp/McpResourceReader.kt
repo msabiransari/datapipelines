@@ -6,11 +6,14 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.mcp.docs.DocSet
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.templates.TemplateService
+import co.datapipelines.typesystem.DatapipelinesException
 import io.modelcontextprotocol.spec.McpError
 import io.modelcontextprotocol.spec.McpSchema
 import org.slf4j.LoggerFactory
@@ -57,6 +60,7 @@ class McpResourceReader(
     private val lens: PromoterLens,
     /** 242a — the served manual: the docs resources read the same rendered set the tools serve. */
     private val docSet: DocSet,
+    private val results: ExecutionResults? = null,
 ) {
     private val log = LoggerFactory.getLogger(McpResourceReader::class.java)
 
@@ -215,6 +219,7 @@ class McpResourceReader(
     ): String {
         val record =
             executions.findById(workspaceId, executionId)?.takeIf { it.visibleTo(ctx, Permission.EXECUTION_READ) } ?: throw notFound(uri)
+        requireAuthorized(executionId, ctx, uri)
         return ExecutorJson.write(record.toMcpMetadata())
     }
 
@@ -234,8 +239,22 @@ class McpResourceReader(
         uri: String,
     ): String {
         executions.findById(workspaceId, executionId)?.takeIf { it.visibleTo(ctx, Permission.EXECUTION_READ) } ?: throw notFound(uri)
+        requireAuthorized(executionId, ctx, uri)
         return events.findByExecution(executionId).joinToString(separator = "\n") { record ->
             "id: ${record.eventId}\nevent: ${record.eventType}\ndata: ${record.payloadJson}\n"
+        }
+    }
+
+    private fun requireAuthorized(
+        executionId: UUID,
+        ctx: McpToolContext,
+        uri: String,
+    ) {
+        try {
+            results?.requireAuthorized(executionId, ctx.resultReader())
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.EXECUTION_NOT_FOUND) throw notFound(uri)
+            throw e
         }
     }
 

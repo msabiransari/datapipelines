@@ -6,6 +6,7 @@ import co.datapipelines.executor.AbortReason
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -93,6 +94,7 @@ internal fun ExecutionRecord.toMcpMetadata(): Map<String, Any?> =
  */
 class ExecutionsListTool(
     private val executions: ExecutionRepository,
+    private val results: ExecutionResults? = null,
 ) : McpTool {
     override val definition: McpSchema.Tool =
         McpTools.tool(
@@ -131,12 +133,14 @@ class ExecutionsListTool(
         // admin's key sees the workspace's runs (endpoint-key runs included), everyone else
         // their own plus every scheduled run.
         val wanted = status?.let { ExecutionStatus.valueOf(it) }
-        val candidates =
+        val fetch: (Int, Int) -> List<ExecutionRecord> = { lim, off ->
             if (ctx.principal.holds(Permission.EXECUTION_READ_ALL)) {
-                executions.findAll(workspaceId, pipelineId, wanted, limit = limit)
+                executions.findAll(workspaceId, pipelineId, wanted, limit = lim, offset = off)
             } else {
-                executions.findVisible(workspaceId, ctx.principal.userId, pipelineId, wanted, limit = limit)
+                executions.findVisible(workspaceId, ctx.principal.userId, pipelineId, wanted, limit = lim, offset = off)
             }
+        }
+        val candidates = results?.authorizedPage(ctx.resultReader(), 0, limit, fetch) ?: fetch(limit, 0)
         return candidates
             .filter { it.visibleTo(ctx, readRow) }
             .map { it.toMcpMetadata() }
@@ -154,6 +158,7 @@ class ExecutionsListTool(
  */
 class ExecutionsGetTool(
     private val executions: ExecutionRepository,
+    private val results: ExecutionResults? = null,
 ) : McpTool {
     override val definition: McpSchema.Tool =
         McpTools.tool(
@@ -189,7 +194,20 @@ class ExecutionsGetTool(
         val workspaceId = ctx.principal.requireWorkspace().id
         val id = args.requiredUuid("execution_id")
         val record = executions.findById(workspaceId, id)?.takeIf { it.visibleTo(ctx, readRow) } ?: throw McpNotFound.execution(id)
+        requireAuthorized(id, ctx)
         return record.toMcpMetadata()
+    }
+
+    private fun requireAuthorized(
+        id: UUID,
+        ctx: McpToolContext,
+    ) {
+        try {
+            results?.requireAuthorized(id, ctx.resultReader())
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.EXECUTION_NOT_FOUND) throw McpNotFound.execution(id)
+            throw e
+        }
     }
 }
 

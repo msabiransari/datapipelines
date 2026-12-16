@@ -4,6 +4,14 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.executor.ExecutionEventRecord
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultLocation
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateVersion
@@ -342,6 +350,44 @@ class McpResourceReaderTest {
                 contents(uri).text() shouldBe "SELECT 1"
             }
         }
+    }
+
+    @Test
+    fun `execution and events resources refuse runs denied by live result policy`() {
+        val deniedId = java.util.UUID.randomUUID()
+        val deniedPins =
+            ResultAccessPins(
+                McpFixtures.USER,
+                McpFixtures.USER,
+                McpFixtures.WORKSPACE_ID,
+                ResultAudience.WORKSPACE,
+                "MCP",
+                "/pipelines/{id}/execute",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val denied = McpFixtures.executionRecord(executionId = deniedId).copy(resultAccess = deniedPins, resultReferenceRequired = true)
+        val bindings = mockk<ResultBindings>()
+        every { bindings.locate(deniedId) } returns ResultLocation.Admitted(deniedId, deniedPins, referenceRequired = true)
+        every { executions.findById(any(), deniedId) } returns denied
+        val results = ExecutionResults(mockk(), bindings, ResultRetentionPolicy(ResultConfig()), sharing = ResultSharingProvider.NONE)
+        val filteredReader =
+            McpResourceReader(
+                McpFixtures.pipelineService(pipelines),
+                McpFixtures.templateService(templates),
+                datasources,
+                executions,
+                events,
+                auditSink,
+                McpFixtures.EVERYTHING_LENS,
+                DocSetTestSupport.renderedDocSet(),
+                results,
+            )
+
+        shouldThrow<McpError> { filteredReader.read(McpResourceUri.execution(deniedId), ctx) }
+        shouldThrow<McpError> { filteredReader.read("${McpResourceUri.execution(deniedId)}/events", ctx) }
+        verify(exactly = 0) { events.findByExecution(deniedId) }
     }
 }
 

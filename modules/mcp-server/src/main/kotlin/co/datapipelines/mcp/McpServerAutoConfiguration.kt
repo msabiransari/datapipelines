@@ -308,8 +308,8 @@ class McpServerAutoConfiguration {
                 SqlProbe(datasources, executorConfig.nodeQueryTimeoutSeconds, executorConfig.nodeQueryTimeoutSecondsByDialect),
                 tempdbMode = environment.getProperty("datapipelines.staging.h2.mode", SqlProbe.DEFAULT_SCRATCH_MODE),
             ),
-            ExecutionsListTool(executions),
-            ExecutionsGetTool(executions),
+            ExecutionsListTool(executions, results),
+            ExecutionsGetTool(executions, results),
             ExecutionsGetResultTool(executions, results, resultUrls, executorConfig.result),
             ExecutionsCancelTool(executions, cancellationService, mcpCallAudit),
             // 072: the catalog is a compile-time constant, which is exactly why these two need no
@@ -506,6 +506,7 @@ class McpServerAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    @Suppress("LongParameterList")
     fun mcpResourceCatalog(
         pipelines: PipelineService,
         templates: TemplateService,
@@ -515,7 +516,8 @@ class McpServerAutoConfiguration {
         lens: PromoterLens,
         // 242a — the docs listing enumerates the rendered manual's documents.
         docSet: co.datapipelines.mcp.docs.DocSet,
-    ): McpResourceCatalog = McpResourceCatalog(pipelines, templates, datasources, executions, lens, docSet = docSet)
+        results: ExecutionResults,
+    ): McpResourceCatalog = McpResourceCatalog(pipelines, templates, datasources, executions, lens, docSet = docSet, results = results)
 
     @Bean
     @ConditionalOnMissingBean
@@ -534,7 +536,8 @@ class McpServerAutoConfiguration {
         lens: PromoterLens,
         // 242a — the docs resources read the rendered manual.
         docSet: co.datapipelines.mcp.docs.DocSet,
-    ): McpResourceReader = McpResourceReader(pipelines, templates, datasources, executions, events, auditSink, lens, docSet)
+        results: ExecutionResults,
+    ): McpResourceReader = McpResourceReader(pipelines, templates, datasources, executions, events, auditSink, lens, docSet, results)
 
     @Bean
     fun dashboardTestCancellations(): DashboardTestCancellationRegistry = DashboardTestCancellationRegistry()

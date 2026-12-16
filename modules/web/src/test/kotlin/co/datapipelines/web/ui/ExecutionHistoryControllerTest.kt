@@ -120,6 +120,55 @@ class ExecutionHistoryControllerTest {
         }
     }
 
+    @Test
+    fun `the browse model filters policy-denied executions before cutting the page`() {
+        every { pipelines.findAll(workspaceId) } returns emptyList()
+        val userId = (SecurityContextHolder.getContext().authentication!!.principal as co.datapipelines.auth.AuthenticatedPrincipal).userId
+        val deniedId = UUID.randomUUID()
+        val allowedId = UUID.randomUUID()
+        val deniedPins =
+            co.datapipelines.executor.ResultAccessPins(
+                userId,
+                userId,
+                workspaceId,
+                co.datapipelines.executor.ResultAudience.WORKSPACE,
+                "REST",
+                "/p",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val denied =
+            co.datapipelines.executor.ExecutionRecord(
+                executionId = deniedId,
+                pipelineId = UUID.randomUUID(),
+                pipelineVersion = 1,
+                status = co.datapipelines.executor.ExecutionStatus.SUCCESS,
+                parametersJson = "{}",
+                executedBy = userId,
+                triggeredVia = co.datapipelines.executor.ExecutionTrigger.REST,
+                resultReferenceRequired = true,
+                resultAccess = deniedPins,
+            )
+        val allowed = denied.copy(executionId = allowedId, resultAccess = deniedPins.copy(policyGranted = false))
+        every { executions.findVisible(workspaceId, userId, null, null, null, null, limit = 51, offset = 0) } returns
+            listOf(denied, allowed)
+        every { pipelines.releasedAtFor(any(), any()) } returns emptyMap()
+        val results =
+            co.datapipelines.executor.ExecutionResults(
+                mockk(),
+                co.datapipelines.executor.ResultBindings.EXECUTION_OWNED,
+                co.datapipelines.executor.ResultRetentionPolicy(co.datapipelines.executor.ResultConfig()),
+                sharing = co.datapipelines.executor.ResultSharingProvider.NONE,
+            )
+        val filteredController =
+            ExecutionHistoryController(pipelines, ExecutionHistoryBrowseModel(executions, pipelineNames, pipelines, actorNames, results))
+        val model = ExtendedModelMap()
+        filteredController.list(model, null, null, null, null, 0)
+        @Suppress("UNCHECKED_CAST")
+        (model["executions"] as List<co.datapipelines.executor.ExecutionRecord>).map { it.executionId } shouldBe listOf(allowedId)
+    }
+
     private fun pipeline(name: String) =
         PipelineRecord(
             id = UUID.randomUUID(),

@@ -45,6 +45,7 @@ class ExecutionDetailController(
         val record =
             executions.findById(workspaceId, id)?.takeIf { it.visibleTo(principal) }
                 ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found")
+        requireAuthorized(record.executionId, principal)
 
         val pipeline = pipelines.findById(workspaceId, record.pipelineId)
         val result = resultOf(record, principal)
@@ -92,6 +93,20 @@ class ExecutionDetailController(
         ExecutionErrorView.attributes(errorJson).forEach { (k, v) -> model.addAttribute(k, v) }
 
         return "executions/detail"
+    }
+
+    private fun requireAuthorized(
+        executionId: UUID,
+        principal: AuthenticatedPrincipal,
+    ) {
+        try {
+            results.requireAuthorized(executionId, ResultReaders.screen(principal))
+        } catch (e: DatapipelinesException) {
+            if (e.code == PipelineErrorCodes.Result.EXECUTION_NOT_FOUND) {
+                throw ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found")
+            }
+            throw e
+        }
     }
 
     /** §8's draft-run derivation for one execution: `started_at < released_at`, or no release. */

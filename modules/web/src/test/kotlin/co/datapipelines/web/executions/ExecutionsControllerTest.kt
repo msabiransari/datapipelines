@@ -10,8 +10,16 @@ import co.datapipelines.executor.ExecutionEventRecord
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.executor.ResultAccessDecision
+import co.datapipelines.executor.ResultAccessPins
+import co.datapipelines.executor.ResultAudience
+import co.datapipelines.executor.ResultBindings
+import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultRetentionPolicy
+import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.web.CapturingSseEmitter
 import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiException
@@ -444,6 +452,55 @@ class ExecutionsControllerTest {
             replayController.events(executionId, MockHttpServletResponse())
         }.code shouldBe "result.execution_not_found"
         verify(exactly = 0) { eventLog.replay(any()) }
+    }
+
+    @Test
+    fun `list filters out policy-denied executions before cutting offset, limit and has_more`() {
+        authenticate(owner)
+        val deniedId = UUID.randomUUID()
+        val allowedId = UUID.randomUUID()
+        val deniedPins =
+            ResultAccessPins(
+                owner,
+                owner,
+                workspaceId,
+                ResultAudience.WORKSPACE,
+                "REST",
+                "/pipelines/{id}/execute",
+                "op",
+                1,
+                policyGranted = true,
+            )
+        val allowedPins = deniedPins.copy(policyGranted = false)
+        val denied = record(ExecutionStatus.SUCCESS).copy(executionId = deniedId, resultAccess = deniedPins, resultReferenceRequired = true)
+        val allowed =
+            record(
+                ExecutionStatus.SUCCESS,
+            ).copy(executionId = allowedId, resultAccess = allowedPins, resultReferenceRequired = true)
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 0) } returns listOf(denied, allowed)
+        every { executions.findVisible(workspaceId, owner, null, null, null, null, limit = 2, offset = 2) } returns emptyList()
+        val filteredResults =
+            ExecutionResults(
+                mockk(),
+                ResultBindings.EXECUTION_OWNED,
+                ResultRetentionPolicy(ResultConfig()),
+                sharing = ResultSharingProvider.NONE,
+            )
+        val filteredController =
+            ExecutionsController(
+                executions = executions,
+                cancellation = cancellation,
+                cursor = mockk(),
+                results = filteredResults,
+                resultUrls = mockk(),
+                streamer = mockk(),
+                pipelines = pipelines,
+                eventRecords = events,
+            )
+
+        val page = filteredController.list(null, null, null, null, offset = 0, limit = 1)
+        page.data.items.map { it["execution_id"] } shouldBe listOf(allowedId.toString())
+        page.data.pagination.hasMore shouldBe false
     }
 
     private fun event(id: Int) =

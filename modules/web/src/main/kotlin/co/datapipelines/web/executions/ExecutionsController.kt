@@ -93,20 +93,22 @@ class ExecutionsController(
         val size = Pagination.clampLimit(limit)
         val wanted = status?.let { parseStatus(it) }
         val raw =
-            if (principal.holds(Permission.EXECUTION_READ_ALL)) {
-                executions.findAll(workspaceId, pipelineId, wanted, startedAfter, startedBefore, limit = size + 1, offset = page)
-            } else {
-                // #9 R3: the member's own runs AND the workspace's scheduled runs.
-                executions.findVisible(
-                    workspaceId,
-                    principal.userId,
-                    pipelineId,
-                    wanted,
-                    startedAfter,
-                    startedBefore,
-                    limit = size + 1,
-                    offset = page,
-                )
+            results.authorizedPage(ResultReaders.rest(principal), page, size + 1) { lim, off ->
+                if (principal.holds(Permission.EXECUTION_READ_ALL)) {
+                    executions.findAll(workspaceId, pipelineId, wanted, startedAfter, startedBefore, limit = lim, offset = off)
+                } else {
+                    // #9 R3: the member's own runs AND the workspace's scheduled runs.
+                    executions.findVisible(
+                        workspaceId,
+                        principal.userId,
+                        pipelineId,
+                        wanted,
+                        startedAfter,
+                        startedBefore,
+                        limit = lim,
+                        offset = off,
+                    )
+                }
             }
         val pageItems = raw.take(size)
         // §8's derivation, read in bulk for the page: a draft run is `started_at < released_at`

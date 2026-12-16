@@ -151,7 +151,7 @@ class ResultCursor(
         val writer = OutputStreamWriter(out, StandardCharsets.UTF_8)
         // Column names are server-generated identifiers, not cell data — quote only.
         writer.write(first.schema.joinToString(",") { if (needsQuoting(it.name)) "\"${it.name}\"" else it.name } + "\n")
-        var page = csvPage(readable, 0L, resultConfig.pageMaxRows)
+        var page = first
         var writtenRows = 0L
         while (true) {
             val sameDataset = page.totalRows == first.totalRows && page.schema == first.schema
