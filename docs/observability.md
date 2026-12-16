@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.102 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.103 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-16
 
 ---
 
@@ -485,6 +485,7 @@ Delivery storage failures report the exception class and first SQLSTATE using §
 | INFO | `lake.delivery.landed` | Slot/scratch, trusted manifest and every target's ledger receipt were admitted | `execution_id`, `targets`, `files`, `bytes`, `deadline`, `cause=none`, `sql_state=none` |
 | INFO | `lake.delivery.already_published` | Permanent duplicate evidence skips this target's append | `delivery_id`, `operation_id`, `message="already published"`, `cause=none`, `sql_state=none` |
 | INFO | `lake.append.started` | Grant and table lease admitted the conditional PUBLISHING claim | `delivery_id`, `operation_id`, `table_id`, `deadline`, `cause=none`, `sql_state=none` |
+| INFO | `lake.append.ordered_scan_batched` | The primary ordered scan exhausted the staging database's memory limit before opening a cursor, so the batched wide-row fallback begins (#1306, [Lake §7](lake.md#7-append-publication)) | `cause=memory_limit`, `engine_reading` (the staging engine's `used/limit` memory reading) |
 | INFO | `lake.delivery.concluded` | Delivery and attempt stamps committed together; zero-row stale transitions emit nothing | `table_id`, `delivery_id`, `operation_id`, `outcome`, `settled`, `cause=none`, `sql_state=none` |
 | WARN | `lake.append.failed` | Publication unwound after recording a safe failed/unknown verdict where possible | `delivery_id`, `operation_id`, `cause`, `sql_state` |
 | WARN | `lake.append.stamp_failed` | Outcome stamping failed; permanent revision evidence and the sweep recover the verdict | `delivery_id`, `operation_id`, `cause`, `sql_state` |
@@ -907,6 +908,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.103 | 1306 (#1306) | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-13 | v1.102 | 1265 (#1265) — renumbered at merge after #1236's v1.101 | **§3.4S** gains the append writer database's two WARNs: `lake.append.writer_deadline` (a writer step past the admitted deadline; the writer is discarded) and `lake.delivery.writer_cleanup_deferred` (the writer's close failed; the parent's close and the sweep remove its files). |
 | 2026-12-11 | v1.101 | 1236 (#1236) — renumbered at sync after #1229's v1.100 | **§3.4** gains `datasource.metadata_target_conflict` (one WARN per refused row, escaped and bounded name) and `datasource.metadata_target_conflicts` (`total`), the start-up report of saved datasources that reach the metadata database. |
 | 2026-12-10 | v1.100 | 1229 (#1229) | **§3.4Z is removed** with #994's guard: `staging.guard.unguarded_read` and `staging.guard.drop_failed` are no longer logged. §3.4's namespace sentence: thirteen catalogued, all enforced. |
