@@ -1110,21 +1110,12 @@ private object TlsFixtureRollbackChecks {
  *
  * Every container and the bridge network carry [FIXTURE_LABEL] = [fixtureId]; whatever Docker lists under that
  * label is what the cluster owns and cleans up.
- *
- * Plain constructor parameters on purpose: the guard inventory's declaration scan (#995) reads a
- * line-initial `private val` constructor parameter as a top-level declaration, because parentheses
- * carry no brace depth there, and that truncates this class's extent to its header — severing the
- * reference chain the `ManagedLakeTlsWarmupTest` inventory row depends on (#1228 lane check).
  */
 private class TlsFixtureCluster(
-    afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
-    afterWorkDirCreatedHook: ((Path) -> Unit)? = null,
-    docker: TlsFixtureDocker = LiveTlsFixtureDocker,
+    private val afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
+    private val afterWorkDirCreatedHook: ((Path) -> Unit)? = null,
+    private val docker: TlsFixtureDocker = LiveTlsFixtureDocker,
 ) : AutoCloseable {
-    private val afterRelayStartedHook = afterRelayStartedHook
-    private val afterWorkDirCreatedHook = afterWorkDirCreatedHook
-    private val docker = docker
-
     /** The [FIXTURE_LABEL] value of this instance alone. Declared above `network`, which carries it. */
     val fixtureId: String =
         "dp1228-" +
