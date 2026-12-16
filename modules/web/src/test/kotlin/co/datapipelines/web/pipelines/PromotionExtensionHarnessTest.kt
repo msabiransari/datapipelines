@@ -277,16 +277,30 @@ class PromotionExtensionHarnessTest {
         family: PromotableFamily<*>,
         graphDescriptor: co.datapipelines.dependencies.FamilyDescriptor<*>,
     ): PromotableFamilyRegistry {
+        val allGraphDescriptors = builtInGraphDescriptors() + graphDescriptor
         val admitted = LinkedHashMap(FamilyKey.PRODUCTION).apply { put(decl.key, decl.capabilities) }
-        val graphRegistry = FamilyRegistry.assemble(listOf(graphDescriptor), admitted, label = "declared")
+        val graphRegistry = FamilyRegistry.assemble(allGraphDescriptors, admitted, label = "declared")
         graphRegistry.keys shouldContain decl.key
         return PromotableFamilyRegistry.assemble(
             declarations = BuiltInPromotableFamilies.ALL + decl,
             providers = builtInProviders() + family,
-            graphDescriptors = listOf(graphDescriptor),
+            graphDescriptors = allGraphDescriptors,
             requireBuiltIns = true,
         )
     }
+
+    private fun builtInGraphDescriptors(): List<co.datapipelines.dependencies.FamilyDescriptor<*>> =
+        BuiltInPromotableFamilies.ALL.map { desc ->
+            val provider = mockk<co.datapipelines.dependencies.DependencyProvider<Any>>(relaxed = true)
+            co.datapipelines.dependencies.FamilyDescriptor(
+                key = desc.key,
+                rootSelectors = setOf(co.datapipelines.dependencies.SelectorKind.EXACT_VERSION),
+                capabilities = desc.capabilities,
+                extractorSchemaVersion = 1,
+                provider = provider,
+                safeSummary = co.datapipelines.dependencies.FamilyDescriptor.NO_SAFE_SUMMARY,
+            )
+        }
 
     private fun builtInProviders(): List<PromotableFamily<*>> {
         val templates = mockk<TemplateRepository>(relaxed = true)
