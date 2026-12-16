@@ -485,6 +485,8 @@ class ResultFillCoordinator(
         handle: CancellationHandle,
         work: suspend () -> Unit,
     ) = coroutineScope {
+        // Before the work, not beside it: the publication script refuses a fill whose lease it cannot see.
+        io { index(attempt) }
         val renewal =
             launch {
                 keepLease(attempt)
@@ -502,7 +504,6 @@ class ResultFillCoordinator(
     private suspend fun keepLease(attempt: FillAttempt) {
         val beat = Duration.ofSeconds(config.heartbeatSeconds).toMillis()
         var confirmedAt = System.nanoTime()
-        index(attempt)
         while (true) {
             delay(beat)
             val renewed =
