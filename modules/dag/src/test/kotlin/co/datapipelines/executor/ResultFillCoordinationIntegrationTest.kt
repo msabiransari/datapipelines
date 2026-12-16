@@ -348,6 +348,29 @@ class ResultFillCoordinationIntegrationTest {
         }
 
     @Test
+    fun `a waiter that looks after the slot moved on gets the result it was assigned, not the one the slot names`() =
+        runBlocking<Unit> {
+            val work = HeldComputation()
+            val view = PausableDatabase()
+            val a = server(work)
+            val b = installation.instance({ "SELECT 7 AS n" }, CONFIG, database = view.jdbc).also(open::add)
+            val first = a.start()
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val second = b.start()
+            joined(second)
+            view.pause()
+            work.open()
+            val assigned = first.await()
+            a.coordinator.invalidate(SCOPE, expectedGeneration = 1) shouldBe 2
+            val replacement = a.start().await()
+            replacement.resultRef shouldNotBe assigned.resultRef
+            view.resume()
+
+            second.await().resultRef shouldBe assigned.resultRef
+            installation.strings("SELECT count(DISTINCT digest)::text FROM result_fill_attempts") shouldContainExactly listOf("1")
+        }
+
+    @Test
     fun `a decision for a parent leaves no row behind when it is warm, and its one record goes when it is cold`() =
         runBlocking<Unit> {
             val a = server(HeldComputation().also { it.open() })

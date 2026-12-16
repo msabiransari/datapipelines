@@ -13,7 +13,9 @@ import io.mockk.mockk
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DelegatingDataSource
 import java.io.Closeable
+import java.sql.Connection
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -77,7 +79,8 @@ class FillInstallation(
         meters: SimpleMeterRegistry = SimpleMeterRegistry(),
         budgetTracker: ResultBudgetTracker = tracker,
         resultBindings: ResultBindings? = null,
-    ) = FillInstance(this, sql, config, store, meters, budgetTracker, resultBindings)
+        database: NamedParameterJdbcTemplate = jdbc,
+    ) = FillInstance(this, sql, config, store, meters, budgetTracker, resultBindings, database)
 
     fun request(
         cache: Boolean = true,
@@ -127,26 +130,28 @@ class FillInstance(
     registry: SimpleMeterRegistry,
     budgetTracker: ResultBudgetTracker,
     resultBindings: ResultBindings?,
+    database: NamedParameterJdbcTemplate,
 ) : Closeable {
     private val installation: FillInstallation = over
     val config: ExecutorConfig = settings
     val store: ResultStore = contents
     val meters: SimpleMeterRegistry = registry
+    private val executions = if (database === installation.jdbc) installation.executions else ExecutionRepository(database)
     private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 8)
     private val metrics = ExecutorMetrics(meters)
     val cancellations = InMemoryCancellationRegistry()
-    val bindings = HookedBindings(ExecutionResultReferenceRepository(installation.jdbc, writeTimeoutSeconds = 10))
+    val bindings = HookedBindings(ExecutionResultReferenceRepository(database, writeTimeoutSeconds = 10))
     val index = FailingIndex(RedisReusableResultIndex(installation.redis, installation.clock))
     val guard =
         FailingGuard(
             JdbcResultRestoreGuard(
-                installation.jdbc,
+                database,
                 installation.redis,
                 metrics = metrics,
             ) { installation.policy.reconcileAfterRestore(it) },
         )
-    val repository = ResultFillRepository(installation.jdbc, bindings, config.fillLease())
-    val maintenance = ResultFillMaintenance(installation.jdbc, config.fillLease().toMillis())
+    val repository = ResultFillRepository(database, bindings, config.fillLease())
+    val maintenance = ResultFillMaintenance(database, config.fillLease().toMillis())
     val coordinator =
         ResultFillCoordinator(
             repository,
@@ -175,7 +180,7 @@ class FillInstance(
             metrics = metrics,
             resultRetentionPolicy = ResultRetentionPolicy(config.result, installation.clock),
             resultBudgetTracker = budgetTracker,
-            emitterOver = { RowEmitter(installation, it) },
+            emitterOver = { RowEmitter(installation.userId, executions, it) },
             resultBindings = resultBindings ?: bindings,
             resultSharing = ResultSharing(installation.policy, { ReuseFixtures.DEPENDENCIES }, coordinator),
         )
@@ -207,15 +212,17 @@ class FillInstance(
 
 /** Writes the rows the web layer's emitter writes, so admission, binding and the terminal status meet a real execution. */
 class RowEmitter(
-    over: FillInstallation,
+    user: UUID,
+    rows: ExecutionRepository,
     recording: EventEmitter,
 ) : EventEmitter {
-    private val installation: FillInstallation = over
+    private val userId = user
+    private val executions = rows
     private val next: EventEmitter = recording
 
     override suspend fun emit(event: ExecutionEvent) {
         when (event) {
-            is ExecutionStarted -> installation.executions.create(record(event), admission = event.admission)
+            is ExecutionStarted -> executions.create(record(event), admission = event.admission)
             is PipelineCompleted -> complete(event.executionId, ExecutionStatus.SUCCESS, event.completedAt)
             is PipelineFailed -> complete(event.executionId, event.status, event.failedAt, ExecutorJson.write(event.error))
             is ExecutionAborted -> complete(event.executionId, ExecutionStatus.ABORTED, event.abortedAt)
@@ -229,7 +236,7 @@ class RowEmitter(
         status: ExecutionStatus,
         at: Instant,
         error: String? = null,
-    ) = installation.executions.complete(executionId, status, at, 1, "[]", errorJson = error)
+    ) = executions.complete(executionId, status, at, 1, "[]", errorJson = error)
 
     private fun record(event: ExecutionStarted) =
         ExecutionRecord(
@@ -238,12 +245,34 @@ class RowEmitter(
             pipelineVersion = event.pipelineVersion,
             status = ExecutionStatus.RUNNING,
             parametersJson = "{}",
-            executedBy = installation.userId,
+            executedBy = userId,
             triggeredVia = ExecutionTrigger.REST,
             startedAt = event.startedAt,
             resultReferenceRequired = event.storesCallerResult,
             resultAccess = event.resultAccess,
         )
+}
+
+/** One server's way to the shared database, which a test closes to stop that server's next look and nothing else. */
+class PausableDatabase : DelegatingDataSource(SharedPostgres.dataSource()) {
+    @Volatile
+    private var gate = CountDownLatch(0)
+    val jdbc = NamedParameterJdbcTemplate(this)
+
+    fun pause() {
+        gate = CountDownLatch(1)
+    }
+
+    fun resume() = gate.countDown()
+
+    override fun getConnection(): Connection {
+        check(gate.await(HOLD_SECONDS, TimeUnit.SECONDS)) { "the database was never opened again" }
+        return super.getConnection()
+    }
+
+    private companion object {
+        const val HOLD_SECONDS = 40L
+    }
 }
 
 /** The real bindings, with a say before each one and a record of those that took effect. */

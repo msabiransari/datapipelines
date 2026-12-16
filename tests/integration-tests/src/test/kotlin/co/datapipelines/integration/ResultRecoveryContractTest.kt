@@ -251,6 +251,34 @@ class ResultRecoveryContractTest {
     }
 
     @Test
+    fun `an execution whose server is gone is bound to its own result after the slot moved on`() {
+        val run = id(scenario.served(carol, "orders?n=23", server = portB))
+        val own = scenario.locator(run)
+        invalidate()
+        scenario.onCustomer("UPDATE orders SET tag = 'second'")
+        val after = scenario.served(alice, "orders?n=23", server = port)
+        after.path("rows")[0][1].asText() shouldBe "second"
+        val replacement = scenario.locator(id(after))
+        withClue("one slot, two fills") {
+            replacement shouldNotBe own
+            replacement.substringBefore('}') shouldBe own.substringBefore('}')
+        }
+
+        // What the primary holds of a server that vanished between the outcome and its binding.
+        execute(
+            "DELETE FROM execution_result_references WHERE execution_id = '$run'; " +
+                "UPDATE pipeline_executions SET status = 'RUNNING', completed_at = NULL, duration_ms = NULL, " +
+                "heartbeat_at = now() - INTERVAL '1 hour' WHERE execution_id = '$run'; " +
+                "UPDATE result_waiters SET state = 'WAITING', heartbeat_at = now() - INTERVAL '1 hour' WHERE execution_id = '$run'",
+        )
+        bean(contextA, "staleExecutionSweeper").call("sweepOnce")
+
+        scenario.awaitStatus(run, "SUCCESS")
+        scenario.locator(run) shouldBe own
+        listOf(port, portB).forEach { pageOf(carol, "orders", run, "", it).path("rows")[0][1].asText() shouldBe "first" }
+    }
+
+    @Test
     fun `cancelling the run that started the computation leaves the other server's caller its result`() {
         val (starter, waiting) =
             whileSourceHeld {
@@ -639,6 +667,13 @@ class ResultRecoveryContractTest {
         val reason = type("PurgeReason").enumConstants.single { (it as Enum<*>).name == "PRIVACY" }
         val removed = coordinator.call("purge", named, reason) as Int
         withClue("fills removed") { (removed > 0) shouldBe true }
+    }
+
+    /** Every result of the suite's scope is a miss from here on; the slots stay. */
+    private fun invalidate() {
+        val scope = mapOf("tenant" to SyntheticReusePolicy.Subject().tenant)
+        val shared = type("ResultCacheScope").constructors.single { it.parameterCount == 2 }.newInstance(scenario.workspaceId, scope)
+        bean(contextA, "resultFillCoordinator").call("invalidate", shared, 1L) shouldBe 2L
     }
 
     private fun bean(
