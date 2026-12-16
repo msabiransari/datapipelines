@@ -12,6 +12,7 @@ import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultPage
 import co.datapipelines.executor.ResultReference
 import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.StoredResultView
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiException
@@ -190,12 +191,11 @@ class ResultCursorTest {
                 ColumnSchema("note", LogicalType.STRING),
             )
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
+        every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, schema, emptyList(), 3, 100, expires)
         every { resultStore.page(key, 0L, 10) } returns
             ResultPage(schema, listOf(listOf(1, "12345.67", "a,b"), listOf(2, "9.10", null)), 0L, 10, 3, expires)
         every { resultStore.page(key, 2L, 10) } returns
             ResultPage(schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 10, 3, expires)
-        every { resultStore.page(key, 2L, 1) } returns
-            ResultPage(schema, listOf(listOf(3, "1.00", "say \"hi\"")), 2L, 1, 3, expires)
 
         val out = ByteArrayOutputStream()
         cursor.openCsv(cursor.readable(executionId, principal())).writeTo(out)
@@ -206,10 +206,8 @@ class ResultCursorTest {
 
     @Test
     fun `a download whose last row is missing is refused before anything is written`() {
-        val page = ResultPage(listOf(ColumnSchema("n", LogicalType.INTEGER)), listOf(listOf(1), listOf(2)), 0L, 10, 3, Instant.now())
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
-        every { resultStore.page(key, 0L, 10) } returns page
-        every { resultStore.page(key, 2L, 1) } returns null
+        every { resultStore.verifyComplete(key, null) } returns null
 
         shouldThrow<ApiException> { cursor.openCsv(cursor.readable(executionId, principal())) }.code shouldBe "result.expired"
     }
@@ -223,6 +221,7 @@ class ResultCursorTest {
                 ColumnSchema("amount", LogicalType.BIGDECIMAL, 18, 2),
             )
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
+        every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, schema, emptyList(), 4, 100, expires)
         every { resultStore.page(key, 0L, 10) } returns
             ResultPage(
                 schema,

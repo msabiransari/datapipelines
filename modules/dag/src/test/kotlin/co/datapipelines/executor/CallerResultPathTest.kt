@@ -247,6 +247,11 @@ class CallerResultPathTest {
             firstPageRows: Int?,
         ): StoredResultView? = null
 
+        override fun verifyComplete(
+            reference: ResultReference,
+            firstPageRows: Int?,
+        ): StoredResultView? = describe(reference, firstPageRows)
+
         override suspend fun materialize(
             executionId: UUID,
             resultSet: java.sql.ResultSet,

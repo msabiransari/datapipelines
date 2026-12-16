@@ -1154,7 +1154,7 @@ class PipelineExecutor(
                 false
             }
         if (confirmed) {
-            run.resultCommitted.set(true)
+            if (resultBindings !== ResultBindings.EXECUTION_OWNED) run.resultCommitted.set(true)
             return
         }
         val commitConfirmed = run.localWriteTransaction?.commitConfirmed == true
@@ -1164,7 +1164,7 @@ class PipelineExecutor(
             }
         when (settled) {
             BindingSettlement.Bound -> {
-                run.resultCommitted.set(true)
+                if (resultBindings !== ResultBindings.EXECUTION_OWNED) run.resultCommitted.set(true)
             }
 
             BindingSettlement.FencedFailed, BindingSettlement.FencedUnavailable -> {

@@ -306,6 +306,9 @@ class DashboardErrorReferenceCoverageTest {
             "ResultRetentionPolicy" to
                 DELEGATED_EXECUTION +
                 " (RecordingExecutionRunner's per-run executor; dashboard sources pass directSink so retention policy is never invoked)",
+            "ResultFailureSanitizer" to
+                DELEGATED_EXECUTION +
+                " (ResultStore's caller-write sanitization; dashboard sources stream via directSink and never write caller results)",
             "TypeMappingWarning" to
                 "ExecuteRequest names the type; its two type_mapping codes are execution WARNINGS on the execution's " +
                 "own events, never a refusal and never a stream frame",

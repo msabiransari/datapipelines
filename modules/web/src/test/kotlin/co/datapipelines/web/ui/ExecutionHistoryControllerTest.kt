@@ -151,7 +151,7 @@ class ExecutionHistoryControllerTest {
                 resultAccess = deniedPins,
             )
         val allowed = denied.copy(executionId = allowedId, resultAccess = deniedPins.copy(policyGranted = false))
-        every { executions.findVisible(workspaceId, userId, null, null, null, null, limit = 51, offset = 0) } returns
+        every { executions.findVisible(workspaceId, userId, null, null, null, null, limit = 21, offset = 0) } returns
             listOf(denied, allowed)
         every { pipelines.releasedAtFor(any(), any()) } returns emptyMap()
         val results =

@@ -194,6 +194,11 @@ class ResultRetentionFailurePathsIntegrationTest {
                         } else {
                             throw RedisConnectionFailureException("down")
                         }
+
+                    override fun verifyComplete(
+                        reference: ResultReference,
+                        firstPageRows: Int?,
+                    ): StoredResultView? = describe(reference, firstPageRows)
                 }
             transactional(source, resultStore = unreadable).use { h ->
                 val result = h.executor.execute(request(family(source)))
