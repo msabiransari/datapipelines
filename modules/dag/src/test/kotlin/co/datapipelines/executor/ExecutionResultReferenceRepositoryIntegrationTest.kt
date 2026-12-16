@@ -560,7 +560,7 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
     private fun recordEvent(
         event: ExecutionEvent,
         id: Int,
-    ) = events.append(ExecutionEventRecord(event.executionId, id, event.type.wire, """{"type":"${event.type.wire}"}""", event.timestamp))
+    ) = events.append(ExecutionEventRecord(event.executionId, id, event.type.wire, event.timestamp, """{"type":"${event.type.wire}"}"""))
 
     private fun d3Harness(
         store: RedisResultStore,
