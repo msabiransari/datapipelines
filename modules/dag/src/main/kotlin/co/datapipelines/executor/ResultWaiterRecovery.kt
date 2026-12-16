@@ -168,15 +168,23 @@ class ResultWaiterRecovery(
         for (item in items) {
             try {
                 if (settle(item)) settled++
+            } catch (e: DataAccessResourceFailureException) {
+                postponed(what, idOf(item), e)
+                break
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: RuntimeException,
             ) {
-                LOG.warn("event=result.recovery_postponed of={} id={} error={}", what, idOf(item), e.javaClass.simpleName)
-                if (e is DataAccessResourceFailureException) break
+                postponed(what, idOf(item), e)
             }
         }
         return settled
     }
+
+    private fun postponed(
+        what: String,
+        id: UUID,
+        cause: RuntimeException,
+    ) = LOG.warn("event=result.recovery_postponed of={} id={} error={}", what, id, cause.javaClass.simpleName)
 
     private companion object {
         val LOG = LoggerFactory.getLogger(ResultWaiterRecovery::class.java)

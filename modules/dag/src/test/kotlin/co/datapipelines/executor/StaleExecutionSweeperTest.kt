@@ -87,6 +87,32 @@ class StaleExecutionSweeperTest {
     }
 
     @Test
+    fun `a store that stops answering ends the recovery pass, and one waiter's own failure does not`() {
+        val waiters =
+            List(3) {
+                mockk<StrandedWaiter> {
+                    every { executionId } returns UUID.randomUUID()
+                    every { running } returns true
+                    every { attempt } returns
+                        mockk {
+                            every { state } returns FillAttemptState.FAILED
+                            every { failure } returns ResultFailure.EXPIRED
+                        }
+                }
+            }
+        listOf(DataAccessResourceFailureException("down") to 1, IllegalStateException("this one") to 3).forEach { (failure, asked) ->
+            val maintenance = mockk<ResultFillMaintenance>()
+            every { maintenance.stranded(any()) } returns waiters
+            every { maintenance.orphans(any()) } returns emptyList()
+            every { maintenance.settleFailed(any(), any()) } throws failure
+
+            ResultWaiterRecovery(maintenance, mockk(), mockk()).reconcileOnce() shouldBe 0
+
+            verify(exactly = asked) { maintenance.settleFailed(any(), any()) }
+        }
+    }
+
+    @Test
     fun `a recovery query that fails by itself leaves the sweep its turn`() {
         val executions = mockk<ExecutionRepository>()
         every { executions.sweepStaleRunningDetailed(any(), any()) } returns swept(2)
