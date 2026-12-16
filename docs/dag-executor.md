@@ -1,9 +1,9 @@
 # DAG Executor Specification
 
-**Status:** v1.54 (revised — see Change Log)
+**Status:** v1.55 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Contract spec](pipeline-contract.md), [Templates spec](templates.md), [Datasources spec](datasources.md), [Staging spec](staging.md)
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ---
 
@@ -917,16 +917,32 @@ Failure modes:
 
 `callerResultRef` carries the reference's locator. A later reader goes from the execution id to the content only through `ResultBindings.locate` ([Metadata DB §4.74](metadata-db.md#474-execution_result_references)); `ExecutionResults` is the one door every surface uses, and it authorizes before it asks the store.
 
-**The order at success.** The stored result is verified (every row readable, the last one included, an empty result too). The binding and the execution's `SUCCESS` commit in one statement. Then the pointer is published, if the content is reusable. Then `pipeline_completed`, then `data_ready`. If the metadata database does not confirm the binding, the execution does not report success: an ordinary run fails with `result.storage_unavailable`, and a run whose write was already committed is `SUCCESS` with `result_unavailable` (§8).
+**The order at success.** The stored result is verified (every row readable, the last one included, an empty result too). The binding and the execution's `SUCCESS` commit in one statement. Then `pipeline_completed`, then `data_ready`. If the metadata database does not confirm the binding, the execution does not report success: an ordinary run fails with `result.storage_unavailable`, and a run whose write was already committed is `SUCCESS` with `result_unavailable` (§8).
 
-**Reuse is off.** Whether one run's content may answer another run is decided by `ResultSharingProvider`, a server-side port. The application wires `NONE`, which grants nothing; no route, header or configuration key reaches it. With a grant, the planner resolves the whole pinned graph, computes a digest over every input of the decision (`ResultIdentity`, version 1, SHA-256 over length-framed typed fields) and looks the slot up:
+**Reuse is off.** Whether one run's content may answer another run is decided by `ResultSharingProvider`, a server-side port. The application wires `NONE`, which grants nothing; no route, header or configuration key reaches it. With a grant, the planner resolves the whole pinned graph and computes a digest over every input of the decision (`ResultIdentity`, version 1, SHA-256 over length-framed typed fields). A pipeline that declares reuse without a grant, and every run the policy does not cover, computes for itself.
 
-- **Hit** — the run computes nothing. It is an execution like any other: its own id, record and URL, `execution_started`, `pipeline_completed` with no node statistics, `data_ready`, and the content's remaining lifetime. Access and generations are checked again before it is bound.
-- **Miss** — the run computes into a fill of its own and publishes it only when the slot still holds what the run saw, the generations have not moved and at least one whole second of life is left. A lost race leaves the run its own fill.
-- **Changed generations** — the candidate is dropped and the decision is made once more inside the original deadline; after that the run is unavailable.
-- **Lookup failure** — the run computes for itself.
+**The order for shared content.** The content is verified, published and recorded as succeeded first; then each waiting execution is bound to it under its own authorization, in one transaction with its own `SUCCESS`. A refused binding fails that execution and leaves the content to the others.
 
-A failed, cancelled or oversized run publishes nothing, and cancelling or discarding one run never deletes content another run is bound to.
+**Shared results: one computation and its waiters (#1289).** `ResultFillCoordinator` gives every execution of one digest the same attempt. PostgreSQL decides who computes ([Metadata DB §4.75–§4.80](metadata-db.md#475-result_restore_state)); Redis holds bytes and a pointer that proves nothing.
+
+| When the execution is admitted | Role | What it does |
+|---|---|---|
+| A finished attempt is alive | hit | Computes nothing and is bound to it |
+| An attempt is being computed or published | joined | Waits for exactly that attempt. It takes no fill slot of its own |
+| Neither | claimed | Starts the computation and waits for it like everyone else |
+
+- **Claim.** The execution's row, its waiter and the claimed attempt are one transaction, behind a row lock on the digest's head. The targets a later removal may name are registered in it, before any source is read.
+- **The computation is the server's, not the request's.** It runs under its own cancellation handle and its own events and statistics. It is bounded by the workspace's `max-concurrent-fills`, not by an execution slot once its initiator left. A cancel, a timeout or a lost stream ends only the execution it was meant for; the computation ends when its last waiter leaves.
+- **Lease and fence.** The owner renews its lease every `heartbeat-seconds`; the lease lasts three of them and never passes the attempt's fixed deadline. Every claim takes a new fencing number, and the publication script refuses any other.
+- **Publication.** The exact fill and its one expiry are committed (`PUBLISHING`), the script marks the manifest and moves the pointer, then the attempt is recorded (`SUCCEEDED`). Without that record nobody is served. A publication nobody confirmed is settled from that fill's own manifest.
+- **A lost instance.** Another instance whose execution waits for the same attempt computes it once more inside the original deadline. When no instance can, the execution ends as `pipeline.execution.instance_lost`.
+- **Moved data.** When the generations or the result's eviction generation moved, the decision is made and computed once more; a second move ends as `result.storage_unavailable`, reason `generation_churn`.
+- **A failed computation fails its waiters once, with its safe code.** Nothing is retried for an error of the pipeline itself, and the next request starts over.
+- **Reading.** A waiter follows its assignment and a reader its binding, never the pointer. Each page asks the primary that the attempt succeeded, was not removed and belongs to the current restore epoch, and Redis that its marker agrees. Either store not answering is `503`.
+- **Invalidation.** `invalidate(scope, expectedGeneration)` makes the results of a scope a miss for the next caller and leaves the pages of bound executions alone. `purge(target, reason)` ends every read of what was computed from or for a target at once, pages included, and deletes the bytes after it.
+- **A decision inside another execution** (`ResultCallerMode.ParentDecision`) uses a shared result's first page without an execution row of its own; it is audited against its parent.
+
+**The authority lookup may fail.** When the restore state cannot be confirmed while a run is planned, the run computes an isolated result and stays subject to the same access policy.
 
 #### 6.4.3 `output.target: "datasource"` — write-back
 
@@ -1584,7 +1600,7 @@ The executor exports Micrometer metrics. **[Observability §4.1](observability.m
 | `datapipelines.staging.rows` | counter | (none) |
 | `datapipelines.result.bytes_written` | counter | (none) |
 | `datapipelines.result.writes` | counter | `outcome` (`stored`/`too_large`/`storage_unavailable`) |
-| `datapipelines.result.{computations,reuse,reused_bytes,page_reads,expired_reads,source_reads}` (#1288) | counter | see [Observability §4.1](observability.md#41-metric-naming) |
+| `datapipelines.result.{computations,reuse,coordination,reused_bytes,page_reads,expired_reads,source_reads}` (#1288, #1289) | counter | see [Observability §4.1](observability.md#41-metric-naming) |
 
 Four points where the shipped instruments are sharper than v1.2's list:
 
@@ -2036,6 +2052,7 @@ downgrade runs as independent commits again (§16.2).
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.55 | 1289 (#1289, R02b result recovery) | **§6.4.2:** shared content is computed once by a server-owned computation and recorded before any execution is bound to it; claims, leases, continuation, invalidation and removal. The shipped application still grants nothing. |
 | 2026-12-15 | v1.54 | 1288 (#1288, R02a result references) | **§6.4.2:** the store is addressed by a result reference; the binding commits with the success before any success event; the reuse decision, off in the shipped application. |
 | 2026-12-15 | v1.53 | 1285 (#1285, F02a write admission) | **§16.4:** documents `SettledLocalWriteExecutor` wrapping `LocalWriteTransaction.withParticipant` for settled PostgreSQL writes (`dp_settlement` v1) while preserving V66 `CommitLedger` / `OUTCOME_UNKNOWN` and unchanged standalone System execution, plus the packaged operator check `scripts/check-write-settlement.sh`. |
 | 2026-12-01 | v1.52 (no bump) | 846 (#846) | §5.3's heap bullet: a JavaScript body far past the heap limit is always stopped, usually as a HEAP refusal and sometimes as a timeout at the wall clock, when the sandbox's heap measurement loses the race (three measured runs of the breach suite's array-fill case; the suite accepts either stop for that one case; the cause is #1176). No behaviour changed. |

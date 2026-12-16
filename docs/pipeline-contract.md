@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.130 (revised — see Change Log)
+**Status:** v1.131 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-16
 
 ---
 
@@ -1475,10 +1475,10 @@ Defined and described in [REST API §7](rest-api.md#7-result-delivery).
 | `result.execution_not_found` | 404 | Execution ID unknown |
 | `result.execution_incomplete` | 409 | Execution not yet completed |
 | `result.execution_failed` | 410 | Execution failed; no result exists. Also `OUTCOME_UNKNOWN` (#1035: the commit was attempted and not acknowledged; `details.status`) |
-| `result.expired` | 410 | Result TTL elapsed; re-run the pipeline |
+| `result.expired` | 410 | Result TTL elapsed, or (#1289) the stored result was removed or belongs to a time before a restore; the answer does not say which. Re-run the pipeline |
 | `result.format_unsupported` | 400 | Unknown `format` parameter |
 | `result.too_large` | 500 | Caller result exceeded `datapipelines.result.max-size-bytes`; execution failed |
-| `result.storage_unavailable` | 503 | Redis unavailable, or (#1288) a live result whose stored content is missing, short or unreadable (`details.reason: content_unreadable`) and a run that could not be recorded and was not started (`execution_unrecorded`). At result-write time the execution fails (the code in its `pipeline_failed`); on a read — [REST API §10.3](rest-api.md#103-replay-sse-stream)'s replay log, `details.reason: event_log_unavailable` — the request is refused and may be retried. Was 500 until v1.56 (#487) |
+| `result.storage_unavailable` | 503 | Redis unavailable, or (#1288) a live result whose stored content is missing, short or unreadable (`details.reason: content_unreadable`) and a run that could not be recorded and was not started (`execution_unrecorded`). At result-write time the execution fails (the code in its `pipeline_failed`); on a read — [REST API §10.3](rest-api.md#103-replay-sse-stream)'s replay log, `details.reason: event_log_unavailable` — the request is refused and may be retried. Was 500 until v1.56 (#487). (#1289) While several executions wait for one shared computation: `attempt_unconfirmed` — its outcome could not be established; `generation_churn` — the data moved twice while it was computed; `grant_withdrawn` — the access it was decided under no longer holds; `binding_unconfirmed` — the success could not be recorded; `authority_unavailable` — the stores cannot confirm that the stored result may still be read, for example after a restore. All may be retried, and a retry that finds the result removed or expired answers `410`. |
 | `result.policy_unavailable` | 503 | Local result retention binding is unavailable or workspace result storage budget is exhausted before starting policy-controlled work (#1287, [Configuration §3.5](configuration.md#35-results)). `details.reason` is `missing_profile`, `disabled`, `data_class`, `budget`, or `deadline` |
 
 ### 13.11 Rate limiting / idempotency
@@ -2268,6 +2268,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.131 | 1289 (#1289, R02b result recovery) | **§13.10:** no new code. `result.storage_unavailable` lists the reasons of a shared computation and of a restore; `result.expired` also covers a removed result. |
 | 2026-12-15 | v1.130 | 1288 (#1288, R02a result references) | **§12.8:** `ineligible_graph` covers the whole pinned graph — children, templates with imports, and volatile inputs — with `details.cause`. **§13.10:** two more reasons of `result.storage_unavailable`. |
 | 2026-12-11 | v1.129 | 1236 (#1236) — renumbered at sync after #1245's v1.128 | §13.8 gains `datasource.validation.metadata_target_forbidden` (400, `details.reason` `target` or `login`): a datasource that reaches the application's own metadata database, or signs in as one of its logins, is refused at save, at the connection test and before a run connects. A run carries this code rather than `pipeline.execution.datasource_unreachable`. |
 | 2026-12-10 | v1.128 | 1245 (#1245) | **The deployment's own values, on every reader.** §7.2 states the one order a save and a run resolve a key in, and what a node resolved outside a run reads. §12.9: a composition argument names its tier in that order. §12.10 `calculator_input_unordered` also covers a composition argument and a bind inside a pinned import; a parameter, platform or org value of the same name does not satisfy the reader. §13.2 `pipeline.import.context_key_missing` also covers a composition argument, a directive and a bind inside a pinned import, on the import and on each release a promotion step lands; a key a SCRIPT node writes counts as provided. No code added. |

@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.151 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.152 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-16
 
 ---
 
@@ -1142,6 +1142,8 @@ Pagination: `offset` + `limit`. Default `limit` is `datapipelines.result.page-si
 
 A page URL never computes anything and never moves to another result.
 
+**When a result is shared (#1289).** A deployment whose policy allows it computes one result for several equal requests. Nothing on the wire says so: each request is its own execution with its own id, record, pages and cancel. A run that is still waiting reports `RUNNING`, and its result route answers `409 result.execution_incomplete`. Cancelling one run never ends another. A result that was removed, or that was stored before one of the server's stores was restored, answers `410 result.expired` without saying which, and an access denial comes before either.
+
 ### 7.4 TTL — fixed, client-influenced, clamped
 
 The client may request a TTL on the execute call:
@@ -1180,7 +1182,7 @@ Registry of record: [Pipeline Contract §13.10](pipeline-contract.md#1310-result
 | `result.expired` | 410 | TTL elapsed; result no longer available |
 | `result.format_unsupported` | 400 | Unknown `format` parameter |
 | `result.too_large` | 500 | (During execution) result exceeded the size cap; execution failed |
-| `result.storage_unavailable` | 503 | (#1288) `details.reason: content_unreadable` — the result has not expired, but its stored content is missing, short or unreadable; `execution_unrecorded` — the run could not be recorded, so it was not started and may be retried. Also (#1035): the execution is `SUCCESS` — its commit is confirmed — but the caller result was never delivered (`details.reason: result_delivery_failed`); the status is not changed by a delivery failure and the business SQL is never re-run. Redis unavailable: during execution the execution fails; on a read the request is refused (§10.3's replay, `details.reason: event_log_unavailable`) and may be retried. 500 until v2.91 (#487) |
+| `result.storage_unavailable` | 503 | (#1288) `details.reason: content_unreadable` — the result has not expired, but its stored content is missing, short or unreadable; `execution_unrecorded` — the run could not be recorded, so it was not started and may be retried. Also (#1035): the execution is `SUCCESS` — its commit is confirmed — but the caller result was never delivered (`details.reason: result_delivery_failed`); the status is not changed by a delivery failure and the business SQL is never re-run. Redis unavailable: during execution the execution fails; on a read the request is refused (§10.3's replay, `details.reason: event_log_unavailable`) and may be retried. 500 until v2.91 (#487). (#1289) While several executions wait for one shared computation: `attempt_unconfirmed` — its outcome could not be established; `generation_churn` — the data moved twice while it was computed; `grant_withdrawn` — the access it was decided under no longer holds; `binding_unconfirmed` — the success could not be recorded; `authority_unavailable` — the stores cannot confirm that the stored result may still be read, for example after a restore. All may be retried, and a retry that finds the result removed or expired answers `410`. |
 | `result.policy_unavailable` | 503 | (#1287) Local result retention policy or workspace result capacity refused a policy-controlled root execution before work started (`details.reason` in `missing_profile`, `disabled`, `data_class`, `budget`, `deadline`), or a policy deadline elapsed during materialization |
 
 ---
@@ -2772,8 +2774,9 @@ serve audit). Every serve is audited with the key id, the endpoint, the executio
 
 **`202` on timeout (ruling R-EP3).** When the endpoint's `timeout_seconds` elapses the execution
 is **not** cancelled — it keeps running, and the response is `202` with
-`{execution_id, result_url, status_url, expires_at}`. The cursor `404`s until the result exists
-and `GET /executions/{id}` reports status. A `504` would be a lie in both directions: the upstream
+`{execution_id, result_url, status_url, expires_at}`. The result route answers
+`409 result.execution_incomplete` until the run ends, and the status route reports `RUNNING`; a run that failed later answers
+`200` with its code on the status route and `410 result.execution_failed` on the result route. A `504` would be a lie in both directions: the upstream
 is fine, and the answer is coming.
 
 ### 19.5 Managing endpoints
@@ -3831,6 +3834,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v2.152 | 1289 (#1289, R02b result recovery) | **No route, field or code changes.** §7.3: what a shared result looks like to its callers. §7.6: the reasons of `503 result.storage_unavailable` while an execution waits for a shared computation, and after a restore. §19.4: the prose said a pending result route answers `404`; it answers `409 result.execution_incomplete`, as §7.6 always listed. |
 | 2026-12-15 | v2.151 | 1288 (#1288, R02a result references) | **No route or field changes.** §7.3: the order of the checks on every result read, and a published run readable only under its own route. §7.5: a CSV download that fails after its first byte breaks the connection. §7.6: the reasons `content_unreadable` and `execution_unrecorded` of `503 result.storage_unavailable`; content that is lost before its expiry was `410 result.expired`. |
 | 2026-12-10 | v2.150 | #1234 a dashboard's lookup travels | **Additive.** §23: the export of a dashboard with an `end_user_lookup` gains `templates`, `manifest.template_pins` and `manifest.datasource`, and the import reads that `templates` (it was ignored, and still is without a lookup), with its refusals by index and path. §18.2: the order a step's lookup is judged in. No new code, route or member of a step. |
 | 2026-12-10 | v2.149 | #1136 the stream limit follows the person | **Additive.** §12.1 and §23.3: a refresh whose request carries an admitted `DP-End-User-Id` is judged first by the person's limit (`sse.max-streams-per-end-user`, 6 per caller and person), then for a bound `dashboard` key by the key's (`sse.max-streams-per-dashboard-key`, 500) in place of the per-user cap, and for a "View as" member by the per-user cap as before. Same code and status: the concurrent-stream `429 rate_limit.exceeded`, whose `details` gain `scope` (`end_user`, `key` or `user`); `user` is the unchanged answer of every other caller. No part of a refusal carries the end user's id. A reserved selection, a stale configuration and a `refresh_id` already starting keep their own refusals at a full limit of a caller who names a person. No route, permission or other field. |

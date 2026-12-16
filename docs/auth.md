@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.110 (revised — see Change Log)
+**Status:** v3.111 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ---
 
@@ -1076,6 +1076,8 @@ An endpoint key may read the metadata and the cursor of executions it started (`
 
 **An execution keeps the access it was started under (#1288).** At admission the server records who started it, who acted, the workspace and the audience. A published call also records the initiating key, method, concrete normalized path, route entity and API version. Each read checks current authority against those facts before it asks the result store. The same check applies to pending and failed executions and after reference retention. An endpoint key that reads under a different path or operation receives the opaque `404`. [Metadata DB §4.6](metadata-db.md#46-pipeline_executions)
 
+**Waiting for a shared result grants nothing (#1289).** Every execution is admitted under its own decision and is asked again right before the result is bound to it and on every later read. One waiter that lost its access fails alone. An execution that the server finishes after its instance was lost is authorized again by the facts recorded at admission, never by those of another waiter. Where the stores cannot confirm that a stored result may be read, nobody reads it.
+
 **A run a published mutation started (#1039) is read through its initiating grant, not the GET tree.** Its durable reservation (Metadata DB §4.61) records the key, the route entity, the method and the concrete business path. The status and result routes under that business path serve the run only when the presenting key IS the initiating key, the route is still live in the key's workspace, and the key still holds a grant for that route and method — its exact grant, or on an authoring deployment a namespace opt-in that still decides (#1111, below). The serve path's method visibility and this check are ONE decision (`EndpointGrants`), so a grant that stops admitting a fresh call stops the retry and the polls with it. So a write-only key — one holding a `POST` grant and no `GET` binding at all — polls its own run; a `GET` binding on another route, or the same key under another route's path, never substitutes; another key, another workspace, a revoked grant or a disabled route is the ordinary opaque `404` ([§11A.1](#11a1-the-404-rule)). No permission row changes: the read is `execution.read` / `execution.result.read` *own*, which `api_caller` already holds, with the grant as the narrowing gate. The status projection relays neither parameter values nor failure text, and a run with no caller node answers its result route `204`.
 
 #### Issuance
@@ -1962,6 +1964,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |
 | 2026-12-15 | v3.110 | 1288 (#1288, R02a result references) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on a stored result's access facts. |
 | 2026-12-15 | v3.109 | 1286 (#1286, write recovery) | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `WriteRecoveryScheduler#sweep` row (`fixedDelay`, every PT5S, not reachable from a request), inactive until a verified runtime adapter is registered; F01's `system-baseline.json` carries the same row. |
 | 2026-12-13 | v3.108 | 1237 (#1237, management member MFA, round 10) | **§5B, §6.3, §8.6:** clarify sign-in after recovery and the stale-form GET behavior, describe the live session filter, and record the capture retention tables, batch sizes and per-statement timeout. |
