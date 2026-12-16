@@ -313,6 +313,10 @@ class DashboardErrorReferenceCoverageTest {
                 DELEGATED_EXECUTION +
                 " (the shared-computation coordinator's authority over the result store; dashboard sources stream via " +
                 "directSink and never share a result, so no refresh asks it)",
+            "ResultFillRepository" to
+                DELEGATED_EXECUTION +
+                " (the shared-computation coordinator's metadata transitions; dashboard sources stream via " +
+                "directSink and never share a result, so no refresh reaches it)",
             "TypeMappingWarning" to
                 "ExecuteRequest names the type; its two type_mapping codes are execution WARNINGS on the execution's " +
                 "own events, never a refusal and never a stream frame",
