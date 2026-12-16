@@ -30,9 +30,9 @@ import java.util.UUID
  * of the comparison start from is the same rows.
  */
 internal class ParityContent(
-    private val server: ParityDeployment,
+    private val parityServer: ParityDeployment,
 ) {
-    private val jdbc = server.jdbc
+    private val jdbc = parityServer.jdbc
 
     fun people() {
         jdbc.update(
@@ -54,14 +54,14 @@ internal class ParityContent(
 
     /** An H2 datasource with the two small tables the selector and the lookup read, visible to [workspace]. */
     fun datasource(workspace: UUID) {
-        val url = "jdbc:h2:mem:parity_${System.identityHashCode(server)};DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+        val url = "jdbc:h2:mem:parity_${System.identityHashCode(parityServer)};DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
         DriverManager.getConnection(url, "sa", "sa").use { connection ->
             connection.createStatement().use {
                 it.execute("CREATE TABLE regions (v VARCHAR(10), d VARCHAR(40))")
                 it.execute("INSERT INTO regions VALUES ('EMEA', 'Europe'), ('APAC', 'Asia')")
             }
         }
-        server.bean<DatasourceRegistry>().save(
+        parityServer.bean<DatasourceRegistry>().save(
             Datasource(name = DATASOURCE, displayName = "Parity", dialect = Dialect.H2, jdbcUrl = url, username = "sa", secret = "sa"),
             ACTOR,
         )
@@ -91,7 +91,7 @@ internal class ParityContent(
         val engine = if (script == null) "freemarker" else "none"
         val dialect = if (script == null) "H2" else null
         val hash =
-            server.bean<TemplateRepository>().computeBodyHash(
+            parityServer.bean<TemplateRepository>().computeBodyHash(
                 engine,
                 dialect,
                 library,
@@ -191,7 +191,7 @@ internal class ParityContent(
                 "id" to idOf(workspace, name),
                 "version" to version,
                 "body" to body,
-                "hash" to server.bean<PipelineRepository>().computeBodyHash(body),
+                "hash" to parityServer.bean<PipelineRepository>().computeBodyHash(body),
                 "actor" to ACTOR,
                 "at" to RELEASED_AT,
                 "output" to callerOutput,
@@ -213,7 +213,7 @@ internal class ParityContent(
             name to body.displayName,
             version,
             ParameterSetJson.writeBody(body),
-            server.bean<ParameterSetRepository>().computeBodyHash(body),
+            parityServer.bean<ParameterSetRepository>().computeBodyHash(body),
         )
     }
 
@@ -224,7 +224,7 @@ internal class ParityContent(
         json: String,
     ) {
         val body = ArtifactJson.mapper.readValue(json, VisualizationBody::class.java)
-        val hash = server.bean<VisualizationRepository>().computeBodyHash(body)
+        val hash = parityServer.bean<VisualizationRepository>().computeBodyHash(body)
         artifact("visualization", workspace, name to body.displayName, version, BodyCodec.Visualization.write(body), hash)
     }
 
@@ -235,7 +235,7 @@ internal class ParityContent(
         json: String,
     ) {
         val body = ArtifactJson.mapper.readValue(json, DashboardBody::class.java)
-        val hash = server.bean<DashboardRepository>().computeBodyHash(body)
+        val hash = parityServer.bean<DashboardRepository>().computeBodyHash(body)
         artifact("dashboard", workspace, name to body.displayName, version, BodyCodec.Dashboard.write(body), hash)
     }
 
@@ -299,7 +299,7 @@ internal class ParityContent(
                 "id" to id,
                 "pipeline" to pipeline,
                 "pipelineVersion" to pipelineVersion,
-                "hash" to server.bean<PublishedEndpointVersionRepository>().hashOf(body),
+                "hash" to parityServer.bean<PublishedEndpointVersionRepository>().hashOf(body),
                 "at" to RELEASED_AT,
                 "actor" to ACTOR,
             ),

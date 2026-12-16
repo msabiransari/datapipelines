@@ -27,7 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * every route `503`.
  */
 internal class ParityTarget(
-    private val deployment: () -> ParityDeployment,
+    private val parityDeployment: () -> ParityDeployment,
 ) : AutoCloseable {
     val inventories = CopyOnWriteArrayList<JsonNode>()
     val steps = CopyOnWriteArrayList<JsonNode>()
@@ -58,7 +58,8 @@ internal class ParityTarget(
     /** Applies one pushed step as the push route does: from the tree the application's own reader makes of its bytes. */
     fun apply(step: JsonNode): PromotionWire.Applied {
         val body = MAPPER.readTree(MAPPER.writeValueAsBytes(step))
-        return deployment().bean<PromotionReceiveService>().apply(StrictRequestBodies.bind(body, PromotionWire.Batch::class.java), peer)
+        val batch = StrictRequestBodies.bind(body, PromotionWire.Batch::class.java)
+        return parityDeployment().bean<PromotionReceiveService>().apply(batch, peer)
     }
 
     private fun answer(exchange: HttpExchange) {
@@ -79,7 +80,7 @@ internal class ParityTarget(
         val path = exchange.requestURI.path.substringAfterLast('/')
         if (path == "inventory") {
             val workspace = exchange.requestURI.query.substringAfter("workspace=")
-            val answer = deployment().bean<PromotionInventoryService>().inventoryOf(workspace)
+            val answer = parityDeployment().bean<PromotionInventoryService>().inventoryOf(workspace)
             inventories.add(MAPPER.valueToTree<JsonNode>(answer))
             return answer
         }
@@ -87,7 +88,7 @@ internal class ParityTarget(
         val request = MAPPER.readTree(bytes)
         if (path == "lake-table-states") {
             val asked = StrictRequestBodies.bind(request, PromotionWire.LakeTableStatesRequest::class.java)
-            return deployment().bean<PromotionLakeTableStatesService>().answer(asked.workspace, asked.rows.map { checkNotNull(it) })
+            return parityDeployment().bean<PromotionLakeTableStatesService>().answer(asked.workspace, asked.rows.map { checkNotNull(it) })
         }
         steps.add(EXACT.readTree(bytes))
         if (refusePushes) throw DatapipelinesException("parity.refused", "this target takes no step")
