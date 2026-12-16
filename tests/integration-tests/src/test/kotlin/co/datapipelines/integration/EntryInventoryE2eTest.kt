@@ -234,6 +234,7 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         assertFaultExcerptKeepsTheViolation()
         assertSetupErrorsAreCleanedUp()
         assertLivePollErrorIsCleanedUp()
+        assertPostSnapshotCallbackErrorPropagates()
         assertMidScanExitIsAChildExit()
     }
 
@@ -333,6 +334,45 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         assertReaped(polledPid.get())
     }
 
+    /**
+     * F2: `afterSocketTableRead` runs outside `pollOwnedPorts`'s `/proc` `IOException` catch, so an
+     * `IOException` from the callback propagates unchanged through `release` cleanup — both after the
+     * child exits inside the callback (never turned into `ChildExited`) and while the child is live.
+     */
+    private fun assertPostSnapshotCallbackErrorPropagates() {
+        val exitedPid = AtomicLong(0)
+        val exitedInHook = AtomicBoolean(false)
+        failsOnceAndCleansUp(IOException("synthetic post-snapshot callback failure after exit")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                afterSocketTableRead = { child, _, deadlineMs ->
+                    exitedPid.set(child.pid())
+                    child.destroyForcibly()
+                    val remainingMs = deadlineMs - System.currentTimeMillis()
+                    check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                        "post-snapshot callback setup: child did not exit before deadline (remainingMs=$remainingMs)"
+                    }
+                    exitedInHook.set(true)
+                    throw failure
+                },
+            )
+        }
+        exitedInHook.get() shouldBe true
+        assertReaped(exitedPid.get())
+
+        val livePid = AtomicLong(0)
+        failsOnceAndCleansUp(IOException("synthetic post-snapshot callback failure while live")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                afterSocketTableRead = { child, _, _ ->
+                    livePid.set(child.pid())
+                    throw failure
+                },
+            )
+        }
+        assertReaped(livePid.get())
+    }
+
     /** The child is held until it has exited, after the poll's liveness check and before its socket table is opened. */
     private fun assertMidScanExitIsAChildExit() {
         val hookRan = AtomicBoolean(false)
@@ -362,7 +402,7 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
 
     /**
      * A complete two-port ownership snapshot is followed by the child's exit: `awaitHealthy` must
-     * classify it on the SAME tick — no `/health` probe, no extra poll, no retry on the non-port
+     * classify it on the SAME tick — no `/health` probe, no second snapshot, no retry on the non-port
      * exit — and the thrown diagnostic must carry the exit code and the child's own log.
      */
     private fun assertPostSnapshotExitAfterBothPortsBoundSkipsHealthProbe() {
@@ -420,7 +460,7 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
 
     /**
      * An occupied-port launch whose ownership poll succeeds before the child dies on the collision:
-     * `awaitHealthy` must classify the exit on poll 1 — no probe, no second tick — and the child's
+     * `awaitHealthy` must classify the exit on poll 1 — no probe, no second snapshot — and the child's
      * own "already in use" diagnostic, matched port and exit code stay in the thrown error.
      */
     private fun assertPostSnapshotPortCollisionExitClassifiesChildLog() {
@@ -1016,15 +1056,16 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
             seams: BootSeams,
         ): Set<Int>? {
             if (!process.isAlive) return null
-            return try {
-                val ports = listening { seams.beforeSocketTableRead(process, deadlineMs) }.map { it.second }.toSet()
-                seams.afterSocketTableRead(process, ports, deadlineMs)
-                ports
-            } catch (e: IOException) {
-                // /proc can go before the JVM's reaper has seen the exit.
-                if (process.waitFor(1, TimeUnit.SECONDS) || !process.isAlive) return null
-                throw e
-            }
+            val ports =
+                try {
+                    listening { seams.beforeSocketTableRead(process, deadlineMs) }.map { it.second }.toSet()
+                } catch (e: IOException) {
+                    // /proc can go before the JVM's reaper has seen the exit.
+                    if (process.waitFor(1, TimeUnit.SECONDS) || !process.isAlive) return null
+                    throw e
+                }
+            seams.afterSocketTableRead(process, ports, deadlineMs)
+            return ports
         }
 
         /** The retry a dead child's log asks for; any other cause, or a spent budget, is thrown instead. */
