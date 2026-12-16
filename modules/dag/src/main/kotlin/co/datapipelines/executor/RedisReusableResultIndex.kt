@@ -42,6 +42,19 @@ class RedisReusableResultIndex(
         redis.hasKey("${reference.locator}:meta") == true &&
             (redis.opsForList().size("${reference.locator}:rows") ?: 0L) == totalRows
 
+    override fun stage(
+        fill: ResultReference.Reusable,
+        generations: Map<String, Long>,
+        totalRows: Long,
+    ): Boolean =
+        redis.execute(
+            STAGE_SCRIPT,
+            listOf("${fill.locator}:meta", "${fill.locator}:rows"),
+            fill.fillId.toString(),
+            totalRows.toString(),
+            ExecutorJson.write(generations),
+        ) == 1L
+
     override fun publish(
         fill: ResultReference.Reusable,
         expected: SlotSnapshot,
@@ -89,6 +102,33 @@ class RedisReusableResultIndex(
         }
 
     private companion object {
+        /** Read-only completeness, generation and TTL validation over the fill's own keys; never touches `:current`. */
+        val STAGE_SCRIPT =
+            DefaultRedisScript(
+                """
+                local raw = redis.call('GET', KEYS[1])
+                if not raw then return -1 end
+                local parsed, header = pcall(cjson.decode, raw)
+                if not parsed or type(header) ~= 'table' then return -1 end
+                local total = tonumber(ARGV[2])
+                if header.fillId ~= ARGV[1] or header.totalRows ~= total then return -1 end
+                if redis.call('LLEN', KEYS[2]) ~= total then return -1 end
+                local wanted = cjson.decode(ARGV[3])
+                local stored = header.generations
+                if type(stored) ~= 'table' then return -1 end
+                for name, value in pairs(wanted) do if stored[name] ~= value then return -1 end end
+                for name, _ in pairs(stored) do if wanted[name] == nil then return -1 end end
+                local ttl = redis.call('PTTL', KEYS[1])
+                if total > 0 then
+                    local rowsTtl = redis.call('PTTL', KEYS[2])
+                    if rowsTtl < ttl then ttl = rowsTtl end
+                end
+                if ttl < 1000 then return -1 end
+                return 1
+                """.trimIndent(),
+                Long::class.java,
+            )
+
         /** 1 published, 0 the pointer moved, -1 the content is incomplete, of other generations, or about to expire. */
         val PUBLISH_SCRIPT =
             DefaultRedisScript(

@@ -1,28 +1,63 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.pooling.ConnectionPool
+import co.datapipelines.events.DataReady
+import co.datapipelines.events.EventEmitter
+import co.datapipelines.events.ExecutionEvent
+import co.datapipelines.events.ExecutionStarted
+import co.datapipelines.events.PipelineCompleted
+import co.datapipelines.events.PipelineFailed
+import co.datapipelines.pipeline.NodeOutput
+import co.datapipelines.pipeline.NodeType
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.PipelineResolver
+import co.datapipelines.pipeline.PipelineSettings
 import co.datapipelines.pipeline.ResultRetentionProfile
+import co.datapipelines.pipeline.ResultSettings
+import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.typesystem.ColumnSchema
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.SingleConnectionDataSource
+import java.sql.Connection
+import java.sql.DriverManager
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** #1288 A.2 — the binding and the success are one commit, and an execution without one is never read as a legacy one. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ExecutionResultReferenceRepositoryIntegrationTest {
-    private val jdbc by lazy { NamedParameterJdbcTemplate(SharedPostgres.dataSource()) }
+    private val dataSource by lazy { SharedPostgres.dataSource() }
+    private val jdbc by lazy { NamedParameterJdbcTemplate(dataSource) }
     private val executions by lazy { ExecutionRepository(jdbc) }
+    private val events by lazy { ExecutionEventRepository(jdbc) }
     private val bindings by lazy { ExecutionResultReferenceRepository(jdbc, writeTimeoutSeconds = 10) }
+    private val customerDb by lazy { SharedPostgres.scratchDatabase("d3_settlement") }
+    private val redis by lazy { RedisSupport.template() }
     private lateinit var userId: UUID
     private lateinit var pipelineId: UUID
     private val expiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS)
@@ -161,6 +196,456 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
         executions.findById(WORKSPACE, ids[0]).shouldNotBeNull().status shouldBe ExecutionStatus.SUCCESS
     }
 
+    @Test
+    fun `settleBinding blocks on the row lock and settles commit and rollback for roots and provisional children`() {
+        assertLockSettlement(settlesStatus = false, commitFirst = true, commitConfirmed = false, expected = BindingSettlement.Bound)
+        assertLockSettlement(settlesStatus = false, commitFirst = false, commitConfirmed = false, expected = BindingSettlement.FencedFailed)
+        assertLockSettlement(settlesStatus = true, commitFirst = true, commitConfirmed = false, expected = BindingSettlement.Bound)
+        assertLockSettlement(settlesStatus = true, commitFirst = false, commitConfirmed = false, expected = BindingSettlement.FencedFailed)
+        assertLockSettlement(
+            settlesStatus = true,
+            commitFirst = false,
+            commitConfirmed = true,
+            expected = BindingSettlement.FencedUnavailable,
+        )
+    }
+
+    @Test
+    fun `executor delayed binding commit reconciles cleanly over live Postgres and Redis without premature terminal events`() =
+        runBlocking<Unit> {
+            RedisSupport.flush(redis)
+            val store = RedisResultStore(redis, ResultConfig())
+            val tracker = RedisResultBudgetTracker(redis)
+            val locked = CountDownLatch(1)
+            val releaseCommit = CountDownLatch(1)
+            val wrapped =
+                delayedBindWrapper(bindings) { binding, success ->
+                    dataSource.connection.use { conn ->
+                        conn.autoCommit = false
+                        val txRepo = ExecutionResultReferenceRepository(NamedParameterJdbcTemplate(SingleConnectionDataSource(conn, true)))
+                        txRepo.bindSuccess(binding, success) shouldBe true
+                        locked.countDown()
+                        releaseCommit.await(15, TimeUnit.SECONDS) shouldBe true
+                        conn.commit()
+                        true
+                    }
+                }
+            val emitter = pgEmitter()
+            d3Harness(store, tracker, wrapped, emitter, lifecycleTimeoutSeconds = 1).use { h ->
+                val runId = UUID.randomUUID()
+                val future = CompletableFuture.supplyAsync { runBlocking { h.executor.execute(d3Request(runId)) } }
+                locked.await(10, TimeUnit.SECONDS) shouldBe true
+                awaitLockWaiter()
+                executions.findById(WORKSPACE, runId).shouldNotBeNull().status shouldBe ExecutionStatus.RUNNING
+                events.findByExecution(runId).map { it.eventType }.none { it in TERMINAL_EVENTS } shouldBe true
+
+                releaseCommit.countDown()
+                val result = future.get(20, TimeUnit.SECONDS)
+                result.status shouldBe ExecutionStatus.SUCCESS
+                executions.findById(WORKSPACE, runId).shouldNotBeNull().status shouldBe ExecutionStatus.SUCCESS
+                count(runId) shouldBe 1
+                events.findByExecution(runId).map { it.eventType }.takeLast(2) shouldBe listOf("pipeline_completed", "data_ready")
+                store.describe(ResultReference.ExecutionSpecific(runId)).shouldNotBeNull().totalRows shouldBe 3L
+            }
+        }
+
+    @Test
+    fun `executor timed-out binding fences before late bind arrival and cleans up Redis bytes and budget`() =
+        runBlocking<Unit> {
+            RedisSupport.flush(redis)
+            val store = RedisResultStore(redis, ResultConfig())
+            val tracker = RedisResultBudgetTracker(redis)
+            val entered = CountDownLatch(1)
+            val allowLate = CountDownLatch(1)
+            val lateResult = AtomicBoolean(true)
+            val wrapped =
+                delayedBindWrapper(bindings) { binding, success ->
+                    entered.countDown()
+                    allowLate.await(15, TimeUnit.SECONDS) shouldBe true
+                    bindings.bindSuccess(binding, success).also { lateResult.set(it) }
+                }
+            val emitter = pgEmitter()
+            d3Harness(store, tracker, wrapped, emitter, lifecycleTimeoutSeconds = 1).use { h ->
+                val runId = UUID.randomUUID()
+                val err = shouldThrow<DatapipelinesException> { h.executor.execute(d3Request(runId)) }
+                err.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                err.details["reason"] shouldBe "binding_unconfirmed"
+                entered.await(5, TimeUnit.SECONDS) shouldBe true
+                executions.findById(WORKSPACE, runId).shouldNotBeNull().status shouldBe ExecutionStatus.FAILED
+                count(runId) shouldBe 0
+                events.findByExecution(runId).map { it.eventType } shouldContain "pipeline_failed"
+                events.findByExecution(runId).map { it.eventType } shouldNotContain "data_ready"
+
+                allowLate.countDown()
+                awaitUntil { !lateResult.get() && redis.keys("dp:result:$runId*").orEmpty().isEmpty() }
+                lateResult.get() shouldBe false
+                count(runId) shouldBe 0
+                tracker.retainedExecutions(WORKSPACE, 10).shouldBeEmpty()
+            }
+        }
+
+    @Test
+    fun `confirmed local write settles lost-ack committed binding and fenced failed binding with a single customer write`() =
+        runBlocking<Unit> {
+            resetCustomerOrders()
+            // Case 1: lost ack after BIND_SQL committed -> SUCCESS, result_unavailable = false, 1 reference, 1 customer row.
+            runConfirmedWriteCase(commitBeforeThrow = true)
+            customerOrderCount() shouldBe 1
+
+            resetCustomerOrders()
+            // Case 2: timed-out / fenced binding after confirmed write -> SUCCESS, result_unavailable = true, 0 refs, 1 customer row.
+            runConfirmedWriteCase(commitBeforeThrow = false)
+            customerOrderCount() shouldBe 1
+        }
+
+    private fun runConfirmedWriteCase(commitBeforeThrow: Boolean) =
+        runBlocking<Unit> {
+            RedisSupport.flush(redis)
+            val store = RedisResultStore(redis, ResultConfig())
+            val tracker = RedisResultBudgetTracker(redis)
+            val allowLate = CountDownLatch(1)
+            val lateResult = AtomicBoolean(true)
+            val wrapped =
+                delayedBindWrapper(bindings) { binding, success ->
+                    if (commitBeforeThrow) {
+                        bindings.bindSuccess(binding, success) shouldBe true
+                        throw DataAccessResourceFailureException("lost ack after commit")
+                    } else {
+                        allowLate.await(15, TimeUnit.SECONDS) shouldBe true
+                        bindings.bindSuccess(binding, success).also { lateResult.set(it) }
+                    }
+                }
+            val ds = pgCustomerDatasource()
+            val registry = pgCustomerRegistry(ds)
+            val planner =
+                LocalWritePlanner(
+                    PipelineResolver {
+                        _,
+                        _,
+                        _,
+                        ->
+                        null
+                    },
+                    registry,
+                    maxCompositionDepth = 4,
+                    commitLedger = commitLedger(),
+                )
+            confirmedWriteHarness(store, tracker, wrapped, registry, planner).use { h ->
+                val runId = UUID.randomUUID()
+                val res = h.executor.execute(confirmedWriteRequest(runId, confirmedWritePipeline(ds.name)))
+                res.status shouldBe ExecutionStatus.SUCCESS
+                val row = executions.findById(WORKSPACE, runId).shouldNotBeNull()
+                row.status shouldBe ExecutionStatus.SUCCESS
+                jdbc.queryForObject(
+                    "SELECT commit_confirmed_at IS NOT NULL FROM pipeline_executions WHERE execution_id = :id",
+                    mapOf("id" to runId),
+                    Boolean::class.java,
+                ) shouldBe true
+                if (commitBeforeThrow) {
+                    res.resultUnavailable shouldBe false
+                    row.resultUnavailable shouldBe false
+                    count(runId) shouldBe 1
+                    events.findByExecution(runId).map { it.eventType } shouldContain "data_ready"
+                    store.describe(ResultReference.ExecutionSpecific(runId)).shouldNotBeNull().totalRows shouldBe 1L
+                } else {
+                    res.resultUnavailable shouldBe true
+                    row.resultUnavailable shouldBe true
+                    count(runId) shouldBe 0
+                    events.findByExecution(runId).map { it.eventType } shouldNotContain "data_ready"
+                    allowLate.countDown()
+                    awaitUntil { !lateResult.get() && redis.keys("dp:result:$runId*").orEmpty().isEmpty() }
+                    lateResult.get() shouldBe false
+                }
+            }
+        }
+
+    private fun confirmedWritePipeline(datasourceName: String) =
+        Fixtures.pipeline(
+            nodes =
+                listOf(
+                    Fixtures.node(
+                        id = "w",
+                        type = NodeType.DML,
+                        source = datasourceName,
+                        output = NodeOutput.Discard,
+                        template = TemplateRef("write", 1),
+                    ),
+                    Fixtures.node(
+                        id = "r",
+                        source = datasourceName,
+                        dependsOn = listOf("w"),
+                        output = NodeOutput.Caller,
+                        template = TemplateRef("read", 1),
+                    ),
+                ),
+        )
+
+    private fun commitLedger() =
+        object : CommitLedger {
+            override fun recordAttempt(executionId: UUID): Boolean = executions.markCommitAttempt(executionId)
+
+            override fun recordConfirmed(executionId: UUID): Boolean = executions.markCommitConfirmed(executionId)
+
+            override fun recordResultUnavailable(executionId: UUID): Boolean = executions.markResultUnavailable(executionId)
+        }
+
+    private fun confirmedWriteHarness(
+        store: RedisResultStore,
+        tracker: RedisResultBudgetTracker,
+        resultBindings: ResultBindings,
+        registry: DatasourceRegistry,
+        planner: LocalWritePlanner,
+    ) = ExecutorHarness(
+        templateEngine =
+            Fixtures.templateEngine(
+                mapOf(
+                    "write" to "INSERT INTO d3_orders (label) VALUES ('paid')",
+                    "read" to "SELECT id, label FROM d3_orders ORDER BY id",
+                ),
+            ),
+        registry = registry,
+        config = ExecutorConfig(result = ResultConfig(), lifecycleWriteTimeoutSeconds = 1),
+        resultStore = store,
+        emitterOver = { pgEmitter() },
+        localWritePlanner = planner,
+        resultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
+        resultBudgetTracker = tracker,
+        resultBindings = resultBindings,
+    )
+
+    private fun confirmedWriteRequest(
+        runId: UUID,
+        pipeline: co.datapipelines.pipeline.Pipeline,
+    ) = ExecuteRequest(
+        executionId = runId,
+        pipelineId = pipelineId,
+        pipelineVersion = 1,
+        pipeline = pipeline,
+        userId = userId,
+        workspaceId = WORKSPACE,
+        triggeredVia = ExecutionTrigger.ENDPOINT,
+        resultAccess = d3Pins(runId),
+    )
+
+    private fun assertLockSettlement(
+        settlesStatus: Boolean,
+        commitFirst: Boolean,
+        commitConfirmed: Boolean,
+        expected: BindingSettlement,
+    ) {
+        val id = running(required = true)
+        if (commitConfirmed) {
+            executions.markCommitAttempt(id)
+            executions.markCommitConfirmed(id)
+        }
+        val success = success().copy(settlesStatus = settlesStatus)
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            val txRepo = ExecutionResultReferenceRepository(NamedParameterJdbcTemplate(SingleConnectionDataSource(conn, true)))
+            txRepo.bindSuccess(binding(id), success) shouldBe true
+            val settler = CompletableFuture.supplyAsync { bindings.settleBinding(id, success, commitConfirmed) }
+            awaitLockWaiter()
+            if (commitFirst) conn.commit() else conn.rollback()
+            settler.get(15, TimeUnit.SECONDS) shouldBe expected
+        }
+        val row = executions.findById(WORKSPACE, id).shouldNotBeNull()
+        when (expected) {
+            BindingSettlement.Bound -> {
+                row.status shouldBe if (settlesStatus) ExecutionStatus.SUCCESS else ExecutionStatus.RUNNING
+                count(id) shouldBe 1
+            }
+
+            BindingSettlement.FencedFailed -> {
+                row.status shouldBe ExecutionStatus.FAILED
+                count(id) shouldBe 0
+                bindings.bindSuccess(binding(id), success) shouldBe false
+            }
+
+            BindingSettlement.FencedUnavailable -> {
+                row.status shouldBe ExecutionStatus.SUCCESS
+                row.resultUnavailable shouldBe true
+                count(id) shouldBe 0
+                bindings.bindSuccess(binding(id), success) shouldBe false
+            }
+
+            BindingSettlement.Unconfirmed -> {
+                error("unexpected Unconfirmed")
+            }
+        }
+    }
+
+    private fun awaitLockWaiter() {
+        awaitUntil {
+            val waiters =
+                SharedPostgres.ownerJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'",
+                    Int::class.java,
+                ) ?: 0
+            waiters >= 1
+        }
+    }
+
+    private fun awaitUntil(predicate: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        while (!predicate() && System.nanoTime() < deadline) Thread.sleep(25)
+        predicate() shouldBe true
+    }
+
+    private fun delayedBindWrapper(
+        delegate: ExecutionResultReferenceRepository,
+        onBind: (ExecutionResultBinding, BoundSuccess) -> Boolean,
+    ): ResultBindings =
+        object : ResultBindings by delegate {
+            override fun bindSuccess(
+                binding: ExecutionResultBinding,
+                success: BoundSuccess,
+            ): Boolean = onBind(binding, success)
+        }
+
+    private fun pgEmitter(): EventEmitter {
+        val seq = AtomicInteger()
+        return EventEmitter { event ->
+            val confirmed =
+                when (event) {
+                    is ExecutionStarted -> {
+                        executions.create(
+                            ExecutionRecord(
+                                executionId = event.executionId,
+                                pipelineId = event.pipelineId,
+                                pipelineVersion = event.pipelineVersion,
+                                status = ExecutionStatus.RUNNING,
+                                parametersJson = "{}",
+                                executedBy = userId,
+                                triggeredVia = ExecutionTrigger.ENDPOINT,
+                                resultReferenceRequired = event.storesCallerResult,
+                                resultAccess = event.resultAccess,
+                            ),
+                        )
+                        true
+                    }
+
+                    is PipelineCompleted -> {
+                        executions.complete(
+                            event.executionId,
+                            ExecutionStatus.SUCCESS,
+                            event.completedAt,
+                            event.durationMs,
+                            ExecutorJson.write(event.nodeStats),
+                            resultRowCount = event.resultRowCount,
+                            resultSizeBytes = event.resultSizeBytes,
+                            resultUnavailable = event.resultUnavailable,
+                        )
+                    }
+
+                    is PipelineFailed -> {
+                        executions.complete(
+                            event.executionId,
+                            event.status,
+                            event.failedAt,
+                            event.durationMs,
+                            ExecutorJson.write(event.nodeStats),
+                            errorJson = ExecutorJson.write(event.error),
+                            failedNodeId = event.failedNodeId,
+                        )
+                    }
+
+                    else -> {
+                        true
+                    }
+                }
+            if (confirmed) recordEvent(event, seq.incrementAndGet())
+        }
+    }
+
+    private fun recordEvent(
+        event: ExecutionEvent,
+        id: Int,
+    ) = events.append(ExecutionEventRecord(event.executionId, id, event.type.wire, """{"type":"${event.type.wire}"}""", event.timestamp))
+
+    private fun d3Harness(
+        store: RedisResultStore,
+        tracker: RedisResultBudgetTracker,
+        resultBindings: ResultBindings,
+        emitter: EventEmitter,
+        lifecycleTimeoutSeconds: Int,
+    ): ExecutorHarness =
+        ExecutorHarness(
+            templateEngine = Fixtures.templateEngine(mapOf("q.sql" to """SELECT "X" AS n FROM SYSTEM_RANGE(1, 3)""")),
+            config = ExecutorConfig(result = ResultConfig(), lifecycleWriteTimeoutSeconds = lifecycleTimeoutSeconds),
+            resultStore = store,
+            emitterOver = { emitter },
+            resultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
+            resultBudgetTracker = tracker,
+            resultBindings = resultBindings,
+        )
+
+    private fun d3Request(runId: UUID): ExecuteRequest {
+        val pipeline =
+            Fixtures.pipeline(
+                nodes = listOf(Fixtures.node("q", output = NodeOutput.Caller, template = TemplateRef("q.sql", 1))),
+                settings = PipelineSettings(result = ResultSettings(retention = ResultRetentionProfile.SHORT)),
+            )
+        return ExecuteRequest(
+            executionId = runId,
+            pipelineId = pipelineId,
+            pipelineVersion = 1,
+            pipeline = pipeline,
+            userId = userId,
+            workspaceId = WORKSPACE,
+            triggeredVia = ExecutionTrigger.ENDPOINT,
+            resultAccess = d3Pins(runId),
+            resolvedResultRetention =
+                ResultRetentionPolicy(ResultConfig()).resolveForExecution(WORKSPACE, pipeline.name, "h", pipeline.settings.result, null),
+        )
+    }
+
+    private fun d3Pins(runId: UUID) =
+        ResultAccessPins(userId, userId, WORKSPACE, ResultAudience.ENDPOINT, "GET", "/orders/$runId", "endpoint:1", 1)
+
+    private fun resetCustomerOrders() {
+        DriverManager.getConnection(customerDb.jdbcUrl, customerDb.username, customerDb.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute("DROP TABLE IF EXISTS d3_orders")
+                stmt.execute("CREATE TABLE d3_orders (id SERIAL PRIMARY KEY, label TEXT NOT NULL)")
+            }
+        }
+    }
+
+    private fun customerOrderCount(): Int =
+        DriverManager.getConnection(customerDb.jdbcUrl, customerDb.username, customerDb.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT COUNT(*) FROM d3_orders").use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            }
+        }
+
+    private fun pgCustomerDatasource() =
+        Datasource(
+            name = "pg_customer",
+            displayName = "PG Customer",
+            dialect = Dialect.POSTGRES,
+            jdbcUrl = customerDb.jdbcUrl,
+            username = customerDb.username,
+            secret = customerDb.password,
+        )
+
+    private fun pgCustomerRegistry(ds: Datasource): DatasourceRegistry {
+        val base = FakeDatasourceRegistry(mapOf(ds.name to ds))
+        return object : DatasourceRegistry by base {
+            override fun poolFor(datasource: Datasource): ConnectionPool =
+                object : ConnectionPool {
+                    override val name get() = datasource.name
+
+                    override fun leaseConnection(): Connection =
+                        DriverManager.getConnection(datasource.jdbcUrl, datasource.username, datasource.secret ?: "")
+
+                    override fun close() = Unit
+                }
+        }
+    }
+
     private fun running(required: Boolean): UUID =
         UUID.randomUUID().also { id ->
             executions.create(
@@ -221,5 +706,6 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
 
     private companion object {
         val WORKSPACE: UUID = UUID.fromString("defa0000-0000-0000-0000-000000000001")
+        val TERMINAL_EVENTS = setOf("pipeline_completed", "pipeline_failed", "execution_aborted")
     }
 }

@@ -49,6 +49,17 @@ class RecordingBindings : ResultBindings {
         return bound.putIfAbsent(binding.executionId, binding) == null
     }
 
+    override fun settleBinding(
+        executionId: UUID,
+        success: BoundSuccess,
+        commitConfirmed: Boolean,
+    ): BindingSettlement =
+        when {
+            bound.containsKey(executionId) -> BindingSettlement.Bound
+            commitConfirmed -> BindingSettlement.FencedUnavailable
+            else -> BindingSettlement.FencedFailed
+        }
+
     override fun locate(executionId: UUID): ResultLocation = bound[executionId]?.let { ResultLocation.Bound(it) } ?: ResultLocation.Unbound
 
     override fun deleteExpiredBefore(
@@ -61,6 +72,12 @@ class RecordingBindings : ResultBindings {
 class GrantingPolicy : ResultSharingProvider {
     @Volatile
     var principal = "principal-1"
+
+    @Volatile
+    var tenant = "tenant-1"
+
+    @Volatile
+    var contextRevision = "1"
 
     @Volatile
     var granting = true
@@ -81,8 +98,18 @@ class GrantingPolicy : ResultSharingProvider {
         if (!granting) return null
         val identity = ResultIdentityFields.REQUIRED_CONTEXT.associateWith { IdentityValue.of("v-$it") }
         return ResultSharingGrant(
-            pins = ResultAccessPins.workspaceRun(request),
-            identity = identity + ("principal" to IdentityValue.of(principal)),
+            pins =
+                ResultAccessPins.workspaceRun(request).copy(
+                    scope = mapOf("tenant" to tenant),
+                    revisions = mapOf("context" to contextRevision),
+                ),
+            identity =
+                identity +
+                    mapOf(
+                        "principal" to IdentityValue.of(principal),
+                        "scope" to IdentityValue.of("tenant:$tenant"),
+                        "context_revision" to IdentityValue.of(contextRevision),
+                    ),
             generations = mapOf("data" to generation()),
         )
     }
@@ -106,7 +133,13 @@ class FailingIndex(
     var failLookup = false
 
     @Volatile
+    var failStage = false
+
+    @Volatile
     var failPublish = false
+
+    @Volatile
+    var failPublishAfterApply = false
 
     override fun current(
         digest: ResultDigest,
@@ -116,6 +149,15 @@ class FailingIndex(
         return delegate.current(digest, generations)
     }
 
+    override fun stage(
+        fill: ResultReference.Reusable,
+        generations: Map<String, Long>,
+        totalRows: Long,
+    ): Boolean {
+        if (failStage) throw DataAccessResourceFailureException("stage down")
+        return delegate.stage(fill, generations, totalRows)
+    }
+
     override fun publish(
         fill: ResultReference.Reusable,
         expected: SlotSnapshot,
@@ -123,6 +165,8 @@ class FailingIndex(
         totalRows: Long,
     ): PublishOutcome {
         if (failPublish) throw DataAccessResourceFailureException("publish down")
-        return delegate.publish(fill, expected, generations, totalRows)
+        val outcome = delegate.publish(fill, expected, generations, totalRows)
+        if (failPublishAfterApply) throw DataAccessResourceFailureException("lost publish ack")
+        return outcome
     }
 }

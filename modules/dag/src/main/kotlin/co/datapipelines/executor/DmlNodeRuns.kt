@@ -10,6 +10,7 @@ import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
 import kotlinx.coroutines.CancellationException
+import org.springframework.dao.DataAccessException
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.Statement
@@ -316,14 +317,20 @@ internal object DmlNodeRuns {
             return NodeResult.of(nodeId = node.id, rowsOut = result.written, startedAt = startedAt, callerResultRef = null)
         }
         val stored =
-            resultStore.materializeRows(
-                ctx.executionId,
-                result.columns,
-                result.rows.asSequence(),
-                ctx.resultTtlSeconds,
-                OperationObserver.NONE,
-                ctx.resultRetention,
-            )
+            try {
+                resultStore.materializeRows(
+                    ctx.executionId,
+                    result.columns,
+                    result.rows.asSequence(),
+                    ctx.resultTtlSeconds,
+                    OperationObserver.NONE,
+                    ctx.resultRetention,
+                )
+            } catch (e: DataAccessException) {
+                throw ResultFailureSanitizer.sanitizeWrite(ctx.executionId, e)
+            } catch (e: DatapipelinesException) {
+                throw ResultFailureSanitizer.sanitizeWrite(ctx.executionId, e)
+            }
         return NodeResult.of(
             nodeId = node.id,
             rowsOut = result.written,

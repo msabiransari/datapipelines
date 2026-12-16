@@ -152,6 +152,26 @@ class RedisReusableResultIndexIntegrationTest {
             index.publish(write(rows = 1), unreadable, generations, 1) shouldBe PublishOutcome.PUBLISHED
         }
 
+    @Test
+    fun `stage validates complete and empty fills privately without touching the current pointer`() =
+        runBlocking<Unit> {
+            val nonEmpty = write(rows = 3)
+            index.stage(nonEmpty, generations, totalRows = 3) shouldBe true
+            redis.hasKey(ResultReference.currentPointer(digest)) shouldBe false
+
+            val emptyFill = write(rows = 0)
+            index.stage(emptyFill, generations, totalRows = 0) shouldBe true
+            redis.hasKey(ResultReference.currentPointer(digest)) shouldBe false
+
+            redis.opsForList().rightPop("${nonEmpty.locator}:rows")
+            index.stage(nonEmpty, generations, totalRows = 3) shouldBe false
+            index.stage(write(rows = 1, generations = mapOf("data" to 9L)), generations, totalRows = 1) shouldBe false
+            val expiring = write(rows = 1)
+            redis.expire("${expiring.locator}:meta", 900, TimeUnit.MILLISECONDS)
+            index.stage(expiring, generations, totalRows = 1) shouldBe false
+            redis.hasKey(ResultReference.currentPointer(digest)) shouldBe false
+        }
+
     private suspend fun write(
         rows: Int,
         generations: Map<String, Long> = this.generations,

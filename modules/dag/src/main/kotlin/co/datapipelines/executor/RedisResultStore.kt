@@ -200,9 +200,10 @@ class RedisResultStore(
         firstPageRows: Int?,
     ): StoredResultView? {
         val meta = readAndRecheckMeta(reference) ?: return null
-        requireLength(reference.locator, meta)
+        if (!hasExpectedLength(reference.locator, meta)) return null
         val inlineRows = firstPageRows?.let { config.effectiveLimit(it) } ?: config.pageSizeRows
-        return viewOf(reference, meta, readRows(reference.locator, meta, 0, inlineRows.toLong()))
+        val rows = readRows(reference.locator, meta, 0, inlineRows.toLong()) ?: return null
+        return viewOf(reference, meta, rows)
     }
 
     override fun verifyComplete(
@@ -211,17 +212,16 @@ class RedisResultStore(
     ): StoredResultView? {
         val key = reference.locator
         val meta = readAndRecheckMeta(reference) ?: return null
-        requireLength(key, meta)
+        if (!hasExpectedLength(key, meta)) return null
         val inlineRows = firstPageRows?.let { config.effectiveLimit(it) } ?: config.pageSizeRows
         val firstPage = ArrayList<List<Any?>>(minOf(inlineRows.toLong(), meta.totalRows).toInt())
         var offset = 0L
         while (offset < meta.totalRows) {
-            val rows = readRows(key, meta, offset, PUSH_BATCH_ROWS.toLong())
+            val rows = readRows(key, meta, offset, PUSH_BATCH_ROWS.toLong()) ?: return null
             firstPage.addAll(rows.take(inlineRows - firstPage.size))
             offset += rows.size
         }
-        requireLength(key, meta)
-        return viewOf(reference, meta, firstPage)
+        return if (hasExpectedLength(key, meta)) viewOf(reference, meta, firstPage) else null
     }
 
     private fun viewOf(
@@ -250,10 +250,10 @@ class RedisResultStore(
     ): ResultPage? {
         val key = reference.locator
         val meta = readAndRecheckMeta(reference) ?: return null
-        requireLength(key, meta)
+        if (!hasExpectedLength(key, meta)) return null
         val effectiveLimit = config.effectiveLimit(limit)
         val effectiveOffset = offset.coerceAtLeast(0)
-        val rows = readRows(key, meta, effectiveOffset, effectiveLimit.toLong())
+        val rows = readRows(key, meta, effectiveOffset, effectiveLimit.toLong()) ?: return null
         return ResultPage(
             schema = meta.schema,
             rows = rows,
@@ -595,12 +595,15 @@ class RedisResultStore(
         }
     }
 
-    private fun requireLength(
+    private fun hasExpectedLength(
         key: String,
         meta: ResultMeta,
-    ) {
+    ): Boolean {
+        if (meta.totalRows > 0 && redis.hasKey(rowsKey(key)) != true) return false
         val actualTotal = redis.opsForList().size(rowsKey(key)) ?: 0L
+        if (meta.totalRows > 0 && actualTotal == 0L) return false
         if (actualTotal != meta.totalRows) throw StoredRowIntegrity.unreadable()
+        return true
     }
 
     private fun corruptMeta(cause: Throwable): DatapipelinesException {
@@ -617,10 +620,11 @@ class RedisResultStore(
         meta: ResultMeta,
         offset: Long,
         limit: Long,
-    ): List<List<Any?>> {
+    ): List<List<Any?>>? {
         val end = offset + (limit - 1).coerceAtMost(Long.MAX_VALUE - offset)
         val encoded = redis.opsForList().range(rowsKey(key), offset, end).orEmpty()
         val expected = (meta.totalRows - offset).coerceIn(0L, limit)
+        if (expected > 0L && encoded.isEmpty()) return null
         if (encoded.size.toLong() != expected) throw StoredRowIntegrity.unreadable()
         return encoded.map { StoredRowIntegrity.decode(it, meta.schema) }
     }

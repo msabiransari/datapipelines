@@ -1,7 +1,9 @@
 package co.datapipelines.executor
 
 import co.datapipelines.events.DataReady
+import co.datapipelines.events.NodeFailed
 import co.datapipelines.events.PipelineCompleted
+import co.datapipelines.events.PipelineFailed
 import co.datapipelines.events.SseEventType
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.templates.TemplateEngine
@@ -10,12 +12,14 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
@@ -45,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference
  * node's SQL is rendered once per run of the node and never on a hit.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("TooManyFunctions") // one test per reuse, staging, activation, retry and sanitization contract
 class ResultReuseExecutionIntegrationTest {
     private val redis: StringRedisTemplate = RedisSupport.template()
     private val workspaceId = UUID.fromString("22222222-2222-2222-2222-222222222222")
@@ -77,11 +82,16 @@ class ResultReuseExecutionIntegrationTest {
         meters.clear()
         bindings.bound.clear()
         bindings.accepts = { true }
+        policy.principal = "principal-1"
+        policy.tenant = "tenant-1"
+        policy.contextRevision = "1"
         policy.decision = ResultAccessDecision.ALLOWED
         policy.granting = true
         policy.generation = { 1L }
         index.failLookup = false
+        index.failStage = false
         index.failPublish = false
+        index.failPublishAfterApply = false
     }
 
     @Test
@@ -419,6 +429,210 @@ class ResultReuseExecutionIntegrationTest {
         shouldThrow<IllegalStateException> { harness(resultBindings = ResultBindings.EXECUTION_OWNED) }
     }
 
+    @Test
+    fun `refused pre-binding staging cleans up the private fill with zero bindings or pointer`() =
+        runBlocking<Unit> {
+            val damagingIndex =
+                object : ReusableResultIndex by index {
+                    override fun stage(
+                        fill: ResultReference.Reusable,
+                        generations: Map<String, Long>,
+                        totalRows: Long,
+                    ): Boolean {
+                        redis.opsForList().rightPop("${fill.locator}:rows")
+                        return index.stage(fill, generations, totalRows)
+                    }
+                }
+            harness(sharing = ResultSharing(policy, { ReuseFixtures.DEPENDENCIES }, damagingIndex)).use { h ->
+                val refused = shouldThrow<DatapipelinesException> { h.executor.execute(request()) }
+                refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                refused.details["reason"] shouldBe "content_unreadable"
+                bindings.bound.isEmpty() shouldBe true
+                pointers().shouldBeEmpty()
+                storedFills().shouldBeEmpty()
+                tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
+                h.emitter.count(SseEventType.DATA_READY) shouldBe 0
+            }
+        }
+
+    @Test
+    fun `fenced binding never activates the pointer and deletes its private fill once binding exits`() =
+        runBlocking<Unit> {
+            var pointersDuringBind = -1
+            bindings.accepts = {
+                pointersDuringBind = pointers().size
+                false
+            }
+            harness().use { h ->
+                val refused = shouldThrow<DatapipelinesException> { h.executor.execute(request()) }
+                refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                refused.details["reason"] shouldBe "binding_unconfirmed"
+                pointersDuringBind shouldBe 0
+                pointers().shouldBeEmpty()
+                bindings.bound.isEmpty() shouldBe true
+                storedFills().shouldBeEmpty()
+                tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
+                h.emitter.count(SseEventType.DATA_READY) shouldBe 0
+            }
+        }
+
+    @Test
+    fun `pointer stays hidden until durable binding and a lost activation ack keeps bound bytes for producer and consumer`() =
+        runBlocking<Unit> {
+            var pointersBeforeCommit = -1
+            bindings.accepts = {
+                pointersBeforeCommit = pointers().size
+                true
+            }
+            index.failPublishAfterApply = true
+            harness().use { h ->
+                val producer = h.executor.execute(request())
+                pointersBeforeCommit shouldBe 0
+                bindings.bound.containsKey(producer.executionId) shouldBe true
+                pointers() shouldHaveSize 1
+
+                index.failPublishAfterApply = false
+                val consumer = h.executor.execute(request())
+                renders.get() shouldBe 1
+                consumer.resultRef shouldBe producer.resultRef
+                store.describe(producer.resultRef.shouldNotBeNull()).shouldNotBeNull().totalRows shouldBe ROWS
+                store.describe(consumer.resultRef.shouldNotBeNull()).shouldNotBeNull().totalRows shouldBe ROWS
+                tracker.retainedExecutions(workspaceId, 10) shouldContainExactly listOf(producer.resultRef.contentId)
+            }
+        }
+
+    @Test
+    fun `generation movement under unchanged authority binds generation 2 consistently and drops generation 1`() =
+        runBlocking<Unit> {
+            val looks = AtomicInteger()
+            policy.generation = { if (looks.incrementAndGet() == 1) 1L else 2L }
+            harness().use { h ->
+                val result = h.executor.execute(request())
+                val ref = result.resultRef.shouldBeInstanceOf<ResultReference.Reusable>()
+                val binding = bindings.bound.getValue(result.executionId)
+                val header = ExecutorJson.mapper.readTree(redis.opsForValue().get("${ref.locator}:meta").shouldNotBeNull())
+
+                binding.reference shouldBe ref
+                binding.pins.scope shouldBe mapOf("tenant" to "tenant-1")
+                binding.pins.revisions shouldBe mapOf("context" to "1")
+                binding.pins.policyGranted shouldBe true
+                header["generations"]["data"].asLong() shouldBe 2L
+                storedFills() shouldContainExactly listOf(ref.locator)
+                tracker.retainedExecutions(workspaceId, 10) shouldContainExactly listOf(ref.contentId)
+            }
+        }
+
+    @Test
+    fun `generation movement alongside changed or withdrawn authority refuses immediately without binding`() =
+        runBlocking<Unit> {
+            val mutations =
+                listOf<Pair<String, () -> Unit>>(
+                    "tenant" to { policy.tenant = "tenant-2" },
+                    "context_revision" to { policy.contextRevision = "2" },
+                    "granting_revoked" to { policy.granting = false },
+                )
+            mutations.forEach { (what, mutate) ->
+                withClue(what) {
+                    setUp()
+                    val looks = AtomicInteger()
+                    policy.generation = {
+                        if (looks.incrementAndGet() == 1) {
+                            1L
+                        } else {
+                            mutate()
+                            2L
+                        }
+                    }
+                    harness().use { h ->
+                        val refused = shouldThrow<DatapipelinesException> { h.executor.execute(request()) }
+                        refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                        refused.details["reason"] shouldBe "grant_withdrawn"
+                        bindings.bound.isEmpty() shouldBe true
+                        h.emitter.count(SseEventType.DATA_READY) shouldBe 0
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `retry hit after attempt 0 ran nodes preserves truthful node history while a pure hit emits three events`() =
+        runBlocking<Unit> {
+            harness().use { h ->
+                // Pre-populate generation 2 so attempt 1 finds a published fill after attempt 0 computes generation 1.
+                policy.generation = { 2L }
+                val seed = h.executor.execute(request())
+                renders.set(0)
+
+                val looks = AtomicInteger()
+                policy.generation = { if (looks.incrementAndGet() == 1) 1L else 2L }
+                val retryHit = h.executor.execute(request())
+                val retryEvents = h.emitter.events.filter { it.executionId == retryHit.executionId }
+                val retryCompleted = retryEvents.filterIsInstance<PipelineCompleted>().single()
+
+                retryHit.resultRef shouldBe seed.resultRef
+                retryEvents.map { it.type } shouldContain SseEventType.NODE_STARTED
+                retryEvents.map { it.type } shouldContain SseEventType.NODE_COMPLETED
+                retryCompleted.nodeStats shouldHaveSize 1
+
+                policy.generation = { 2L }
+                val pureHit = h.executor.execute(request())
+                val pureEvents = h.emitter.events.filter { it.executionId == pureHit.executionId }
+                pureEvents.map { it.type } shouldContainExactly
+                    listOf(SseEventType.EXECUTION_STARTED, SseEventType.PIPELINE_COMPLETED, SseEventType.DATA_READY)
+                pureEvents
+                    .filterIsInstance<PipelineCompleted>()
+                    .single()
+                    .nodeStats
+                    .shouldBeEmpty()
+            }
+        }
+
+    @Test
+    fun `storage failures at budget, write and node boundaries are cause-less and hide private locators under full error detail`() =
+        runBlocking<Unit> {
+            val diag = "ERR upstream-redis-diag host=10.0.0.9:6379 key=dp:cache:{deadbeef}:fill-1"
+            val badTracker =
+                object : ResultBudgetTracker by tracker {
+                    override fun reserve(
+                        workspaceId: UUID,
+                        executionId: UUID,
+                        reservedBytes: Long,
+                        budget: WorkspaceResultBudget,
+                        leaseExpiresAt: Instant,
+                    ): BudgetReservationOutcome = throw DataAccessResourceFailureException(diag)
+                }
+            harness(errorDetail = ErrorDetail.FULL, budgetTracker = badTracker).use { h ->
+                val err = shouldThrow<DatapipelinesException> { h.executor.execute(request()) }
+                err.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                err.cause.shouldBeNull()
+                val failed = h.emitter.allOf<PipelineFailed>().single()
+                failed.error.exception.shouldBeNull()
+                val serialized = ExecutorJson.write(failed.error)
+                listOf("upstream-redis-diag", "10.0.0.9", "dp:cache").forEach { serialized shouldNotContain it }
+            }
+
+            val badStore =
+                object : ResultStore by store {
+                    override suspend fun materializeFill(
+                        fill: ReusableFillWrite,
+                        resultSet: java.sql.ResultSet,
+                        sourceDialect: co.datapipelines.typesystem.Dialect,
+                        observer: OperationObserver,
+                    ): StoredResult = throw DataAccessResourceFailureException(diag)
+                }
+            harness(errorDetail = ErrorDetail.FULL, resultStore = badStore).use { h ->
+                val err = shouldThrow<PipelineExecutionFailed> { h.executor.execute(request()) }
+                err.errorCode shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                err.cause.shouldBeNull()
+                val nodeFailed = h.emitter.allOf<NodeFailed>().single()
+                val pipeFailed = h.emitter.allOf<PipelineFailed>().single()
+                nodeFailed.error.exception.shouldBeNull()
+                pipeFailed.error.exception.shouldBeNull()
+                val serialized = ExecutorJson.write(nodeFailed.error) + ExecutorJson.write(pipeFailed.error)
+                listOf("upstream-redis-diag", "10.0.0.9", "dp:cache").forEach { serialized shouldNotContain it }
+            }
+        }
+
     private fun executionOf(h: ExecutorHarness): UUID =
         h.emitter.events
             .first()
@@ -457,6 +671,8 @@ class ResultReuseExecutionIntegrationTest {
         resultStore: ResultStore = store,
         resultBindings: ResultBindings = bindings,
         sharing: ResultSharing = ResultSharing(policy, { ReuseFixtures.DEPENDENCIES }, index),
+        errorDetail: ErrorDetail = ErrorDetail.STRUCTURED,
+        budgetTracker: ResultBudgetTracker = tracker,
     ): ExecutorHarness {
         val templates = mockk<TemplateEngine>()
         every { templates.render(any(), any(), any()) } answers {
@@ -465,11 +681,11 @@ class ResultReuseExecutionIntegrationTest {
         }
         return ExecutorHarness(
             templateEngine = templates,
-            config = ExecutorConfig(result = config, executionTimeoutSeconds = Duration.ofMinutes(1).seconds),
+            config = ExecutorConfig(result = config, executionTimeoutSeconds = Duration.ofMinutes(1).seconds, errorDetail = errorDetail),
             resultStore = resultStore,
             metrics = ExecutorMetrics(meters),
             resultRetentionPolicy = retention,
-            resultBudgetTracker = tracker,
+            resultBudgetTracker = budgetTracker,
             resultBindings = resultBindings,
             resultSharing = sharing,
         )

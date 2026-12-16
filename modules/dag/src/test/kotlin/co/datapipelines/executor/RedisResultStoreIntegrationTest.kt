@@ -339,6 +339,56 @@ class RedisResultStoreIntegrationTest {
         }
 
     @Test
+    fun `a missing tail row fails first-page describe, page and verifyComplete as storage unavailable`() =
+        runBlocking<Unit> {
+            val store = store()
+            val stored = store.materialize(UUID.randomUUID(), rows(1, 240), Dialect.H2, TTL_SECONDS)
+            redis.opsForList().rightPop("${stored.reference.locator}:rows").shouldNotBeNull()
+
+            shouldThrow<DatapipelinesException> { store.describe(stored.reference, firstPageRows = 50) }
+                .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+            shouldThrow<DatapipelinesException> { store.page(stored.reference, offset = 0, limit = 50) }
+                .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+            shouldThrow<DatapipelinesException> { store.verifyComplete(stored.reference, firstPageRows = 50) }
+                .code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+        }
+
+    @Test
+    fun `corrupt json, wrong width, type mismatch and non-null conflict at row 150 fail page 2 and verifyComplete`() =
+        runBlocking<Unit> {
+            val store = store()
+            val schema =
+                listOf(
+                    ColumnSchema("n", LogicalType.INTEGER, nullable = false),
+                    ColumnSchema("label", LogicalType.STRING, nullable = false),
+                )
+            val badRows =
+                mapOf(
+                    "corrupt json" to "{bad",
+                    "wrong width" to "[1]",
+                    "type conflict" to """["not-an-int","first"]""",
+                    "null in non-nullable" to """[null,"first"]""",
+                )
+            badRows.forEach { (what, payload) ->
+                withClue(what) {
+                    val stored =
+                        store.materializeRows(
+                            UUID.randomUUID(),
+                            schema,
+                            (1..240).map { listOf<Any?>(it, "first") }.asSequence(),
+                            TTL_SECONDS,
+                        )
+                    redis.opsForList().set("${stored.reference.locator}:rows", 150L, payload)
+
+                    val pageErr = shouldThrow<DatapipelinesException> { store.page(stored.reference, offset = 100, limit = 100) }
+                    pageErr.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                    val verifyErr = shouldThrow<DatapipelinesException> { store.verifyComplete(stored.reference, firstPageRows = 50) }
+                    verifyErr.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+                }
+            }
+        }
+
+    @Test
     fun `a lazy source's read inside hasNext is timed as fetching, not as the page write it follows (R149-3)`() =
         runBlocking<Unit> {
             // A tracker on a fake clock: the producer advances it by one second INSIDE `hasNext()`

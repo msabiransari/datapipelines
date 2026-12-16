@@ -462,7 +462,7 @@ class PipelineExecutor(
         return completeSuccess(run, view, stats, plan)
     }
 
-    /** Computes, binds and publishes a new fill; null when its generations moved meanwhile, with the fill deleted. */
+    /** Computes, stages, binds and activates a new fill; null when its generations moved before binding, with the fill deleted. */
     private suspend fun computeFill(
         run: ExecutionRun,
         handle: CancellationHandle,
@@ -476,31 +476,80 @@ class PipelineExecutor(
         reserveResultBudgetIfNeeded(run, fill.reference)
         computeNodes(run, handle, fill)
         val view = resolveStoredResult(run, fill.reference)
+        stageFill(run, fill, view)
         if (!settlementCurrent(run, plan, fill.reference, view)) {
             releaseUncommittedBudget(run)
             return null
         }
         metrics.resultComputed(ExecutorMetrics.COMPUTED_FILL)
         return completeSuccess(run, view, run.stats.snapshot(run.plan.dag.nodeIds), plan) {
-            publishBoundFill(run, fill, slot, view)
+            activateBoundFill(run, plan, fill, slot, view)
         }
     }
 
-    private suspend fun publishBoundFill(
+    private suspend fun stageFill(
         run: ExecutionRun,
+        fill: ReusableFillWrite,
+        view: StoredResultView,
+    ) {
+        val stageable =
+            try {
+                resultCall(run) { resultSharing.index.stage(fill.reference, fill.generations, view.totalRows) }
+            } catch (e: DatapipelinesException) {
+                metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
+                throw e
+            }
+        if (!stageable) {
+            metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
+            throw ResultFailureSanitizer.unavailable(run.executionId, "content_unreadable")
+        }
+    }
+
+    private suspend fun activateBoundFill(
+        run: ExecutionRun,
+        plan: ReusePlan,
         fill: ReusableFillWrite,
         slot: SlotSnapshot,
         view: StoredResultView,
     ) {
+        if (!canActivateFill(run, plan, view)) {
+            metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
+            return
+        }
         val outcome =
             try {
                 resultCall(run) { resultSharing.index.publish(fill.reference, slot, fill.generations, view.totalRows) }
             } catch (e: DatapipelinesException) {
                 if (e.code != PipelineErrorCodes.Result.STORAGE_UNAVAILABLE) throw e
+                LOG.warn("Activation of bound fill for execution {} was not confirmed ({})", run.executionId, e.code)
                 PublishOutcome.NOT_PUBLISHABLE
             }
         if (outcome != PublishOutcome.PUBLISHED) metrics.resultReuse(ExecutorMetrics.REUSE_NOT_PUBLISHED)
     }
+
+    private suspend fun canActivateFill(
+        run: ExecutionRun,
+        plan: ReusePlan,
+        view: StoredResultView,
+    ): Boolean =
+        try {
+            val binding = run.bindingTo(view, plan)
+            val reader = ResultAccess.binderOf(run.admittedPins, run.request)
+            resultCall(run) {
+                ResultAccess.decide(
+                    run.executionId,
+                    run.admittedPins,
+                    reader,
+                    resultSharing.provider,
+                    resultSharing.originAuthorizer,
+                    binding,
+                ) == ResultAccessDecision.ALLOWED &&
+                    resultSharing.provider.currentGenerations(plan.grant) == plan.grant.generations
+            }
+        } catch (e: DatapipelinesException) {
+            LOG.warn("Skipped fill activation for execution {} after authority/generation recheck ({})", run.executionId, e.code)
+            false
+        }
 
     private suspend fun settlementCurrent(
         run: ExecutionRun,
@@ -871,7 +920,11 @@ class PipelineExecutor(
         run: ExecutionRun,
         cause: Exception,
     ): Exception {
-        val mapped = disclosed(run, (cause as? NodeFailedSignal)?.error ?: ErrorCodeMapper.map(cause, NodePhase.EXECUTE, node.id))
+        val signal = cause as? NodeFailedSignal
+        val original = signal?.cause ?: cause
+        val rawMapped = disclosed(run, signal?.error ?: ErrorCodeMapper.map(cause, NodePhase.EXECUTE, node.id))
+        val storageFailure = ResultFailureSanitizer.isStorageFailure(rawMapped, original)
+        val mapped = if (storageFailure) ResultFailureSanitizer.sanitizeNodeError(run.executionId, node.id, rawMapped) else rawMapped
         val bounded = run.request.boundedDiagnostics
 
         // F8: the reason is recorded on EVERY path, including the two suppressed ones — only the
@@ -898,7 +951,7 @@ class PipelineExecutor(
         // terminal `pipeline_failed` and `error_json`. The node runner attached the node
         // context and rendered SQL at the failure site; the recorder fills anything still
         // missing and adds the exception detail under `error-detail=full`.
-        val failure = completeRecord(mapped, node, ctx, cause, bounded)
+        val failure = completeRecord(mapped, node, ctx, cause, bounded, omitException = storageFailure)
         // The log half of the page↔log pair: one ERROR line whose correlation id is the
         // join key the screen now shows, and whose throwable prints the SAME chain the
         // record transports. A streamed failure previously logged nothing at all — the
@@ -906,7 +959,7 @@ class PipelineExecutor(
         // correlation id the UI displayed found silence (found on the 057 gate stack).
         // #1038: a body execution's line carries the code and no throwable — its message and
         // chain can quote the body, an extracted value or author text (BoundedFailure).
-        if (bounded) {
+        if (bounded || storageFailure) {
             LOG.error(
                 "node {} failed ({}) execution_id={} correlation_id={}",
                 node.id,
@@ -921,12 +974,17 @@ class PipelineExecutor(
                 failure.code,
                 run.executionId,
                 run.request.correlationId,
-                cause.cause ?: cause,
+                original,
             )
         }
         flushOperation(node, ctx, run, OperationOutcome.FAILED)
         emit(NodeFailed(run.executionId, node.id, failure, run.stats.snapshot(listOf(node.id)).first()))
-        val thrownCause = if (bounded) BoundedFailure.Cause(mapped.code) else cause.cause ?: cause
+        val thrownCause =
+            when {
+                bounded -> BoundedFailure.Cause(mapped.code)
+                storageFailure -> ResultFailureSanitizer.nodeException(mapped)
+                else -> original
+            }
         return NodeExecutionException(node.id, mapped.code, mapped.details, thrownCause, failure)
     }
 
@@ -936,17 +994,19 @@ class PipelineExecutor(
      * ORIGINAL failure — `cause.cause ?: cause` unwraps a [NodeFailedSignal] to the driver
      * throwable it wraps, the same unwrapping the thrown [NodeExecutionException] performs.
      */
+    @Suppress("LongParameterList")
     private fun completeRecord(
         mapped: MappedError,
         node: ExecutableNode,
         ctx: NodeExecutionContext,
         cause: Exception,
         bounded: Boolean,
+        omitException: Boolean = false,
     ): MappedError {
         val original = cause.cause ?: cause
         val base = mapped.copy(node = mapped.node ?: NodeErrorContext.of(node, dialectOf(node, ctx)))
-        // A bounded record never carries the exception chain, whatever `error-detail` says (#1038).
-        return if (config.errorDetail == ErrorDetail.FULL && !bounded) {
+        // A bounded or storage-failure record never carries the exception chain, whatever `error-detail` says (#1038, #1288).
+        return if (config.errorDetail == ErrorDetail.FULL && !bounded && !omitException) {
             base.copy(exception = ExceptionDetail.of(original))
         } else {
             base
@@ -1081,9 +1141,14 @@ class PipelineExecutor(
     ) {
         val binding = run.bindingTo(view, plan)
         requireLiveBinding(run, binding)
+        val success = run.boundSuccess(view, settlesStatus)
+        run.lastBoundReference = view.reference
+        run.lastBoundSuccess = success
+        val attempt = CoroutineScope(dispatcher.context + SupervisorJob()).async { resultBindings.bindSuccess(binding, success) }
+        run.bindingAttempt = attempt
         val confirmed =
             try {
-                onDispatcher { resultBindings.bindSuccess(binding, run.boundSuccess(view, settlesStatus)) } == true
+                withTimeoutOrNull(config.lifecycleWriteTimeoutSeconds.seconds) { attempt.await() } == true
             } catch (e: DataAccessException) {
                 LOG.error("Result binding of execution {} failed ({})", run.executionId, e.javaClass.simpleName)
                 false
@@ -1092,17 +1157,25 @@ class PipelineExecutor(
             run.resultCommitted.set(true)
             return
         }
-        throw DatapipelinesException(
-            code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
-            message = "The result of execution ${run.executionId} was stored, but its record was not confirmed.",
-            details = mapOf("execution_id" to run.executionId.toString(), "reason" to "binding_unconfirmed"),
-        )
-    }
+        val commitConfirmed = run.localWriteTransaction?.commitConfirmed == true
+        val settled =
+            withContext(NonCancellable + dispatcher.context) {
+                resultBindings.settleBinding(run.executionId, success, commitConfirmed)
+            }
+        when (settled) {
+            BindingSettlement.Bound -> {
+                run.resultCommitted.set(true)
+            }
 
-    /** Runs a blocking metadata call on the executor's pool and waits at most the lifecycle bound; null past it. */
-    private suspend fun <T : Any> onDispatcher(call: () -> T): T? {
-        val started = CoroutineScope(dispatcher.context + SupervisorJob()).async { call() }
-        return withTimeoutOrNull(config.lifecycleWriteTimeoutSeconds.seconds) { started.await() }
+            BindingSettlement.FencedFailed, BindingSettlement.FencedUnavailable -> {
+                throw ResultFailureSanitizer.unavailable(run.executionId, "binding_unconfirmed")
+            }
+
+            BindingSettlement.Unconfirmed -> {
+                run.bindingUnconfirmed.set(true)
+                throw ResultFailureSanitizer.unavailable(run.executionId, "binding_unconfirmed")
+            }
+        }
     }
 
     /**
@@ -1381,7 +1454,9 @@ class PipelineExecutor(
                     }
                 }
         run.localWriteTransaction?.rollbackQuietly()
-        run.emitTerminal { emit(pipelineFailed(run, failedAt, failedNodeId = null, error = error)) }
+        if (!run.bindingUnconfirmed.get()) {
+            run.emitTerminal { emit(pipelineFailed(run, failedAt, failedNodeId = null, error = error)) }
+        }
         metrics.executionFinished(run.request.pipelineId, ExecutionStatus.FAILED, run.elapsed(failedAt))
         throw failure
     }
@@ -1856,12 +1931,12 @@ class PipelineExecutor(
                             leaseExpiresAt = run.startedAt.plusSeconds(config.executionTimeoutSeconds + RESULT_BUDGET_LEASE_SLACK_SECONDS),
                         ).also { if (it is BudgetReservationOutcome.Admitted) run.reservation = ResultReservation(workspaceId, reference) }
                 } catch (e: DataAccessException) {
+                    LOG.warn("Workspace result budget check for execution {} failed ({})", run.executionId, e.javaClass.simpleName)
                     run.reservation = ResultReservation(workspaceId, reference)
                     throw DatapipelinesException(
                         code = PipelineErrorCodes.Result.STORAGE_UNAVAILABLE,
                         message = "Result storage is unavailable; workspace result capacity could not be reserved.",
                         details = mapOf("execution_id" to run.executionId.toString(), "reason" to "budget_store_unavailable"),
-                        cause = e,
                     )
                 }
             }
@@ -1885,27 +1960,85 @@ class PipelineExecutor(
      * deleted and only then released. The body is read BEFORE the hold: one that ends in between is still covered.
      */
     private suspend fun releaseUncommittedBudget(run: ExecutionRun) {
-        val reservation = run.reservation ?: return
         if (run.resultCommitted.get()) return
+        val reservation = run.reservation
+        val refToDiscard =
+            reservation?.reference
+                ?: run.lastBoundReference?.takeIf { it is ResultReference.ExecutionSpecific && it.executionId == run.executionId }
+                ?: return
         run.reservation = null
         val stillWriting = run.callerBody?.takeUnless { it.isCompleted }
-        if (stillWriting == null) {
-            withContext(NonCancellable + dispatcher.context) { discardUndelivered(reservation, run.executionId) }
+        val stillBinding = run.bindingAttempt?.takeUnless { it.isCompleted }
+        if (stillWriting == null && stillBinding == null) {
+            withContext(NonCancellable + dispatcher.context) { finishUncommitted(run, reservation, refToDiscard) }
             return
         }
-        withContext(NonCancellable + dispatcher.context) { holdAbandoned(reservation, run.executionId) }
-        if (stillWriting.isCompleted) {
-            withContext(NonCancellable + dispatcher.context) { discardUndelivered(reservation, run.executionId) }
+        if (reservation != null) withContext(NonCancellable + dispatcher.context) { holdAbandoned(reservation, run.executionId) }
+        if (stillWriting?.isCompleted != false && stillBinding?.isCompleted != false) {
+            withContext(NonCancellable + dispatcher.context) { finishUncommitted(run, reservation, refToDiscard) }
             return
         }
         CoroutineScope(dispatcher.context + SupervisorJob()).launch {
             try {
-                while (!stillWriting.isCompleted) {
-                    withTimeoutOrNull(ABANDONED_LEASE_RENEWAL) { stillWriting.join() } ?: holdAbandoned(reservation, run.executionId)
-                }
+                awaitActive(stillWriting, reservation, run.executionId)
+                awaitActive(stillBinding, reservation, run.executionId)
             } finally {
-                discardUndelivered(reservation, run.executionId)
+                finishUncommitted(run, reservation, refToDiscard)
             }
+        }
+    }
+
+    private suspend fun awaitActive(
+        job: Deferred<*>?,
+        reservation: ResultReservation?,
+        executionId: UUID,
+    ) {
+        if (job == null) return
+        while (!job.isCompleted) {
+            val done = withTimeoutOrNull(ABANDONED_LEASE_RENEWAL) { job.join() }
+            if (done == null && reservation != null) holdAbandoned(reservation, executionId)
+        }
+    }
+
+    private fun finishUncommitted(
+        run: ExecutionRun,
+        reservation: ResultReservation?,
+        reference: ResultReference,
+    ) {
+        if (run.resultCommitted.get()) return
+        if (!run.bindingUnconfirmed.get()) {
+            discardUncommitted(reservation, reference, run.executionId)
+            return
+        }
+        val success = run.lastBoundSuccess
+        if (success == null) {
+            LOG.warn("Keeping result bytes of execution {} through expiry after unconfirmed binding", run.executionId)
+            return
+        }
+        val settled =
+            resultBindings.settleBinding(
+                run.executionId,
+                success,
+                commitConfirmed = run.localWriteTransaction?.commitConfirmed == true,
+            )
+        if (settled == BindingSettlement.FencedFailed || settled == BindingSettlement.FencedUnavailable) {
+            discardUncommitted(reservation, reference, run.executionId)
+        } else {
+            LOG.warn("Keeping result bytes of execution {} through expiry after settlement {}", run.executionId, settled)
+        }
+    }
+
+    private fun discardUncommitted(
+        reservation: ResultReservation?,
+        reference: ResultReference,
+        executionId: UUID,
+    ) {
+        if (reservation != null) {
+            discardUndelivered(reservation, executionId)
+            return
+        }
+        runCatching { resultStore.discard(reference) }.onFailure {
+            LOG.warn("Undelivered result of execution {} was not deleted ({})", executionId, it.javaClass.simpleName)
         }
     }
 
@@ -2034,6 +2167,19 @@ internal class ExecutionRun(
     /** #1287 — the detached body of the caller node, which can outlive the run when its deadline abandoned it. */
     @Volatile
     var callerBody: Deferred<NodeResult>? = null
+
+    /** #1288 — the detached metadata binding call, tracked so settlement and cleanup wait for any late JDBC write. */
+    @Volatile
+    var bindingAttempt: Deferred<Boolean>? = null
+
+    /** #1288 — set when an ambiguous binding could not be settled (PostgreSQL unreachable). */
+    val bindingUnconfirmed = AtomicBoolean()
+
+    @Volatile
+    var lastBoundReference: ResultReference? = null
+
+    @Volatile
+    var lastBoundSuccess: BoundSuccess? = null
 
     /**
      * (write-transactions §3.3) The family's local write transaction — set by the ROOT's

@@ -1,8 +1,10 @@
 package co.datapipelines.executor
 
 import co.datapipelines.typesystem.ColumnSchema
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.TypeMappingWarning
+import org.springframework.dao.DataAccessException
 import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
@@ -249,10 +251,16 @@ suspend fun ResultStore.materializeCaller(
     observer: OperationObserver,
     retention: ResolvedResultRetention?,
 ): StoredResult =
-    if (fill != null) {
-        materializeFill(fill, resultSet, sourceDialect, observer)
-    } else {
-        materialize(executionId, resultSet, sourceDialect, ttlSeconds, observer, retention)
+    try {
+        if (fill != null) {
+            materializeFill(fill, resultSet, sourceDialect, observer)
+        } else {
+            materialize(executionId, resultSet, sourceDialect, ttlSeconds, observer, retention)
+        }
+    } catch (e: DataAccessException) {
+        throw ResultFailureSanitizer.sanitizeWrite(executionId, e)
+    } catch (e: DatapipelinesException) {
+        throw ResultFailureSanitizer.sanitizeWrite(executionId, e)
     }
 
 /** [materializeCaller] for rows that are already decoded (a composed child's, a script's). */
@@ -266,8 +274,14 @@ suspend fun ResultStore.materializeCallerRows(
     observer: OperationObserver,
     retention: ResolvedResultRetention?,
 ): StoredResult =
-    if (fill != null) {
-        materializeFillRows(fill, schema, rows, observer)
-    } else {
-        materializeRows(executionId, schema, rows, ttlSeconds, observer, retention)
+    try {
+        if (fill != null) {
+            materializeFillRows(fill, schema, rows, observer)
+        } else {
+            materializeRows(executionId, schema, rows, ttlSeconds, observer, retention)
+        }
+    } catch (e: DataAccessException) {
+        throw ResultFailureSanitizer.sanitizeWrite(executionId, e)
+    } catch (e: DatapipelinesException) {
+        throw ResultFailureSanitizer.sanitizeWrite(executionId, e)
     }

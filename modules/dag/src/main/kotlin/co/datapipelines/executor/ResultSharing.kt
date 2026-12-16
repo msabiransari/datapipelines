@@ -181,6 +181,16 @@ interface ReusableResultIndex {
         generations: Map<String, Long>,
     ): SlotSnapshot
 
+    /**
+     * Read-only validation that [fill] is complete, matches [generations] and [totalRows], and has enough remaining TTL
+     * to be bound and later activated, without reading or writing `:current` (#1288).
+     */
+    fun stage(
+        fill: ResultReference.Reusable,
+        generations: Map<String, Long>,
+        totalRows: Long,
+    ): Boolean = true
+
     /** Makes [fill] current only if the slot still reads [expected] and the stored content is complete (one script). */
     fun publish(
         fill: ResultReference.Reusable,
@@ -196,6 +206,12 @@ interface ReusableResultIndex {
                     digest: ResultDigest,
                     generations: Map<String, Long>,
                 ) = SlotSnapshot(pointer = null, fill = null)
+
+                override fun stage(
+                    fill: ResultReference.Reusable,
+                    generations: Map<String, Long>,
+                    totalRows: Long,
+                ) = false
 
                 override fun publish(
                     fill: ResultReference.Reusable,
