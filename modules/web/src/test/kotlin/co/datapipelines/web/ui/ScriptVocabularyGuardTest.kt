@@ -250,6 +250,11 @@ class ScriptVocabularyGuardTest {
                     "#523 A26 — a chart document written for dev's route carries the visualization block's wire key, the template it pins",
                 ),
                 Triple(
+                    Regex("web/parity/ParityScene\\.kt$|promotion-parity/base\\.json$"),
+                    Regex("\\\\\"transform\\\\\":\\{\\\\\"template\\\\\"|^\\s*\"transform\" : \\{$"),
+                    "#1290 — the parity scene's chart and its recorded push: the visualization block's wire key, the template it pins",
+                ),
+                Triple(
                     Regex("integration/DashboardLookupTransferE2eTest\\.kt$"),
                     Regex("\"transform\\.template\"|\"transform\":"),
                     "#1234 — the bundled chart of a lookup dashboard: the block's wire key and the pin's failure path",
