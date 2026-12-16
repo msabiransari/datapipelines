@@ -1,0 +1,423 @@
+import org.gradle.api.GradleException
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestFailure
+import org.gradle.api.tasks.testing.TestOutputEvent
+import org.gradle.api.tasks.testing.TestResult
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * Pure unit tests for [IntegrationShards] (#1308): `@TempDir` only, reading nothing outside
+ * `buildSrc/` so no cross-module guard registration or waiver is required.
+ */
+class IntegrationShardsTest {
+    @TempDir
+    lateinit var root: File
+
+    @Test
+    fun `partition preserves whole shared-context groups, is complete, disjoint, non-empty, and order-independent`() {
+        val g1 = (1..23).map { "co.example.G1_%02dTest".format(it) }
+        val g2 = (1..22).map { "co.example.G2_%02dTest".format(it) }
+        val g3 = (1..16).map { "co.example.G3_%02dTest".format(it) }
+        val smallGroups =
+            listOf(
+                "G4" to (1..3).map { "co.example.G4_%02dTest".format(it) },
+                "G5" to (1..3).map { "co.example.G5_%02dTest".format(it) },
+                "G6" to (1..2).map { "co.example.G6_%02dTest".format(it) },
+                "G7" to (1..2).map { "co.example.G7_%02dTest".format(it) },
+                "G8" to (1..2).map { "co.example.G8_%02dTest".format(it) },
+                "G9" to (1..2).map { "co.example.G9_%02dTest".format(it) },
+            )
+        val singles = (1..137).map { "co.example.S%03dTest".format(it) }
+        val allNames = g1 + g2 + g3 + smallGroups.flatMap { it.second } + singles
+        assertEquals(212, allNames.size)
+
+        val groups =
+            buildMap {
+                g1.forEach { put(it, BalancedTestForks.GroupMember("SharedOneProviderNoSchedulerE2eBase", false)) }
+                g2.forEach { put(it, BalancedTestForks.GroupMember("SharedTwoProviderOidcE2eBase", false)) }
+                g3.forEach { put(it, BalancedTestForks.GroupMember("SharedOneProviderOidcE2eBase", false)) }
+                smallGroups.forEach { (id, members) ->
+                    members.forEach { put(it, BalancedTestForks.GroupMember(id, false)) }
+                }
+                singles.forEach { put(it, BalancedTestForks.GroupMember(null, false)) }
+            }
+
+        val shards = (1..3).map { IntegrationShards.partition(allNames, groups, it, 3) }
+        val reversedShards = (1..3).map { IntegrationShards.partition(allNames.reversed(), groups, it, 3) }
+        assertEquals(shards, reversedShards)
+        assertEquals(listOf(71, 71, 70), shards.map { it.size })
+        assertEquals(allNames.sorted(), shards.flatten().sorted())
+        assertEquals(allNames.size, shards.flatten().toSet().size)
+
+        val allGrouped =
+            mapOf(
+                "SharedOneProviderNoSchedulerE2eBase" to g1,
+                "SharedTwoProviderOidcE2eBase" to g2,
+                "SharedOneProviderOidcE2eBase" to g3,
+            ) + smallGroups.toMap()
+        for ((groupName, members) in allGrouped) {
+            val owning = shards.indices.filter { idx -> members.any { it in shards[idx] } }
+            assertEquals(1, owning.size, "group $groupName split across shards $owning")
+        }
+    }
+
+    @Test
+    fun `TestPropertySource subclasses become singletons while plain subclasses stay grouped`() {
+        write(
+            "co/x/SharedLocalAuthE2eBase.kt",
+            "package co.x\n\nabstract class SharedLocalAuthE2eBase\n",
+        )
+        write(
+            "co/x/MemberATest.kt",
+            "package co.x\n\nclass MemberATest : SharedLocalAuthE2eBase() {\n    @Test fun a() {}\n}\n",
+        )
+        write(
+            "co/x/MemberBTest.kt",
+            "package co.x\n\nclass MemberBTest : SharedLocalAuthE2eBase() {\n    @Test fun b() {}\n}\n",
+        )
+        write(
+            "co/x/IsolatedTpsTest.kt",
+            """
+            package co.x
+
+            @TestPropertySource(properties = ["dp.flag=true"])
+            class IsolatedTpsTest : SharedLocalAuthE2eBase() {
+                @Test fun c() {}
+            }
+            """.trimIndent() + "\n",
+        )
+        val groups = BalancedTestForks.extractGroups(root)
+        assertEquals("SharedLocalAuthE2eBase", groups["co.x.MemberATest"]?.group)
+        assertEquals("SharedLocalAuthE2eBase", groups["co.x.MemberBTest"]?.group)
+        assertNull(groups["co.x.IsolatedTpsTest"]?.group)
+
+        val shards = (1..2).map { IntegrationShards.partition(root, it, 2) }
+        assertEquals(listOf("co.x.MemberATest", "co.x.MemberBTest"), shards[0])
+        assertEquals(listOf("co.x.IsolatedTpsTest"), shards[1])
+    }
+
+    @Test
+    fun `single-fork sharded orderGrouped keeps every shared-context group intact within one 64-class restart batch`() {
+        val groupSizes =
+            listOf(
+                "SharedOneProviderNoSchedulerE2eBase" to 23,
+                "SharedTwoProviderOidcE2eBase" to 22,
+                "SharedOneProviderOidcE2eBase" to 16,
+                "SharedLocalAuthE2eBase" to 3,
+                "SharedTwoProviderMemberDatasourcesE2eBase" to 3,
+                "SharedLocalAuthHighRateLimitE2eBase" to 2,
+                "SharedLocalAuthMutationsE2eBase" to 2,
+                "SharedLocalAuthMutationsKeyBudgetE2eBase" to 2,
+                "SharedTwoProviderHighRateLimitE2eBase" to 2,
+            )
+        val groups = mutableMapOf<String, BalancedTestForks.GroupMember>()
+        val names = mutableListOf<String>()
+        for ((groupName, size) in groupSizes) {
+            repeat(size) { i ->
+                val fqn = "co.example.${groupName}_%02dTest".format(i + 1)
+                names += fqn
+                groups[fqn] = BalancedTestForks.GroupMember(groupName, isDirty = i == size - 1)
+            }
+        }
+        repeat(137) { i ->
+            val fqn = "co.example.Singleton_%03dTest".format(i + 1)
+            names += fqn
+            groups[fqn] = BalancedTestForks.GroupMember(null, false)
+        }
+        assertEquals(212, names.size)
+        val seconds = names.associateWith { 10.0 }
+
+        var splitCount = 0
+        for (shardIndex in 1..3) {
+            val shardClasses = IntegrationShards.partition(names, groups, shardIndex, 3)
+            val shardGroups = groups.filterKeys { it in shardClasses.toSet() }
+            val ordered = BalancedTestForks.orderGrouped(shardClasses, seconds, shardGroups, forks = 1, forkEvery = 64)
+            assertEquals(shardClasses.sorted(), ordered.sorted())
+            val batches = ordered.chunked(64)
+            for ((groupName, _) in groupSizes) {
+                val presentBatches = batches.indices.filter { b -> batches[b].any { shardGroups[it]?.group == groupName } }
+                if (presentBatches.size > 1) splitCount++
+                for (b in presentBatches) {
+                    val positions = batches[b].withIndex().filter { shardGroups[it.value]?.group == groupName }.map { it.index }
+                    assertEquals((positions.first()..positions.last()).toList(), positions, "non-contiguous $groupName in batch $b")
+                }
+            }
+        }
+        assertEquals(0, splitCount)
+    }
+
+    @Test
+    fun `parseShard accepts 1 through 3 of 3 and refuses invalid shapes and mismatched denominator`() {
+        assertEquals(BrowserShards.Shard(1, 3), IntegrationShards.parseShard("1/3"))
+        assertEquals(BrowserShards.Shard(2, 3), IntegrationShards.parseShard(" 2/3 "))
+        assertEquals(BrowserShards.Shard(3, 3), IntegrationShards.parseShard("3/3"))
+
+        assertRefused("0/3", "outside 1..3")
+        assertRefused("4/3", "outside 1..3")
+        assertRefused("1/4", "IntegrationShards.INTEGRATION_SHARDS=3")
+        for (bad in listOf("", "1", "x/y", "1/3/3", "1/")) {
+            assertRefused(bad, "is not <i>/<n>")
+        }
+    }
+
+    private fun assertRefused(
+        value: String,
+        expectedFragment: String,
+    ) {
+        val error = assertThrows<IllegalArgumentException> { IntegrationShards.parseShard(value) }
+        val message = error.message.orEmpty()
+        assertTrue(message.contains(expectedFragment), "'$value' -> $message")
+    }
+
+    @Test
+    fun `unshardableSources accepts abstract bases and matching Test files with inner classes and tricky literals`() {
+        write(
+            "co/x/SharedBase.kt",
+            """
+            package co.x
+
+            abstract class SharedBase {
+                @Test fun inheritedContract() {}
+                @org.junit.jupiter.params.ParameterizedTest fun inheritedParam(v: String) {}
+            }
+            """.trimIndent() + "\n",
+        )
+        write(
+            "co/x/GoodTest.kt",
+            """
+            package co.x
+
+            class GoodTest : SharedBase() {
+                @Test fun `case with {braces} and class Fake`() {
+                    val quote = '"'
+                    val text = "@Test class NotAClass {}"
+                }
+                inner class NestedInner {
+                    @Test fun innerCase() {}
+                }
+            }
+            """.trimIndent() + "\n",
+        )
+        assertEquals(emptyList<String>(), IntegrationShards.unshardableSources(root))
+    }
+
+    @Test
+    fun `unshardableSources catches qualified ParameterizedTest, qualified Test, mixed abstract files, and stray classes`() {
+        write(
+            "co/x/ParamProbe.kt",
+            """
+            package co.x
+
+            class ParamProbe {
+                @org.junit.jupiter.params.ParameterizedTest
+                @org.junit.jupiter.params.provider.ValueSource(strings = ["a"])
+                fun p(s: String) {}
+            }
+            """.trimIndent() + "\n",
+        )
+        write("co/x/ApiProbe.kt", "package co.x\n\nclass ApiProbe {\n    @org.junit.jupiter.api.Test fun t() {}\n}\n")
+        write(
+            "co/x/MixedHelper.kt",
+            "package co.x\n\nabstract class BaseHelper { @Test fun baseCase() {} }\nclass StrayCase { @Test fun t() {} }\n",
+        )
+        write(
+            "co/x/FooTest.kt",
+            """
+            package co.x
+
+            class FooTest {
+                @Test fun ok() {}
+                class StaticNested { @org.junit.jupiter.api.RepeatedTest(2) fun nested() {} }
+            }
+            class ExtraCase { @Test fun t() {} }
+            """.trimIndent() + "\n",
+        )
+
+        val problems = IntegrationShards.unshardableSources(root)
+        assertTrue(problems.any { "ParamProbe.kt" in it && "ParamProbe" in it }, "missing ParamProbe: $problems")
+        assertTrue(problems.any { "ApiProbe.kt" in it && "ApiProbe" in it }, "missing ApiProbe: $problems")
+        assertTrue(problems.any { "MixedHelper.kt" in it && "StrayCase" in it }, "missing StrayCase: $problems")
+        assertFalse(problems.any { "BaseHelper" in it }, "abstract BaseHelper should be allowed: $problems")
+        assertTrue(problems.any { "FooTest.kt" in it && "ExtraCase" in it }, "missing ExtraCase: $problems")
+        assertTrue(problems.any { "FooTest.kt" in it && "StaticNested" in it }, "missing StaticNested: $problems")
+    }
+
+    @Test
+    fun `verifyPartition refuses split shared-context group naming the group and verifyShardExecuted checks exact XML set`() {
+        write("co/x/SharedOneProviderOidcE2eBase.kt", "package co.x\n\nabstract class SharedOneProviderOidcE2eBase\n")
+        write("co/x/G1Test.kt", "package co.x\n\nclass G1Test : SharedOneProviderOidcE2eBase() { @Test fun a() {} }\n")
+        write("co/x/G2Test.kt", "package co.x\n\nclass G2Test : SharedOneProviderOidcE2eBase() { @Test fun b() {} }\n")
+        write("co/x/S1Test.kt", "package co.x\n\nclass S1Test { @Test fun c() {} }\n")
+        write("co/x/S2Test.kt", "package co.x\n\nclass S2Test { @Test fun d() {} }\n")
+
+        val validShards = IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = 3)
+        assertEquals(3, validShards.size)
+
+        val splitShards = listOf(listOf("co.x.G1Test"), listOf("co.x.G2Test", "co.x.S1Test"), listOf("co.x.S2Test"))
+        val splitError =
+            assertThrows<GradleException> {
+                IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = 3, shardsOverride = splitShards)
+            }
+        assertTrue(splitError.message.orEmpty().contains("SharedOneProviderOidcE2eBase"), splitError.message)
+
+        val resultsDir = root.resolve("results").apply { mkdirs() }
+        val expected = listOf("co.x.G1Test", "co.x.G2Test")
+        resultsDir.resolve("TEST-co.x.G1Test.xml").writeText("<testsuite/>")
+        val missingError =
+            assertThrows<GradleException> {
+                IntegrationShards.verifyShardExecuted("1/3", expected, resultsDir)
+            }
+        assertTrue(missingError.message.orEmpty().contains("TEST-co.x.G2Test.xml"), missingError.message)
+
+        resultsDir.resolve("TEST-co.x.G2Test.xml").writeText("<testsuite/>")
+        IntegrationShards.verifyShardExecuted("1/3", expected, resultsDir)
+
+        resultsDir.resolve("TEST-co.datapipelines.integration.OutsideShardTest.xml").writeText("<testsuite/>")
+        val extraError =
+            assertThrows<GradleException> {
+                IntegrationShards.verifyShardExecuted("1/3", expected, resultsDir)
+            }
+        assertTrue(extraError.message.orEmpty().contains("OutsideShardTest"), extraError.message)
+    }
+
+    @Test
+    fun `incremental XML listener keeps parameterized suite open across method container and finalizes only on top-level class suite`() {
+        val checkpoints = root.resolve("checkpoints").toPath()
+        val listener = IncrementalXmlListener { checkpoints }
+        val fixture = parameterizedFixture("pkg.ParamTest")
+
+        listener.onOutput(fixture.inv1, FakeOutput(TestOutputEvent.Destination.StdOut, "hello\u001b[32m]]>world\n"))
+        listener.afterTest(fixture.inv1, FakeResult(TestResult.ResultType.SUCCESS, 1000L, 1250L))
+        listener.afterTest(fixture.inv2, FakeResult(TestResult.ResultType.SUCCESS, 1250L, 1600L))
+        // Gradle 9.7 fires afterSuite for the parameterized method container whose parent.className != null.
+        listener.afterSuite(fixture.methodSuite, FakeResult(TestResult.ResultType.SUCCESS, 1000L, 1600L))
+
+        val completedFile = checkpoints.resolve("COMPLETED-pkg.ParamTest.xml").toFile()
+        val partialFile = checkpoints.resolve("PARTIAL-pkg.ParamTest.xml").toFile()
+        assertFalse(completedFile.exists(), "nested parameterized method suite must NOT finalize COMPLETED XML")
+        assertTrue(partialFile.isFile)
+
+        listener.afterTest(fixture.plain, FakeResult(TestResult.ResultType.SUCCESS, 1600L, 1900L))
+        assertFalse(completedFile.exists())
+        val suite = parseXml(partialFile).documentElement
+        assertEquals("pkg.ParamTest", suite.getAttribute("name"))
+        assertEquals("3", suite.getAttribute("tests"))
+        assertEquals("0", suite.getAttribute("failures"))
+        assertEquals("0", suite.getAttribute("errors"))
+        assertEquals("true", suite.getAttribute("partial"))
+        assertEquals(
+            listOf("paramCases(String) [1] p1", "paramCases(String) [2] p2", "plainAfterParam()"),
+            testcaseNames(suite),
+        )
+
+        listener.afterSuite(fixture.classSuite, FakeResult(TestResult.ResultType.SUCCESS, 1000L, 2000L))
+        assertTrue(completedFile.isFile)
+        assertFalse(partialFile.exists())
+        val completedSuite = parseXml(completedFile).documentElement
+        assertEquals("3", completedSuite.getAttribute("tests"))
+        assertEquals("", completedSuite.getAttribute("partial"))
+    }
+
+    private data class ParameterizedFixture(
+        val classSuite: FakeDescriptor,
+        val methodSuite: FakeDescriptor,
+        val inv1: FakeDescriptor,
+        val inv2: FakeDescriptor,
+        val plain: FakeDescriptor,
+    )
+
+    private fun parameterizedFixture(className: String): ParameterizedFixture {
+        val rootSuite = FakeDescriptor("Gradle Test Run", "Gradle Test Run", null, true, null)
+        val classSuite = FakeDescriptor(className, className.substringAfterLast('.'), className, true, rootSuite)
+        val methodSuite = FakeDescriptor("paramCases(String)", "paramCases(String)", className, true, classSuite)
+        val inv1 = FakeDescriptor("paramCases(String)[1]", "[1] p1", className, false, methodSuite)
+        val inv2 = FakeDescriptor("paramCases(String)[2]", "[2] p2", className, false, methodSuite)
+        val plain = FakeDescriptor("plainAfterParam()", "plainAfterParam()", className, false, classSuite)
+        return ParameterizedFixture(classSuite, methodSuite, inv1, inv2, plain)
+    }
+
+    private fun testcaseNames(suite: org.w3c.dom.Element): List<String> =
+        (0 until suite.getElementsByTagName("testcase").length).map { idx ->
+            suite
+                .getElementsByTagName("testcase")
+                .item(idx)
+                .attributes
+                .getNamedItem("name")
+                .nodeValue
+        }
+
+    private fun parseXml(file: File) = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+
+    private fun write(
+        path: String,
+        text: String,
+    ) {
+        root.resolve(path).apply { parentFile.mkdirs() }.writeText(text)
+    }
+
+    private class FakeDescriptor(
+        private val name: String,
+        private val displayName: String,
+        private val className: String?,
+        private val isComposite: Boolean,
+        private val parent: TestDescriptor?,
+    ) : TestDescriptor {
+        override fun getName(): String = name
+
+        override fun getDisplayName(): String = displayName
+
+        override fun getClassName(): String? = className
+
+        override fun isComposite(): Boolean = isComposite
+
+        override fun getParent(): TestDescriptor? = parent
+    }
+
+    private class FakeOutput(
+        private val destination: TestOutputEvent.Destination,
+        private val message: String,
+    ) : TestOutputEvent {
+        override fun getLogTime(): Long = 0L
+
+        override fun getDestination(): TestOutputEvent.Destination = destination
+
+        override fun getMessage(): String = message
+    }
+
+    private class FakeResult(
+        private val resultType: TestResult.ResultType,
+        private val startTime: Long,
+        private val endTime: Long,
+        private val exception: Throwable? = null,
+    ) : TestResult {
+        override fun getResultType(): TestResult.ResultType = resultType
+
+        override fun getException(): Throwable? = exception
+
+        override fun getExceptions(): MutableList<Throwable> = exception?.let { mutableListOf(it) } ?: mutableListOf()
+
+        override fun getFailures(): MutableList<TestFailure> = mutableListOf()
+
+        override fun getStartTime(): Long = startTime
+
+        override fun getEndTime(): Long = endTime
+
+        override fun getTestCount(): Long = 1L
+
+        override fun getSuccessfulTestCount(): Long = if (resultType == TestResult.ResultType.SUCCESS) 1L else 0L
+
+        override fun getFailedTestCount(): Long = if (resultType == TestResult.ResultType.FAILURE) 1L else 0L
+
+        override fun getSkippedTestCount(): Long = if (resultType == TestResult.ResultType.SKIPPED) 1L else 0L
+
+        override fun getAssumptionFailure(): TestFailure? = null
+    }
+}

@@ -1,5 +1,6 @@
 import org.gradle.api.GradleException
 import org.gradle.api.Project
+import org.gradle.api.file.FileCollection
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.testing.Test
@@ -627,12 +628,14 @@ fun Project.balanceTestForks(forks: Int) {
  * Deals `tests/integration-tests`'s `test` classes to [forks] JVMs in
  * [BalancedTestForks.orderGrouped], keeping shared-context groups contiguous within one worker JVM
  * and one [forkEvery] batch for every `forks >= 1` (including `forks == 1`). Also writes
- * `build/balanced-test-classes/group-map.tsv` so the module's §C parity test verifies that the
- * source-derived grouping matches `SharedContextClassOrderer`'s reflection-derived grouping.
+ * `build/balanced-test-classes/group-map.tsv` over all `*Test.kt` classes in the module so the §C
+ * parity test (`SharedContextSchedulingTest`) still verifies every class even when [selectedClasses]
+ * stages only one CI shard (#1308).
  */
 fun Project.balanceIntegrationTestForks(
     forks: Int,
     forkEvery: Int = BalancedTestForks.DEFAULT_FORK_EVERY,
+    selectedClasses: List<String>? = null,
 ) {
     require(forks >= 1) { "fork count must be >= 1, was $forks" }
     require(forkEvery >= 1) { "forkEvery must be >= 1, was $forkEvery" }
@@ -654,6 +657,7 @@ fun Project.balanceIntegrationTestForks(
             inputs.file(secondsFile).withPathSensitivity(PathSensitivity.RELATIVE)
             inputs.property("forks", forks)
             inputs.property("forkEvery", forkEvery)
+            inputs.property("selectedClasses", selectedClasses?.joinToString(",") ?: "*")
             outputs.dir(scanRoot)
             doLast {
                 requireScannable(path, sources)
@@ -662,27 +666,64 @@ fun Project.balanceIntegrationTestForks(
                 val out = scanRoot.get().asFile
                 if (out.exists() && !out.deleteRecursively()) throw GradleException("Could not clear $out")
                 out.mkdirs()
-                val groupLines =
-                    named.joinToString("\n") { fqn ->
-                        val member = groups[fqn] ?: BalancedTestForks.GroupMember(group = null, isDirty = false)
-                        "$fqn\t${member.group ?: "-"}\t${member.isDirty}"
-                    }
-                out.resolve(BalancedTestForks.GROUP_MAP_FILE).writeText("$groupLines\n")
-                BalancedTestForks
-                    .orderGrouped(named, BalancedTestForks.parseSeconds(secondsFile.readText()), groups, forks, forkEvery)
-                    .forEachIndexed { position, name ->
-                        val relative = name.replace('.', '/') + ".class"
-                        val from =
-                            compiled.files.map { it.resolve(relative) }.firstOrNull { it.isFile }
-                                ?: throw GradleException("$path: $name has a source file and no compiled class")
-                        from.copyTo(out.resolve("%04d/%s".format(position, relative)))
-                    }
+                writeGroupMap(out, named, groups)
+                val active = resolveActiveClasses(path, named, selectedClasses)
+                val activeSet = active.toSet()
+                val activeGroups = if (selectedClasses == null) groups else groups.filterKeys { it in activeSet }
+                val ordered =
+                    BalancedTestForks.orderGrouped(
+                        active,
+                        BalancedTestForks.parseSeconds(secondsFile.readText()),
+                        activeGroups,
+                        forks,
+                        forkEvery,
+                    )
+                stageCompiledClasses(path, ordered, compiled, out)
             }
         }
-    val count = BrowserShards.testClassNames(sources).size
+    val count = selectedClasses?.distinct()?.size ?: BrowserShards.testClassNames(sources).size
     tasks.named<Test>("test") {
         dependsOn(stage)
         testClassesDirs = files((0 until count).map { position -> scanRoot.map { it.dir("%04d".format(position)) } }).builtBy(stage)
+    }
+}
+
+private fun writeGroupMap(
+    out: File,
+    named: List<String>,
+    groups: Map<String, BalancedTestForks.GroupMember>,
+) {
+    val groupLines =
+        named.joinToString("\n") { fqn ->
+            val member = groups[fqn] ?: BalancedTestForks.GroupMember(group = null, isDirty = false)
+            "$fqn\t${member.group ?: "-"}\t${member.isDirty}"
+        }
+    out.resolve(BalancedTestForks.GROUP_MAP_FILE).writeText("$groupLines\n")
+}
+
+private fun resolveActiveClasses(
+    path: String,
+    named: List<String>,
+    selectedClasses: List<String>?,
+): List<String> {
+    if (selectedClasses == null) return named
+    val unknown = (selectedClasses.toSet() - named.toSet()).sorted()
+    if (unknown.isNotEmpty()) throw GradleException("$path: unknown shard classes $unknown")
+    return selectedClasses.distinct().sorted()
+}
+
+private fun stageCompiledClasses(
+    path: String,
+    ordered: List<String>,
+    compiled: FileCollection,
+    out: File,
+) {
+    ordered.forEachIndexed { position, name ->
+        val relative = name.replace('.', '/') + ".class"
+        val from =
+            compiled.files.map { it.resolve(relative) }.firstOrNull { it.isFile }
+                ?: throw GradleException("$path: $name has a source file and no compiled class")
+        from.copyTo(out.resolve("%04d/%s".format(position, relative)))
     }
 }
 

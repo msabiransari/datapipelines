@@ -37,9 +37,13 @@
 #     when the fallback below already reaches it (a buildSrc-only snapshot).
 #
 #   ./scripts/test-recount.sh <root> <root> …
-#   → ONE counts line over every root (#669): CI's `gate-reports` plus one
-#     `browser-reports-<i>` per browser shard, each downloaded into its own directory
-#     (the recipe is DEVELOPMENT.md §9.4). Each root is read exactly as a single root is.
+#   → ONE counts line over every root (#669, #1308): CI's `gate-reports` plus one
+#     `browser-reports-<i>` per browser shard and one `integration-reports-<i>` per
+#     integration shard, each downloaded into its own directory (the recipe is
+#     DEVELOPMENT.md §9.4). Each `integration-reports-<i>` artifact uploads flat
+#     `TEST-*.xml` files from `published-shard-results/`, so it extracts directly at
+#     the root and recounts identically alongside `gate-reports` and `browser-reports-<i>`.
+#     Each root is read exactly as a single root is.
 #     A TEST-*.xml file name found under two roots is refused (exit 4, each one named):
 #     the same class would be counted twice — a shard overlap, or one artifact passed
 #     twice. A root with no result XML is named and exits 3. Unreadable files are named
