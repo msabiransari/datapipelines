@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
+import org.testcontainers.containers.GenericContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -17,20 +18,42 @@ import java.sql.DriverManager
 import java.time.Duration
 import java.util.UUID
 
+/** The stores one [ResultReferenceScenario] runs over: the module's shared ones, or a pair its suite owns. */
+internal class ScenarioStores(
+    val metadata: SharedE2e.SharedPostgresRef,
+    val customer: SharedE2e.SharedPostgresRef,
+    val redis: GenericContainer<*>,
+) {
+    companion object {
+        fun shared(label: String): ScenarioStores {
+            E2eClean.beforeSeeding()
+            val metadata = SharedE2e.postgres
+            return ScenarioStores(
+                SharedE2e.SharedPostgresRef(metadata.jdbcUrl, metadata.username, metadata.password),
+                SharedE2e.scratchDatabase(label),
+                SharedE2e.redis,
+            )
+        }
+    }
+}
+
 /**
  * One System workspace with published reads over one customer table, for the two result-reference suites (#1288): the
- * one whose context holds the synthetic sharing policy, and the one that runs the application exactly as shipped.
+ * one whose context holds the synthetic sharing policy, and the one that runs the application exactly as shipped; and
+ * for the recovery suite (#1289), whose requests name one of two [servers][get].
  */
 internal class ResultReferenceScenario(
     private val port: Int,
     private val label: String,
     jwtSecret: String,
+    stores: ScenarioStores = ScenarioStores.shared(label),
 ) {
     val mapper = ObjectMapper()
     val workspaceId: UUID = UUID.randomUUID()
     val adminId: UUID = UUID.randomUUID()
-    private val customer = SharedE2e.scratchDatabase(label)
-    private val metadata = SharedE2e.postgres
+    private val customer = stores.customer
+    private val metadata = stores.metadata
+    private val redis = stores.redis
     private val http = HttpClient.newHttpClient()
     private val api: CommitScenarioApi
 
@@ -45,7 +68,6 @@ internal class ResultReferenceScenario(
     )
 
     init {
-        E2eClean.beforeSeeding()
         E2eSession.registerMetadataDb(metadata.jdbcUrl, metadata.username, metadata.password)
         onMetadata { connection ->
             connection.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, ?)", workspaceId, label, label)
@@ -118,6 +140,54 @@ internal class ResultReferenceScenario(
             )
         }
         return Caller(id, key.plaintext, key.id).also { callers[name] = it }
+    }
+
+    class Member(
+        val id: UUID,
+        val session: String,
+    )
+
+    /** A signed-in author of the workspace. */
+    fun member(
+        name: String,
+        jwtSecret: String,
+    ): Member {
+        val id = UUID.randomUUID()
+        onMetadata { connection ->
+            connection.update(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES (?, ?, 'Member', 'test', ?, TRUE, FALSE)",
+                id,
+                "$name@test.local",
+                name,
+            )
+            connection.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'author')", workspaceId, id)
+        }
+        return Member(id, E2eSession.jwt(jwtSecret, id.toString(), "$name@test.local", label))
+    }
+
+    /** Runs the released pipeline [name] as the person of [session] and returns the execution's id. */
+    fun run(
+        name: String,
+        parameters: Map<String, Any?>,
+        session: String,
+        server: Int = port,
+    ): String {
+        val answer =
+            given()
+                .port(server)
+                .contentType(ContentType.JSON)
+                .accept("text/event-stream")
+                .asSession(session)
+                .body(mapper.writeValueAsString(mapOf("parameters" to parameters, "version" to 1)))
+                .`when`()
+                .post("/api/v1/pipelines/${scalar("SELECT id::text FROM pipelines WHERE name = '$name'")}/execute")
+        withClue(answer.asString().take(CLUE)) { answer.statusCode shouldBe 200 }
+        return E2eSse
+            .parseEvents(answer.asString(), mapper)
+            .first()
+            .second["execution_id"]
+            .asText()
     }
 
     fun template(
@@ -277,8 +347,9 @@ internal class ResultReferenceScenario(
         caller: Caller,
         path: String,
         pageRows: Int? = null,
+        server: Int = port,
     ): Response {
-        val request = given().port(port).header("DP-API-Key", caller.key)
+        val request = given().port(server).header("DP-API-Key", caller.key)
         pageRows?.let { request.header("DP-Result-Page-Rows", it) }
         return request.`when`().get("/api/r02/v1/$path")
     }
@@ -288,23 +359,31 @@ internal class ResultReferenceScenario(
         caller: Caller,
         path: String,
         pageRows: Int? = null,
+        server: Int = port,
     ): JsonNode {
-        val answer = get(caller, path, pageRows)
+        val answer = get(caller, path, pageRows, server)
         withClue(answer.asString().take(CLUE)) { answer.statusCode shouldBe 200 }
         return mapper.readTree(answer.asString())
     }
 
     /** A signed-in person's GET of an application route. */
-    fun screen(route: String): Response =
+    fun screen(
+        route: String,
+        server: Int = port,
+        session: String = this.session,
+    ): Response =
         given()
-            .port(port)
+            .port(server)
             .asSession(session)
             .`when`()
             .get(route)
 
-    fun cancel(executionId: String): Response =
+    fun cancel(
+        executionId: String,
+        server: Int = port,
+    ): Response =
         given()
-            .port(port)
+            .port(server)
             .asSession(session)
             .`when`()
             .delete("/api/v1/executions/$executionId")
@@ -313,9 +392,10 @@ internal class ResultReferenceScenario(
     fun download(
         caller: Caller,
         path: String,
+        server: Int = port,
     ): HttpResponse<String> =
         http.send(
-            HttpRequest.newBuilder(URI("http://localhost:$port/api/r02/v1/$path")).header("DP-API-Key", caller.key).build(),
+            HttpRequest.newBuilder(URI("http://localhost:$server/api/r02/v1/$path")).header("DP-API-Key", caller.key).build(),
             HttpResponse.BodyHandlers.ofString(),
         )
 
@@ -376,10 +456,13 @@ internal class ResultReferenceScenario(
     }
 
     fun redis(vararg command: String): String {
-        val result = SharedE2e.redis.execInContainer("redis-cli", *command)
+        val result = redis.execInContainer("redis-cli", *command)
         check(result.exitCode == 0) { "redis-cli ${command.first()} failed: ${result.stderr}" }
         return result.stdout.trim()
     }
+
+    /** Every cached result and pointer gone, the restore marker kept: lost bytes, not a restored Redis (#1289 D6). */
+    fun dropCachedBytes() = redisKeys("dp:cache:*").filter { it != RESTORE_MARKER }.forEach { redis("DEL", it) }
 
     fun redisKeys(pattern: String): List<String> = redis("--scan", "--pattern", pattern).lines().filter { it.isNotBlank() }.sorted()
 
@@ -398,6 +481,7 @@ internal class ResultReferenceScenario(
 
     companion object {
         const val ROWS = 240
+        const val RESTORE_MARKER = "dp:cache:restore-state"
         private const val SOURCE = "r02_customer"
         private const val CLUE = 500
         private const val POLL_MS = 100L

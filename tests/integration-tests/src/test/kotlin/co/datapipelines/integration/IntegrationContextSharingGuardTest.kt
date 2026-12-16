@@ -496,6 +496,8 @@ class IntegrationContextSharingGuardTest {
                     "owned metadata Postgres (sourceDb) and promotion forwarder",
                 "co.datapipelines.integration.PromotionStepReceiveIntegrationTest" to
                     "owned metadata Postgres (database) and promotion server key",
+                "co.datapipelines.integration.ResultRecoveryContractTest" to
+                    "@Import(SyntheticReusePolicy::class), owned metadata Postgres and Redis (postgres, redis) and a second server",
                 "co.datapipelines.integration.ResultReferencesContractTest" to
                     "@Import(SyntheticReusePolicy::class)",
                 "co.datapipelines.integration.SampleDataBootstrapE2eTest" to

@@ -52,7 +52,7 @@ class ResultReferencesContractTest {
         SyntheticReusePolicy.subjects[ready.callers.getValue("r02-alice").id] = SyntheticReusePolicy.Subject()
         SyntheticReusePolicy.subjects[ready.callers.getValue("r02-bob").id] = SyntheticReusePolicy.Subject(principal = "principal-2")
         SyntheticReusePolicy.operators = setOf(ready.adminId)
-        ready.redisKeys("dp:cache:*").forEach { ready.redis("DEL", it) }
+        ready.dropCachedBytes()
         ready.onCustomer("UPDATE orders SET tag = 'first'")
     }
 
@@ -423,7 +423,7 @@ class ResultReferencesContractTest {
         val tailLoc = scenario.locator(tailRun)
         scenario.redis("RPOP", "$tailLoc:rows")
         refused(scenario.get(alice, "orders/executions/$tailRun/result?offset=0&limit=50"), 503, "result.storage_unavailable")
-        scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+        scenario.dropCachedBytes()
 
         val badPayloads =
             listOf(
@@ -432,7 +432,7 @@ class ResultReferencesContractTest {
                 """["not-an-int","first"]""",
             )
         badPayloads.forEach { bad ->
-            scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+            scenario.dropCachedBytes()
             val run = id(scenario.served(alice, "orders?n=240"))
             val loc = scenario.locator(run)
             scenario.redis("LSET", "$loc:rows", "150", bad)
@@ -441,7 +441,7 @@ class ResultReferencesContractTest {
         }
 
         // JSON null in a column whose source metadata reported nullable=false is legal (type-system §3.5 rule 6).
-        scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+        scenario.dropCachedBytes()
         val nullRun = id(scenario.served(alice, "orders?n=240"))
         val nullLoc = scenario.locator(nullRun)
         scenario.redis("LSET", "$nullLoc:rows", "150", """[null,"first"]""")
@@ -459,7 +459,7 @@ class ResultReferencesContractTest {
         nullCsv.asString().lines()[151] shouldBe ",first"
 
         // Mid-stream corruption after chunk 1 flushes aborts the HTTP CSV transfer.
-        scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+        scenario.dropCachedBytes()
         val midRun = id(scenario.served(alice, "orders?n=240"))
         val midLoc = scenario.locator(midRun)
         SyntheticReusePolicy.afterPageRead = { offset ->
@@ -497,7 +497,7 @@ class ResultReferencesContractTest {
         assertNonDisclosureAcrossSurfaces(c1, impaired.asString(), producer, digest, fillId)
 
         // Case 2: failed store call with diagnostic upstream cause.
-        scenario.redisKeys("dp:cache:*").forEach { scenario.redis("DEL", it) }
+        scenario.dropCachedBytes()
         SyntheticReusePolicy.failStoreMessage = "ERR upstream-redis-diag host=10.0.0.9:6379 key=$loc"
         val failedStore = scenario.get(alice, "orders?n=5")
         SyntheticReusePolicy.failStoreMessage = null
