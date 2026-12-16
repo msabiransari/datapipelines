@@ -190,7 +190,13 @@ class ResultCursorTest {
                 ColumnSchema("total", LogicalType.BIGDECIMAL, 18, 2),
                 ColumnSchema("note", LogicalType.STRING),
             )
-        val pagedCursor = ResultCursor(executions, ownedResults(resultStore), ResultConfig(pageSizeRows = 2, pageMaxRows = 2), metrics)
+        val pagedCursor =
+            ResultCursor(
+                executions,
+                ownedResults(resultStore),
+                ResultConfig(pageSizeRows = 2, pageMaxRows = 2),
+                WebMetrics(SimpleMeterRegistry()),
+            )
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
         every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, schema, emptyList(), 3, 100, expires)
         every { resultStore.page(key, 0L, 2) } returns
