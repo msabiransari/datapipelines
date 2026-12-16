@@ -98,7 +98,7 @@ class MetadataTargetUpgradeE2eTest {
                 listOf(rows.getString(1), rows.getString(2)) shouldContainExactly listOf(MetadataLogins.RUNTIME, MetadataLogins.RUNTIME)
             }
         }
-        scalar("SELECT max(version::int)::text FROM flyway_schema_history WHERE success") shouldBe "74"
+        scalar("SELECT max(version::int)::text FROM flyway_schema_history WHERE success") shouldBe "75"
         scalar("SELECT display_name FROM users WHERE id = '$ADMIN'") shouldBe "Admin before the split"
         admin().get("/api/v1/datasources/$OLD_TARGET").statusCode() shouldBe 200
     }
