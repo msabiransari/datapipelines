@@ -2,79 +2,163 @@ package co.datapipelines.web.release
 
 import co.datapipelines.application.dependencies.ReleaseDependencyFamilies
 import co.datapipelines.application.dependencies.StatementCeiling
-import co.datapipelines.dependencies.Capabilities
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
-import co.datapipelines.dependencies.GroupingPolicy
+import co.datapipelines.dependencies.PromotableExtensionTestSpi
+import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
-import co.datapipelines.dependencies.PromotionCapability
-import co.datapipelines.dependencies.ReleaseCapability
-import co.datapipelines.dependencies.TransferClassification
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.PromotableStoragePort
 import co.datapipelines.pipeline.release.DependencySource
 import co.datapipelines.pipeline.release.ReleaseFamily
-import io.kotest.matchers.collections.shouldContain
-import io.kotest.matchers.collections.shouldNotContain
+import co.datapipelines.web.pipelines.InMemoryExtensionBridge
+import co.datapipelines.web.pipelines.PromotionStepFamilies
+import co.datapipelines.web.release.PromotionProductionWiring.withDeclaration
+import co.datapipelines.web.release.PromotionProductionWiring.withExtension
+import co.datapipelines.web.release.PromotionProductionWiring.withGraph
+import co.datapipelines.web.release.PromotionProductionWiring.withProvider
+import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import java.util.ServiceLoader
 
 /**
- * The DI-assembled registry refuses to start (#868 G1, #1290 P01a A1):
- * - a second descriptor for a registered key fails;
- * - a stray descriptor with no explicit declaration (`test_widget`) fails;
- * - a declared extension missing its descriptor fails;
- * - an explicitly declared extension with a matching descriptor is accepted by the same production assembly;
- * - managed lake table definitions (`lake_table_definition`) have zero production registration before P9.
+ * One startup authority for release, graph and promotion (#868 G1, #1290 P01a A1), over the application's own composition
+ * ([PromotionProductionWiring]): the eight System families start; a complete extension — declaration, provider able to save
+ * and graph descriptor — starts and is registered everywhere; anything less, or anything doubled, refuses the context with
+ * the family it is about. Managed lake table definitions are registered nowhere before P9.
  */
 class DependencyFamilyRegistryWiringTest {
-    private val context =
-        ApplicationContextRunner().withUserConfiguration(
-            ReleaseConfiguration::class.java,
-            ReleaseWiringCollaborators::class.java,
+    private val production = PromotionProductionWiring.context()
+    private val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
+    private val bridge = InMemoryExtensionBridge(spi.declaration().key)
+    private val extension =
+        spi.createFamily(
+            co.datapipelines.application.promotion.StandardVersionedAdapter
+                .factoryForBridge(bridge),
         )
+    private val graph = spi.createGraphDescriptor(bridge)
+    private val key = spi.declaration().key
 
     @Test
-    fun `a duplicate family descriptor bean refuses the context`() {
-        context.withUserConfiguration(DuplicatePipeline::class.java).run { context ->
-            startupMessages(context.startupFailure) shouldContain "duplicate family registration: pipeline"
-        }
-    }
-
-    @Test
-    fun `a non-production family descriptor bean refuses the context`() {
-        context.withUserConfiguration(SyntheticFamily::class.java).run { context ->
-            startupMessages(context.startupFailure) shouldContain "is not a production family"
-        }
-    }
-
-    @Test
-    fun `an explicitly declared extension is accepted while a stray descriptor is rejected`() {
-        context.withUserConfiguration(DeclaredExtensionFamily::class.java).run { context ->
+    fun `production registers six portable and two local-only families in one authority`() {
+        production.run { context ->
             context.startupFailure.shouldBeNull()
-            val registry = context.getBean(FamilyRegistry::class.java)
-            registry.keys shouldContain FamilyKey("test_widget")
-            registry.keys shouldNotContain FamilyKey("lake_table_definition")
-        }
+            val promotable = context.getBean(PromotableFamilyRegistry::class.java)
+            val dependencies = context.getBean(FamilyRegistry::class.java)
 
-        context.withUserConfiguration(DeclaredExtensionFamily::class.java, StrayExtensionFamily::class.java).run { context ->
-            startupMessages(context.startupFailure) shouldContain "is not a declared family"
+            promotable.portableKeys shouldContainExactly PORTABLE
+            promotable.portable.map { it.descriptor.rank } shouldContainExactly (1..6).toList()
+            promotable.localOnlyKeys shouldBe setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE)
+            dependencies.keys shouldBe promotable.keys
+            dependencies[LAKE].shouldBeNull()
+            promotable[LAKE].shouldBeNull()
+            promotable.portable.forEach { family -> withClue(family.descriptor.key) { family.storage?.isSaveCapable shouldBe true } }
+
+            val steps = context.getBean(PromotionStepFamilies::class.java)
+            PORTABLE.forEach { steps.of(it).family shouldBe it }
         }
     }
 
     @Test
-    fun `an explicitly declared extension missing its descriptor refuses startup`() {
-        context.withUserConfiguration(DeclarationOnlyExtension::class.java).run { context ->
-            startupMessages(context.startupFailure) shouldContain "declared family missing graph descriptor: test_widget"
+    fun `a complete extension is registered in all three places`() {
+        production.withExtension(spi).run { context ->
+            context.startupFailure.shouldBeNull()
+            val promotable = context.getBean(PromotableFamilyRegistry::class.java)
+            promotable.portableKeys shouldContainExactly PORTABLE + key
+            promotable.rankOf(key) shouldBe 7
+            context.getBean(FamilyRegistry::class.java).keys shouldBe promotable.keys
+            context.getBean(PromotionStepFamilies::class.java).of(key).family shouldBe key
         }
     }
 
-    private fun startupMessages(failure: Throwable?): String =
-        generateSequence(failure.shouldNotBeNull()) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
+    @Test
+    fun `an extension that is not complete refuses startup with what it lacks`() {
+        production.withDeclaration(spi.declaration()).withGraph(graph) refusesWith "declared family missing provider: $key"
+        production.withDeclaration(spi.declaration()).withProvider(extension) refusesWith
+            "declared family missing graph descriptor: $key"
+        production.withGraph(graph) refusesWith "undeclared graph descriptor: $key"
+        production.withProvider(extension) refusesWith "undeclared family provider: $key"
+    }
+
+    @Test
+    fun `a provider that cannot save refuses startup`() {
+        production
+            .withDeclaration(spi.declaration())
+            .withProvider(ReadOnlyFamily(extension))
+            .withGraph(graph) refusesWith "read-only storage port"
+    }
+
+    @Test
+    fun `a repeated key or rank refuses startup`() {
+        production.withUserConfiguration(DuplicatePipeline::class.java) refusesWith "duplicate family registration: pipeline"
+        production
+            .withExtension(spi)
+            .withBean("again", PromotableFamilyDescriptor::class.java, { spi.declaration() }) refusesWith
+            "duplicate family declaration: $key"
+        val claimsRankThree = spi.declaration().copy(rank = 3)
+        production.withDeclaration(claimsRankThree).withProvider(extension).withGraph(graph) refusesWith "duplicate family rank 3"
+    }
+
+    @Test
+    fun `a slice without promotion still refuses a graph-only extension`() {
+        val slice =
+            ApplicationContextRunner().withUserConfiguration(
+                ReleaseConfiguration::class.java,
+                ReleaseWiringCollaborators::class.java,
+            )
+        slice.run { context ->
+            context.startupFailure.shouldBeNull()
+            context.getBean(FamilyRegistry::class.java)[LAKE].shouldBeNull()
+        }
+        slice.withDeclaration(spi.declaration()).withGraph(graph) refusesWith "declared family missing provider: $key"
+        slice.withDeclaration(spi.declaration()).withProvider(extension) refusesWith "declared family missing graph descriptor: $key"
+        slice.withGraph(graph) refusesWith "is not a production family"
+        slice.withProvider(extension) refusesWith "undeclared family provider: $key"
+        slice.withExtension(spi).withBean("stray", FamilyDescriptor::class.java, ::strayDescriptor) refusesWith "is not a declared family"
+        slice.withUserConfiguration(DuplicatePipeline::class.java) refusesWith "duplicate family registration: pipeline"
+        slice.withExtension(spi).run { context ->
+            context.startupFailure.shouldBeNull()
+            context.getBean(FamilyRegistry::class.java)[key].shouldNotBeNull()
+        }
+    }
+
+    private infix fun ApplicationContextRunner.refusesWith(message: String) {
+        run { context ->
+            generateSequence(context.startupFailure.shouldNotBeNull()) { it.cause }
+                .joinToString(" | ") { it.message.orEmpty() } shouldContain message
+        }
+    }
+
+    private fun strayDescriptor(): FamilyDescriptor<*> {
+        val pipeline = DuplicatePipeline().secondPipelineFamily()
+        return FamilyDescriptor(
+            key = FamilyKey("stray_widget"),
+            rootSelectors = pipeline.rootSelectors,
+            capabilities = pipeline.capabilities,
+            extractorSchemaVersion = pipeline.extractorSchemaVersion,
+            provider = pipeline.provider,
+            safeSummary = FamilyDescriptor.NO_SAFE_SUMMARY,
+        )
+    }
+
+    /** [family] with a storage port that reads and cannot write. */
+    private class ReadOnlyFamily<T : Any>(
+        family: PromotableFamily<T>,
+    ) : PromotableFamily<T> by family {
+        override val storage: PromotableStoragePort<T> =
+            object : PromotableStoragePort<T> by checkNotNull(family.storage) {
+                override val isSaveCapable: Boolean = false
+            }
+    }
 
     @Configuration
     @Suppress("unused") // read by the context runner
@@ -84,66 +168,16 @@ class DependencyFamilyRegistryWiringTest {
             ReleaseDependencyFamilies.descriptor(ReleaseFamily.PIPELINE, DependencySource { null }, StatementCeiling.NONE)
     }
 
-    @Configuration
-    @Suppress("unused") // read by the context runner
-    class SyntheticFamily {
-        @Bean
-        fun widgetFamily(): FamilyDescriptor<*> {
-            val pipeline = ReleaseDependencyFamilies.descriptor(ReleaseFamily.PIPELINE, DependencySource { null }, StatementCeiling.NONE)
-            return FamilyDescriptor(
-                key = FamilyKey("test_widget"),
-                rootSelectors = pipeline.rootSelectors,
-                capabilities = pipeline.capabilities,
-                extractorSchemaVersion = pipeline.extractorSchemaVersion,
-                provider = pipeline.provider,
-                safeSummary = FamilyDescriptor.NO_SAFE_SUMMARY,
+    private companion object {
+        val LAKE = FamilyKey("lake_table_definition")
+        val PORTABLE =
+            listOf(
+                FamilyKey.TEMPLATE,
+                FamilyKey.PARAMETER_SET,
+                FamilyKey.PIPELINE,
+                FamilyKey.VISUALIZATION,
+                FamilyKey.DASHBOARD,
+                FamilyKey.API_ENDPOINT,
             )
-        }
-    }
-
-    @Configuration
-    @Suppress("unused") // read by the context runner
-    class DeclarationOnlyExtension {
-        @Bean
-        fun widgetDeclaration(): PromotableFamilyDescriptor =
-            PromotableFamilyDescriptor(
-                key = FamilyKey("test_widget"),
-                classification = TransferClassification.PORTABLE,
-                capabilities = Capabilities(ReleaseCapability.ARTIFACT_RELEASE, PromotionCapability.VERSIONED_ARTIFACT),
-                rank = 7,
-                label = "Test widget",
-                pluralLabel = "Test widgets",
-                supportedFormatVersions = setOf(1),
-                errorPrefix = "test_widget",
-                supportedPinTargets = setOf(FamilyKey.PIPELINE),
-                groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
-            )
-    }
-
-    @Configuration
-    @Suppress("unused") // read by the context runner
-    class DeclaredExtensionFamily {
-        @Bean
-        fun widgetDeclaration(): PromotableFamilyDescriptor = DeclarationOnlyExtension().widgetDeclaration()
-
-        @Bean
-        fun widgetFamily(): FamilyDescriptor<*> = SyntheticFamily().widgetFamily()
-    }
-
-    @Configuration
-    @Suppress("unused") // read by the context runner
-    class StrayExtensionFamily {
-        @Bean
-        fun strayFamily(): FamilyDescriptor<*> {
-            val pipeline = ReleaseDependencyFamilies.descriptor(ReleaseFamily.PIPELINE, DependencySource { null }, StatementCeiling.NONE)
-            return FamilyDescriptor(
-                key = FamilyKey("stray_widget"),
-                rootSelectors = pipeline.rootSelectors,
-                capabilities = pipeline.capabilities,
-                extractorSchemaVersion = pipeline.extractorSchemaVersion,
-                provider = pipeline.provider,
-                safeSummary = FamilyDescriptor.NO_SAFE_SUMMARY,
-            )
-        }
     }
 }
