@@ -206,6 +206,8 @@ class ResultReferencesContractTest {
         val next = scenario.served(alice, "orders?n=240", pageRows = 50)
         next.path("total_rows").asInt() shouldBe 240
         scenario.locator(id(next)) shouldNotBe damaged
+        // The first run stays bound to the content it announced: the newer fill is never read in its place.
+        refused(scenario.get(alice, "orders/executions/$run/result?offset=200&limit=50"), 503, "result.storage_unavailable")
     }
 
     @Test
