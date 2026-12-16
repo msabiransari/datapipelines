@@ -420,7 +420,7 @@ class ParameterSetPromotableFamily(
                 ?.takeIf { it.isTextual }
                 ?.asText()
                 ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
         val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, ParameterSetBody::class.java)
         return ParameterSetReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
     }
@@ -815,7 +815,7 @@ class VisualizationPromotableFamily(
                 ?.takeIf { it.isTextual }
                 ?.asText()
                 ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
         val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, VisualizationBody::class.java)
         return VisualizationReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
     }
@@ -992,7 +992,7 @@ class DashboardPromotableFamily(
                 ?.takeIf { it.isTextual }
                 ?.asText()
                 ?.let(Instant::parse)
-        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "display_name", "version", "body_hash", "released_at")) }
+        val bodyNode = obj.deepCopy().apply { remove(listOf("id", "name", "version", "body_hash", "released_at")) }
         val body = PromotionCodecSupport.MAPPER.treeToValue(bodyNode, DashboardBody::class.java)
         return DashboardReleasedDef(id, name, displayName, version, bodyHash, releasedAt, body)
     }
