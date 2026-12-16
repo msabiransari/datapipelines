@@ -36,12 +36,18 @@ internal object DuckDbStagingSql {
     }
 
     /**
-     * Appends [batch] through the driver's appender and flushes it **explicitly**.
+     * Appends [batch] through the driver's appender, flushes it **explicitly**, and verifies the
+     * table's row-count growth inside one transaction on [connection].
      *
      * The explicit flush is load-bearing: on the pinned driver `DuckDBAppender.close()` flushes
      * inside a catch that discards the failure, so an engine out-of-memory at close loses the batch
      * without an error (measured, lane #795 probes 14/15 — 1 000 of 100 000 rows kept, no exception).
-     * `flush()` throws instead, and its count is checked against the batch.
+     * `flush()` throws instead, but on `2.0.1.0` `endRow()` automatically flushes each full
+     * 2,048-row vector chunk and resets its counter, so `flush()` returns only the final `< 2,048`-row
+     * partial chunk. Both row counts and the appender therefore run inside one transaction on
+     * [connection] so MVCC snapshot isolation prevents concurrent author DML on another lease from
+     * skewing the delta; when [connection] already has `autoCommit == false`, the batch runs inside
+     * the caller's active transaction without committing or toggling `autoCommit`.
      */
     fun appendBatch(
         connection: Connection,
@@ -49,6 +55,34 @@ internal object DuckDbStagingSql {
         binders: List<DuckDbValueBinder>,
         batch: List<List<Any?>>,
     ) {
+        val manageTx = connection.autoCommit
+        if (manageTx) connection.autoCommit = false
+        var committed = false
+        var primary: Throwable? = null
+        try {
+            appendAndVerify(connection, tableName, binders, batch)
+            if (manageTx) {
+                connection.commit()
+                committed = true
+                connection.autoCommit = true
+            }
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            primary = e
+            throw e
+        } finally {
+            if (manageTx && !committed) rollbackManagedTransaction(connection, primary)
+        }
+    }
+
+    private fun appendAndVerify(
+        connection: Connection,
+        tableName: String,
+        binders: List<DuckDbValueBinder>,
+        batch: List<List<Any?>>,
+    ) {
+        val before = rowCount(connection, tableName)
         val duck = connection.unwrap(DuckDBConnection::class.java)
         duck.createAppender(DuckDBConnection.DEFAULT_SCHEMA, tableName).use { appender ->
             batch.forEach { row ->
@@ -56,12 +90,43 @@ internal object DuckDbStagingSql {
                 row.forEachIndexed { i, value -> binders[i].append(appender, value) }
                 appender.endRow()
             }
-            val flushed = appender.flush()
-            check(flushed == batch.size.toLong()) {
-                "the DuckDB appender flushed $flushed of ${batch.size} rows into staged table '$tableName'"
-            }
+            appender.flush()
+        }
+        val stored = rowCount(connection, tableName) - before
+        check(stored == batch.size.toLong()) {
+            "the DuckDB appender stored $stored of ${batch.size} rows into staged table '$tableName'"
         }
     }
+
+    private fun rollbackManagedTransaction(
+        connection: Connection,
+        primary: Throwable?,
+    ) {
+        try {
+            connection.rollback()
+        } catch (rollbackFailure: SQLException) {
+            // On duckdb_jdbc 2.0.1.0, setAutoCommit(true) calls commit() while transactionRunning is still set;
+            // leave manual mode intact so lease checkin closes the connection and aborts the uncommitted batch.
+            if (primary != null) primary.addSuppressed(rollbackFailure) else throw rollbackFailure
+            return
+        }
+        try {
+            connection.autoCommit = true
+        } catch (resetFailure: SQLException) {
+            if (primary != null) primary.addSuppressed(resetFailure) else throw resetFailure
+        }
+    }
+
+    private fun rowCount(
+        connection: Connection,
+        tableName: String,
+    ): Long =
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT count(*) FROM ${StagingIdentifiers.quote(tableName)}").use { rows ->
+                check(rows.next()) { "the staged table row count returned no row" }
+                rows.getLong(1)
+            }
+        }
 
     /** Base tables in the staging database — every one, whoever created it (§10); views and temp tables excluded. */
     fun countTables(connection: Connection): Int =
