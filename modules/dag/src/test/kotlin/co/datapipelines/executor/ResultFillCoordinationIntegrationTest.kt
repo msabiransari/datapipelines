@@ -15,11 +15,14 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -433,6 +436,88 @@ class ResultFillCoordinationIntegrationTest {
         }
 
     @Test
+    fun `a lost rejoin waiter leaves the competing attempt for the next caller to replace`() {
+        runBlocking {
+            withStaleRejoin { rejoin ->
+                rejoin.resolve {
+                    rejoin.server.coordinator.leave(rejoin.executionId, ResultWaiterState.CANCELLED, null)
+                    rejoin.plan
+                } shouldBe ResultResolution.Failed(ResultFailure.UNCONFIRMED)
+                val afterLostRejoin =
+                    rejoin.server.repository
+                        .attempt(rejoin.staleAttempt)
+                        .shouldNotBeNull()
+
+                rejoin.server.executor
+                    .execute(installation.request(config = REJOIN_SLOT.result))
+                    .status shouldBe ExecutionStatus.SUCCESS
+                afterLostRejoin.state shouldBe FillAttemptState.PRODUCING
+                installation.waiter(rejoin.executionId) shouldBe "CANCELLED"
+                rejoin.server.repository
+                    .attempt(rejoin.staleAttempt)
+                    .shouldNotBeNull()
+                    .state shouldBe FillAttemptState.FAILED
+            }
+        }
+    }
+
+    @Test
+    fun `cancellation after a rejoin commits still frees the fenced attempt's one slot`() {
+        runBlocking {
+            withStaleRejoin { rejoin ->
+                val withdrawing =
+                    callers.async {
+                        rejoin.resolve {
+                            val job = currentCoroutineContext().job
+                            rejoin.database.afterCommit = {
+                                rejoin.database.afterCommit = null
+                                job.cancel()
+                            }
+                            rejoin.plan
+                        }
+                    }
+                shouldThrow<CancellationException> { withdrawing.await() }
+                rejoin.server.repository
+                    .attempt(rejoin.staleAttempt)
+                    .shouldNotBeNull()
+                    .state shouldBe FillAttemptState.FAILED
+                // A real execution leaves on cancellation. A direct resolve caller owns that step.
+                rejoin.server.coordinator.leave(rejoin.executionId, ResultWaiterState.CANCELLED, null)
+
+                rejoin.server.executor
+                    .execute(installation.request(config = REJOIN_SLOT.result))
+                    .status shouldBe ExecutionStatus.SUCCESS
+                installation.waiter(rejoin.executionId) shouldBe "CANCELLED"
+            }
+        }
+    }
+
+    @Test
+    fun `execution admission frees a replaced fill even when its caller never enters the coordinator`() {
+        runBlocking {
+            withStaleRejoin { rejoin ->
+                val original = installation.executions.findById(installation.workspaceId, rejoin.executionId).shouldNotBeNull()
+                val id = UUID.randomUUID()
+                ExecutionRepository(rejoin.database.jdbc).create(
+                    original.copy(executionId = id, rootExecutionId = id),
+                    admission = { rejoin.server.coordinator.admit(it, rejoin.plan, Duration.ofSeconds(45)) },
+                )
+
+                installation.waiter(id) shouldBe "WAITING"
+                rejoin.server.repository
+                    .attempt(rejoin.staleAttempt)
+                    .shouldNotBeNull()
+                    .state shouldBe FillAttemptState.FAILED
+                eventually(WAIT) { inflightFills().shouldBeEmpty() }
+                rejoin.server.coordinator.leave(id, ResultWaiterState.CANCELLED, null)
+                rejoin.server.executor
+                    .execute(installation.request(config = REJOIN_SLOT.result))
+                    .status shouldBe ExecutionStatus.SUCCESS
+            }
+        }
+    }
+
+    @Test
     fun `bytes of a replaced computation that cannot be deleted stay charged until the cleanup deletes them`() =
         runBlocking<Unit> {
             val work = HeldComputation()
@@ -742,6 +827,81 @@ class ResultFillCoordinationIntegrationTest {
         executorBudget: ResultBudgetTracker = installation.tracker,
     ): FillInstance = installation.instance(work, ONE_SLOT, executorBudget = executorBudget).also(open::add)
 
+    private class StaleRejoin(
+        val server: FillInstance,
+        val database: PausableDatabase,
+        val executionId: UUID,
+        val plan: ReusePlan,
+        val staleAttempt: UUID,
+        private val from: ReusePlan,
+        private val ticket: FillTicket,
+    ) {
+        suspend fun resolve(replan: suspend () -> ReusePlan): ResultResolution =
+            server.coordinator.resolve(
+                ResultFillRequest(executionId, null, from, ResultCallerMode.Execution(ticket), Duration.ofSeconds(45), replan, { true }) {
+                    error("the rejoining caller must leave before starting a computation")
+                },
+                firstPageRows = 5,
+            )
+    }
+
+    private fun inflightFills(): Set<String> =
+        installation.redis
+            .opsForZSet()
+            .range(RedisResultBudgetTracker.inflightKey(installation.workspaceId), 0, -1)
+            .orEmpty()
+
+    private suspend fun withStaleRejoin(checkRejoin: suspend (StaleRejoin) -> Unit) {
+        val database = PausableDatabase()
+        val a = installation.instance({ "SELECT 11 AS n" }, REJOIN_SLOT, database = database.jdbc).also(open::add)
+        val done = a.executor.execute(installation.request(config = REJOIN_SLOT.result))
+        val executionId = parentLike(done.executionId)
+        val from = planFor()
+        val ticket =
+            a.repository.admitNow(
+                FillAdmission(
+                    executionId = executionId,
+                    pins = from.grant.pins,
+                    restore = requireNotNull(from.restore),
+                    digest = from.digest,
+                    workspaceId = installation.workspaceId,
+                    scope = from.scope.hash(),
+                    targets = from.targets,
+                    ownerId = UUID.randomUUID(),
+                    remaining = Duration.ofSeconds(45),
+                    contentLifetime = Duration.ofSeconds(from.retention.ttlSeconds),
+                ),
+            )
+        ticket.role shouldBe FillRole.HIT
+
+        policy.generation = { 2L }
+        val next = planFor()
+        next.digest shouldNotBe from.digest
+        val work = HeldComputation()
+        val view = PausableDatabase()
+        val b =
+            installation.instance(work, REJOIN_SLOT, database = view.jdbc, executorBudget = installation.forgetfulBudget()).also(open::add)
+        val producer = b.start(config = REJOIN_SLOT.result)
+        try {
+            eventually(WAIT) { work.started.get() shouldBe 1 }
+            view.pause()
+            val stale =
+                a.repository
+                    .assignment(producer.id)
+                    .shouldNotBeNull()
+                    .attempt
+            installation.redis.hasKey("${stale.reference.locator}:meta") shouldBe false
+            inflightFills() shouldBe setOf(stale.fillId.toString())
+            installation.sql("UPDATE result_fill_attempts SET retry_count = 1 WHERE attempt_id = '${stale.attemptId}'")
+            expireProducer()
+            checkRejoin(StaleRejoin(a, database, executionId, next, stale.attemptId, from, ticket))
+        } finally {
+            b.crash()
+            view.resume()
+            work.open()
+        }
+    }
+
     private fun CountDownLatch.awaitOpen() = check(await(HOLD_SECONDS, TimeUnit.SECONDS)) { "the latch was never opened" }
 
     private fun planFor(): ReusePlan {
@@ -823,5 +983,13 @@ class ResultFillCoordinationIntegrationTest {
             )
         val SCOPE =
             ResultCacheScope(UUID.fromString("22222222-2222-2222-2222-222222222222"), mapOf("tenant" to "tenant-1"))
+
+        val REJOIN_SLOT =
+            ONE_SLOT.copy(
+                result =
+                    ONE_SLOT.result.copy(
+                        workspaceBudgets = ONE_SLOT.result.workspaceBudgets.mapValues { it.value.copy(maxResults = 5) },
+                    ),
+            )
     }
 }

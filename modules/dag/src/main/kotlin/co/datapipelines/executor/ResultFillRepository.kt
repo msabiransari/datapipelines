@@ -456,16 +456,26 @@ class ResultFillRepository(
             rows.lockTargets(next.targets)
             rows.requireEpoch(next.restore.epoch, next.restore.namespaceId)
             val head = rows.lockHeads(next.restore.epoch, listOf(from.digest, next.digest)).getValue(next.digest)
+            if (!lockWaiting(from, next.executionId)) return@transition null
             val ticket = assign(next, head, retry = retry, except = from.attemptId)
-            ticket.takeIf { reassign(from, it.attempt, it.minEvictionGeneration, next.executionId) == 1 }
-                ?: run {
-                    if (ticket.role == FillRole.CLAIMED) {
-                        rows.end(ticket.attempt, FillAttemptState.FAILED, ResultFailure.ABANDONED)
-                        rows.point(head, null)
-                    }
-                    null
-                }
+            check(reassign(from, ticket.attempt, ticket.minEvictionGeneration, next.executionId) == 1)
+            ticket
         }
+
+    private fun lockWaiting(
+        from: FillAttempt,
+        executionId: UUID,
+    ): Boolean =
+        db
+            .query(
+                """
+                SELECT 1 FROM result_waiters
+                 WHERE execution_id = :execution AND attempt_id = :attempt AND state = 'WAITING'
+                   FOR UPDATE
+                """.trimIndent(),
+                mapOf("execution" to executionId, "attempt" to from.attemptId),
+            ) { row, _ -> row.getInt(1) }
+            .isNotEmpty()
 
     /** Commits the exact fill and its one expiry, the point after which this attempt is never computed again. */
     fun beginPublication(

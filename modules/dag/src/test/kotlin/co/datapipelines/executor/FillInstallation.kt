@@ -284,6 +284,10 @@ class RowEmitter(
 class PausableDatabase : DelegatingDataSource(SharedPostgres.dataSource()) {
     @Volatile
     private var gate = CountDownLatch(0)
+
+    @Volatile
+    var afterCommit: (() -> Unit)? = null
+
     val jdbc = NamedParameterJdbcTemplate(this)
 
     fun pause() {
@@ -294,7 +298,13 @@ class PausableDatabase : DelegatingDataSource(SharedPostgres.dataSource()) {
 
     override fun getConnection(): Connection {
         check(gate.await(HOLD_SECONDS, TimeUnit.SECONDS)) { "the database was never opened again" }
-        return super.getConnection()
+        val connection = super.getConnection()
+        return object : Connection by connection {
+            override fun commit() {
+                connection.commit()
+                afterCommit?.invoke()
+            }
+        }
     }
 
     private companion object {

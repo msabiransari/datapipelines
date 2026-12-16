@@ -21,9 +21,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
 import org.springframework.transaction.TransactionException
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.FutureTask
 
 /** Whose execution a shared result is resolved for (#1289). */
 sealed interface ResultCallerMode {
@@ -141,6 +144,7 @@ class ResultFillCoordinator(
 
     /** The computations this instance runs, by attempt; a local waiter wakes up on them instead of on its next poll. */
     private val producers = ConcurrentHashMap<UUID, Deferred<Unit>>()
+    private val owedReleases = FillReleaseQueue(scope, ::releaseFill)
 
     fun requireReady(): ResultRestoreState = guard.requireReady()
 
@@ -149,7 +153,14 @@ class ResultFillCoordinator(
         executionId: UUID,
         plan: ReusePlan,
         remaining: Duration,
-    ): FillTicket = repository.admit(admissionOf(executionId, plan, remaining))
+    ): FillTicket = repository.admit(admissionOf(executionId, plan, remaining)).also { owedReleases.afterCommit(it.replaced) }
+
+    // Standalone transactions return here after commit, before a cancellable IO handoff can drop the ticket.
+    private fun cleanTicket(ticket: FillTicket?): FillTicket? =
+        ticket?.let {
+            it.replaced.forEach(::releaseFill)
+            it.copy(replaced = emptyList())
+        }
 
     private fun admissionOf(
         executionId: UUID,
@@ -200,7 +211,8 @@ class ResultFillCoordinator(
         request: ResultFillRequest,
         firstPageRows: Int?,
     ): ResultResolution {
-        val ticket = io { repository.admitNow(admissionOf(request.executionId, request.plan, request.remaining, recordHit = false)) }
+        val admission = admissionOf(request.executionId, request.plan, request.remaining, recordHit = false)
+        val ticket = requireNotNull(io { cleanTicket(repository.admitNow(admission)) })
         return try {
             pursue(Pursuit(request, firstPageRows, request.plan, ticket)).also {
                 LOG.info(
@@ -241,7 +253,7 @@ class ResultFillCoordinator(
         ticket: FillTicket,
     ) {
         pursuit.ticket = ticket
-        if (ticket.replaced.isNotEmpty()) io { ticket.replaced.forEach(::releaseFill) }
+        if (ticket.replaced.isNotEmpty()) io { ticket.replaced.forEach { owedReleases.releaseObserved(it.attemptId) } }
         if (ticket.parked) return
         count(ticket.role)
         if (ticket.role == FillRole.CLAIMED) start(ticket.attempt, pursuit.plan, pursuit.request)
@@ -321,7 +333,9 @@ class ResultFillCoordinator(
         settled: FillAttempt,
     ): ResultResolution? {
         val admission = admissionOf(pursuit.request.executionId, pursuit.plan, pursuit.left)
-        val ticket = io { repository.rejoin(settled, admission, retry = 0) } ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
+        val ticket =
+            io { cleanTicket(repository.rejoin(settled, admission, retry = 0)) }
+                ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
         enter(pursuit, ticket)
         return null
     }
@@ -422,8 +436,10 @@ class ResultFillCoordinator(
     ): ResultResolution? {
         val admission = admissionOf(pursuit.request.executionId, plan, pursuit.left)
         val ticket =
-            io { if (pursuit.recorded) repository.rejoin(from, admission) else repository.admitAgain(from, admission) }
-                ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
+            io {
+                val assigned = if (pursuit.recorded) repository.rejoin(from, admission) else repository.admitAgain(from, admission)
+                cleanTicket(assigned)
+            } ?: return ResultResolution.Failed(ResultFailure.UNCONFIRMED)
         pursuit.recorded = pursuit.recorded || ticket.role != FillRole.HIT
         pursuit.retried = true
         pursuit.plan = plan
@@ -435,8 +451,7 @@ class ResultFillCoordinator(
         pursuit: Pursuit,
         expired: FillAttempt,
     ) {
-        val takeover = io { repository.takeOver(expired, ownerId) } ?: return
-        io { releaseFill(expired) }
+        val takeover = io { repository.takeOver(expired, ownerId)?.also { releaseFill(expired) } } ?: return
         val next = takeover.next ?: return
         metrics.resultCoordination(ExecutorMetrics.FILL_CONTINUED)
         LOG.warn(
@@ -697,12 +712,13 @@ class ResultFillCoordinator(
         metrics.resultReuse(ExecutorMetrics.REUSE_GENERATION_CONFLICT)
         val plan = request.replan()
         if (plan == null) throw GRANT_WITHDRAWN.exception(request.executionId)
-        val ticket = io { repository.replaceChurned(attempt, admissionOf(request.executionId, plan, Duration.ofMillis(1))) }
-        // Before the next computation reserves: this one's own cleanup only runs after this call returns.
-        io {
-            releaseFill(attempt)
-            ticket?.replaced?.forEach(::releaseFill)
-        }
+        val admission = admissionOf(request.executionId, plan, Duration.ofMillis(1))
+        val ticket =
+            io {
+                val assigned = repository.replaceChurned(attempt, admission)
+                releaseFill(attempt)
+                cleanTicket(assigned)
+            }
         if (ticket?.role == FillRole.CLAIMED) start(ticket.attempt, plan, request)
         return FillPublication.REFUSED
     }
@@ -852,6 +868,34 @@ class ResultFillCoordinator(
         const val FIRST_POLL_MS = 25L
         const val LAST_POLL_MS = 500L
         const val PURGE_BATCH = 100
+    }
+}
+
+/** Releases fills fenced by execution admission, even when the admitted caller never enters. */
+private class FillReleaseQueue(
+    private val scope: CoroutineScope,
+    private val release: (FillAttempt) -> Unit,
+) {
+    private val pending = ConcurrentHashMap<UUID, FutureTask<Unit>>()
+
+    fun afterCommit(replaced: List<FillAttempt>) {
+        if (replaced.isEmpty()) return
+        TransactionSynchronizationManager.registerSynchronization(
+            object : TransactionSynchronization {
+                override fun afterCommit() {
+                    replaced.forEach { attempt -> pending[attempt.attemptId] = FutureTask { release(attempt) } }
+                    scope.launch { pending.keys.forEach(::releaseObserved) }
+                }
+            },
+        )
+    }
+
+    // Enter waits for the same cleanup if the service's drain reached this attempt first.
+    fun releaseObserved(attemptId: UUID) {
+        val task = pending[attemptId] ?: return
+        task.run()
+        task.get()
+        pending.remove(attemptId, task)
     }
 }
 
