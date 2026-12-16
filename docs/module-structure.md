@@ -198,8 +198,10 @@ layer 9
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
-│ tests/integration-tests │ │ tests/browser-tests │  ← app (integration-tests: + log-capture, authorization,
-│                         │ │                     │         application, promotion-test-family; browser-tests: + web, js-rendered)
+│ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
+│                         │ │                     │         dependency-contract, log-capture, authorization,
+│                         │ │                     │         application, promotion-test-family;
+│                         │ │                     │         browser-tests: + js-rendered)
 └─────────────────────────┘ └─────────────────────┘
 ```
 
@@ -236,7 +238,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `log-capture`, `authorization`, `application`, `promotion-test-family` |
+| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered` |
 
 Notes on the shape (explanatory, not additional rules):
@@ -578,7 +580,10 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 ### 5.11 `tests/integration-tests`
 
 **Dependencies (internal):** `app` (full app context for end-to-end tests), `log-capture` (log assertions),
-and `authorization` (the frozen System inventory).
+`authorization` (the frozen System inventory), `application` (the write-admission and promotion-adapter contracts),
+`promotion-test-family` (the rank-7 extension fixture, §5.27), and `web` with the `auth`, `pipeline-contract` and
+`dependency-contract` types its constructors name (#1290: the extension proof composes the booted application's own promotion planner and receiver). Every edge
+is a `testImplementation`. A suite that drives the application uses its HTTP and MCP surfaces, not these types.
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter-test`
@@ -1475,7 +1480,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-16 | v1.NEXT | #1290 | **§§3, 3.1, 4.1, 4.2 and 5.27.** Add the test-only `promotion-test-family` module (`dependency-contract` only, `testOnlyModules`) consumed by `testImplementation` in `web` and `tests/integration-tests` for the rank-7 promotion extension proof. |
+| 2026-12-16 | v1.NEXT | #1290 | **§§3, 3.1, 4.1, 4.2 and 5.27.** Add the test-only `promotion-test-family` module (`dependency-contract` only, `testOnlyModules`) consumed by `testImplementation` in `web` and `tests/integration-tests` for the rank-7 promotion extension proof. §§4.1, 4.2 and 5.11: `tests/integration-tests` also declares `web`, `auth`, `pipeline-contract` and `dependency-contract`, test-only. |
 | 2026-12-15 | v1.NEXT | #1286 | **§5.13:** `application/transition` — the transition service, final revalidation and bounded write recovery worker; `web` wires only the `WriteRecoveryRuntime` façade. No module edge. |
 | 2026-12-15 | v1.NEXT | #1284 | **§§3, 3.1, 4.1, 4.2, 5.11 and 5.26.** Add the layer-zero `authorization` module with offline contracts and a test-only System inventory consumer. |
 | 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |

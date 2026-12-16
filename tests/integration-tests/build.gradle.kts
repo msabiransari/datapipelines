@@ -1,4 +1,5 @@
-// module-structure.md §5.11 — test-only edges: app (full context), log-capture and authorization (System inventory).
+// module-structure.md §5.11 — test-only edges: app (full context), log-capture, authorization (System inventory), and the
+// modules whose types a contract suite composes directly.
 plugins { id("datapipelines.common-conventions") }
 
 dependencies {
@@ -10,6 +11,12 @@ dependencies {
     testImplementation(project(":modules:application"))
     // #1290 (P01a) — test-only rank-7 promotion extension fixture (module-structure §5.27); testImplementation alone.
     testImplementation(project(":modules:promotion-test-family"))
+    // #1290 (P01a) — the same proof composes the booted application's own promotion planner and receiver with that family:
+    // `web` holds them, and their constructors name the other three modules' types (module-structure §5.11).
+    testImplementation(project(":modules:web"))
+    testImplementation(project(":modules:auth"))
+    testImplementation(project(":modules:pipeline-contract"))
+    testImplementation(project(":modules:dependency-contract"))
 
     // The tracer-bullet E2E seeds API keys via SQL, and the stored hash must be a real
     // Argon2id of the full key (auth.md §7.2). The P7 brief asked for auth's
