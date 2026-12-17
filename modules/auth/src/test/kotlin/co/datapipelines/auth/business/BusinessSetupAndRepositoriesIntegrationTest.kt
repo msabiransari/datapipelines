@@ -64,7 +64,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         identityRepo = config.businessIdentityRepository(runtimeJdbc)
         customRoleRepo = config.businessCustomRoleRepository(runtimeJdbc)
         definitionRepo = config.businessDefinitionRepository(runtimeJdbc, customRoleRepo)
-        grantRepo = config.businessGrantRepository(runtimeJdbc, installationRepo, identityRepo, customRoleRepo)
+        grantRepo = config.businessGrantRepository(runtimeJdbc)
         setupService = config.businessSetupService(installationRepo, identityRepo, grantRepo)
     }
 
@@ -148,7 +148,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             )
         confirmed.purpose shouldBe BusinessSetupService.PURPOSE_BOOTSTRAP
         confirmed.resultingRevision shouldBe 2L
-        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(1)
+        grantRepo.listUsableAdministrators().shouldHaveSize(1)
 
         // Single-use refusal and already_bootstrapped refusal.
         shouldThrow<BusinessSetupException> {
@@ -196,7 +196,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         recResult.purpose shouldBe BusinessSetupService.PURPOSE_RECOVERY
         recResult.identityLinkId shouldBe null
         recResult.resultingRevision shouldBe 3L
-        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(1)
+        grantRepo.listUsableAdministrators().shouldHaveSize(1)
     }
 
     @Test
@@ -245,9 +245,9 @@ class BusinessSetupAndRepositoriesIntegrationTest {
 
         val sid = UUID.randomUUID()
         identityRepo.insertSession(sid, clientId, humanId, null, null, 1L, now.plusSeconds(600)).state shouldBe "ACTIVE"
-        identityRepo.listActiveSessionsBySubjectOrActor(humanId).map { it.sid } shouldBe listOf(sid)
-        identityRepo.listActiveSessionsByClient(clientId).map { it.sid } shouldBe listOf(sid)
-        identityRepo.revokeSessionsByIds(listOf(sid)) shouldBe 1
+        identityRepo.endSessionsOfPrincipal(UUID.randomUUID()) shouldBe 0
+        identityRepo.endSessionsOfClient(clientId) shouldBe 1
+        identityRepo.endSessionsOfPrincipal(humanId) shouldBe 0
         identityRepo.findSession(sid)?.state shouldBe "REVOKED"
 
         val key = BusinessDigestSupport.sha256Hex("cmd-1")
@@ -286,7 +286,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val digest = BusinessDigestSupport.sha256Hex("""{"v":1}""")
 
         definitionRepo.insertPermissionVersion(permId, "records.read", wsId, 1, "RELEASED", """{"v":1}""", digest, true, false)
-        definitionRepo.findDefinitionOwner("permission", permId) shouldBe wsId
+        definitionRepo.findDefinitionHead("permission", permId)?.ownerWorkspaceId shouldBe wsId
         definitionRepo.insertStandardRoleVersion(
             roleId,
             "records.reader",
@@ -305,9 +305,10 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         customRoleRepo.createCustomRole(customRoleId, "custom.reader").status shouldBe "ACTIVE"
         customRoleRepo.insertCustomRoleVersion(customRoleId, 1, "RELEASED", """{"v":1}""", digest, setOf(permId to 1))
         customRoleRepo.activateCustomRoleVersion(customRoleId, 1)?.activeVersion shouldBe 1
-        customRoleRepo.findRolePermissionCodes("custom", customRoleId, 1) shouldBe setOf("records.read")
-        customRoleRepo.findRolePermissionCodes("standard", roleId, 1) shouldBe setOf("records.read")
-        customRoleRepo.lockRoleCodesForUpdate(listOf("custom.reader", "records.reader")) shouldBe listOf("custom.reader", "records.reader")
+        customRoleRepo.roleCodeOwner("custom.reader") shouldBe ("custom" to customRoleId)
+        customRoleRepo.lockRolesForUpdate(listOf("standard" to roleId, "custom" to customRoleId)) shouldBe
+            listOf("custom.reader", "records.reader")
+        definitionRepo.findRolesActivelyPinning(permId) shouldBe setOf("standard" to roleId, "custom" to customRoleId)
 
         val refs = definitionRepo.findReverseReferences(permId, 1)
         refs.standardRoles shouldBe setOf(roleId to 1)
@@ -348,9 +349,16 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             null,
         )
         val snap = grantRepo.lookupGrantSnapshot(p1, clientId, "https://api.example", assignmentId).shouldNotBeNull()
-        snap.roleActiveVersion shouldBe 1
-        snap.generations?.perRoleGeneration shouldBe 1L
+        snap.usableRoleVersion shouldBe 1
+        snap.perRoleGeneration shouldBe 1L
         snap.assignment?.id shouldBe assignmentId
+        snap.assignmentCurrent.shouldBeTrue()
+        // Another principal's assignment is read exactly like one that does not exist.
+        grantRepo
+            .lookupGrantSnapshot(p2, clientId, "https://api.example", assignmentId)
+            .shouldNotBeNull()
+            .assignment
+            .shouldBeNull()
 
         val approvalId = UUID.randomUUID()
         installationRepo.insertApproval(approvalId, p1, p2, "business", null, digest, "{}", Instant.now().plusSeconds(300))

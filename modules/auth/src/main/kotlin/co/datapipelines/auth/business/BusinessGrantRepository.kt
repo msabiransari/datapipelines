@@ -8,41 +8,23 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * JDBC repository for `business_auth.assignments` and live primary-DB grant resolution (#1292).
+ * JDBC repository for `business_auth.assignments`: live grant resolution, the caller's conferring assignments and the
+ * one definition of a usable administrator (#1292). Every "is it valid now" question is answered by the primary's
+ * `clock_timestamp()` inside the statement that asks it.
  */
 @Suppress("TooManyFunctions")
 class BusinessGrantRepository(
     private val jdbc: JdbcTemplate,
-    private val installationRepo: BusinessInstallationRepository,
-    private val identityRepo: BusinessIdentityRepository,
-    private val customRoleRepo: BusinessCustomRoleRepository,
 ) {
     fun findAssignment(assignmentId: UUID): BusinessAssignmentRow? =
         jdbc
-            .query(
-                """
-                SELECT id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                       status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
-                  FROM business_auth.assignments
-                 WHERE id = ?
-                """,
-                ASSIGNMENT_MAPPER,
-                assignmentId,
-            ).singleOrNull()
+            .query("SELECT $COLUMNS FROM business_auth.assignments a WHERE a.id = ?", ASSIGNMENT_MAPPER, assignmentId)
+            .singleOrNull()
 
     fun findAssignmentForUpdate(assignmentId: UUID): BusinessAssignmentRow? =
         jdbc
-            .query(
-                """
-                SELECT id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                       status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
-                  FROM business_auth.assignments
-                 WHERE id = ?
-                   FOR UPDATE
-                """,
-                ASSIGNMENT_MAPPER,
-                assignmentId,
-            ).singleOrNull()
+            .query("SELECT $COLUMNS FROM business_auth.assignments a WHERE a.id = ? FOR UPDATE", ASSIGNMENT_MAPPER, assignmentId)
+            .singleOrNull()
 
     fun listActiveAssignmentsForPrincipalRoleScope(
         principalId: UUID,
@@ -53,16 +35,10 @@ class BusinessGrantRepository(
     ): List<BusinessAssignmentRow> =
         jdbc.query(
             """
-            SELECT id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                   status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
-              FROM business_auth.assignments
-             WHERE principal_id = ?
-               AND role_namespace = ?
-               AND role_id = ?
-               AND scope = ?
-               AND tenant_id IS NOT DISTINCT FROM ?
-               AND status = 'ACTIVE'
-             ORDER BY valid_from, id
+            SELECT $COLUMNS
+              FROM business_auth.assignments a
+             WHERE $SAME_GRANT AND a.status = 'ACTIVE'
+             ORDER BY a.valid_from, a.id
             """,
             ASSIGNMENT_MAPPER,
             principalId,
@@ -72,34 +48,39 @@ class BusinessGrantRepository(
             tenantId,
         )
 
-    fun listActiveAssignmentsForPrincipal(principalId: UUID): List<BusinessAssignmentRow> =
-        jdbc.query(
-            """
-            SELECT id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                   status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
-              FROM business_auth.assignments
-             WHERE principal_id = ? AND status = 'ACTIVE'
-             ORDER BY id
-            """,
-            ASSIGNMENT_MAPPER,
+    /** The highest source revision at which this principal, role and scope was ever revoked or disabled; null when never. */
+    fun findHighestEndedSourceRevision(
+        principalId: UUID,
+        roleNamespace: String,
+        roleId: UUID,
+        scope: String,
+        tenantId: UUID?,
+    ): Long? =
+        jdbc.queryForObject(
+            "SELECT max(a.source_revision) FROM business_auth.assignments a WHERE $SAME_GRANT AND a.status <> 'ACTIVE'",
+            Long::class.javaObjectType,
             principalId,
+            roleNamespace,
+            roleId,
+            scope,
+            tenantId,
         )
 
-    fun listActiveBusinessAdminAssignments(): List<BusinessAssignmentRow> =
+    /**
+     * Every built-in assignment that could still make somebody an administrator, now or later: active, at Business
+     * scope and held by an active human, whatever its interval. The last-administrator rule checks the intervals.
+     */
+    fun listBuiltInAssignments(): List<BusinessAssignmentRow> =
+        jdbc.query("$BUILT_IN_SELECT ORDER BY a.id", ASSIGNMENT_MAPPER, BusinessSeedConstants.ADMIN_ROLE_ID)
+
+    /**
+     * The usable administrators at database time: an active human with an active built-in assignment at Business scope
+     * whose interval contains `clock_timestamp()`. Setup, recovery, confirmation and the commands only an administrator
+     * may run all ask this one query.
+     */
+    fun listUsableAdministrators(): List<BusinessAssignmentRow> =
         jdbc.query(
-            """
-            SELECT a.id, a.principal_id, a.role_namespace, a.role_id, a.custom_role_version, a.scope, a.tenant_id,
-                   a.status, a.provenance, a.grant_revision, a.source_revision, a.valid_from, a.valid_until, a.revoked_at
-              FROM business_auth.assignments a
-              JOIN business_auth.principals p ON p.id = a.principal_id
-             WHERE a.role_namespace = 'standard'
-               AND a.role_id = ?
-               AND a.scope = 'business'
-               AND a.status = 'ACTIVE'
-               AND p.status = 'ACTIVE'
-               AND p.kind = 'human'
-             ORDER BY a.id
-            """,
+            "$BUILT_IN_SELECT AND ${isCurrent("a")} ORDER BY a.id",
             ASSIGNMENT_MAPPER,
             BusinessSeedConstants.ADMIN_ROLE_ID,
         )
@@ -123,16 +104,95 @@ class BusinessGrantRepository(
     ): List<BusinessAssignmentRow> =
         jdbc.query(
             """
-            SELECT id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                   status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
-              FROM business_auth.assignments
-             WHERE role_namespace = ? AND role_id = ? AND status = 'ACTIVE'
-             ORDER BY id
+            SELECT $COLUMNS
+              FROM business_auth.assignments a
+             WHERE a.role_namespace = ? AND a.role_id = ? AND a.status = 'ACTIVE'
+             ORDER BY a.id
             """,
             ASSIGNMENT_MAPPER,
             roleNamespace,
             roleId,
         )
+
+    /**
+     * The assignments of [principalId] that confer [permissionCode] at database time, each one alone satisfying every
+     * condition: active and in date, held by an active principal (a service also by its active human owner), of a role
+     * whose active version pins the permission, and, when it is scoped to a tenant, with that tenant active and the
+     * principal's membership in it current.
+     */
+    fun findConferringAssignments(
+        principalId: UUID,
+        permissionCode: String,
+    ): List<BusinessAssignmentRow> =
+        jdbc.query(
+            """
+            SELECT $COLUMNS
+              FROM business_auth.assignments a
+              JOIN business_auth.principals p ON p.id = a.principal_id
+              LEFT JOIN business_auth.principals o ON o.id = p.owner_principal_id
+             WHERE a.principal_id = ?
+               AND a.status = 'ACTIVE'
+               AND ${isCurrent("a")}
+               AND p.status = 'ACTIVE'
+               AND (p.kind = 'human' OR (o.kind = 'human' AND o.status = 'ACTIVE'))
+               AND ${tenantUsable("a")}
+               AND EXISTS (
+                   SELECT 1
+                     FROM business_auth.permissions pm
+                    WHERE pm.code = ?
+                      AND pm.retired_at IS NULL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM business_auth.role_permissions rp
+                               WHERE a.role_namespace = 'standard'
+                                 AND rp.role_id = a.role_id
+                                 AND rp.role_version = ${usableRoleVersion("a")}
+                                 AND rp.permission_id = pm.id
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM business_auth.custom_role_permissions crp
+                               WHERE a.role_namespace = 'custom'
+                                 AND crp.custom_role_id = a.role_id
+                                 AND crp.custom_role_version = ${usableRoleVersion("a")}
+                                 AND crp.permission_id = pm.id
+                          )
+                      )
+               )
+             ORDER BY a.scope, a.valid_until DESC NULLS FIRST, a.id
+            """,
+            ASSIGNMENT_MAPPER,
+            principalId,
+            permissionCode,
+        )
+
+    /** One assignment and whether its interval, tenant, membership and role hold at database time; null for an unknown id. */
+    fun findAssignmentUsability(assignmentId: UUID): BusinessAssignmentUsabilityRow? =
+        jdbc
+            .query(
+                """
+                SELECT $COLUMNS,
+                       a.valid_from <= clock_timestamp() AS started,
+                       COALESCE(a.valid_until <= clock_timestamp(), FALSE) AS ended,
+                       (a.scope = 'business' OR COALESCE(t.status = 'ACTIVE', FALSE)) AS tenant_active,
+                       (a.scope = 'business' OR COALESCE(m.status = 'ACTIVE' AND ${isCurrent("m")}, FALSE)) AS membership_current,
+                       ${usableRoleVersion("a")} IS NOT NULL AS role_usable
+                  FROM business_auth.assignments a
+                  LEFT JOIN business_auth.tenants t ON t.id = a.tenant_id
+                  LEFT JOIN business_auth.memberships m ON m.tenant_id = a.tenant_id AND m.principal_id = a.principal_id
+                 WHERE a.id = ?
+                """,
+                { rs, row ->
+                    BusinessAssignmentUsabilityRow(
+                        assignment = requireNotNull(ASSIGNMENT_MAPPER.mapRow(rs, row)),
+                        started = rs.getBoolean("started"),
+                        ended = rs.getBoolean("ended"),
+                        tenantActive = rs.getBoolean("tenant_active"),
+                        membershipCurrent = rs.getBoolean("membership_current"),
+                        roleUsable = rs.getBoolean("role_usable"),
+                    )
+                },
+                assignmentId,
+            ).singleOrNull()
 
     @Suppress("LongParameterList")
     fun insertAssignment(
@@ -147,28 +207,25 @@ class BusinessGrantRepository(
         validFrom: Instant,
         validUntil: Instant?,
         sourceRevision: Long = 1L,
-    ): BusinessAssignmentRow {
-        val stdId = roleId.takeIf { roleNamespace == "standard" }
-        val customId = roleId.takeIf { roleNamespace == "custom" }
-        return requireNotNull(
+    ): BusinessAssignmentRow =
+        requireNotNull(
             jdbc
                 .query(
                     """
-                    INSERT INTO business_auth.assignments
+                    INSERT INTO business_auth.assignments AS a
                         (id, principal_id, role_namespace, role_id, standard_role_id, custom_role_id,
                          custom_role_version, scope, tenant_id, status, provenance, grant_revision,
                          source_revision, valid_from, valid_until)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?)
-                    RETURNING id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                              status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
+                    RETURNING $COLUMNS
                     """,
                     ASSIGNMENT_MAPPER,
                     id,
                     principalId,
                     roleNamespace,
                     roleId,
-                    stdId,
-                    customId,
+                    roleId.takeIf { roleNamespace == "standard" },
+                    roleId.takeIf { roleNamespace == "custom" },
                     customRoleVersion,
                     scope,
                     tenantId,
@@ -178,7 +235,6 @@ class BusinessGrantRepository(
                     validUntil?.let(Timestamp::from),
                 ).singleOrNull(),
         )
-    }
 
     fun updateAssignmentStatus(
         assignmentId: UUID,
@@ -189,7 +245,7 @@ class BusinessGrantRepository(
         jdbc
             .query(
                 """
-                UPDATE business_auth.assignments
+                UPDATE business_auth.assignments AS a
                    SET status = ?,
                        grant_revision = grant_revision + 1,
                        source_revision = GREATEST(source_revision, ?),
@@ -197,8 +253,7 @@ class BusinessGrantRepository(
                        revoked_reason = CASE WHEN ? = 'REVOKED' THEN ? ELSE revoked_reason END,
                        updated_at = clock_timestamp()
                  WHERE id = ?
-                RETURNING id, principal_id, role_namespace, role_id, custom_role_version, scope, tenant_id,
-                          status, provenance, grant_revision, source_revision, valid_from, valid_until, revoked_at
+                RETURNING $COLUMNS
                 """,
                 ASSIGNMENT_MAPPER,
                 status,
@@ -209,7 +264,11 @@ class BusinessGrantRepository(
                 assignmentId,
             ).singleOrNull()
 
-    /** Reads live authority snapshot evaluated at primary DB time (`clock_timestamp()`). */
+    /**
+     * Everything one grant resolution needs, read by one statement on the calling connection, with time from the
+     * primary. The assignment is bound to [principalId] and the actor's assignment to [actorPrincipalId], so somebody
+     * else's assignment is indistinguishable from an unknown one. Null when the installation row is missing.
+     */
     @Suppress("LongParameterList")
     fun lookupGrantSnapshot(
         principalId: UUID,
@@ -218,66 +277,108 @@ class BusinessGrantRepository(
         assignmentId: UUID,
         actorPrincipalId: UUID? = null,
         actorAssignmentId: UUID? = null,
-    ): BusinessGrantLookupRow? {
-        val installation = installationRepo.findInstallation() ?: return null
-        val evaluatedAt = installationRepo.currentDbTime()
-        val principal = identityRepo.findPrincipal(principalId)
-        val actor = actorPrincipalId?.let(identityRepo::findPrincipal)
-        val actorAssignment = actorAssignmentId?.let(::findAssignment)
-        val client = identityRepo.findClient(clientId)
-        val admission = identityRepo.findClientAdmission(clientId, principalId, audience)
-        val assignment = findAssignment(assignmentId)
-        val membership = assignment?.tenantId?.let { identityRepo.findMembership(it, principalId) }
-        val (roleActiveVersion, customRoleStatus) = resolveRoleVersionState(assignment)
-        val generations = assignment?.let { customRoleRepo.findRoleGeneration(it.roleNamespace, it.roleId) }
-        return BusinessGrantLookupRow(
-            installation = installation,
-            principal = principal,
-            actor = actor,
-            actorAssignment = actorAssignment,
-            membership = membership,
-            client = client,
-            admission = admission,
-            assignment = assignment,
-            roleActiveVersion = roleActiveVersion,
-            customRoleStatus = customRoleStatus,
-            generations = generations,
-            evaluatedAt = evaluatedAt,
-        )
-    }
+    ): BusinessGrantLookupRow? =
+        jdbc
+            .query(
+                GRANT_SNAPSHOT,
+                BusinessGrantSnapshotMapper,
+                principalId,
+                clientId,
+                audience,
+                assignmentId,
+                actorPrincipalId,
+                actorAssignmentId,
+            ).singleOrNull()
 
-    private fun resolveRoleVersionState(assignment: BusinessAssignmentRow?): Pair<Int?, String?> {
-        if (assignment == null) return null to null
-        return if (assignment.roleNamespace == "standard") {
-            val active =
-                jdbc
-                    .query(
-                        """
-                        SELECT selected_version FROM business_auth.active_manifest
-                         WHERE kind = 'standard_role' AND definition_id = ?
-                        """,
-                        { rs, _ -> rs.getInt(1) },
-                        assignment.roleId,
-                    ).singleOrNull()
-            active to null
-        } else {
-            val row =
-                jdbc
-                    .query(
-                        "SELECT active_version, status FROM business_auth.custom_roles WHERE id = ?",
-                        { rs, _ ->
-                            (rs.getObject("active_version")?.let { (it as Number).toInt() }) to rs.getString("status")
-                        },
-                        assignment.roleId,
-                    ).singleOrNull()
-            val status = row?.second
-            val pinned = assignment.customRoleVersion
-            pinned to status
-        }
-    }
+    companion object {
+        private const val COLUMNS =
+            "a.id, a.principal_id, a.role_namespace, a.role_id, a.custom_role_version, a.scope, a.tenant_id, a.status, " +
+                "a.provenance, a.grant_revision, a.source_revision, a.valid_from, a.valid_until, a.revoked_at"
 
-    private companion object {
-        val ASSIGNMENT_MAPPER =
+        private const val SAME_GRANT =
+            "a.principal_id = ? AND a.role_namespace = ? AND a.role_id = ? AND a.scope = ? AND a.tenant_id IS NOT DISTINCT FROM ?"
+
+        private const val BUILT_IN_SELECT =
+            "SELECT $COLUMNS FROM business_auth.assignments a JOIN business_auth.principals p ON p.id = a.principal_id " +
+                "WHERE a.role_namespace = 'standard' AND a.role_id = ? AND a.scope = 'business' AND a.status = 'ACTIVE' " +
+                "AND p.status = 'ACTIVE' AND p.kind = 'human'"
+
+        private fun isCurrent(alias: String): String =
+            "($alias.valid_from <= (SELECT clock_timestamp()) " +
+                "AND ($alias.valid_until IS NULL OR (SELECT clock_timestamp()) < $alias.valid_until))"
+
+        private fun tenantUsable(alias: String): String =
+            """
+            ($alias.scope = 'business' OR EXISTS (
+                SELECT 1
+                  FROM business_auth.tenants ut
+                  JOIN business_auth.memberships um ON um.tenant_id = ut.id AND um.principal_id = $alias.principal_id
+                 WHERE ut.id = $alias.tenant_id AND ut.status = 'ACTIVE' AND um.status = 'ACTIVE' AND ${isCurrent("um")}
+            ))
+            """
+
+        /** The version a role resolves to now, or null when the role confers nothing (unselected, unreleased, retired, disabled). */
+        private fun usableRoleVersion(alias: String): String =
+            """
+            (CASE WHEN $alias.role_namespace = 'standard' THEN (
+                SELECT srv.version
+                  FROM business_auth.active_manifest am
+                  JOIN business_auth.standard_role_versions srv
+                    ON srv.role_id = am.definition_id AND srv.version = am.selected_version
+                  JOIN business_auth.standard_roles sr ON sr.id = srv.role_id
+                 WHERE am.kind = 'standard_role' AND am.definition_id = $alias.role_id
+                   AND srv.status = 'RELEASED' AND sr.retired_at IS NULL
+            ) ELSE (
+                SELECT crv.version
+                  FROM business_auth.custom_roles cr
+                  JOIN business_auth.custom_role_versions crv ON crv.custom_role_id = cr.id
+                 WHERE cr.id = $alias.role_id AND crv.version = $alias.custom_role_version
+                   AND cr.status = 'ACTIVE' AND crv.status = 'RELEASED'
+            ) END)
+            """
+
+        private val GRANT_SNAPSHOT =
+            """
+            WITH req AS (
+                SELECT ?::uuid AS principal_id, ?::uuid AS client_id, ?::text AS audience, ?::uuid AS assignment_id,
+                       ?::uuid AS actor_principal_id, ?::uuid AS actor_assignment_id
+            )
+            SELECT clock_timestamp() AS evaluated_at, i.service_state, i.restore_epoch, i.authorization_revision,
+                   p.id AS p_id, p.kind AS p_kind, p.status AS p_status, p.owner_principal_id AS p_owner, p.revision AS p_revision,
+                   COALESCE(o.kind = 'human' AND o.status = 'ACTIVE', FALSE) AS owner_active,
+                   ap.id AS ap_id, ap.kind AS ap_kind, ap.status AS ap_status, ap.owner_principal_id AS ap_owner,
+                   ap.revision AS ap_revision,
+                   COALESCE(aa.status = 'ACTIVE' AND ${isCurrent("aa")} AND ${tenantUsable("aa")}
+                            AND ${usableRoleVersion("aa")} IS NOT NULL, FALSE) AS actor_assignment_usable,
+                   COALESCE(c.enabled, FALSE) AS client_enabled,
+                   ca.id AS ca_id, ca.client_id AS ca_client, ca.principal_id AS ca_principal, ca.audience AS ca_audience,
+                   ca.status AS ca_status, ca.revision AS ca_revision,
+                   $COLUMNS,
+                   COALESCE(a.status = 'ACTIVE' AND ${isCurrent("a")}, FALSE) AS assignment_current,
+                   COALESCE(t.status = 'ACTIVE', FALSE) AS tenant_active,
+                   m.id AS m_id, m.tenant_id AS m_tenant, m.principal_id AS m_principal, m.status AS m_status,
+                   m.valid_from AS m_from, m.valid_until AS m_until, m.revision AS m_revision,
+                   COALESCE(m.status = 'ACTIVE' AND ${isCurrent("m")}, FALSE) AS membership_current,
+                   ${usableRoleVersion("a")} AS usable_role_version,
+                   g.per_role_generation, g.eviction_generation
+              FROM business_auth.installation i
+             CROSS JOIN req
+              LEFT JOIN business_auth.principals p ON p.id = req.principal_id
+              LEFT JOIN business_auth.principals o ON o.id = p.owner_principal_id
+              LEFT JOIN business_auth.principals ap ON ap.id = req.actor_principal_id
+              LEFT JOIN business_auth.assignments aa
+                ON aa.id = req.actor_assignment_id AND aa.principal_id = req.actor_principal_id
+              LEFT JOIN business_auth.clients c ON c.id = req.client_id
+              LEFT JOIN business_auth.client_admissions ca
+                ON ca.client_id = req.client_id AND ca.principal_id = req.principal_id AND ca.audience = req.audience
+              LEFT JOIN business_auth.assignments a ON a.id = req.assignment_id AND a.principal_id = req.principal_id
+              LEFT JOIN business_auth.tenants t ON t.id = a.tenant_id
+              LEFT JOIN business_auth.memberships m ON m.tenant_id = a.tenant_id AND m.principal_id = a.principal_id
+              LEFT JOIN business_auth.role_generations g ON g.role_namespace = a.role_namespace AND g.role_id = a.role_id
+             WHERE i.singleton_key = 1
+            """
+
+        internal val ASSIGNMENT_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
                 BusinessAssignmentRow(
                     id = rs.getObject("id", UUID::class.java),
@@ -297,4 +398,71 @@ class BusinessGrantRepository(
                 )
             }
     }
+}
+
+/** Maps the one row of the grant snapshot; a left join that found nothing becomes a null member, never a guess. */
+internal object BusinessGrantSnapshotMapper : RowMapper<BusinessGrantLookupRow> {
+    override fun mapRow(
+        rs: ResultSet,
+        rowNum: Int,
+    ): BusinessGrantLookupRow =
+        BusinessGrantLookupRow(
+            serviceState = rs.getString("service_state"),
+            restoreEpoch = rs.getLong("restore_epoch"),
+            authorizationRevision = rs.getLong("authorization_revision"),
+            principal = principal(rs, "p"),
+            ownerActive = rs.getBoolean("owner_active"),
+            actor = principal(rs, "ap"),
+            actorAssignmentUsable = rs.getBoolean("actor_assignment_usable"),
+            clientEnabled = rs.getBoolean("client_enabled"),
+            admission = admission(rs),
+            assignment = rs.getObject("id", UUID::class.java)?.let { BusinessGrantRepository.ASSIGNMENT_MAPPER.mapRow(rs, rowNum) },
+            assignmentCurrent = rs.getBoolean("assignment_current"),
+            tenantActive = rs.getBoolean("tenant_active"),
+            membership = membership(rs),
+            membershipCurrent = rs.getBoolean("membership_current"),
+            usableRoleVersion = rs.getObject("usable_role_version")?.let { (it as Number).toInt() },
+            perRoleGeneration = rs.getObject("per_role_generation")?.let { (it as Number).toLong() },
+            evictionGeneration = rs.getObject("eviction_generation")?.let { (it as Number).toLong() },
+            evaluatedAt = rs.getTimestamp("evaluated_at").toInstant(),
+        )
+
+    private fun principal(
+        rs: ResultSet,
+        prefix: String,
+    ): BusinessPrincipalRow? =
+        rs.getObject("${prefix}_id", UUID::class.java)?.let { id ->
+            BusinessPrincipalRow(
+                id = id,
+                kind = rs.getString("${prefix}_kind"),
+                status = rs.getString("${prefix}_status"),
+                ownerPrincipalId = rs.getObject("${prefix}_owner", UUID::class.java),
+                revision = rs.getLong("${prefix}_revision"),
+            )
+        }
+
+    private fun admission(rs: ResultSet): BusinessClientAdmissionRow? =
+        rs.getObject("ca_id", UUID::class.java)?.let { id ->
+            BusinessClientAdmissionRow(
+                id = id,
+                clientId = rs.getObject("ca_client", UUID::class.java),
+                principalId = rs.getObject("ca_principal", UUID::class.java),
+                audience = rs.getString("ca_audience"),
+                status = rs.getString("ca_status"),
+                revision = rs.getLong("ca_revision"),
+            )
+        }
+
+    private fun membership(rs: ResultSet): BusinessMembershipRow? =
+        rs.getObject("m_id", UUID::class.java)?.let { id ->
+            BusinessMembershipRow(
+                id = id,
+                tenantId = rs.getObject("m_tenant", UUID::class.java),
+                principalId = rs.getObject("m_principal", UUID::class.java),
+                status = rs.getString("m_status"),
+                validFrom = rs.getTimestamp("m_from").toInstant(),
+                validUntil = rs.getTimestamp("m_until")?.toInstant(),
+                revision = rs.getLong("m_revision"),
+            )
+        }
 }

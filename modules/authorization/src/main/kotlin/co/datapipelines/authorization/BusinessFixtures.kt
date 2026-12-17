@@ -36,7 +36,7 @@ class InMemoryBusinessGrantStore(
     private val resolutions: Map<BusinessGrantResolveRequest, BusinessGrantResolution>,
 ) : BusinessGrantStore {
     override fun resolve(request: BusinessGrantResolveRequest): BusinessGrantResolution =
-        resolutions[request] ?: BusinessGrantResolution.Rejected(BusinessError.DENIED, "grant_not_found")
+        resolutions[request] ?: BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
 }
 
 /** Deterministic fixture for [BusinessDefinitions] returning seeded immutable versions and reverse refs. */
@@ -50,20 +50,34 @@ class InMemoryBusinessDefinitions(
 
     override fun stage(request: StageDefinitionRequest): BusinessDefinitionOutcome<StagedDefinitionVersion> {
         val existing = stored.firstOrNull { it.kind == request.kind && it.definitionId == request.definitionId }
-        if (existing != null && existing.ownerWorkspaceId != request.ownerWorkspaceId) {
-            return BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, "owner_workspace_mismatch")
-        }
         val duplicate =
             stored.firstOrNull {
                 it.kind == request.kind && it.definitionId == request.definitionId && it.version == request.version
             }
-        if (duplicate != null) {
-            return if (duplicate.contentDigest == request.contentDigest) {
-                BusinessDefinitionOutcome.Success(duplicate)
-            } else {
-                BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, "version_digest_conflict")
-            }
+        return when {
+            existing != null && existing.ownerWorkspaceId != request.ownerWorkspaceId -> conflict("owner_workspace_mismatch")
+            existing != null && existing.code != request.code -> conflict("definition_code_immutable")
+            duplicate == null -> add(request)
+            duplicate.contentDigest != request.contentDigest -> conflict("version_digest_conflict")
+            else -> releaseIfDraft(duplicate, request)
         }
+    }
+
+    private fun conflict(reason: String) = BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, reason)
+
+    private fun releaseIfDraft(
+        duplicate: StagedDefinitionVersion,
+        request: StageDefinitionRequest,
+    ): BusinessDefinitionOutcome<StagedDefinitionVersion> {
+        if (duplicate.status != BusinessDefinitionStatus.DRAFT || request.status != BusinessDefinitionStatus.RELEASED) {
+            return BusinessDefinitionOutcome.Success(duplicate)
+        }
+        val released = duplicate.copy(status = BusinessDefinitionStatus.RELEASED)
+        stored[stored.indexOf(duplicate)] = released
+        return BusinessDefinitionOutcome.Success(released)
+    }
+
+    private fun add(request: StageDefinitionRequest): BusinessDefinitionOutcome<StagedDefinitionVersion> {
         val version =
             StagedDefinitionVersion(
                 kind = request.kind,

@@ -33,12 +33,7 @@ class BusinessMetadataConfiguration {
     ): BusinessDefinitionRepository = BusinessDefinitionRepository(jdbcTemplate, customRoleRepository)
 
     @Bean
-    fun businessGrantRepository(
-        jdbcTemplate: JdbcTemplate,
-        installationRepository: BusinessInstallationRepository,
-        identityRepository: BusinessIdentityRepository,
-        customRoleRepository: BusinessCustomRoleRepository,
-    ): BusinessGrantRepository = BusinessGrantRepository(jdbcTemplate, installationRepository, identityRepository, customRoleRepository)
+    fun businessGrantRepository(jdbcTemplate: JdbcTemplate): BusinessGrantRepository = BusinessGrantRepository(jdbcTemplate)
 
     @Bean
     fun businessSetupService(

@@ -267,18 +267,75 @@ fun interface BusinessDomainOccupancy {
 }
 
 // ---------------------------------------------------------------------------
-// 5. BusinessAdministration (§A.2, §A.3)
+// 5. BusinessControlledAuthority (authorities no seeded permission confers)
 // ---------------------------------------------------------------------------
 
-/** Verified caller proof for one [BusinessAdministration.apply] call. */
+/** The authorities that no stored assignment of this schema confers; each one is asked for by name and implies no other. */
+enum class BusinessControlledAuthorityKind(
+    val wire: String,
+) {
+    /** Custom roles, manifest activation and definition retirement. */
+    DEFINITION("definition"),
+
+    /** Recording an approval, and still being eligible as its approver when it is consumed. */
+    APPROVAL("approval"),
+
+    /** Acting for another principal. */
+    ACTING("acting"),
+
+    /** Evicting one role's cached grants. */
+    CACHE_EVICTION("cache_eviction"),
+    ;
+
+    /** The safe reason code answered while nobody can say who holds this authority. */
+    val unconfiguredReason: String get() = "${wire}_authority_unconfigured"
+}
+
+/** What the controlled authority knows about one principal. */
+sealed interface BusinessControlledAuthorityAnswer {
+    data object Held : BusinessControlledAuthorityAnswer
+
+    data object NotHeld : BusinessControlledAuthorityAnswer
+
+    data class Unavailable(
+        val reason: String,
+    ) : BusinessControlledAuthorityAnswer
+}
+
+/**
+ * Says whether a principal holds one controlled authority at a scope. The default answers unavailable, so a deployment
+ * that configured none refuses as impaired and never permits.
+ *
+ * An implementation does no I/O other than reads on the calling transaction's connection, because it is asked under
+ * metadata locks. It answers for exactly the kind it was asked about: holding one kind never implies another.
+ */
+fun interface BusinessControlledAuthority {
+    fun check(
+        kind: BusinessControlledAuthorityKind,
+        principalId: UUID,
+        scope: BusinessScope,
+    ): BusinessControlledAuthorityAnswer
+
+    companion object {
+        val FAIL_CLOSED: BusinessControlledAuthority =
+            BusinessControlledAuthority { kind, _, _ -> BusinessControlledAuthorityAnswer.Unavailable(kind.unconfiguredReason) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. BusinessAdministration (§A.2, §A.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Who is asking for one [BusinessAdministration.apply] call. It carries identity and retry facts only: what the caller
+ * may do is re-derived from stored rows on the metadata primary under the command's locks, never read from here.
+ *
+ * [verifiedProofDigest] and [clientId] are required for the commands that close a write fence.
+ */
 data class BusinessAdminProof(
     val callerPrincipalId: UUID,
     val clientId: UUID? = null,
     val actorPrincipalId: UUID? = null,
-    val callerScope: BusinessScope,
-    val capabilities: Set<String>,
-    val delegablePermissions: Set<String> = emptySet(),
-    val callerValidUntil: Instant? = null,
     val retryId: String,
     val correlationId: UUID = UUID.randomUUID(),
     val approvalId: UUID? = null,
@@ -599,7 +656,14 @@ sealed interface BusinessAdminOutcome {
     ) : BusinessAdminOutcome
 }
 
-/** Administrative write port for `business_auth` metadata (#1292 §A.2–§A.3). */
+/**
+ * Administrative write port for `business_auth` metadata (#1292 §A.2–§A.3).
+ *
+ * `Applied` and `Pending` mean the change is committed; for a command that ends one authority they also mean the write
+ * fence of that authority is closed. `Rejected` means no Business row and no fence changed, with one exception: an
+ * identical retry after the transition of a committed reduction failed answers `Rejected` with the stored reason, and
+ * the reduction stays in force.
+ */
 interface BusinessAdministration {
     fun apply(
         command: BusinessAdminCommand,

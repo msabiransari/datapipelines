@@ -1,40 +1,52 @@
 package co.datapipelines.application.business
 
-import co.datapipelines.auth.business.BusinessApprovalRow
-import co.datapipelines.auth.business.BusinessDigestSupport
+import co.datapipelines.auth.business.BusinessAssignmentRow
 import co.datapipelines.auth.business.BusinessPermissionPinDetail
 import co.datapipelines.auth.business.BusinessSeedConstants
 import co.datapipelines.authorization.BusinessAdminCommand
-import co.datapipelines.authorization.BusinessAdminProof
 import co.datapipelines.authorization.BusinessClientAdmissionStatus
-import co.datapipelines.authorization.BusinessCustomRoleStatus
+import co.datapipelines.authorization.BusinessControlledAuthorityKind
+import co.datapipelines.authorization.BusinessDefinitionKind
 import co.datapipelines.authorization.BusinessError
 import co.datapipelines.authorization.BusinessMembershipStatus
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessScopeKind
-import co.datapipelines.authorization.BusinessTenantStatus
 import co.datapipelines.authorization.ValidityInterval
 import java.time.Instant
+import java.util.UUID
 
-/**
- * Pure policy, capability, delegation, last-admin survival, and canonical digest rules
- * for Business metadata administration (#1292 §A.3).
- */
+/** Where the authority for one command comes from; exactly one source per command, and none implies another. */
+internal sealed interface RequiredAuthority {
+    /** A stored assignment whose role pins the permission with this code. */
+    data class Stored(
+        val permissionCode: String,
+    ) : RequiredAuthority
+
+    /** A usable assignment of the built-in administrator role at Business scope. */
+    data object BuiltInRole : RequiredAuthority
+
+    /** The controlled authority of this kind. */
+    data class Controlled(
+        val kind: BusinessControlledAuthorityKind,
+    ) : RequiredAuthority
+}
+
+/** The pure rules of Business administration (#1292 §A.3): no rule here reads the database or trusts the caller. */
 internal object BusinessAdminPolicy {
-    const val CAP_PROVIDERS = "providers.configure"
-    const val CAP_CLIENTS = "clients.manage"
-    const val CAP_SERVICES = "services.manage"
-    const val CAP_PRINCIPALS = "principals.manage"
-    const val CAP_TENANTS = "tenants.manage"
-    const val CAP_ASSIGNMENTS = "assignments.manage"
+    const val CLIENTS_MANAGE = "clients.manage"
+    const val SERVICES_MANAGE = "services.manage"
+    const val PRINCIPALS_MANAGE = "principals.manage"
+    const val TENANTS_MANAGE = "tenants.manage"
+    const val ASSIGNMENTS_MANAGE = "assignments.manage"
 
-    fun requiredCapability(command: BusinessAdminCommand): String =
+    /** `providers.configure` is absent on purpose: no command of this port uses it. */
+    fun requiredAuthority(command: BusinessAdminCommand): RequiredAuthority =
         when (command) {
             is BusinessAdminCommand.CreateTenant,
             is BusinessAdminCommand.SetTenantStatus,
             is BusinessAdminCommand.SetMultiTenantMode,
-            -> CAP_TENANTS
+            -> RequiredAuthority.Stored(TENANTS_MANAGE)
 
             is BusinessAdminCommand.CreatePrincipal,
             is BusinessAdminCommand.SetPrincipalStatus,
@@ -43,77 +55,149 @@ internal object BusinessAdminPolicy {
             is BusinessAdminCommand.RevokeIdentityLink,
             is BusinessAdminCommand.UpsertMembership,
             is BusinessAdminCommand.CreateSession,
-            -> CAP_PRINCIPALS
+            -> RequiredAuthority.Stored(PRINCIPALS_MANAGE)
 
             is BusinessAdminCommand.RegisterClient,
             is BusinessAdminCommand.SetClientEnabled,
             is BusinessAdminCommand.UpsertClientAdmission,
-            -> CAP_CLIENTS
+            -> RequiredAuthority.Stored(CLIENTS_MANAGE)
 
             is BusinessAdminCommand.BindServiceClient,
             is BusinessAdminCommand.UpsertDatasourceBinding,
-            -> CAP_SERVICES
+            -> RequiredAuthority.Stored(SERVICES_MANAGE)
+
+            is BusinessAdminCommand.GrantAssignment,
+            is BusinessAdminCommand.RevokeAssignment,
+            is BusinessAdminCommand.DisableAssignment,
+            -> RequiredAuthority.Stored(ASSIGNMENTS_MANAGE)
+
+            is BusinessAdminCommand.RestoreQuarantine,
+            is BusinessAdminCommand.PrepareDisable,
+            -> RequiredAuthority.BuiltInRole
 
             is BusinessAdminCommand.CreateCustomRole,
             is BusinessAdminCommand.StageCustomRoleVersion,
             is BusinessAdminCommand.ActivateCustomRoleVersion,
             is BusinessAdminCommand.SetCustomRoleStatus,
-            is BusinessAdminCommand.GrantAssignment,
-            is BusinessAdminCommand.RevokeAssignment,
-            is BusinessAdminCommand.DisableAssignment,
             is BusinessAdminCommand.ActivateManifest,
-            is BusinessAdminCommand.EvictRoleCache,
             is BusinessAdminCommand.RetireDefinition,
-            is BusinessAdminCommand.RecordApproval,
-            -> CAP_ASSIGNMENTS
+            -> RequiredAuthority.Controlled(BusinessControlledAuthorityKind.DEFINITION)
 
-            is BusinessAdminCommand.RestoreQuarantine,
-            is BusinessAdminCommand.PrepareDisable,
-            -> CAP_PROVIDERS
+            is BusinessAdminCommand.RecordApproval,
+            -> RequiredAuthority.Controlled(BusinessControlledAuthorityKind.APPROVAL)
+
+            is BusinessAdminCommand.EvictRoleCache,
+            -> RequiredAuthority.Controlled(BusinessControlledAuthorityKind.CACHE_EVICTION)
         }
 
+    /**
+     * The commands that end one authority a write fence names: they run only through the transition service. A disabled
+     * tenant or custom role is no fence, so those two commands are not among them.
+     */
     fun isAuthorityReducing(command: BusinessAdminCommand): Boolean =
         when (command) {
+            is BusinessAdminCommand.RevokeAssignment,
+            is BusinessAdminCommand.DisableAssignment,
+            is BusinessAdminCommand.RevokeIdentityLink,
+            -> true
+
             is BusinessAdminCommand.SetPrincipalStatus -> command.status != BusinessPrincipalStatus.ACTIVE
-            is BusinessAdminCommand.RevokeIdentityLink -> true
-            is BusinessAdminCommand.SetClientEnabled -> !command.enabled
-            is BusinessAdminCommand.UpsertClientAdmission -> command.status == BusinessClientAdmissionStatus.REVOKED
-            is BusinessAdminCommand.SetCustomRoleStatus -> command.status != BusinessCustomRoleStatus.ACTIVE
-            is BusinessAdminCommand.RevokeAssignment -> true
-            is BusinessAdminCommand.DisableAssignment -> true
+
             is BusinessAdminCommand.UpsertMembership -> command.status != BusinessMembershipStatus.ACTIVE
-            is BusinessAdminCommand.SetTenantStatus -> command.status == BusinessTenantStatus.DISABLED
+
+            is BusinessAdminCommand.UpsertClientAdmission -> command.status == BusinessClientAdmissionStatus.REVOKED
+
+            is BusinessAdminCommand.SetClientEnabled -> !command.enabled
+
             else -> false
         }
 
-    fun commandIdentityKey(
-        command: BusinessAdminCommand,
-        proof: BusinessAdminProof,
-    ): String {
-        val raw =
-            listOf(
-                proof.callerPrincipalId.toString(),
-                proof.clientId?.toString().orEmpty(),
-                proof.actorPrincipalId?.toString().orEmpty(),
-                command.scope.kind.wire,
-                command.scope.tenantId
-                    ?.toString()
-                    .orEmpty(),
-                proof.retryId.trim(),
-            ).joinToString("|")
-        return BusinessDigestSupport.sha256Hex(raw)
+    /** The source revision a command carries; null for a command that has none. */
+    fun sourceRevision(command: BusinessAdminCommand): Long? =
+        when (command) {
+            is BusinessAdminCommand.GrantAssignment -> command.sourceRevision
+            is BusinessAdminCommand.RevokeAssignment -> command.sourceRevision
+            is BusinessAdminCommand.DisableAssignment -> command.sourceRevision
+            is BusinessAdminCommand.CreatePendingIdentityLink -> command.sourceRevision
+            is BusinessAdminCommand.ActivateIdentityLink -> command.sourceRevision
+            is BusinessAdminCommand.RevokeIdentityLink -> command.sourceRevision
+            else -> null
+        }
+
+    /** Refuses text outside its stored bounds and a source revision below one, before any row is read for the change. */
+    fun inputRefusal(command: BusinessAdminCommand): OpResult.Fail? =
+        when {
+            boundedTexts(command).any { (text, max) -> text.isBlank() || text.trim().length > max } -> {
+                OpResult.Fail(BusinessError.INVALID_INPUT, "text_out_of_bounds")
+            }
+
+            (sourceRevision(command) ?: 1L) < 1L -> {
+                OpResult.Fail(BusinessError.INVALID_INPUT, "source_revision_invalid")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun boundedTexts(command: BusinessAdminCommand): List<Pair<String, Int>> =
+        when (command) {
+            is BusinessAdminCommand.CreateTenant -> listOf(command.code to MAX_CODE, command.displayName to MAX_NAME)
+            is BusinessAdminCommand.CreatePendingIdentityLink -> listOf(command.issuer to MAX_TEXT, command.subject to MAX_TEXT)
+            is BusinessAdminCommand.RegisterClient -> listOf(command.code to MAX_CODE)
+            is BusinessAdminCommand.UpsertClientAdmission -> listOf(command.audience to MAX_TEXT)
+            is BusinessAdminCommand.GrantAssignment -> listOf(command.provenance to MAX_LABEL)
+            is BusinessAdminCommand.UpsertDatasourceBinding -> bindingTexts(command)
+            else -> reasonOf(command)?.let { listOf(it to MAX_TEXT) }.orEmpty()
+        }
+
+    private fun bindingTexts(command: BusinessAdminCommand.UpsertDatasourceBinding): List<Pair<String, Int>> =
+        listOf(command.logicalName to MAX_LABEL, command.physicalDatasourceName to MAX_LABEL)
+
+    private fun reasonOf(command: BusinessAdminCommand): String? =
+        when (command) {
+            is BusinessAdminCommand.SetPrincipalStatus -> command.reason
+            is BusinessAdminCommand.RevokeIdentityLink -> command.reason
+            is BusinessAdminCommand.SetClientEnabled -> command.reason
+            is BusinessAdminCommand.SetCustomRoleStatus -> command.reason
+            is BusinessAdminCommand.RevokeAssignment -> command.reason
+            is BusinessAdminCommand.DisableAssignment -> command.reason
+            is BusinessAdminCommand.EvictRoleCache -> command.reason
+            is BusinessAdminCommand.RetireDefinition -> command.reason
+            is BusinessAdminCommand.RestoreQuarantine -> command.reason
+            is BusinessAdminCommand.PrepareDisable -> command.reason
+            else -> null
+        }
+
+    /** The built-in role and its six permissions are never retired and never selected at another version. */
+    fun builtInRefusal(command: BusinessAdminCommand): OpResult.Fail? {
+        val touched =
+            when (command) {
+                is BusinessAdminCommand.RetireDefinition -> {
+                    isBuiltIn(command.kind, command.definitionId)
+                }
+
+                is BusinessAdminCommand.ActivateManifest -> {
+                    command.selections.any { (key, version) ->
+                        isBuiltIn(key.first, key.second) && version != BusinessSeedConstants.BUILT_IN_VERSION
+                    }
+                }
+
+                else -> {
+                    false
+                }
+            }
+        return if (touched) OpResult.Fail(BusinessError.CONFLICT, BUILT_IN_IMMUTABLE) else null
     }
 
-    fun requestDigest(command: BusinessAdminCommand): String =
-        BusinessDigestSupport.sha256Hex("${command.commandKind}|${command.scope.kind.wire}|${command.scope.tenantId}|$command")
-
-    fun scopeContains(
-        callerScope: BusinessScope,
-        targetScope: BusinessScope,
+    fun isBuiltIn(
+        kind: BusinessDefinitionKind,
+        definitionId: UUID,
     ): Boolean =
-        when (callerScope.kind) {
-            BusinessScopeKind.BUSINESS -> true
-            BusinessScopeKind.TENANT -> targetScope.kind == BusinessScopeKind.TENANT && callerScope.tenantId == targetScope.tenantId
+        when (kind) {
+            BusinessDefinitionKind.STANDARD_ROLE -> definitionId == BusinessSeedConstants.ADMIN_ROLE_ID
+            BusinessDefinitionKind.PERMISSION -> definitionId in BusinessSeedConstants.BUILT_IN_PERMISSION_IDS
+            BusinessDefinitionKind.POLICY -> false
         }
 
     /**
@@ -129,51 +213,35 @@ internal object BusinessAdminPolicy {
         now: Instant,
     ): Boolean {
         if (remaining.isEmpty()) return false
-        val checkpoints =
-            buildList {
-                add(now)
-                remaining
-                    .mapNotNull { it.validUntil }
-                    .filter { !it.isBefore(now) }
-                    .sorted()
-                    .forEach(::add)
-            }
+        val checkpoints = listOf(now) + remaining.mapNotNull { it.validUntil }.filter { !it.isBefore(now) }
         return checkpoints.all { point -> remaining.any { it.isActiveAt(point) } }
     }
 
     fun validateCustomRoleCode(code: String): String? {
         val trimmed = code.trim()
         return when {
-            trimmed.isEmpty() || trimmed.length > MAX_CODE_LEN -> "custom_role_code_invalid"
+            trimmed.isEmpty() || trimmed.length > MAX_CODE -> "custom_role_code_invalid"
             '*' in trimmed || trimmed.any(Char::isWhitespace) -> "custom_role_code_wildcard_or_space"
             trimmed.startsWith("business.") -> "custom_role_code_reserved_prefix"
             else -> null
         }
     }
 
-    fun validateCustomRolePins(
-        requestedPinCount: Int,
-        resolvedPins: List<BusinessPermissionPinDetail>,
-    ): Pair<BusinessError, String>? =
+    /**
+     * A custom role pins only the selected version of a permission in use that may be delegated and is not privileged.
+     * [resolved] lacks every pin that names no released permission version.
+     */
+    fun customRolePinRefusal(
+        requested: Int,
+        resolved: List<BusinessPermissionPinDetail>,
+    ): OpResult.Fail? =
         when {
-            requestedPinCount == 0 -> {
-                BusinessError.INVALID_INPUT to "custom_role_empty_permissions"
+            requested == 0 -> {
+                OpResult.Fail(BusinessError.INVALID_INPUT, "custom_role_empty_permissions")
             }
 
-            resolvedPins.size != requestedPinCount -> {
-                BusinessError.CONFLICT to "permission_pin_unresolved"
-            }
-
-            resolvedPins.any { it.retired } -> {
-                BusinessError.CONFLICT to "permission_retired"
-            }
-
-            resolvedPins.any { it.code == BusinessSeedConstants.RESERVED_IMPERSONATE_PERMISSION } -> {
-                BusinessError.DENIED to "custom_role_cannot_grant_impersonation"
-            }
-
-            resolvedPins.any { '*' in it.code } -> {
-                BusinessError.INVALID_INPUT to "custom_role_wildcard_permission_forbidden"
+            resolved.size != requested || !resolved.all(::isCustomRolePin) -> {
+                OpResult.Fail(BusinessError.DENIED, "permission_not_delegable")
             }
 
             else -> {
@@ -181,80 +249,23 @@ internal object BusinessAdminPolicy {
             }
         }
 
-    fun validateGrantorAuthority(
-        proof: BusinessAdminProof,
-        targetScope: BusinessScope,
-        targetValidity: ValidityInterval,
-        rolePins: List<BusinessPermissionPinDetail>,
-    ): Pair<BusinessError, String>? {
-        if (!scopeContains(proof.callerScope, targetScope)) {
-            return BusinessError.DENIED to "scope_escalation_refused"
-        }
-        if (CAP_ASSIGNMENTS in proof.capabilities && proof.callerScope.kind == BusinessScopeKind.BUSINESS) {
-            return null
-        }
-        val allDelegable = rolePins.isNotEmpty() && rolePins.all { it.delegable && !it.privileged }
-        val subsetOfCaller = rolePins.all { it.code in proof.delegablePermissions }
-        val withinTime = targetValidity.withinBound(proof.callerValidUntil)
-        return when {
-            !allDelegable -> BusinessError.DENIED to "permission_not_delegable"
-            !subsetOfCaller -> BusinessError.DENIED to "grant_exceeds_delegable_subset"
-            !withinTime -> BusinessError.DENIED to "grant_exceeds_caller_validity"
-            else -> null
-        }
-    }
+    private fun isCustomRolePin(pin: BusinessPermissionPinDetail): Boolean =
+        pin.selected && !pin.retired && pin.isOrdinary() &&
+            '*' !in pin.code && pin.code != BusinessSeedConstants.RESERVED_IMPERSONATE_PERMISSION
 
-    fun validateApproval(
-        approval: BusinessApprovalRow?,
-        proof: BusinessAdminProof,
-        commandScope: BusinessScope,
-        requestDigest: String,
-        expectedRevision: Long,
-        now: Instant,
-    ): Pair<BusinessError, String>? =
-        when {
-            approval == null -> {
-                BusinessError.CONCEALED to "approval_not_found"
-            }
+    fun BusinessAssignmentRow.storedScope(): BusinessScope = BusinessScope(BusinessScopeKind.fromWire(scope), tenantId)
 
-            approval.status != "APPROVED" || approval.consumedAt != null -> {
-                BusinessError.CONFLICT to "approval_already_used"
-            }
+    fun BusinessAssignmentRow.interval(): ValidityInterval = ValidityInterval(validFrom, validUntil)
 
-            !approval.expiresAt.isAfter(now) -> {
-                BusinessError.CONFLICT to "approval_expired"
-            }
+    /** True when [inner] neither starts before nor ends after this interval. */
+    fun ValidityInterval.contains(inner: ValidityInterval): Boolean = !inner.validFrom.isBefore(validFrom) && inner.withinBound(validUntil)
 
-            approval.approverPrincipalId == proof.callerPrincipalId -> {
-                BusinessError.DENIED to "self_approval_refused"
-            }
-
-            approval.scope != commandScope.kind.wire || approval.tenantId != commandScope.tenantId -> {
-                BusinessError.CONFLICT to "approval_scope_mismatch"
-            }
-
-            approval.changeDigest != requestDigest -> {
-                BusinessError.CONFLICT to "approval_digest_mismatch"
-            }
-
-            !matchesExpectedRevision(approval.expectedRevisionsJson, expectedRevision) -> {
-                BusinessError.CONFLICT to "approval_revision_mismatch"
-            }
-
-            else -> {
-                null
-            }
-        }
-
-    private fun matchesExpectedRevision(
-        expectedRevisionsJson: String,
-        expectedRevision: Long,
-    ): Boolean {
-        val compact = expectedRevisionsJson.replace(Regex("""\s+"""), "")
-        return compact == "{}" ||
-            compact.contains("\"authorization_revision\":$expectedRevision") ||
-            compact.contains("\"authorizationRevision\":$expectedRevision")
-    }
-
-    private const val MAX_CODE_LEN = 96
+    const val BUILT_IN_IMMUTABLE = "built_in_definition_immutable"
+    private const val MAX_CODE = 96
+    private const val MAX_LABEL = 128
+    private const val MAX_NAME = 256
+    private const val MAX_TEXT = 512
 }
+
+/** Delegable and not privileged: what a grantor may hand on without an approval. */
+internal fun BusinessPermissionPinDetail.isOrdinary(): Boolean = delegable && !privileged

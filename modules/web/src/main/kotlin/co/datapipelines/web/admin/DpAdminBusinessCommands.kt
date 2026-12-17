@@ -1,7 +1,6 @@
 package co.datapipelines.web.admin
 
 import co.datapipelines.application.business.BusinessOperatorFacade
-import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -11,9 +10,9 @@ import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.BusinessSetupIssueRequest
 import co.datapipelines.auth.business.BusinessSetupService
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
-import org.springframework.transaction.support.TransactionTemplate
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -99,11 +98,9 @@ internal object DpAdminBusinessCommands {
         val jdbc = JdbcTemplate(dataSource)
         val installationRepo = BusinessInstallationRepository(jdbc)
         val identityRepo = BusinessIdentityRepository(jdbc)
-        val customRoleRepo = BusinessCustomRoleRepository(jdbc)
-        val grantRepo = BusinessGrantRepository(jdbc, installationRepo, identityRepo, customRoleRepo)
-        val facade = BusinessOperatorFacade(BusinessSetupService(installationRepo, identityRepo, grantRepo), installationRepo)
-        val tx = TransactionTemplate(DataSourceTransactionManager(dataSource))
-        return executeCommand(facade, tx, command, stdin, err)
+        val setupService = BusinessSetupService(installationRepo, identityRepo, BusinessGrantRepository(jdbc))
+        val facade = BusinessOperatorFacade(setupService, installationRepo, DataSourceTransactionManager(dataSource))
+        return executeCommand(facade, command, stdin, err)
     }
 
     fun printUsageLines(err: PrintStream) {
@@ -122,42 +119,40 @@ internal object DpAdminBusinessCommands {
 
     private fun executeCommand(
         facade: BusinessOperatorFacade,
-        tx: TransactionTemplate,
         command: BusinessCommand,
         stdin: InputStream,
         err: PrintStream,
     ): BusinessOutcome =
         try {
             when (command) {
-                is BusinessCommand.Bootstrap -> runBootstrap(facade, tx, command, err)
-                is BusinessCommand.Recover -> runRecover(facade, tx, command, err)
-                is BusinessCommand.Confirm -> runConfirm(facade, tx, command, stdin, err)
+                is BusinessCommand.Bootstrap -> runBootstrap(facade, command, err)
+                is BusinessCommand.Recover -> runRecover(facade, command, err)
+                is BusinessCommand.Confirm -> runConfirm(facade, command, stdin, err)
             }
         } catch (ex: BusinessSetupException) {
             err.println("dp-admin: business setup refused (${ex.code}): ${ex.message}")
+            BusinessOutcome(EXIT_ERROR)
+        } catch (ex: DataAccessException) {
+            // The driver's message may quote a statement, so only the kind of failure is shown.
+            err.println("dp-admin: Business metadata is not available (${ex.javaClass.simpleName}).")
             BusinessOutcome(EXIT_ERROR)
         }
 
     private fun runBootstrap(
         facade: BusinessOperatorFacade,
-        tx: TransactionTemplate,
         cmd: BusinessCommand.Bootstrap,
         err: PrintStream,
     ): BusinessOutcome {
         val result =
-            requireNotNull(
-                tx.execute {
-                    facade.issueBootstrapProof(
-                        BusinessSetupIssueRequest(
-                            targetPrincipalId = cmd.targetPrincipalId,
-                            operatorId = cmd.operatorId,
-                            reviewerId = null,
-                            evidenceRef = cmd.evidenceRef,
-                            reasonCode = cmd.reasonCode,
-                            expectedRevision = cmd.expectedRevision,
-                        ),
-                    )
-                },
+            facade.issueBootstrapProof(
+                BusinessSetupIssueRequest(
+                    targetPrincipalId = cmd.targetPrincipalId,
+                    operatorId = cmd.operatorId,
+                    reviewerId = null,
+                    evidenceRef = cmd.evidenceRef,
+                    reasonCode = cmd.reasonCode,
+                    expectedRevision = cmd.expectedRevision,
+                ),
             )
         err.println(
             "dp-admin: issued 10-minute Business bootstrap proof id=${result.proofId} " +
@@ -168,24 +163,19 @@ internal object DpAdminBusinessCommands {
 
     private fun runRecover(
         facade: BusinessOperatorFacade,
-        tx: TransactionTemplate,
         cmd: BusinessCommand.Recover,
         err: PrintStream,
     ): BusinessOutcome {
         val result =
-            requireNotNull(
-                tx.execute {
-                    facade.issueRecoveryProof(
-                        BusinessSetupIssueRequest(
-                            targetPrincipalId = cmd.targetPrincipalId,
-                            operatorId = cmd.operatorId,
-                            reviewerId = cmd.reviewerId,
-                            evidenceRef = cmd.evidenceRef,
-                            reasonCode = cmd.reasonCode,
-                            expectedRevision = cmd.expectedRevision,
-                        ),
-                    )
-                },
+            facade.issueRecoveryProof(
+                BusinessSetupIssueRequest(
+                    targetPrincipalId = cmd.targetPrincipalId,
+                    operatorId = cmd.operatorId,
+                    reviewerId = cmd.reviewerId,
+                    evidenceRef = cmd.evidenceRef,
+                    reasonCode = cmd.reasonCode,
+                    expectedRevision = cmd.expectedRevision,
+                ),
             )
         err.println(
             "dp-admin: issued 10-minute Business recovery proof id=${result.proofId} " +
@@ -196,7 +186,6 @@ internal object DpAdminBusinessCommands {
 
     private fun runConfirm(
         facade: BusinessOperatorFacade,
-        tx: TransactionTemplate,
         cmd: BusinessCommand.Confirm,
         stdin: InputStream,
         err: PrintStream,
@@ -207,16 +196,12 @@ internal object DpAdminBusinessCommands {
             return BusinessOutcome(EXIT_USAGE)
         }
         val result =
-            requireNotNull(
-                tx.execute {
-                    facade.confirmProof(
-                        BusinessSetupConfirmRequest(
-                            proofToken = token,
-                            targetPrincipalId = cmd.targetPrincipalId,
-                            expectedRevision = cmd.expectedRevision,
-                        ),
-                    )
-                },
+            facade.confirmProof(
+                BusinessSetupConfirmRequest(
+                    proofToken = token,
+                    targetPrincipalId = cmd.targetPrincipalId,
+                    expectedRevision = cmd.expectedRevision,
+                ),
             )
         err.println(
             "dp-admin: confirmed Business ${result.purpose} for principal=${result.principalId} " +

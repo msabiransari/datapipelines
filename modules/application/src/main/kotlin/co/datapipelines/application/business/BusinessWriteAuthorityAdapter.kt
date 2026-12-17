@@ -1,73 +1,74 @@
 package co.datapipelines.application.business
 
-import co.datapipelines.auth.business.BusinessIdentityRepository
-import co.datapipelines.auth.business.BusinessInstallationRepository
-import co.datapipelines.authorization.AuthorityKind
-import co.datapipelines.authorization.AuthorityScopeResolution
+import co.datapipelines.auth.business.BusinessInstallationRow
+import co.datapipelines.auth.business.BusinessSessionRow
+import co.datapipelines.authorization.BusinessError
 import co.datapipelines.authorization.BusinessGrantResolution
 import co.datapipelines.authorization.BusinessGrantResolveRequest
 import co.datapipelines.authorization.BusinessGrantStore
-import co.datapipelines.authorization.ClosureScope
+import co.datapipelines.authorization.BusinessScopeKind
 import co.datapipelines.authorization.Digest32
-import co.datapipelines.authorization.EligibilityEvidence
-import co.datapipelines.authorization.EligibilityVerdict
-import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.LiveWriteAuthority
-import co.datapipelines.authorization.ReductionScopeResolution
-import co.datapipelines.authorization.ResolvedTargetScope
-import co.datapipelines.authorization.TargetApplyOutcome
-import co.datapipelines.authorization.TransitionEligibility
-import co.datapipelines.authorization.TransitionTargetApplier
-import co.datapipelines.authorization.TransitionTargetResolver
-import co.datapipelines.authorization.TransitionView
-import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAuthorityContext
 import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
-import java.time.Instant
 import java.util.UUID
 
+/** The stored assignments a write relies on: the subject's, and the actor's when somebody acts for the subject. */
+data class BusinessWriteAssignments(
+    val assignmentId: UUID,
+    val actorAssignmentId: UUID? = null,
+)
+
 /**
- * Primary-DB F02 [LiveWriteAuthority] adapter for Business identities, sessions, and assignments (#1292).
- *
- * Runs on the active metadata transaction's connection inside `WriteAdmissionStore.admit` and `close`.
+ * Names the stored assignments behind a write's authority. The default names none, so a write is refused until a later
+ * lane can say which assignment was selected.
  */
-class BusinessLiveWriteAuthority(
+fun interface BusinessAssignmentResolver {
+    fun resolve(authority: WriteAuthorityContext): BusinessWriteAssignments?
+
+    companion object {
+        val FAIL_CLOSED: BusinessAssignmentResolver = BusinessAssignmentResolver { null }
+    }
+}
+
+/**
+ * The live authority of a Business write (#1292 §A.3), asked inside the admission's or the close's own transaction.
+ *
+ * It holds the installation row in share mode before it resolves. Every administration command holds that row for
+ * update, so an admission either sees the command's result or is committed before the command begins to look. The grant
+ * fence carries the assignment's id, the same id its removal closes.
+ */
+internal class BusinessLiveWriteAuthority(
+    private val repos: BusinessRepositories,
     private val grantStore: BusinessGrantStore,
-    private val identityRepo: BusinessIdentityRepository,
-    private val installationRepo: BusinessInstallationRepository,
-    private val assignmentResolver: (WriteAuthorityContext) -> Pair<UUID, UUID?>?,
+    private val assignments: BusinessAssignmentResolver,
+    private val join: BusinessReductionJoin,
 ) : LiveWriteAuthority {
     override fun requireCurrent(
         command: WriteAdmissionCommand,
         lockedEpochs: Map<Digest32, Long>,
-    ): LiveAuthorityVerdict {
-        val refusal = evaluateAuthority(command.authority)
-        if (refusal != null) return refusal
-        val expectedTargets = WriteFenceTargets.forAdmission(NAMESPACE_BUSINESS, command.authority)
-        return LiveAuthorityVerdict.Current(expectedTargets)
-    }
+    ): LiveAuthorityVerdict = verdictOf(command.authority)
 
     override fun requireDisclosureAllowed(
         authority: WriteAuthorityContext,
         decisionId: UUID,
-    ): LiveAuthorityVerdict {
-        val refusal = evaluateAuthority(authority)
-        return refusal ?: LiveAuthorityVerdict.Current(WriteFenceTargets.forAdmission(NAMESPACE_BUSINESS, authority))
-    }
+    ): LiveAuthorityVerdict = verdictOf(authority)
 
     override fun invalidateOnClose(
         transitionId: UUID,
         advancedEpochs: Map<Digest32, Long>,
     ) {
-        val installation = installationRepo.findInstallation() ?: return
-        installationRepo.appendAuditEvent(
+        if (join.writeOnClose(transitionId)) return
+        // Closed without an administration command, as a session's end is: the close itself is what is recorded.
+        val installation = repos.installation.findInstallation() ?: return
+        repos.installation.appendAuditEvent(
             correlationId = transitionId,
             action = "business.fences.closed",
             scope = "installation",
-            outcome = "ALLOWED",
+            outcome = AuditOutcome.ALLOWED.name,
             reasonCode = "f02_close",
             beforeRevision = installation.authorizationRevision,
             afterRevision = installation.authorizationRevision,
@@ -75,193 +76,145 @@ class BusinessLiveWriteAuthority(
         )
     }
 
-    private fun evaluateAuthority(authority: WriteAuthorityContext): LiveAuthorityVerdict.Denied? {
-        val principalId = parseUuid(authority.subjectId)
-        val clientId = parseUuid(authority.clientId)
-        val actorId = authority.actorId?.let(::parseUuid)
-        val assignmentPair = assignmentResolver(authority)
-        val preRefusal =
-            when {
-                authority.scope != WriteScopeKind.BUSINESS && authority.scope != WriteScopeKind.TENANT -> {
-                    LiveAuthorityVerdict.Denied("unsupported_scope_for_business_authority")
-                }
+    private fun verdictOf(authority: WriteAuthorityContext): LiveAuthorityVerdict {
+        val installation =
+            repos.installation.lockInstallationForShare() ?: return LiveAuthorityVerdict.Unavailable("business_not_installed")
+        val request = requestOf(authority)
+        return when (request) {
+            is RequestRead.Refused -> LiveAuthorityVerdict.Denied(request.reason)
+            is RequestRead.Read -> verdictOf(authority, request.value, installation)
+        }
+    }
 
-                principalId == null -> {
-                    LiveAuthorityVerdict.Denied("invalid_subject_id")
-                }
-
-                clientId == null -> {
-                    LiveAuthorityVerdict.Denied("invalid_client_id")
-                }
-
-                authority.actorId != null && actorId == null -> {
-                    LiveAuthorityVerdict.Denied("invalid_actor_id")
-                }
-
-                assignmentPair == null -> {
-                    LiveAuthorityVerdict.Denied("assignment_unresolved")
-                }
-
-                else -> {
-                    verifyActiveSessionIfPresent(authority)
-                }
-            }
-        if (preRefusal != null) return preRefusal
-        val (assignmentId, actorAssignmentId) = requireNotNull(assignmentPair)
-        val resolved =
-            grantStore.resolve(
-                BusinessGrantResolveRequest(
-                    principalId = requireNotNull(principalId),
-                    clientId = requireNotNull(clientId),
-                    audience = authority.audience,
-                    assignmentId = assignmentId,
-                    actorPrincipalId = actorId,
-                    actorAssignmentId = actorAssignmentId,
-                ),
-            )
-        return when (resolved) {
+    private fun verdictOf(
+        authority: WriteAuthorityContext,
+        request: BusinessGrantResolveRequest,
+        installation: BusinessInstallationRow,
+    ): LiveAuthorityVerdict =
+        when (val resolved = grantStore.resolve(request)) {
             is BusinessGrantResolution.Rejected -> {
-                LiveAuthorityVerdict.Denied(resolved.reason)
+                if (resolved.error == BusinessError.IMPAIRED) {
+                    LiveAuthorityVerdict.Unavailable(resolved.reason)
+                } else {
+                    LiveAuthorityVerdict.Denied(resolved.reason)
+                }
             }
 
             is BusinessGrantResolution.Resolved -> {
-                if (resolved.grantRevision != authority.grantRevision) {
-                    LiveAuthorityVerdict.Denied("grant_revision_stale")
-                } else {
-                    null
-                }
+                val refusal = grantMismatch(authority, resolved) ?: sessionRefusal(authority, request, installation)
+                if (refusal == null) current(authority, request) else LiveAuthorityVerdict.Denied(refusal)
+            }
+        }
+
+    private fun current(
+        authority: WriteAuthorityContext,
+        request: BusinessGrantResolveRequest,
+    ) = LiveAuthorityVerdict.Current(
+        WriteFenceTargets.forAdmission(
+            namespace = BusinessReductions.BUSINESS_NAMESPACE,
+            authority = authority,
+            grantId = request.assignmentId.toString(),
+        ),
+    )
+
+    private fun requestOf(authority: WriteAuthorityContext): RequestRead {
+        val principalId = uuidOrNull(authority.subjectId)
+        val clientId = uuidOrNull(authority.clientId)
+        val actorId = authority.actorId?.let(::uuidOrNull)
+        val selected = assignments.resolve(authority)
+        return when {
+            authority.scope != WriteScopeKind.BUSINESS && authority.scope != WriteScopeKind.TENANT -> {
+                RequestRead.Refused("unsupported_scope_for_business_authority")
+            }
+
+            principalId == null -> {
+                RequestRead.Refused("invalid_subject_id")
+            }
+
+            clientId == null -> {
+                RequestRead.Refused("invalid_client_id")
+            }
+
+            (authority.actorId != null && actorId == null) || actorId == principalId -> {
+                RequestRead.Refused("invalid_actor_id")
+            }
+
+            selected == null -> {
+                RequestRead.Refused("assignment_unresolved")
+            }
+
+            else -> {
+                RequestRead.Read(
+                    BusinessGrantResolveRequest(
+                        principalId = principalId,
+                        clientId = clientId,
+                        audience = authority.audience,
+                        assignmentId = selected.assignmentId,
+                        actorPrincipalId = actorId,
+                        actorAssignmentId = selected.actorAssignmentId,
+                    ),
+                )
             }
         }
     }
 
-    private fun verifyActiveSessionIfPresent(authority: WriteAuthorityContext): LiveAuthorityVerdict.Denied? {
-        val sid = authority.sid ?: return null
-        val session = identityRepo.findSession(sid) ?: return LiveAuthorityVerdict.Denied("session_not_found")
-        val installation = installationRepo.findInstallation() ?: return LiveAuthorityVerdict.Denied("business_not_installed")
-        val now = installationRepo.currentDbTime()
+    /** The write names its role, scope and grant revision; each must be the stored assignment's own. */
+    private fun grantMismatch(
+        authority: WriteAuthorityContext,
+        resolved: BusinessGrantResolution.Resolved,
+    ): String? {
+        val scope = resolved.assignment.scope
+        val outOfScope = scope.kind == BusinessScopeKind.TENANT && scope.tenantId.toString() != authority.tenantId
         return when {
-            session.state != "ACTIVE" -> LiveAuthorityVerdict.Denied("session_not_active")
-            !session.expiresAt.isAfter(now) -> LiveAuthorityVerdict.Denied("session_expired")
-            session.restoreEpoch != installation.restoreEpoch -> LiveAuthorityVerdict.Denied("session_restore_epoch_stale")
-            session.sessionRevision != authority.sessionRevision -> LiveAuthorityVerdict.Denied("session_revision_stale")
-            session.contextRevision != authority.contextRevision -> LiveAuthorityVerdict.Denied("context_revision_stale")
+            resolved.grantRevision != authority.grantRevision -> "grant_revision_stale"
+            resolved.roleId.toString() != authority.roleId -> "role_mismatch"
+            outOfScope -> "scope_not_allowed"
             else -> null
         }
     }
 
-    private fun parseUuid(raw: String): UUID? = runCatching { UUID.fromString(raw) }.getOrNull()
-
-    private companion object {
-        const val NAMESPACE_BUSINESS = "business"
-    }
-}
-
-/**
- * Primary-DB F02 [TransitionTargetResolver], [TransitionEligibility], and [TransitionTargetApplier] for
- * Business authority removals and reductions (#1292).
- */
-class BusinessTransitionTargetResolver(
-    private val identityRepo: BusinessIdentityRepository,
-    private val installationRepo: BusinessInstallationRepository,
-) : TransitionTargetResolver {
-    override fun resolveAuthority(
-        authority: ClosureScope.Authority,
-        context: VerifiedTransitionContext,
-        underFenceLocks: Boolean,
-    ): AuthorityScopeResolution {
-        val installation = installationRepo.findInstallation()
-        val targetId = runCatching { UUID.fromString(authority.ids.first()) }.getOrNull()
-        val refusal =
-            when {
-                authority.namespace != NAMESPACE_BUSINESS -> "non_business_authority_namespace"
-                installation == null -> "business_not_installed"
-                installation.serviceState != "ENABLED" -> "business_disabled"
-                targetId == null -> "invalid_authority_id"
-                else -> null
-            }
-        if (refusal != null) return AuthorityScopeResolution.Unverified(refusal)
-        if (underFenceLocks && authority.kind == AuthorityKind.PRINCIPAL) {
-            identityRepo.lockPrincipalsForUpdate(listOf(requireNotNull(targetId)))
-        }
-        val resolvedScope =
-            context.tenantId?.let { ResolvedTargetScope.Tenant(NAMESPACE_BUSINESS, it) }
-                ?: ResolvedTargetScope.BusinessWide(NAMESPACE_BUSINESS)
-        return AuthorityScopeResolution.Resolved(resolvedScope)
-    }
-
-    override fun resolveReduction(
-        reduction: ClosureScope.Reduction,
-        context: VerifiedTransitionContext,
-        underFenceLocks: Boolean,
-    ): ReductionScopeResolution {
-        val installation = installationRepo.findInstallation() ?: return ReductionScopeResolution.Unverified("business_not_installed")
-        if (installation.serviceState != "ENABLED") {
-            return ReductionScopeResolution.Unverified("business_disabled")
-        }
-        val resolvedScope =
-            context.tenantId?.let { ResolvedTargetScope.Tenant(NAMESPACE_BUSINESS, it) }
-                ?: ResolvedTargetScope.BusinessWide(NAMESPACE_BUSINESS)
-        return ReductionScopeResolution.Resolved(reduction.bindings.associateWith { resolvedScope })
-    }
-
-    companion object {
-        const val NAMESPACE_BUSINESS = "business"
-    }
-}
-
-/** Re-verifies Business installation state and commits Business transition settlement inside F02 finalization (#1292). */
-class BusinessTransitionEligibility(
-    private val installationRepo: BusinessInstallationRepository,
-) : TransitionEligibility {
-    override fun gather(
-        transition: TransitionView,
-        deadline: Instant,
-    ): EligibilityEvidence {
-        val installation =
-            installationRepo.findInstallation()
-                ?: return EligibilityEvidence.Unavailable("business_not_installed")
-        return if (installation.serviceState == "ENABLED") {
-            EligibilityEvidence.Observed(
-                observedAt = installationRepo.currentDbTime(),
-                eligible = true,
-                reason = "business_enabled",
-            )
-        } else {
-            EligibilityEvidence.Unavailable("business_disabled")
-        }
-    }
-
-    override fun recheck(
-        transition: TransitionView,
-        evidence: EligibilityEvidence,
-        lockedEpochs: Map<Digest32, Long>,
-        now: Instant,
-    ): EligibilityVerdict {
-        val installation = installationRepo.findInstallation() ?: return EligibilityVerdict.Unavailable("business_not_installed")
+    private fun sessionRefusal(
+        authority: WriteAuthorityContext,
+        request: BusinessGrantResolveRequest,
+        installation: BusinessInstallationRow,
+    ): String? {
+        val sid = authority.sid ?: return null
+        val session = repos.identity.findSession(sid) ?: return "session_not_found"
         return when {
-            installation.serviceState != "ENABLED" -> EligibilityVerdict.Unavailable("business_disabled")
-            evidence !is EligibilityEvidence.Observed || !evidence.eligible -> EligibilityVerdict.Unavailable("evidence_not_ready")
-            else -> EligibilityVerdict.Eligible
+            session.state != "ACTIVE" -> "session_not_active"
+            !session.expiresAt.isAfter(repos.installation.currentDbTime()) -> "session_expired"
+            session.restoreEpoch != installation.restoreEpoch -> "session_restore_epoch_stale"
+            !belongsTo(session, request) -> "session_binding_mismatch"
+            session.sessionRevision != authority.sessionRevision -> "session_revision_stale"
+            session.contextRevision != authority.contextRevision -> "context_revision_stale"
+            else -> null
         }
+    }
+
+    private fun belongsTo(
+        session: BusinessSessionRow,
+        request: BusinessGrantResolveRequest,
+    ): Boolean =
+        session.subjectPrincipalId == request.principalId &&
+            session.clientId == request.clientId &&
+            session.actorPrincipalId == request.actorPrincipalId &&
+            session.selectedAssignmentId == request.assignmentId
+
+    private sealed interface RequestRead {
+        data class Read(
+            val value: BusinessGrantResolveRequest,
+        ) : RequestRead
+
+        data class Refused(
+            val reason: String,
+        ) : RequestRead
     }
 }
 
-/** Finalizes Business target changes and settles linked `command_receipts` inside F02's final transaction (#1292). */
-class BusinessTransitionApplier(
-    private val adminExecutor: BusinessAdminExecutor,
-    private val onTransitionApplied: (TransitionView, Map<Digest32, Long>) -> Set<FenceTarget> = { _, _ -> emptySet() },
-) : TransitionTargetApplier {
-    override fun apply(
-        transition: TransitionView,
-        lockedEpochs: Map<Digest32, Long>,
-    ): TargetApplyOutcome {
-        val reopen = onTransitionApplied(transition, lockedEpochs)
-        adminExecutor.settleTransitionReceipt(
-            transitionId = transition.transitionId,
-            state = "APPLIED",
-            resultRef = "transition:${transition.transitionId}:completed",
-            resultRevision = transition.pendingRevision,
-        )
-        return TargetApplyOutcome.Applied(reopen = reopen)
+/** Null for a text that is not the canonical form of a UUID. */
+internal fun uuidOrNull(raw: String): UUID? =
+    try {
+        UUID.fromString(raw).takeIf { it.toString() == raw }
+    } catch (_: IllegalArgumentException) {
+        null
     }
-}

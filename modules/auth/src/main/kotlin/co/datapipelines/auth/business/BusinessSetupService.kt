@@ -20,8 +20,7 @@ open class BusinessSetupService(
     open fun issueBootstrapProof(request: BusinessSetupIssueRequest): BusinessSetupIssueResult {
         validateIssueRequest(request, requireReviewer = false)
         val installation = requireEnabledInstallation()
-        val activeAdmins = grantRepo.listActiveBusinessAdminAssignments()
-        if (installation.setupCompleted || activeAdmins.isNotEmpty()) {
+        if (installation.setupCompleted || grantRepo.listUsableAdministrators().isNotEmpty()) {
             throw BusinessSetupException("already_bootstrapped", "Business installation already has an administrator; use recovery.")
         }
         return persistSetupProof(request, PURPOSE_BOOTSTRAP, installation)
@@ -31,8 +30,7 @@ open class BusinessSetupService(
     open fun issueRecoveryProof(request: BusinessSetupIssueRequest): BusinessSetupIssueResult {
         validateIssueRequest(request, requireReviewer = true)
         val installation = requireEnabledInstallation()
-        val activeAdmins = grantRepo.listActiveBusinessAdminAssignments()
-        if (!installation.setupCompleted || activeAdmins.isNotEmpty()) {
+        if (!installation.setupCompleted || grantRepo.listUsableAdministrators().isNotEmpty()) {
             throw BusinessSetupException(
                 "recovery_not_eligible",
                 "Recovery requires completed setup and zero usable administrators.",
@@ -52,14 +50,14 @@ open class BusinessSetupService(
                 ?: throw BusinessSetupException("proof_invalid", "Setup proof is unknown, consumed, or superseded.")
         verifyProofUsable(proof, digest, request, installation, now)
 
-        val principal = ensureHumanPrincipal(request.targetPrincipalId)
+        val principal = ensureHumanPrincipal(request.targetPrincipalId, now)
         val link =
             if (!request.issuer.isNullOrBlank() && !request.subject.isNullOrBlank()) {
                 ensureActiveIdentityLink(principal.id, request.issuer.trim(), request.subject.trim())
             } else {
                 null
             }
-        val assignment = ensureBusinessAdminAssignment(principal.id, proof.purpose, now)
+        val assignment = insertAdministratorAssignment(principal.id, proof.purpose, now)
 
         val consumed = installationRepo.consumeSetupProof(proof.id)
         if (consumed != 1) {
@@ -160,8 +158,13 @@ open class BusinessSetupService(
         val op = request.operatorId.trim()
         val target = request.targetPrincipalId.toString()
         val invalidOperator = op.isEmpty() || op == target
-        val invalidMeta = request.evidenceRef.isBlank() || request.reasonCode.isBlank()
-        if (invalidOperator || invalidMeta) {
+        val invalidMeta = !isBounded(request.evidenceRef, MAX_EVIDENCE_LENGTH) || !isBounded(request.reasonCode, MAX_LABEL_LENGTH)
+        val tooLong =
+            op.length > MAX_LABEL_LENGTH || request.reviewerId
+                .orEmpty()
+                .trim()
+                .length > MAX_LABEL_LENGTH
+        if (invalidOperator || invalidMeta || tooLong) {
             throw BusinessSetupException("invalid_input", "operatorId, evidenceRef, and reasonCode must be valid and distinct from target.")
         }
         val reviewer = request.reviewerId?.trim()
@@ -176,6 +179,11 @@ open class BusinessSetupService(
         }
     }
 
+    private fun isBounded(
+        value: String,
+        maxLength: Int,
+    ): Boolean = value.isNotBlank() && value.trim().length <= maxLength
+
     private fun verifyIssueTargetAndRevision(
         request: BusinessSetupIssueRequest,
         installation: BusinessInstallationRow,
@@ -183,9 +191,35 @@ open class BusinessSetupService(
         if (request.expectedRevision != null && request.expectedRevision != installation.authorizationRevision) {
             throw BusinessSetupException("revision_mismatch", "Expected revision does not match current installation revision.")
         }
-        val existing = identityRepo.findPrincipal(request.targetPrincipalId)
-        if (existing != null && (existing.kind != "human" || existing.status != "ACTIVE")) {
+        requireEligibleTarget(
+            identityRepo.lockPrincipalsForUpdate(listOf(request.targetPrincipalId)).singleOrNull(),
+            installationRepo.currentDbTime(),
+        )
+    }
+
+    /**
+     * A setup target is unknown, or an active human without a built-in assignment that reaches past [now]. Setup never
+     * revives a disabled or revoked principal, and never stacks a second administrator interval on an existing one.
+     */
+    private fun requireEligibleTarget(
+        target: BusinessPrincipalRow?,
+        now: Instant,
+    ) {
+        if (target == null) return
+        if (target.kind != "human" || target.status != "ACTIVE") {
             throw BusinessSetupException("principal_ineligible", "Target principal must be absent or an active human.")
+        }
+        val overlapping =
+            grantRepo
+                .listActiveAssignmentsForPrincipalRoleScope(
+                    principalId = target.id,
+                    roleNamespace = "standard",
+                    roleId = BusinessSeedConstants.ADMIN_ROLE_ID,
+                    scope = "business",
+                    tenantId = null,
+                ).any { assignment -> assignment.validUntil?.isAfter(now) ?: true }
+        if (overlapping) {
+            throw BusinessSetupException("principal_conflict", "Target principal already holds an administrator assignment.")
         }
     }
 
@@ -254,23 +288,21 @@ open class BusinessSetupService(
         proof: BusinessSetupProofRow,
         installation: BusinessInstallationRow,
     ): Boolean {
-        val activeAdmins = grantRepo.listActiveBusinessAdminAssignments()
+        val noUsableAdministrator = grantRepo.listUsableAdministrators().isEmpty()
         return when (proof.purpose) {
-            PURPOSE_BOOTSTRAP -> !installation.setupCompleted && activeAdmins.isEmpty()
-            PURPOSE_RECOVERY -> installation.setupCompleted && activeAdmins.isEmpty()
+            PURPOSE_BOOTSTRAP -> !installation.setupCompleted && noUsableAdministrator
+            PURPOSE_RECOVERY -> installation.setupCompleted && noUsableAdministrator
             else -> false
         }
     }
 
-    private fun ensureHumanPrincipal(targetPrincipalId: UUID): BusinessPrincipalRow {
+    private fun ensureHumanPrincipal(
+        targetPrincipalId: UUID,
+        now: Instant,
+    ): BusinessPrincipalRow {
         val locked = identityRepo.lockPrincipalsForUpdate(listOf(targetPrincipalId)).singleOrNull()
-        if (locked == null) {
-            return identityRepo.insertPrincipal(targetPrincipalId, "human")
-        }
-        if (locked.kind != "human" || locked.status == "REVOKED") {
-            throw BusinessSetupException("principal_ineligible", "Target principal must be a non-revoked human principal.")
-        }
-        return if (locked.status == "ACTIVE") locked else requireNotNull(identityRepo.updatePrincipalStatus(locked.id, "ACTIVE"))
+        requireEligibleTarget(locked, now)
+        return locked ?: identityRepo.insertPrincipal(targetPrincipalId, "human")
     }
 
     private fun ensureActiveIdentityLink(
@@ -292,24 +324,12 @@ open class BusinessSetupService(
         }
     }
 
-    private fun ensureBusinessAdminAssignment(
+    private fun insertAdministratorAssignment(
         principalId: UUID,
         purpose: String,
         now: Instant,
-    ): BusinessAssignmentRow {
-        val existing =
-            grantRepo.listActiveAssignmentsForPrincipalRoleScope(
-                principalId = principalId,
-                roleNamespace = "standard",
-                roleId = BusinessSeedConstants.ADMIN_ROLE_ID,
-                scope = "business",
-                tenantId = null,
-            )
-        val unbounded = existing.firstOrNull { !it.validFrom.isAfter(now) && it.validUntil == null }
-        if (unbounded != null) return unbounded
-        val latestEnd = existing.mapNotNull { it.validUntil }.maxOrNull()
-        val start = if (latestEnd != null && latestEnd.isAfter(now)) latestEnd else now
-        return grantRepo.insertAssignment(
+    ): BusinessAssignmentRow =
+        grantRepo.insertAssignment(
             id = UUID.randomUUID(),
             principalId = principalId,
             roleNamespace = "standard",
@@ -318,13 +338,14 @@ open class BusinessSetupService(
             scope = "business",
             tenantId = null,
             provenance = "setup:$purpose",
-            validFrom = start,
+            validFrom = now,
             validUntil = null,
         )
-    }
 
     companion object {
         const val PURPOSE_BOOTSTRAP = "bootstrap"
         const val PURPOSE_RECOVERY = "recovery"
+        private const val MAX_LABEL_LENGTH = 128
+        private const val MAX_EVIDENCE_LENGTH = 256
     }
 }

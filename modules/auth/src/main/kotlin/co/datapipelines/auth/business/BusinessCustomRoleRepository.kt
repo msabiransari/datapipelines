@@ -14,13 +14,19 @@ import java.util.UUID
 class BusinessCustomRoleRepository(
     private val jdbc: JdbcTemplate,
 ) {
-    fun lockRoleCodesForUpdate(codes: Collection<String>): List<String> {
-        val sorted = codes.distinct().sorted()
-        if (sorted.isEmpty()) return emptyList()
-        val placeholders = sorted.joinToString(",") { "?" }
+    /** Locks the code reservations of the given roles, each named by namespace and id, in code order: the lock of a role. */
+    fun lockRolesForUpdate(roles: Collection<Pair<String, UUID>>): List<String> {
+        val distinct = roles.distinct()
+        if (distinct.isEmpty()) return emptyList()
+        val condition = distinct.joinToString(" OR ") { "(namespace = ? AND role_id = ?)" }
         return jdbc.query(
-            "SELECT code FROM business_auth.role_codes WHERE code IN ($placeholders) ORDER BY code FOR UPDATE",
-            PreparedStatementSetter { ps -> sorted.forEachIndexed { idx, code -> ps.setString(idx + 1, code) } },
+            "SELECT code FROM business_auth.role_codes WHERE $condition ORDER BY code FOR UPDATE",
+            PreparedStatementSetter { ps ->
+                distinct.forEachIndexed { idx, (namespace, roleId) ->
+                    ps.setString(2 * idx + 1, namespace)
+                    ps.setObject(2 * idx + 2, roleId)
+                }
+            },
             RowMapper { rs, _ -> rs.getString("code") },
         )
     }
@@ -46,10 +52,10 @@ class BusinessCustomRoleRepository(
         )
     }
 
-    fun findCustomRoleForUpdate(roleId: UUID): BusinessCustomRoleRow? =
+    fun findCustomRole(roleId: UUID): BusinessCustomRoleRow? =
         jdbc
             .query(
-                "SELECT id, code, status, active_version, revision FROM business_auth.custom_roles WHERE id = ? FOR UPDATE",
+                "SELECT id, code, status, active_version, revision FROM business_auth.custom_roles WHERE id = ?",
                 CUSTOM_ROLE_MAPPER,
                 roleId,
             ).singleOrNull()
@@ -154,6 +160,21 @@ class BusinessCustomRoleRepository(
         return base.copy(permissionPins = pins)
     }
 
+    /** Releases a staged draft of a custom role version; zero when that version is not a draft. */
+    fun releaseCustomRoleVersion(
+        customRoleId: UUID,
+        version: Int,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.custom_role_versions
+               SET status = 'RELEASED', released_at = clock_timestamp()
+             WHERE custom_role_id = ? AND version = ? AND status = 'DRAFT'
+            """,
+            customRoleId,
+            version,
+        )
+
     fun activateCustomRoleVersion(
         customRoleId: UUID,
         version: Int,
@@ -225,12 +246,12 @@ class BusinessCustomRoleRepository(
                 roleId,
             ).singleOrNull()
 
+    /** Advances the generation of a role that has one; a missing row is an error of the caller, never invented here. */
     fun bumpPerRoleGeneration(
         namespace: String,
         roleId: UUID,
-    ): BusinessRoleGenerationRow {
-        ensureRoleGeneration(namespace, roleId)
-        return requireNotNull(
+    ): BusinessRoleGenerationRow =
+        requireNotNull(
             jdbc
                 .query(
                     """
@@ -243,15 +264,14 @@ class BusinessCustomRoleRepository(
                     namespace,
                     roleId,
                 ).singleOrNull(),
-        )
-    }
+        ) { "role $roleId has no generation row" }
 
+    /** Advances the generation of a role that has one; a missing row is an error of the caller, never invented here. */
     fun bumpEvictionGeneration(
         namespace: String,
         roleId: UUID,
-    ): BusinessRoleGenerationRow {
-        ensureRoleGeneration(namespace, roleId)
-        return requireNotNull(
+    ): BusinessRoleGenerationRow =
+        requireNotNull(
             jdbc
                 .query(
                     """
@@ -264,32 +284,7 @@ class BusinessCustomRoleRepository(
                     namespace,
                     roleId,
                 ).singleOrNull(),
-        )
-    }
-
-    fun findRolePermissionCodes(
-        namespace: String,
-        roleId: UUID,
-        version: Int,
-    ): Set<String> {
-        val sql =
-            if (namespace == "standard") {
-                """
-                SELECT p.code
-                  FROM business_auth.role_permissions rp
-                  JOIN business_auth.permissions p ON p.id = rp.permission_id
-                 WHERE rp.role_id = ? AND rp.role_version = ?
-                """
-            } else {
-                """
-                SELECT p.code
-                  FROM business_auth.custom_role_permissions crp
-                  JOIN business_auth.permissions p ON p.id = crp.permission_id
-                 WHERE crp.custom_role_id = ? AND crp.custom_role_version = ?
-                """
-            }
-        return jdbc.queryForList(sql, String::class.java, roleId, version).toSet()
-    }
+        ) { "role $roleId has no generation row" }
 
     private companion object {
         val CUSTOM_ROLE_MAPPER =

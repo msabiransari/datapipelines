@@ -14,19 +14,99 @@ class BusinessDefinitionRepository(
     private val jdbc: JdbcTemplate,
     private val customRoleRepo: BusinessCustomRoleRepository,
 ) {
-    fun findDefinitionOwner(
+    /** The code, owner and retirement of a definition, whatever its version; null when the id is unknown in [kind]. */
+    fun findDefinitionHead(
         kind: String,
         definitionId: UUID,
-    ): UUID? {
-        val sql =
+    ): BusinessDefinitionHeadRow? =
+        jdbc
+            .query(
+                "SELECT code, owner_workspace_id, (retired_at IS NOT NULL) AS retired FROM ${headTable(kind)} WHERE id = ?",
+                { rs, _ ->
+                    BusinessDefinitionHeadRow(
+                        code = rs.getString("code"),
+                        ownerWorkspaceId = rs.getObject("owner_workspace_id", UUID::class.java),
+                        retired = rs.getBoolean("retired"),
+                    )
+                },
+                definitionId,
+            ).singleOrNull()
+
+    /** Who already holds [code], across permissions, standard and custom roles, and policies. */
+    fun findCodeOwners(code: String): List<BusinessCodeOwnerRow> =
+        jdbc.query(
+            """
+            SELECT 'permission' AS kind, id FROM business_auth.permissions WHERE code = ?
+             UNION ALL
+            SELECT 'policy', id FROM business_auth.policies WHERE code = ?
+             UNION ALL
+            SELECT CASE namespace WHEN 'standard' THEN 'standard_role' ELSE 'custom_role' END, role_id
+              FROM business_auth.role_codes WHERE code = ?
+            """,
+            { rs, _ -> BusinessCodeOwnerRow(rs.getString("kind"), rs.getObject("id", UUID::class.java)) },
+            code,
+            code,
+            code,
+        )
+
+    /** Releases a staged draft; zero when that version is not a draft. */
+    fun releaseDraft(
+        kind: String,
+        definitionId: UUID,
+        version: Int,
+    ): Int {
+        val (table, idColumn) =
             when (kind) {
-                "permission" -> "SELECT owner_workspace_id FROM business_auth.permissions WHERE id = ?"
-                "standard_role" -> "SELECT owner_workspace_id FROM business_auth.standard_roles WHERE id = ?"
-                "policy" -> "SELECT owner_workspace_id FROM business_auth.policies WHERE id = ?"
+                "permission" -> "business_auth.permission_versions" to "permission_id"
+                "standard_role" -> "business_auth.standard_role_versions" to "role_id"
+                "policy" -> "business_auth.policy_versions" to "policy_id"
                 else -> throw IllegalArgumentException("Unsupported definition kind: $kind")
             }
-        return jdbc.query(sql, { rs, _ -> rs.getObject("owner_workspace_id", UUID::class.java) }, definitionId).singleOrNull()
+        return jdbc.update(
+            "UPDATE $table SET status = 'RELEASED', released_at = clock_timestamp() " +
+                "WHERE $idColumn = ? AND version = ? AND status = 'DRAFT'",
+            definitionId,
+            version,
+        )
     }
+
+    /**
+     * The roles whose active mapping pins the permission, as namespace and id: standard roles through the version the
+     * manifest selects, custom roles through their active version. A role that pins it only in another version is absent.
+     */
+    fun findRolesActivelyPinning(permissionId: UUID): Set<Pair<String, UUID>> =
+        jdbc
+            .query(
+                """
+                SELECT 'standard' AS namespace, rp.role_id
+                  FROM business_auth.role_permissions rp
+                  JOIN business_auth.active_manifest am
+                    ON am.kind = 'standard_role' AND am.definition_id = rp.role_id AND am.selected_version = rp.role_version
+                 WHERE rp.permission_id = ?
+                 UNION
+                SELECT 'custom', crp.custom_role_id
+                  FROM business_auth.custom_role_permissions crp
+                  JOIN business_auth.custom_roles cr
+                    ON cr.id = crp.custom_role_id AND cr.active_version = crp.custom_role_version
+                 WHERE crp.permission_id = ?
+                """,
+                { rs, _ -> rs.getString("namespace") to rs.getObject("role_id", UUID::class.java) },
+                permissionId,
+                permissionId,
+            ).toSet()
+
+    /** The version of a definition the active manifest selects; null when it selects none. */
+    fun findSelectedVersion(
+        kind: String,
+        definitionId: UUID,
+    ): Int? =
+        jdbc
+            .queryForList(
+                "SELECT selected_version FROM business_auth.active_manifest WHERE kind = ? AND definition_id = ?",
+                Int::class.javaObjectType,
+                kind,
+                definitionId,
+            ).singleOrNull()
 
     fun findDefinitionVersion(
         kind: String,
@@ -312,21 +392,21 @@ class BusinessDefinitionRepository(
         kind: String,
         definitionId: UUID,
         reason: String,
-    ): Int {
-        val table =
-            when (kind) {
-                "permission" -> "business_auth.permissions"
-                "standard_role" -> "business_auth.standard_roles"
-                "policy" -> "business_auth.policies"
-                else -> throw IllegalArgumentException("Unsupported definition kind: $kind")
-            }
-        return jdbc.update(
-            "UPDATE $table SET retired_at = COALESCE(retired_at, clock_timestamp()), " +
-                "retired_reason = ?, updated_at = clock_timestamp() WHERE id = ?",
+    ): Int =
+        jdbc.update(
+            "UPDATE ${headTable(kind)} SET retired_at = clock_timestamp(), " +
+                "retired_reason = ?, updated_at = clock_timestamp() WHERE id = ? AND retired_at IS NULL",
             reason,
             definitionId,
         )
-    }
+
+    private fun headTable(kind: String): String =
+        when (kind) {
+            "permission" -> "business_auth.permissions"
+            "standard_role" -> "business_auth.standard_roles"
+            "policy" -> "business_auth.policies"
+            else -> throw IllegalArgumentException("Unsupported definition kind: $kind")
+        }
 
     fun findReverseReferences(
         permissionId: UUID,
@@ -353,7 +433,12 @@ class BusinessDefinitionRepository(
                 .query(
                     """
                     SELECT pv.permission_id, pv.version, p.code, pv.delegable, pv.privileged,
-                           (p.retired_at IS NOT NULL) AS retired
+                           (p.retired_at IS NOT NULL) AS retired,
+                           EXISTS (
+                               SELECT 1 FROM business_auth.active_manifest am
+                                WHERE am.kind = 'permission' AND am.definition_id = pv.permission_id
+                                  AND am.selected_version = pv.version
+                           ) AS selected
                       FROM business_auth.permission_versions pv
                       JOIN business_auth.permissions p ON p.id = pv.permission_id
                      WHERE pv.permission_id = ? AND pv.version = ? AND pv.status = 'RELEASED'
@@ -366,6 +451,7 @@ class BusinessDefinitionRepository(
                             delegable = rs.getBoolean("delegable"),
                             privileged = rs.getBoolean("privileged"),
                             retired = rs.getBoolean("retired"),
+                            selected = rs.getBoolean("selected"),
                         )
                     },
                     permId,

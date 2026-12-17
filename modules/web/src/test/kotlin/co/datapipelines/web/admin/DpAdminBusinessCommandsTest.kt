@@ -1,5 +1,6 @@
 package co.datapipelines.web.admin
 
+import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
 import co.datapipelines.datasources.Datasource
@@ -7,6 +8,7 @@ import co.datapipelines.datasources.MetadataTargetPolicy
 import co.datapipelines.datasources.MetadataTargetReason
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.config.BusinessWebConfiguration
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -16,6 +18,7 @@ import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.PlatformTransactionManager
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets
@@ -97,17 +100,20 @@ class DpAdminBusinessCommandsTest {
     }
 
     @Test
-    fun `BusinessWebConfiguration registers zero beans when disabled and registers facade when enabled`() {
+    fun `the façades exist exactly while Business metadata is switched on`() {
         val runner =
             ApplicationContextRunner()
                 .withBean(JdbcTemplate::class.java, { mockk<JdbcTemplate>(relaxed = true) })
+                .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })
                 .withUserConfiguration(BusinessMetadataConfiguration::class.java, BusinessWebConfiguration::class.java)
 
         runner.run { ctx ->
-            ctx.getBeansOfType(BusinessOperatorFacade::class.java).size shouldBe 0
+            ctx.getBeansOfType(BusinessMetadataRuntime::class.java).size shouldBe 0
+            ctx.beanDefinitionNames.filter { it.contains("business", ignoreCase = true) }.shouldBeEmpty()
         }
         runner.withPropertyValues("datapipelines.business.enabled=true").run { ctx ->
             ctx.getBeansOfType(BusinessOperatorFacade::class.java).size shouldBe 1
+            ctx.getBean(BusinessMetadataRuntime::class.java).isActive shouldBe true
         }
     }
 

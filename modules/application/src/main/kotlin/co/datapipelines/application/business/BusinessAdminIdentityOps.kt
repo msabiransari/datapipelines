@@ -1,340 +1,448 @@
 package co.datapipelines.application.business
 
-import co.datapipelines.auth.business.BusinessCustomRoleRepository
-import co.datapipelines.auth.business.BusinessGrantRepository
-import co.datapipelines.auth.business.BusinessIdentityRepository
-import co.datapipelines.auth.business.BusinessInstallationRepository
-import co.datapipelines.auth.business.BusinessInstallationRow
-import co.datapipelines.auth.business.BusinessSeedConstants
+import co.datapipelines.application.business.BusinessAdminPolicy.interval
+import co.datapipelines.auth.business.BusinessAssignmentUsabilityRow
+import co.datapipelines.auth.business.BusinessPrincipalRow
+import co.datapipelines.auth.business.BusinessTenantRow
 import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessClientAdmissionStatus
 import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessMembershipStatus
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessTenantStatus
 import co.datapipelines.authorization.DomainOccupancyEvidence
-import co.datapipelines.authorization.ValidityInterval
-import java.time.Instant
 import java.util.UUID
 
-internal sealed interface OpResult {
-    data class Ok(
-        val resultRef: String,
-        val subjectPrincipalId: UUID? = null,
-        val multiTenantEnabled: Boolean? = null,
-        val rotateRestoreEpoch: Boolean = false,
-        val serviceState: String? = null,
-        val detailsJson: String = "{}",
-    ) : OpResult
-
-    data class Fail(
-        val error: BusinessError,
-        val reason: String,
-    ) : OpResult
-}
-
-/** Handles tenant, principal, identity link, membership, client, service binding, and session mutations (#1292). */
+/**
+ * Tenants, principals, identity links, memberships, clients, service bindings and sessions (#1292). Each operation
+ * checks the locked rows and returns the change it would make; nothing is written before the caller runs that change.
+ */
 internal class BusinessAdminIdentityOps(
-    private val installationRepo: BusinessInstallationRepository,
-    private val identityRepo: BusinessIdentityRepository,
-    private val grantRepo: BusinessGrantRepository,
+    private val repos: BusinessRepositories,
     private val domainOccupancy: BusinessDomainOccupancy,
 ) {
-    fun handle(
-        command: BusinessAdminCommand,
-        installation: BusinessInstallationRow,
-        now: Instant,
-    ): OpResult = handleTenantOrPrincipal(command, installation, now) ?: handleClientOrSession(command, installation, now)
+    private val installationRepo = repos.installation
+    private val identityRepo = repos.identity
+    private val grantRepo = repos.grants
 
-    private fun handleTenantOrPrincipal(
-        command: BusinessAdminCommand,
-        installation: BusinessInstallationRow,
-        now: Instant,
-    ): OpResult? =
-        when (command) {
-            is BusinessAdminCommand.CreateTenant -> createTenant(command, installation)
-            is BusinessAdminCommand.SetTenantStatus -> setTenantStatus(command)
+    fun handle(facts: CommandFacts): OpResult? = tenantOrPrincipal(facts) ?: clientOrSession(facts)
+
+    private fun tenantOrPrincipal(facts: CommandFacts): OpResult? =
+        when (val command = facts.attempt.command) {
+            is BusinessAdminCommand.CreateTenant -> createTenant(command, facts)
+            is BusinessAdminCommand.SetTenantStatus -> setTenantStatus(command, facts)
             is BusinessAdminCommand.SetMultiTenantMode -> setMultiTenantMode(command)
-            is BusinessAdminCommand.CreatePrincipal -> createPrincipal(command)
-            is BusinessAdminCommand.SetPrincipalStatus -> setPrincipalStatus(command, now)
-            is BusinessAdminCommand.CreatePendingIdentityLink -> createPendingLink(command)
-            is BusinessAdminCommand.ActivateIdentityLink -> activateLink(command)
-            is BusinessAdminCommand.RevokeIdentityLink -> revokeLink(command)
-            is BusinessAdminCommand.UpsertMembership -> upsertMembership(command)
+            is BusinessAdminCommand.CreatePrincipal -> createPrincipal(command, facts)
+            is BusinessAdminCommand.SetPrincipalStatus -> setPrincipalStatus(command, facts)
+            is BusinessAdminCommand.CreatePendingIdentityLink -> createPendingLink(command, facts)
+            is BusinessAdminCommand.ActivateIdentityLink -> activateLink(command, facts)
+            is BusinessAdminCommand.RevokeIdentityLink -> revokeLink(command, facts)
+            is BusinessAdminCommand.UpsertMembership -> upsertMembership(command, facts)
             else -> null
         }
 
-    private fun handleClientOrSession(
-        command: BusinessAdminCommand,
-        installation: BusinessInstallationRow,
-        now: Instant,
-    ): OpResult =
-        when (command) {
+    private fun clientOrSession(facts: CommandFacts): OpResult? =
+        when (val command = facts.attempt.command) {
             is BusinessAdminCommand.RegisterClient -> registerClient(command)
             is BusinessAdminCommand.SetClientEnabled -> setClientEnabled(command)
-            is BusinessAdminCommand.UpsertClientAdmission -> upsertClientAdmission(command)
-            is BusinessAdminCommand.BindServiceClient -> bindServiceClient(command)
+            is BusinessAdminCommand.UpsertClientAdmission -> upsertClientAdmission(command, facts)
+            is BusinessAdminCommand.BindServiceClient -> bindServiceClient(command, facts)
             is BusinessAdminCommand.UpsertDatasourceBinding -> upsertDatasourceBinding(command)
-            is BusinessAdminCommand.CreateSession -> createSession(command, installation, now)
-            else -> OpResult.Fail(BusinessError.INVALID_INPUT, "unsupported_identity_command")
+            is BusinessAdminCommand.CreateSession -> createSession(command, facts)
+            else -> null
         }
 
     private fun createTenant(
         cmd: BusinessAdminCommand.CreateTenant,
-        installation: BusinessInstallationRow,
+        facts: CommandFacts,
     ): OpResult {
-        if (!installation.multiTenantEnabled) {
-            return OpResult.Fail(BusinessError.CONFLICT, "single_tenant_mode_active")
+        if (!facts.installation.multiTenantEnabled) return conflict(SINGLE_TENANT)
+        return OpResult.Ok("tenant:${cmd.tenantId}") {
+            installationRepo.insertTenant(cmd.tenantId, cmd.code.trim(), cmd.displayName.trim())
         }
-        val row = installationRepo.insertTenant(cmd.tenantId, cmd.code.trim(), cmd.displayName.trim())
-        return OpResult.Ok("tenant:${row.id}")
     }
 
-    private fun setTenantStatus(cmd: BusinessAdminCommand.SetTenantStatus): OpResult {
-        val tenant =
-            installationRepo.findTenant(cmd.tenantId)
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "tenant_not_found")
-        if (tenant.isDefault && cmd.status == BusinessTenantStatus.DISABLED) {
-            return OpResult.Fail(BusinessError.CONFLICT, "default_tenant_cannot_be_disabled")
-        }
-        installationRepo.updateTenantStatus(cmd.tenantId, cmd.status.wire)
-        return OpResult.Ok("tenant:${cmd.tenantId}:${cmd.status.wire}")
-    }
-
-    private fun setMultiTenantMode(cmd: BusinessAdminCommand.SetMultiTenantMode): OpResult {
-        if (!cmd.enabled) {
-            val nonDefault = installationRepo.listNonDefaultTenants()
-            val activeMemberships = identityRepo.countActiveMembershipsInNonDefaultTenants()
-            val activeAssignments = grantRepo.countActiveAssignmentsInNonDefaultTenants()
-            if (activeMemberships > 0L || activeAssignments > 0L) {
-                return OpResult.Fail(BusinessError.CONFLICT, "non_default_tenants_have_active_access")
+    private fun setTenantStatus(
+        cmd: BusinessAdminCommand.SetTenantStatus,
+        facts: CommandFacts,
+    ): OpResult {
+        val tenant = installationRepo.findTenant(cmd.tenantId) ?: return concealed("tenant_not_found")
+        val disabling = cmd.status == BusinessTenantStatus.DISABLED
+        return when {
+            tenant.isDefault && disabling -> {
+                conflict("default_tenant_cannot_be_disabled")
             }
-            if (nonDefault.isNotEmpty()) {
-                when (val occupancy = domainOccupancy.checkNonDefaultTenants(nonDefault.map { it.id }.toSet())) {
-                    DomainOccupancyEvidence.Empty -> {
-                        // Positive empty domain evidence permits single-tenant switch.
-                    }
 
-                    is DomainOccupancyEvidence.Occupied -> {
-                        return OpResult.Fail(BusinessError.CONFLICT, "non_default_tenants_occupied")
-                    }
+            !disabling && !isUsableMode(tenant, facts) -> {
+                conflict(SINGLE_TENANT)
+            }
 
-                    is DomainOccupancyEvidence.Unavailable -> {
-                        return OpResult.Fail(BusinessError.IMPAIRED, occupancy.reason)
-                    }
+            else -> {
+                OpResult.Ok("tenant:${cmd.tenantId}:${cmd.status.wire}") {
+                    installationRepo.updateTenantStatus(cmd.tenantId, cmd.status.wire)
+                    if (disabling) identityRepo.endSessionsInTenant(cmd.tenantId)
                 }
             }
         }
-        return OpResult.Ok("mode:multi_tenant=${cmd.enabled}", multiTenantEnabled = cmd.enabled)
     }
 
-    private fun createPrincipal(cmd: BusinessAdminCommand.CreatePrincipal): OpResult {
-        if (cmd.kind == BusinessPrincipalKind.SERVICE) {
-            val ownerId = cmd.ownerPrincipalId ?: return OpResult.Fail(BusinessError.INVALID_INPUT, "service_owner_required")
-            val owner =
-                identityRepo.lockPrincipalsForUpdate(listOf(ownerId)).singleOrNull()
-                    ?: return OpResult.Fail(BusinessError.CONCEALED, "service_owner_not_found")
-            if (owner.kind != "human" || owner.status != "ACTIVE") {
-                return OpResult.Fail(BusinessError.CONFLICT, "service_owner_inactive_or_non_human")
-            }
+    /** In single-tenant mode only the default tenant takes new access. */
+    private fun isUsableMode(
+        tenant: BusinessTenantRow,
+        facts: CommandFacts,
+    ): Boolean = tenant.isDefault || facts.installation.multiTenantEnabled
+
+    private fun setMultiTenantMode(cmd: BusinessAdminCommand.SetMultiTenantMode): OpResult {
+        val refusal = if (cmd.enabled) null else singleTenantRefusal()
+        return refusal ?: OpResult.Ok("mode:multi_tenant=${cmd.enabled}", multiTenantEnabled = cmd.enabled)
+    }
+
+    private fun singleTenantRefusal(): OpResult.Fail? {
+        val hasAccess =
+            identityRepo.countActiveMembershipsInNonDefaultTenants() > 0L || grantRepo.countActiveAssignmentsInNonDefaultTenants() > 0L
+        if (hasAccess) return conflict("non_default_tenants_have_active_access")
+        val others = installationRepo.listNonDefaultTenants().map { it.id }.toSet()
+        if (others.isEmpty()) return null
+        return when (val occupancy = domainOccupancy.checkNonDefaultTenants(others)) {
+            DomainOccupancyEvidence.Empty -> null
+            is DomainOccupancyEvidence.Occupied -> conflict("non_default_tenants_occupied")
+            is DomainOccupancyEvidence.Unavailable -> OpResult.Fail(BusinessError.IMPAIRED, occupancy.reason)
         }
-        val row = identityRepo.insertPrincipal(cmd.principalId, cmd.kind.wire, cmd.ownerPrincipalId)
-        return OpResult.Ok("principal:${row.id}", subjectPrincipalId = row.id)
+    }
+
+    private fun createPrincipal(
+        cmd: BusinessAdminCommand.CreatePrincipal,
+        facts: CommandFacts,
+    ): OpResult {
+        val ownerId = cmd.ownerPrincipalId
+        val failure =
+            when (cmd.kind) {
+                BusinessPrincipalKind.HUMAN -> {
+                    if (ownerId == null) null else OpResult.Fail(BusinessError.INVALID_INPUT, "human_owner_forbidden")
+                }
+
+                BusinessPrincipalKind.SERVICE -> {
+                    when {
+                        ownerId == null -> OpResult.Fail(BusinessError.INVALID_INPUT, "service_owner_required")
+                        facts.principals[ownerId] == null -> concealed("service_owner_not_found")
+                        !facts.isActiveHuman(ownerId) -> conflict("service_owner_inactive_or_non_human")
+                        else -> null
+                    }
+                }
+            }
+        return failure ?: OpResult.Ok("principal:${cmd.principalId}", subjectPrincipalId = cmd.principalId) {
+            identityRepo.insertPrincipal(cmd.principalId, cmd.kind.wire, ownerId)
+        }
     }
 
     private fun setPrincipalStatus(
         cmd: BusinessAdminCommand.SetPrincipalStatus,
-        now: Instant,
+        facts: CommandFacts,
     ): OpResult {
-        val principal =
-            identityRepo.lockPrincipalsForUpdate(listOf(cmd.principalId)).singleOrNull()
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "principal_not_found")
-        if (principal.status == "REVOKED" && cmd.status != BusinessPrincipalStatus.REVOKED) {
-            return OpResult.Fail(BusinessError.CONFLICT, "revoked_principal_is_terminal")
-        }
-        if (cmd.status != BusinessPrincipalStatus.ACTIVE) {
-            val remaining =
-                grantRepo
-                    .listActiveBusinessAdminAssignments()
-                    .filter { it.principalId != cmd.principalId }
-                    .map { ValidityInterval(it.validFrom, it.validUntil) }
-            if (grantRepo.listActiveBusinessAdminAssignments().any { it.principalId == cmd.principalId } &&
-                !BusinessAdminPolicy.survivesAllKnownBoundaries(remaining, now)
-            ) {
-                return OpResult.Fail(BusinessError.CONFLICT, "last_admin_required")
+        val principal = facts.principals[cmd.principalId] ?: return concealed(PRINCIPAL_NOT_FOUND)
+        val ending = cmd.status != BusinessPrincipalStatus.ACTIVE
+        return when {
+            principal.status == REVOKED && cmd.status != BusinessPrincipalStatus.REVOKED -> {
+                conflict("revoked_principal_is_terminal")
+            }
+
+            ending && principal.status == cmd.status.wire -> {
+                conflict(ALREADY_APPLIED)
+            }
+
+            ending && endsLastAdministrator(principal, facts) -> {
+                conflict("last_admin_required")
+            }
+
+            else -> {
+                OpResult.Ok("principal:${principal.id}:${cmd.status.wire}", subjectPrincipalId = principal.id) {
+                    identityRepo.updatePrincipalStatus(principal.id, cmd.status.wire)
+                    if (ending) identityRepo.endSessionsOfPrincipal(principal.id)
+                }
             }
         }
-        identityRepo.updatePrincipalStatus(cmd.principalId, cmd.status.wire)
-        if (cmd.status != BusinessPrincipalStatus.ACTIVE) {
-            val affectedSids = identityRepo.listActiveSessionsBySubjectOrActor(cmd.principalId).map { it.sid }
-            identityRepo.revokeSessionsByIds(affectedSids)
-        }
-        return OpResult.Ok("principal:${cmd.principalId}:${cmd.status.wire}", subjectPrincipalId = cmd.principalId)
     }
 
-    private fun createPendingLink(cmd: BusinessAdminCommand.CreatePendingIdentityLink): OpResult {
-        val principal =
-            identityRepo.lockPrincipalsForUpdate(listOf(cmd.principalId)).singleOrNull()
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "principal_not_found")
-        if (principal.kind != "human" || principal.status == "REVOKED") {
-            return OpResult.Fail(BusinessError.CONFLICT, "principal_ineligible_for_link")
-        }
-        val existing = identityRepo.findIdentityLinkByIssuerSubject(cmd.issuer.trim(), cmd.subject.trim())
-        if (existing != null) {
-            return OpResult.Fail(BusinessError.CONFLICT, "identity_link_already_claimed")
-        }
-        val row = identityRepo.insertIdentityLink(cmd.linkId, cmd.principalId, cmd.issuer.trim(), cmd.subject.trim(), "PENDING")
-        return OpResult.Ok("identity_link:${row.id}", subjectPrincipalId = cmd.principalId)
+    private fun endsLastAdministrator(
+        principal: BusinessPrincipalRow,
+        facts: CommandFacts,
+    ): Boolean {
+        val (held, others) = grantRepo.listBuiltInAssignments().partition { it.principalId == principal.id }
+        return held.isNotEmpty() && !BusinessAdminPolicy.survivesAllKnownBoundaries(others.map { it.interval() }, facts.now)
     }
 
-    private fun activateLink(cmd: BusinessAdminCommand.ActivateIdentityLink): OpResult {
-        val link =
-            identityRepo.findIdentityLinkForUpdate(cmd.linkId)
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "identity_link_not_found")
-        if (link.status == "REVOKED") {
-            return OpResult.Fail(BusinessError.CONFLICT, "revoked_link_cannot_be_reactivated")
+    private fun createPendingLink(
+        cmd: BusinessAdminCommand.CreatePendingIdentityLink,
+        facts: CommandFacts,
+    ): OpResult {
+        val principal = facts.principals[cmd.principalId] ?: return concealed(PRINCIPAL_NOT_FOUND)
+        val claimed = identityRepo.findIdentityLinkByIssuerSubject(cmd.issuer.trim(), cmd.subject.trim()) != null
+        return when {
+            principal.kind != "human" || principal.status == REVOKED -> {
+                conflict("principal_ineligible_for_link")
+            }
+
+            claimed -> {
+                conflict("identity_link_already_claimed")
+            }
+
+            else -> {
+                OpResult.Ok("identity_link:${cmd.linkId}", subjectPrincipalId = principal.id) {
+                    identityRepo.insertIdentityLink(
+                        id = cmd.linkId,
+                        principalId = principal.id,
+                        issuer = cmd.issuer.trim(),
+                        subject = cmd.subject.trim(),
+                        sourceRevision = cmd.sourceRevision,
+                    )
+                }
+            }
         }
-        if (cmd.sourceRevision < link.sourceRevision) {
-            return OpResult.Fail(BusinessError.CONFLICT, "stale_source_revision")
-        }
-        identityRepo.lockPrincipalsForUpdate(listOf(link.principalId))
-        identityRepo.activateIdentityLink(cmd.linkId, cmd.sourceRevision)
-        return OpResult.Ok("identity_link:${cmd.linkId}:ACTIVE", subjectPrincipalId = link.principalId)
     }
 
-    private fun revokeLink(cmd: BusinessAdminCommand.RevokeIdentityLink): OpResult {
-        val link =
-            identityRepo.findIdentityLinkForUpdate(cmd.linkId)
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "identity_link_not_found")
-        if (cmd.sourceRevision < link.sourceRevision) {
-            return OpResult.Fail(BusinessError.CONFLICT, "stale_source_revision")
+    private fun activateLink(
+        cmd: BusinessAdminCommand.ActivateIdentityLink,
+        facts: CommandFacts,
+    ): OpResult {
+        val link = facts.link ?: return concealed("identity_link_not_found")
+        return when {
+            link.status == REVOKED -> {
+                conflict("revoked_link_cannot_be_reactivated")
+            }
+
+            cmd.sourceRevision < link.sourceRevision -> {
+                conflict(STALE_SOURCE)
+            }
+
+            link.status == ACTIVE -> {
+                conflict("identity_link_already_active")
+            }
+
+            else -> {
+                OpResult.Ok("identity_link:${link.id}:ACTIVE", subjectPrincipalId = link.principalId) {
+                    identityRepo.activateIdentityLink(link.id, cmd.sourceRevision)
+                }
+            }
         }
-        identityRepo.lockPrincipalsForUpdate(listOf(link.principalId))
-        identityRepo.revokeIdentityLink(cmd.linkId, cmd.sourceRevision, cmd.reason)
-        return OpResult.Ok("identity_link:${cmd.linkId}:REVOKED", subjectPrincipalId = link.principalId)
     }
 
-    private fun upsertMembership(cmd: BusinessAdminCommand.UpsertMembership): OpResult {
-        val tenant =
-            installationRepo.findTenant(cmd.tenantId)
-                ?: return OpResult.Fail(BusinessError.CONCEALED, "tenant_not_found")
-        if (tenant.status != "ACTIVE" && cmd.status.wire == "ACTIVE") {
-            return OpResult.Fail(BusinessError.CONFLICT, "tenant_disabled")
+    private fun revokeLink(
+        cmd: BusinessAdminCommand.RevokeIdentityLink,
+        facts: CommandFacts,
+    ): OpResult {
+        val link = facts.link ?: return concealed("identity_link_not_found")
+        return when {
+            cmd.sourceRevision < link.sourceRevision -> {
+                conflict(STALE_SOURCE)
+            }
+
+            link.status == REVOKED -> {
+                conflict(ALREADY_APPLIED)
+            }
+
+            else -> {
+                OpResult.Ok("identity_link:${link.id}:REVOKED", subjectPrincipalId = link.principalId) {
+                    identityRepo.revokeIdentityLink(link.id, cmd.sourceRevision, cmd.reason.trim())
+                    // A session does not say which link opened it, so every session of the principal ends.
+                    identityRepo.endSessionsOfPrincipal(link.principalId)
+                }
+            }
         }
-        identityRepo.lockPrincipalsForUpdate(listOf(cmd.principalId)).singleOrNull()
-            ?: return OpResult.Fail(BusinessError.CONCEALED, "principal_not_found")
-        val row =
+    }
+
+    private fun upsertMembership(
+        cmd: BusinessAdminCommand.UpsertMembership,
+        facts: CommandFacts,
+    ): OpResult {
+        val tenant = installationRepo.findTenant(cmd.tenantId) ?: return concealed("tenant_not_found")
+        if (facts.principals[cmd.principalId] == null) return concealed(PRINCIPAL_NOT_FOUND)
+        val existing = identityRepo.findMembership(cmd.tenantId, cmd.principalId)
+        val ending = cmd.status != BusinessMembershipStatus.ACTIVE
+        val failure =
+            if (ending) {
+                when (existing?.status) {
+                    null -> concealed("membership_not_found")
+                    cmd.status.wire -> conflict(ALREADY_APPLIED)
+                    else -> null
+                }
+            } else {
+                newTenantAccessRefusal(tenant, facts)
+            }
+        val membershipId = existing?.id ?: cmd.membershipId
+        return failure ?: OpResult.Ok("membership:$membershipId:${cmd.status.wire}", subjectPrincipalId = cmd.principalId) {
             identityRepo.upsertMembership(
-                cmd.membershipId,
+                membershipId,
                 cmd.tenantId,
                 cmd.principalId,
                 cmd.status.wire,
                 cmd.validity.validFrom,
                 cmd.validity.validUntil,
             )
-        return OpResult.Ok("membership:${row.id}", subjectPrincipalId = cmd.principalId)
+            if (ending) identityRepo.endSessionsOfPrincipalInTenant(cmd.principalId, cmd.tenantId)
+        }
     }
 
-    private fun registerClient(cmd: BusinessAdminCommand.RegisterClient): OpResult {
-        val row = identityRepo.insertClient(cmd.clientId, cmd.code.trim(), cmd.kind.wire)
-        return OpResult.Ok("client:${row.id}")
-    }
+    /** Why [tenant] takes no new membership or grant now; null when it does. */
+    fun newTenantAccessRefusal(
+        tenant: BusinessTenantRow,
+        facts: CommandFacts,
+    ): OpResult.Fail? =
+        when {
+            !isUsableMode(tenant, facts) -> conflict(SINGLE_TENANT)
+            tenant.status != ACTIVE -> conflict("tenant_disabled")
+            else -> null
+        }
+
+    private fun registerClient(cmd: BusinessAdminCommand.RegisterClient): OpResult =
+        OpResult.Ok("client:${cmd.clientId}") {
+            identityRepo.insertClient(cmd.clientId, cmd.code.trim(), cmd.kind.wire, cmd.enabled)
+        }
 
     private fun setClientEnabled(cmd: BusinessAdminCommand.SetClientEnabled): OpResult {
-        identityRepo.findClient(cmd.clientId) ?: return OpResult.Fail(BusinessError.CONCEALED, "client_not_found")
-        identityRepo.updateClientEnabled(cmd.clientId, cmd.enabled)
-        if (!cmd.enabled) {
-            val sids = identityRepo.listActiveSessionsByClient(cmd.clientId).map { it.sid }
-            identityRepo.revokeSessionsByIds(sids)
+        val client = identityRepo.findClient(cmd.clientId) ?: return concealed(CLIENT_NOT_FOUND)
+        if (!cmd.enabled && !client.enabled) return conflict(ALREADY_APPLIED)
+        return OpResult.Ok("client:${client.id}:${if (cmd.enabled) "ENABLED" else "DISABLED"}") {
+            identityRepo.updateClientEnabled(client.id, cmd.enabled)
+            if (!cmd.enabled) identityRepo.endSessionsOfClient(client.id)
         }
-        return OpResult.Ok("client:${cmd.clientId}:enabled=${cmd.enabled}")
     }
 
-    private fun upsertClientAdmission(cmd: BusinessAdminCommand.UpsertClientAdmission): OpResult {
-        identityRepo.findClient(cmd.clientId) ?: return OpResult.Fail(BusinessError.CONCEALED, "client_not_found")
-        identityRepo.lockPrincipalsForUpdate(listOf(cmd.principalId)).singleOrNull()
-            ?: return OpResult.Fail(BusinessError.CONCEALED, "principal_not_found")
-        val row = identityRepo.upsertClientAdmission(cmd.admissionId, cmd.clientId, cmd.principalId, cmd.audience.trim(), cmd.status.wire)
-        return OpResult.Ok("client_admission:${row.id}", subjectPrincipalId = cmd.principalId)
-    }
-
-    private fun bindServiceClient(cmd: BusinessAdminCommand.BindServiceClient): OpResult {
-        val client = identityRepo.findClient(cmd.clientId)
-        val service = identityRepo.lockPrincipalsForUpdate(listOf(cmd.servicePrincipalId)).singleOrNull()
+    private fun upsertClientAdmission(
+        cmd: BusinessAdminCommand.UpsertClientAdmission,
+        facts: CommandFacts,
+    ): OpResult {
+        val audience = cmd.audience.trim()
+        val existing = identityRepo.findClientAdmission(cmd.clientId, cmd.principalId, audience)
+        val ending = cmd.status == BusinessClientAdmissionStatus.REVOKED
         val failure =
             when {
-                client == null -> {
-                    OpResult.Fail(BusinessError.CONCEALED, "client_not_found")
-                }
-
-                client.kind != "confidential" -> {
-                    OpResult.Fail(BusinessError.CONFLICT, "service_client_must_be_confidential")
-                }
-
-                service == null -> {
-                    OpResult.Fail(BusinessError.CONCEALED, "service_principal_not_found")
-                }
-
-                service.kind != "service" || service.status != "ACTIVE" -> {
-                    OpResult.Fail(BusinessError.CONFLICT, "service_principal_ineligible")
-                }
-
-                else -> {
-                    null
-                }
+                identityRepo.findClient(cmd.clientId) == null -> concealed(CLIENT_NOT_FOUND)
+                facts.principals[cmd.principalId] == null -> concealed(PRINCIPAL_NOT_FOUND)
+                ending && existing == null -> concealed("client_admission_not_found")
+                ending && existing?.status == REVOKED -> conflict(ALREADY_APPLIED)
+                else -> null
             }
-        if (failure != null) return failure
-        identityRepo.bindServiceClient(cmd.clientId, cmd.servicePrincipalId)
-        return OpResult.Ok("service_mapping:${cmd.clientId}", subjectPrincipalId = cmd.servicePrincipalId)
+        val admissionId = existing?.id ?: cmd.admissionId
+        return failure ?: OpResult.Ok("client_admission:$admissionId:${cmd.status.wire}", subjectPrincipalId = cmd.principalId) {
+            identityRepo.upsertClientAdmission(admissionId, cmd.clientId, cmd.principalId, audience, cmd.status.wire)
+            if (ending) identityRepo.endSessionsOfPrincipalOnClient(cmd.principalId, cmd.clientId)
+        }
     }
 
-    private fun upsertDatasourceBinding(cmd: BusinessAdminCommand.UpsertDatasourceBinding): OpResult {
-        val row =
+    private fun bindServiceClient(
+        cmd: BusinessAdminCommand.BindServiceClient,
+        facts: CommandFacts,
+    ): OpResult {
+        val client = identityRepo.findClient(cmd.clientId)
+        val service = facts.principals[cmd.servicePrincipalId]
+        val failure =
+            when {
+                client == null -> concealed(CLIENT_NOT_FOUND)
+                client.kind != "confidential" -> conflict("service_client_must_be_confidential")
+                service == null -> concealed("service_principal_not_found")
+                service.kind != "service" || !facts.isActivePrincipal(service.id) -> conflict("service_principal_ineligible")
+                else -> null
+            }
+        return failure ?: OpResult.Ok("service_mapping:${cmd.clientId}", subjectPrincipalId = cmd.servicePrincipalId) {
+            identityRepo.bindServiceClient(cmd.clientId, cmd.servicePrincipalId)
+        }
+    }
+
+    private fun upsertDatasourceBinding(cmd: BusinessAdminCommand.UpsertDatasourceBinding): OpResult =
+        OpResult.Ok("datasource_binding:${cmd.workspaceId}:${cmd.logicalName.trim()}") {
             identityRepo.upsertDatasourceBinding(
                 cmd.bindingId,
                 cmd.workspaceId,
                 cmd.logicalName.trim(),
                 cmd.physicalDatasourceName.trim(),
+                if (cmd.active) ACTIVE else "DISABLED",
             )
-        return OpResult.Ok("datasource_binding:${row.id}")
-    }
+        }
 
     private fun createSession(
         cmd: BusinessAdminCommand.CreateSession,
-        installation: BusinessInstallationRow,
-        now: Instant,
+        facts: CommandFacts,
     ): OpResult {
-        val locked = identityRepo.lockPrincipalsForUpdate(listOfNotNull(cmd.subjectPrincipalId, cmd.actorPrincipalId)).associateBy { it.id }
-        val failure = validateSessionRequest(cmd, locked, now)
-        if (failure != null) return failure
-        val row =
+        val failure =
+            sessionPrincipalRefusal(cmd, facts)
+                ?: sessionClientRefusal(cmd)
+                ?: cmd.selectedAssignmentId?.let { sessionAssignmentRefusal(it, cmd.subjectPrincipalId) }
+        return failure ?: OpResult.Ok("session:${cmd.sid}", subjectPrincipalId = cmd.subjectPrincipalId) {
             identityRepo.insertSession(
                 cmd.sid,
                 cmd.clientId,
                 cmd.subjectPrincipalId,
                 cmd.actorPrincipalId,
                 cmd.selectedAssignmentId,
-                installation.restoreEpoch,
+                facts.installation.restoreEpoch,
                 cmd.expiresAt,
             )
-        return OpResult.Ok("session:${row.sid}", subjectPrincipalId = cmd.subjectPrincipalId)
+        }
     }
 
-    private fun validateSessionRequest(
+    private fun sessionPrincipalRefusal(
         cmd: BusinessAdminCommand.CreateSession,
-        locked: Map<UUID, co.datapipelines.auth.business.BusinessPrincipalRow>,
-        now: Instant,
+        facts: CommandFacts,
     ): OpResult.Fail? {
-        val subject = locked[cmd.subjectPrincipalId]
-        val actor = cmd.actorPrincipalId?.let { locked[it] }
-        val subjectOk = subject != null && subject.kind == "human" && subject.status == "ACTIVE"
-        val actorOk = cmd.actorPrincipalId == null || (actor != null && actor.kind == "human" && actor.status == "ACTIVE")
+        val actorId = cmd.actorPrincipalId
         return when {
-            !cmd.expiresAt.isAfter(now) -> OpResult.Fail(BusinessError.INVALID_INPUT, "session_expiry_in_past")
-            subject == null -> OpResult.Fail(BusinessError.CONCEALED, "subject_not_found")
-            cmd.actorPrincipalId != null && actor == null -> OpResult.Fail(BusinessError.CONCEALED, "actor_not_found")
-            !subjectOk || !actorOk -> OpResult.Fail(BusinessError.CONFLICT, "session_principal_ineligible")
+            !cmd.expiresAt.isAfter(facts.now) -> OpResult.Fail(BusinessError.INVALID_INPUT, "session_expiry_in_past")
+            actorId == cmd.subjectPrincipalId -> OpResult.Fail(BusinessError.INVALID_INPUT, "session_actor_is_subject")
+            facts.principals[cmd.subjectPrincipalId] == null -> concealed("subject_not_found")
+            actorId != null && facts.principals[actorId] == null -> concealed("actor_not_found")
+            !facts.isActiveHuman(cmd.subjectPrincipalId) -> conflict(SESSION_INELIGIBLE)
+            actorId != null && !facts.isActiveHuman(actorId) -> conflict(SESSION_INELIGIBLE)
             else -> null
         }
+    }
+
+    private fun sessionClientRefusal(cmd: BusinessAdminCommand.CreateSession): OpResult.Fail? {
+        val client = identityRepo.findClient(cmd.clientId)
+        return when {
+            client == null -> concealed(CLIENT_NOT_FOUND)
+            !client.enabled -> conflict("client_disabled")
+            !identityRepo.hasActiveClientAdmission(client.id, cmd.subjectPrincipalId) -> conflict("client_not_admitted")
+            else -> null
+        }
+    }
+
+    /** Another principal's assignment is answered like one that does not exist. */
+    private fun sessionAssignmentRefusal(
+        assignmentId: UUID,
+        subjectId: UUID,
+    ): OpResult.Fail? {
+        val own =
+            grantRepo.findAssignmentUsability(assignmentId)?.takeIf { it.assignment.principalId == subjectId }
+                ?: return concealed(BusinessCallerAuthority.ASSIGNMENT_NOT_FOUND)
+        return unusableReason(own)?.let(::conflict)
+    }
+
+    private fun unusableReason(own: BusinessAssignmentUsabilityRow): String? =
+        when {
+            own.assignment.status == REVOKED -> "assignment_revoked"
+            own.assignment.status != ACTIVE -> "assignment_disabled"
+            !own.started -> "assignment_not_started"
+            own.ended -> "assignment_expired"
+            !own.tenantActive -> "tenant_disabled"
+            !own.membershipCurrent -> "membership_inactive"
+            !own.roleUsable -> "role_inactive"
+            else -> null
+        }
+
+    private fun conflict(reason: String) = OpResult.Fail(BusinessError.CONFLICT, reason)
+
+    private fun concealed(reason: String) = OpResult.Fail(BusinessError.CONCEALED, reason)
+
+    companion object {
+        const val ALREADY_APPLIED = "reduction_already_applied"
+        const val STALE_SOURCE = "stale_source_revision"
+        const val PRINCIPAL_NOT_FOUND = "principal_not_found"
+        private const val SINGLE_TENANT = "single_tenant_mode_active"
+        private const val CLIENT_NOT_FOUND = "client_not_found"
+        private const val SESSION_INELIGIBLE = "session_principal_ineligible"
+        private const val ACTIVE = "ACTIVE"
+        private const val REVOKED = "REVOKED"
     }
 }

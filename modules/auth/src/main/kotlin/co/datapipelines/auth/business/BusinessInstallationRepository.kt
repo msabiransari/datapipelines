@@ -33,6 +33,24 @@ class BusinessInstallationRepository(
                 ).singleOrNull(),
         ) { "Missing business_auth.installation singleton row" }
 
+    /**
+     * Holds the installation row in share mode until the transaction ends, so no administration command commits between
+     * this read and the decision made on it. Null when the installation row is missing.
+     */
+    fun lockInstallationForShare(): BusinessInstallationRow? =
+        jdbc
+            .query(
+                """
+                SELECT singleton_key, installation_id, restore_epoch, authorization_revision,
+                       multi_tenant_enabled, default_tenant_id, setup_completed, setup_completed_at,
+                       service_state, updated_at
+                  FROM business_auth.installation
+                 WHERE singleton_key = 1
+                   FOR SHARE
+                """,
+                INSTALLATION_MAPPER,
+            ).singleOrNull()
+
     fun findInstallation(): BusinessInstallationRow? =
         jdbc
             .query(
@@ -152,6 +170,20 @@ class BusinessInstallationRepository(
                 TENANT_MAPPER,
                 status,
                 tenantId,
+            ).singleOrNull()
+
+    /** Reads an approval without locking it, to learn which principals must be locked before the approval row is. */
+    fun findApproval(approvalId: UUID): BusinessApprovalRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, initiator_principal_id, approver_principal_id, scope, tenant_id,
+                       change_digest, expected_revisions_json::text, status, expires_at, consumed_at
+                  FROM business_auth.approvals
+                 WHERE id = ?
+                """,
+                APPROVAL_MAPPER,
+                approvalId,
             ).singleOrNull()
 
     fun findApprovalForUpdate(approvalId: UUID): BusinessApprovalRow? =
@@ -278,6 +310,20 @@ class BusinessInstallationRepository(
                 proofDigest,
             ).singleOrNull()
 
+    /** The operator who issued the latest setup proof for [targetPrincipalId]; null when none was ever issued for it. */
+    fun findLatestSetupOperator(targetPrincipalId: UUID): String? =
+        jdbc
+            .queryForList(
+                """
+                SELECT operator_id FROM business_auth.setup_proofs
+                 WHERE target_principal_id = ?
+                 ORDER BY created_at DESC, id
+                 LIMIT 1
+                """,
+                String::class.java,
+                targetPrincipalId,
+            ).firstOrNull()
+
     fun consumeSetupProof(proofId: UUID): Int =
         jdbc.update(
             """
@@ -288,35 +334,36 @@ class BusinessInstallationRepository(
             proofId,
         )
 
+    fun findCommandReceipt(commandIdentityKey: String): BusinessCommandReceiptRow? =
+        jdbc.query("$RECEIPT_SELECT WHERE command_identity_key = ?", COMMAND_RECEIPT_MAPPER, commandIdentityKey).singleOrNull()
+
     fun findCommandReceiptForUpdate(commandIdentityKey: String): BusinessCommandReceiptRow? =
         jdbc
-            .query(
-                """
-                SELECT id, command_identity_key, caller_principal_id, client_id, actor_principal_id,
-                       scope, tenant_id, command_kind, request_digest, state, transition_id,
-                       result_ref, result_revision, correlation_id
-                  FROM business_auth.command_receipts
-                 WHERE command_identity_key = ?
-                   FOR UPDATE
-                """,
-                COMMAND_RECEIPT_MAPPER,
-                commandIdentityKey,
-            ).singleOrNull()
+            .query("$RECEIPT_SELECT WHERE command_identity_key = ? FOR UPDATE", COMMAND_RECEIPT_MAPPER, commandIdentityKey)
+            .singleOrNull()
+
+    fun findCommandReceiptByTransition(transitionId: UUID): BusinessCommandReceiptRow? =
+        jdbc.query("$RECEIPT_SELECT WHERE transition_id = ?", COMMAND_RECEIPT_MAPPER, transitionId).singleOrNull()
 
     fun findCommandReceiptByTransitionForUpdate(transitionId: UUID): BusinessCommandReceiptRow? =
+        jdbc.query("$RECEIPT_SELECT WHERE transition_id = ? FOR UPDATE", COMMAND_RECEIPT_MAPPER, transitionId).singleOrNull()
+
+    /** The Business transition recorded under [targetRef], which names exactly one administration command. */
+    fun findTransitionId(targetRef: String): UUID? =
         jdbc
-            .query(
-                """
-                SELECT id, command_identity_key, caller_principal_id, client_id, actor_principal_id,
-                       scope, tenant_id, command_kind, request_digest, state, transition_id,
-                       result_ref, result_revision, correlation_id
-                  FROM business_auth.command_receipts
-                 WHERE transition_id = ?
-                   FOR UPDATE
-                """,
-                COMMAND_RECEIPT_MAPPER,
-                transitionId,
+            .queryForList(
+                "SELECT transition_id FROM public.write_transitions WHERE namespace = 'business' AND target_ref = ?",
+                UUID::class.java,
+                targetRef,
             ).singleOrNull()
+
+    /** Whether the transition has admitted writes it must wait for. */
+    fun transitionHasPendingWrites(transitionId: UUID): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM public.write_transition_decisions WHERE transition_id = ?)",
+            Boolean::class.java,
+            transitionId,
+        ) == true
 
     @Suppress("LongParameterList")
     fun insertCommandReceipt(
@@ -366,6 +413,7 @@ class BusinessInstallationRepository(
                 ).singleOrNull(),
         )
 
+    /** Settles a pending receipt once; zero when it is already terminal, which no later answer changes. */
     fun settleCommandReceipt(
         receiptId: UUID,
         state: String,
@@ -377,7 +425,7 @@ class BusinessInstallationRepository(
             UPDATE business_auth.command_receipts
                SET state = ?, result_ref = COALESCE(?, result_ref),
                    result_revision = COALESCE(?, result_revision), updated_at = clock_timestamp()
-             WHERE id = ?
+             WHERE id = ? AND state = 'PENDING'
             """,
             state,
             resultRef,
@@ -434,6 +482,10 @@ class BusinessInstallationRepository(
     }
 
     private companion object {
+        const val RECEIPT_SELECT =
+            "SELECT id, command_identity_key, caller_principal_id, client_id, actor_principal_id, scope, tenant_id, command_kind, " +
+                "request_digest, state, transition_id, result_ref, result_revision, correlation_id FROM business_auth.command_receipts"
+
         val INSTALLATION_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
                 BusinessInstallationRow(

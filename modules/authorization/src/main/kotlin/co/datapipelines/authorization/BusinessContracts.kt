@@ -41,12 +41,6 @@ object BusinessSeedPins {
     const val TENANTS_MANAGE_CODE: String = "tenants.manage"
     const val ASSIGNMENTS_MANAGE_CODE: String = "assignments.manage"
 
-    /** Capability codes kept strictly distinct from one another (§A.3.2). */
-    const val CAPABILITY_DEFINITIONS_MANAGE: String = "definitions.manage"
-    const val CAPABILITY_ASSIGNMENTS_MANAGE: String = ASSIGNMENTS_MANAGE_CODE
-    const val CAPABILITY_APPROVALS_APPROVE: String = "approvals.approve"
-    const val CAPABILITY_ACTING: String = PRINCIPAL_IMPERSONATE_CODE
-
     val SEEDED_ADMIN_PERMISSIONS: Map<UUID, String> =
         linkedMapOf(
             PROVIDERS_CONFIGURE_ID to PROVIDERS_CONFIGURE_CODE,

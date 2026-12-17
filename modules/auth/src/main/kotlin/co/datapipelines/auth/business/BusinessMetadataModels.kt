@@ -14,6 +14,18 @@ object BusinessSeedConstants {
     const val INSTALLATION_SINGLETON_KEY: Short = 1
     const val PROOF_TTL_MINUTES: Long = 10L
     const val RESERVED_IMPERSONATE_PERMISSION: String = "principal.impersonate"
+
+    /** The version of the built-in role and of each of its six permissions; no other version of them is ever selected. */
+    const val BUILT_IN_VERSION: Int = 1
+    val BUILT_IN_PERMISSION_IDS: Set<UUID> =
+        setOf(
+            UUID.fromString("00000000-0000-4000-8000-00000000b201"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b202"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b203"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b204"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b205"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b206"),
+        )
 }
 
 data class BusinessInstallationRow(
@@ -91,6 +103,7 @@ data class BusinessServiceMappingRow(
     val clientEnabled: Boolean,
     val principalStatus: String,
     val ownerPrincipalId: UUID?,
+    val revision: Long,
 )
 
 data class BusinessDatasourceBindingRow(
@@ -224,12 +237,37 @@ data class BusinessSetupProofRow(
     val consumedAt: Instant?,
 )
 
+/** One released permission version as a role pins it; [selected] says whether the active manifest selects that version. */
 data class BusinessPermissionPinDetail(
     val permissionId: UUID,
     val permissionVersion: Int,
     val code: String,
     val delegable: Boolean,
     val privileged: Boolean,
+    val retired: Boolean,
+    val selected: Boolean,
+)
+
+/** One assignment with what the primary says now about everything it depends on. */
+data class BusinessAssignmentUsabilityRow(
+    val assignment: BusinessAssignmentRow,
+    val started: Boolean,
+    val ended: Boolean,
+    val tenantActive: Boolean,
+    val membershipCurrent: Boolean,
+    val roleUsable: Boolean,
+)
+
+/** Who holds a code, in any definition kind or as a custom role. */
+data class BusinessCodeOwnerRow(
+    val kind: String,
+    val ownerId: UUID,
+)
+
+/** The version-independent facts of one definition: they are fixed by its first version. */
+data class BusinessDefinitionHeadRow(
+    val code: String,
+    val ownerWorkspaceId: UUID,
     val retired: Boolean,
 )
 
@@ -241,18 +279,28 @@ data class BusinessReverseRefsRow(
     val customRoles: Set<Pair<UUID, Int>>,
 )
 
+/**
+ * One grant resolution as one statement read it. The `…Current`, `…Usable` and `…Active` flags were decided by the primary at
+ * [evaluatedAt]; [assignment] is null both for an unknown id and for an assignment of another principal.
+ */
 data class BusinessGrantLookupRow(
-    val installation: BusinessInstallationRow,
+    val serviceState: String,
+    val restoreEpoch: Long,
+    val authorizationRevision: Long,
     val principal: BusinessPrincipalRow?,
+    val ownerActive: Boolean,
     val actor: BusinessPrincipalRow?,
-    val actorAssignment: BusinessAssignmentRow?,
-    val membership: BusinessMembershipRow?,
-    val client: BusinessClientRow?,
+    val actorAssignmentUsable: Boolean,
+    val clientEnabled: Boolean,
     val admission: BusinessClientAdmissionRow?,
     val assignment: BusinessAssignmentRow?,
-    val roleActiveVersion: Int?,
-    val customRoleStatus: String?,
-    val generations: BusinessRoleGenerationRow?,
+    val assignmentCurrent: Boolean,
+    val tenantActive: Boolean,
+    val membership: BusinessMembershipRow?,
+    val membershipCurrent: Boolean,
+    val usableRoleVersion: Int?,
+    val perRoleGeneration: Long?,
+    val evictionGeneration: Long?,
     val evaluatedAt: Instant,
 )
 
@@ -313,3 +361,24 @@ class BusinessSetupException(
     message: String,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
+
+/** The rows a Business reduction ends, each with the fixed predicate that says it is ended. [wire] opens a result reference. */
+enum class BusinessReductionTarget(
+    val wire: String,
+    internal val table: String,
+    internal val reducedPredicate: String,
+) {
+    ASSIGNMENT("assignment", "business_auth.assignments", "status <> 'ACTIVE'"),
+    PRINCIPAL("principal", "business_auth.principals", "status <> 'ACTIVE'"),
+    IDENTITY_LINK("identity_link", "business_auth.identity_links", "status = 'REVOKED'"),
+    MEMBERSHIP("membership", "business_auth.memberships", "status <> 'ACTIVE'"),
+    CLIENT_ADMISSION("client_admission", "business_auth.client_admissions", "status <> 'ACTIVE'"),
+    CLIENT("client", "business_auth.clients", "NOT enabled"),
+    ;
+
+    companion object {
+        private val BY_WIRE = entries.associateBy(BusinessReductionTarget::wire)
+
+        fun fromWireOrNull(value: String): BusinessReductionTarget? = BY_WIRE[value]
+    }
+}

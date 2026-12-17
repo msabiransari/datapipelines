@@ -28,10 +28,6 @@ class BusinessContractsTest {
         BusinessSeedPins.BUSINESS_ADMIN_ROLE_VERSION shouldBe 1
         BusinessSeedPins.INITIAL_GENERATION shouldBe 1L
         BusinessSeedPins.DEFAULT_TENANT_CODE shouldBe "default"
-        BusinessSeedPins.CAPABILITY_DEFINITIONS_MANAGE shouldBe "definitions.manage"
-        BusinessSeedPins.CAPABILITY_ASSIGNMENTS_MANAGE shouldBe "assignments.manage"
-        BusinessSeedPins.CAPABILITY_APPROVALS_APPROVE shouldBe "approvals.approve"
-        BusinessSeedPins.CAPABILITY_ACTING shouldBe "principal.impersonate"
     }
 
     @Test
@@ -152,7 +148,7 @@ class BusinessContractsTest {
         shouldThrow<IllegalArgumentException> { BusinessGrantResolveRequest(p1, clientId, "", UUID.randomUUID()) }
         shouldThrow<IllegalArgumentException> { BusinessGrantResolveRequest(p1, clientId, "aud", UUID.randomUUID(), p1) }
         val grantStore = InMemoryBusinessGrantStore(emptyMap())
-        grantStore.resolve(resolveReq) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "grant_not_found")
+        grantStore.resolve(resolveReq) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
     }
 
     @Test
@@ -182,6 +178,47 @@ class BusinessContractsTest {
             BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, "version_digest_conflict")
         defs.stage(permReq.copy(ownerWorkspaceId = UUID.randomUUID())) shouldBe
             BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, "owner_workspace_mismatch")
+        defs.stage(permReq.copy(version = 2, code = "items.renamed")) shouldBe
+            BusinessDefinitionOutcome.Rejected(BusinessError.CONFLICT, "definition_code_immutable")
+
+        val draft = permReq.copy(version = 2, status = BusinessDefinitionStatus.DRAFT)
+        defs
+            .stage(draft)
+            .shouldBeInstanceOf<BusinessDefinitionOutcome.Success<StagedDefinitionVersion>>()
+            .value.status shouldBe
+            BusinessDefinitionStatus.DRAFT
+        defs
+            .stage(draft.copy(status = BusinessDefinitionStatus.RELEASED))
+            .shouldBeInstanceOf<BusinessDefinitionOutcome.Success<StagedDefinitionVersion>>()
+            .value.status shouldBe BusinessDefinitionStatus.RELEASED
+    }
+
+    @Test
+    fun `the administration proof carries no authority a caller could assert about itself`() {
+        val fields =
+            BusinessAdminProof::class.java.declaredFields
+                .map { it.name }
+                .toSet()
+        fields.contains("callerPrincipalId") shouldBe true
+        fields.intersect(setOf("capabilities", "callerScope", "delegablePermissions", "callerValidUntil")) shouldBe emptySet()
+    }
+
+    @Test
+    fun `controlled authority fails closed with one unconfigured reason per kind`() {
+        val reasons =
+            BusinessControlledAuthorityKind.entries.map { kind ->
+                BusinessControlledAuthority.FAIL_CLOSED
+                    .check(kind, UUID.randomUUID(), BusinessScope.BUSINESS)
+                    .shouldBeInstanceOf<BusinessControlledAuthorityAnswer.Unavailable>()
+                    .reason
+            }
+        reasons shouldContainExactly
+            listOf(
+                "definition_authority_unconfigured",
+                "approval_authority_unconfigured",
+                "acting_authority_unconfigured",
+                "cache_eviction_authority_unconfigured",
+            )
     }
 
     @Test
@@ -264,10 +301,10 @@ class BusinessContractsTest {
         DomainOccupancyEvidence.Occupied(setOf(tenantId)).tenantIds shouldBe setOf(tenantId)
 
         shouldThrow<IllegalArgumentException> {
-            BusinessAdminProof(p1, callerScope = BusinessScope.BUSINESS, capabilities = emptySet(), retryId = "")
+            BusinessAdminProof(p1, retryId = "")
         }
         shouldThrow<IllegalArgumentException> {
-            BusinessAdminProof(p1, actorPrincipalId = p1, callerScope = BusinessScope.BUSINESS, capabilities = emptySet(), retryId = "r1")
+            BusinessAdminProof(p1, actorPrincipalId = p1, retryId = "r1")
         }
 
         val commands = allSampleCommands(p1, clientId, serviceId, linkId, tenantId, permId, roleId, wsId, digest, interval)

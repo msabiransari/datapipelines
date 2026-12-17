@@ -672,6 +672,17 @@ digests; it adds no module edge. Admission and closure take their fence targets 
 JDK types) through `WriteRecoverySchedulingConfiguration`, and without a verified runtime adapter the
 façade is inactive: no route, token or request handler is registered here (#1294 and #1239 own them).
 
+**Business metadata (#1292).** `application/business` implements `authorization`'s four Business ports (`BusinessDirectory`,
+`BusinessGrantStore`, `BusinessDefinitions`, `BusinessAdministration`) over `auth`'s repositories. One façade,
+`BusinessMetadataRuntime`, holds them behind accessors; its implementations are `internal`. `web` declares it as one explicit
+bean by application and auth types only (`BusinessWebConfiguration`, present only while `datapipelines.business.enabled=true`)
+and later lanes take the ports from it inside `application`. Production builds it with refusing defaults for what later lanes
+own: domain occupancy, the controlled authority (`BusinessControlledAuthority`), the assignment a write selected, and the
+transition service, so a command that ends one authority answers `IMPAIRED`, `transition_runtime_unavailable`. A runtime with
+a transition service is assembled from `BusinessMetadataSpec`, whose `transitions` function receives the Business adapters
+(live authority, target resolver, eligibility, applier) and returns #1286's `TransitionService` over the same data source and
+transaction manager. `BusinessOperatorFacade` is what `dp-admin` uses.
+
 **Constraints:**
 - **No web or MCP types, ever.** No `HttpStatus`, no `ResponseEntity`, no `ApiResponse`, no MCP
   wire type. The mapping to a status code stays in `ApiErrorCatalog`; the mapping to an MCP error

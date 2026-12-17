@@ -1,68 +1,50 @@
 package co.datapipelines.application.business
 
+import co.datapipelines.application.business.BusinessAdminPolicy.interval
 import co.datapipelines.auth.business.BusinessAssignmentRow
-import co.datapipelines.auth.business.BusinessCustomRoleRepository
-import co.datapipelines.auth.business.BusinessDefinitionRepository
-import co.datapipelines.auth.business.BusinessGrantRepository
-import co.datapipelines.auth.business.BusinessIdentityRepository
-import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSeedConstants
 import co.datapipelines.authorization.BusinessAdminCommand
-import co.datapipelines.authorization.BusinessAdminProof
-import co.datapipelines.authorization.BusinessDefinitionKind
 import co.datapipelines.authorization.BusinessError
-import co.datapipelines.authorization.BusinessRoleNamespace
 import co.datapipelines.authorization.ValidityInterval
 import java.time.Instant
-import java.util.UUID
 
-/** Handles custom roles, assignments, manifest activation, cache eviction, approvals, and restore quarantine (#1292). */
+/**
+ * Assignments, approvals, restore quarantine and disablement (#1292). Each operation checks the locked rows and returns
+ * the change it would make; nothing is written before the caller runs that change.
+ */
 internal class BusinessAdminGrantOps(
-    private val installationRepo: BusinessInstallationRepository,
-    private val identityRepo: BusinessIdentityRepository,
-    private val definitionRepo: BusinessDefinitionRepository,
-    private val customRoleRepo: BusinessCustomRoleRepository,
-    private val grantRepo: BusinessGrantRepository,
+    private val repos: BusinessRepositories,
+    private val rolePins: BusinessRolePins,
+    private val identityOps: BusinessAdminIdentityOps,
 ) {
-    fun handle(
-        command: BusinessAdminCommand,
-        proof: BusinessAdminProof,
-        nextRevision: Long,
-        now: Instant,
-    ): OpResult = handleRoleOrGrant(command, proof, now) ?: handleLifecycle(command, proof, nextRevision, now)
+    private val installationRepo = repos.installation
+    private val identityRepo = repos.identity
+    private val grantRepo = repos.grants
 
-    private fun handleRoleOrGrant(
-        command: BusinessAdminCommand,
-        proof: BusinessAdminProof,
-        now: Instant,
-    ): OpResult? =
-        when (command) {
-            is BusinessAdminCommand.CreateCustomRole -> {
-                createCustomRole(command)
-            }
-
-            is BusinessAdminCommand.StageCustomRoleVersion -> {
-                stageCustomRoleVersion(command)
-            }
-
-            is BusinessAdminCommand.ActivateCustomRoleVersion -> {
-                activateCustomRoleVersion(command)
-            }
-
-            is BusinessAdminCommand.SetCustomRoleStatus -> {
-                setCustomRoleStatus(command)
-            }
-
+    fun handle(facts: CommandFacts): OpResult? =
+        when (val command = facts.attempt.command) {
             is BusinessAdminCommand.GrantAssignment -> {
-                grantAssignment(command, proof)
+                grantAssignment(command, facts)
             }
 
             is BusinessAdminCommand.RevokeAssignment -> {
-                changeAssignmentStatus(command.assignmentId, "REVOKED", command.sourceRevision, command.reason, now)
+                endAssignment(AssignmentEnd("REVOKED", command.sourceRevision, command.reason), facts)
             }
 
             is BusinessAdminCommand.DisableAssignment -> {
-                changeAssignmentStatus(command.assignmentId, "DISABLED", command.sourceRevision, command.reason, now)
+                endAssignment(AssignmentEnd("DISABLED", command.sourceRevision, command.reason), facts)
+            }
+
+            is BusinessAdminCommand.RecordApproval -> {
+                recordApproval(command, facts)
+            }
+
+            is BusinessAdminCommand.RestoreQuarantine -> {
+                restoreQuarantine(command, facts)
+            }
+
+            is BusinessAdminCommand.PrepareDisable -> {
+                prepareDisable()
             }
 
             else -> {
@@ -70,335 +52,194 @@ internal class BusinessAdminGrantOps(
             }
         }
 
-    private fun handleLifecycle(
-        command: BusinessAdminCommand,
-        proof: BusinessAdminProof,
-        nextRevision: Long,
-        now: Instant,
-    ): OpResult =
-        when (command) {
-            is BusinessAdminCommand.ActivateManifest -> activateManifest(command, nextRevision)
-            is BusinessAdminCommand.EvictRoleCache -> evictRoleCache(command)
-            is BusinessAdminCommand.RetireDefinition -> retireDefinition(command)
-            is BusinessAdminCommand.RecordApproval -> recordApproval(command, proof, now)
-            is BusinessAdminCommand.RestoreQuarantine -> restoreQuarantine(command)
-            is BusinessAdminCommand.PrepareDisable -> prepareDisable(command)
-            else -> OpResult.Fail(BusinessError.INVALID_INPUT, "unsupported_grant_command")
-        }
-
-    private fun createCustomRole(cmd: BusinessAdminCommand.CreateCustomRole): OpResult {
-        val codeError = BusinessAdminPolicy.validateCustomRoleCode(cmd.code)
-        if (codeError != null) return OpResult.Fail(BusinessError.INVALID_INPUT, codeError)
-        val trimmed = cmd.code.trim()
-        customRoleRepo.lockRoleCodesForUpdate(listOf(trimmed))
-        if (customRoleRepo.roleCodeOwner(trimmed) != null) {
-            return OpResult.Fail(BusinessError.CONFLICT, "role_code_already_reserved")
-        }
-        val row = customRoleRepo.createCustomRole(cmd.customRoleId, trimmed)
-        return OpResult.Ok("custom_role:${row.id}")
-    }
-
-    private fun stageCustomRoleVersion(cmd: BusinessAdminCommand.StageCustomRoleVersion): OpResult {
-        customRoleRepo.findCustomRoleForUpdate(cmd.customRoleId)
-            ?: return OpResult.Fail(BusinessError.CONCEALED, "custom_role_not_found")
-        val existing = customRoleRepo.findCustomRoleVersion(cmd.customRoleId, cmd.version)
-        if (existing != null) {
-            return if (existing.contentDigest == cmd.contentDigest) {
-                OpResult.Ok("custom_role:${cmd.customRoleId}:v${cmd.version}")
-            } else {
-                OpResult.Fail(BusinessError.CONFLICT, "version_digest_conflict")
-            }
-        }
-        val rawPins = cmd.permissionPins.map { it.permissionId to it.permissionVersion }.toSet()
-        val resolved = definitionRepo.loadPermissionPinDetails(rawPins)
-        val pinError = BusinessAdminPolicy.validateCustomRolePins(rawPins.size, resolved)
-        if (pinError != null) return OpResult.Fail(pinError.first, pinError.second)
-        customRoleRepo.insertCustomRoleVersion(
-            cmd.customRoleId,
-            cmd.version,
-            cmd.status.wire,
-            cmd.contentJson,
-            cmd.contentDigest,
-            rawPins,
-        )
-        return OpResult.Ok("custom_role:${cmd.customRoleId}:v${cmd.version}")
-    }
-
-    private fun activateCustomRoleVersion(cmd: BusinessAdminCommand.ActivateCustomRoleVersion): OpResult {
-        val role = customRoleRepo.findCustomRoleForUpdate(cmd.customRoleId)
-        val ver = if (role != null) customRoleRepo.findCustomRoleVersion(cmd.customRoleId, cmd.version) else null
-        val pinError =
-            ver?.let {
-                BusinessAdminPolicy.validateCustomRolePins(
-                    it.permissionPins.size,
-                    definitionRepo.loadPermissionPinDetails(it.permissionPins),
-                )
-            }
-        val failure =
-            when {
-                role == null -> OpResult.Fail(BusinessError.CONCEALED, "custom_role_not_found")
-                role.status != "ACTIVE" -> OpResult.Fail(BusinessError.CONFLICT, "custom_role_not_active")
-                ver == null -> OpResult.Fail(BusinessError.CONCEALED, "custom_role_version_not_found")
-                ver.status != "RELEASED" -> OpResult.Fail(BusinessError.CONFLICT, "custom_role_version_not_released")
-                pinError != null -> OpResult.Fail(pinError.first, pinError.second)
-                else -> null
-            }
-        if (failure != null) return failure
-        customRoleRepo.activateCustomRoleVersion(cmd.customRoleId, cmd.version)
-        customRoleRepo.bumpPerRoleGeneration("custom", cmd.customRoleId)
-        return OpResult.Ok("custom_role:${cmd.customRoleId}:active=${cmd.version}")
-    }
-
-    private fun setCustomRoleStatus(cmd: BusinessAdminCommand.SetCustomRoleStatus): OpResult {
-        customRoleRepo.findCustomRoleForUpdate(cmd.customRoleId)
-            ?: return OpResult.Fail(BusinessError.CONCEALED, "custom_role_not_found")
-        customRoleRepo.updateCustomRoleStatus(cmd.customRoleId, cmd.status.wire)
-        customRoleRepo.bumpPerRoleGeneration("custom", cmd.customRoleId)
-        return OpResult.Ok("custom_role:${cmd.customRoleId}:${cmd.status.wire}")
-    }
-
     private fun grantAssignment(
         cmd: BusinessAdminCommand.GrantAssignment,
-        proof: BusinessAdminProof,
+        facts: CommandFacts,
     ): OpResult {
-        val principal = identityRepo.lockPrincipalsForUpdate(listOf(cmd.principalId)).singleOrNull()
-        val rolePins = if (principal?.status == "ACTIVE") resolveAssignableRolePins(cmd) else null
-        val grantorError = rolePins?.let { BusinessAdminPolicy.validateGrantorAuthority(proof, cmd.scope, cmd.validity, it) }
-        val overlaps =
-            if (grantorError == null && rolePins != null) {
-                grantRepo
-                    .listActiveAssignmentsForPrincipalRoleScope(
-                        cmd.principalId,
-                        cmd.roleNamespace.wire,
-                        cmd.roleId,
-                        cmd.scope.kind.wire,
-                        cmd.scope.tenantId,
-                    ).any { ValidityInterval(it.validFrom, it.validUntil).overlaps(cmd.validity) }
-            } else {
-                false
-            }
+        val principal = facts.principals[cmd.principalId]
+        val tenant = cmd.targetScope.tenantId?.let(installationRepo::findTenant)
+        val tenantMissing = cmd.targetScope.tenantId != null && tenant == null
+        val tenantRefusal = tenant?.let { identityOps.newTenantAccessRefusal(it, facts) }
+        val endedAt = endedSourceRevision(cmd)
+        val overlaps = activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) }
         val failure =
             when {
-                principal == null -> OpResult.Fail(BusinessError.CONCEALED, "principal_not_found")
-                principal.status != "ACTIVE" -> OpResult.Fail(BusinessError.CONFLICT, "principal_not_active")
-                rolePins == null -> OpResult.Fail(BusinessError.CONFLICT, "role_version_not_assignable")
-                grantorError != null -> OpResult.Fail(grantorError.first, grantorError.second)
+                principal == null -> OpResult.Fail(BusinessError.CONCEALED, BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
+                tenantMissing -> OpResult.Fail(BusinessError.CONCEALED, "tenant_not_found")
+                tenantRefusal != null -> tenantRefusal
+                !facts.isActivePrincipal(principal.id) -> OpResult.Fail(BusinessError.CONFLICT, "principal_not_active")
+                rolePins.ofGrant(cmd) == null -> OpResult.Fail(BusinessError.CONFLICT, "role_version_not_assignable")
+                endedAt != null && cmd.sourceRevision <= endedAt -> staleSource()
+                grantRepo.findAssignment(cmd.assignmentId) != null -> OpResult.Fail(BusinessError.CONFLICT, "assignment_id_taken")
                 overlaps -> OpResult.Fail(BusinessError.CONFLICT, "overlapping_active_assignment")
                 else -> null
             }
-        if (failure != null) return failure
-        val row =
-            grantRepo.insertAssignment(
-                id = cmd.assignmentId,
-                principalId = cmd.principalId,
-                roleNamespace = cmd.roleNamespace.wire,
-                roleId = cmd.roleId,
-                customRoleVersion = cmd.customRoleVersion,
-                scope = cmd.scope.kind.wire,
-                tenantId = cmd.scope.tenantId,
-                provenance = cmd.provenance.trim(),
-                validFrom = cmd.validity.validFrom,
-                validUntil = cmd.validity.validUntil,
-            )
-        return OpResult.Ok("assignment:${row.id}", subjectPrincipalId = cmd.principalId)
+        return failure ?: OpResult.Ok("assignment:${cmd.assignmentId}", subjectPrincipalId = cmd.principalId) { insert(cmd) }
     }
 
-    private fun resolveAssignableRolePins(cmd: BusinessAdminCommand.GrantAssignment) =
-        if (cmd.roleNamespace == BusinessRoleNamespace.STANDARD) {
-            val activeVersion =
-                definitionRepo
-                    .listActiveManifest()
-                    .firstOrNull { it.kind == "standard_role" && it.definitionId == cmd.roleId }
-                    ?.selectedVersion
-            activeVersion?.let { ver ->
-                val roleVer = definitionRepo.findStandardRoleVersion(cmd.roleId, ver)
-                if (roleVer == null || roleVer.status != "RELEASED" || roleVer.retired) {
-                    null
-                } else {
-                    definitionRepo.loadPermissionPinDetails(roleVer.permissionPins)
-                }
+    private fun insert(cmd: BusinessAdminCommand.GrantAssignment) {
+        grantRepo.insertAssignment(
+            id = cmd.assignmentId,
+            principalId = cmd.principalId,
+            roleNamespace = cmd.roleNamespace.wire,
+            roleId = cmd.roleId,
+            customRoleVersion = cmd.customRoleVersion,
+            scope = cmd.targetScope.kind.wire,
+            tenantId = cmd.targetScope.tenantId,
+            provenance = cmd.provenance.trim(),
+            validFrom = cmd.validity.validFrom,
+            validUntil = cmd.validity.validUntil,
+            sourceRevision = cmd.sourceRevision,
+        )
+    }
+
+    private fun activeAssignments(cmd: BusinessAdminCommand.GrantAssignment): List<BusinessAssignmentRow> =
+        grantRepo.listActiveAssignmentsForPrincipalRoleScope(
+            cmd.principalId,
+            cmd.roleNamespace.wire,
+            cmd.roleId,
+            cmd.targetScope.kind.wire,
+            cmd.targetScope.tenantId,
+        )
+
+    /** A grant that was ended comes back only with a newer source revision: a replayed old grant never revives it. */
+    private fun endedSourceRevision(cmd: BusinessAdminCommand.GrantAssignment): Long? =
+        grantRepo.findHighestEndedSourceRevision(
+            cmd.principalId,
+            cmd.roleNamespace.wire,
+            cmd.roleId,
+            cmd.targetScope.kind.wire,
+            cmd.targetScope.tenantId,
+        )
+
+    private data class AssignmentEnd(
+        val status: String,
+        val sourceRevision: Long,
+        val reason: String,
+    )
+
+    private fun endAssignment(
+        end: AssignmentEnd,
+        facts: CommandFacts,
+    ): OpResult {
+        val assignment =
+            facts.assignment ?: return OpResult.Fail(BusinessError.CONCEALED, BusinessCallerAuthority.ASSIGNMENT_NOT_FOUND)
+        return when {
+            end.sourceRevision < assignment.sourceRevision -> {
+                staleSource()
             }
-        } else {
-            val role = customRoleRepo.findCustomRoleForUpdate(cmd.roleId)
-            val verNum = cmd.customRoleVersion
-            val ver =
-                if (role != null && role.status == "ACTIVE" && verNum != null) {
-                    customRoleRepo.findCustomRoleVersion(cmd.roleId, verNum)
-                } else {
-                    null
+
+            assignment.status == end.status -> {
+                OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.ALREADY_APPLIED)
+            }
+
+            assignment.status == "REVOKED" -> {
+                OpResult.Fail(BusinessError.CONFLICT, "revoked_assignment_is_terminal")
+            }
+
+            breaksLastAdmin(assignment, facts.now) -> {
+                OpResult.Fail(BusinessError.CONFLICT, "last_admin_required")
+            }
+
+            else -> {
+                OpResult.Ok("assignment:${assignment.id}:${end.status}", subjectPrincipalId = assignment.principalId) {
+                    grantRepo.updateAssignmentStatus(assignment.id, end.status, end.sourceRevision, end.reason.trim())
+                    identityRepo.endSessionsOfAssignment(assignment.id)
                 }
-            if (ver == null || ver.status != "RELEASED") {
-                null
-            } else {
-                val pins = definitionRepo.loadPermissionPinDetails(ver.permissionPins)
-                if (BusinessAdminPolicy.validateCustomRolePins(ver.permissionPins.size, pins) != null) null else pins
             }
         }
-
-    private fun changeAssignmentStatus(
-        assignmentId: UUID,
-        newStatus: String,
-        sourceRevision: Long,
-        reason: String,
-        now: Instant,
-    ): OpResult {
-        val assignment = grantRepo.findAssignmentForUpdate(assignmentId)
-        val failure =
-            when {
-                assignment == null -> {
-                    OpResult.Fail(BusinessError.CONCEALED, "assignment_not_found")
-                }
-
-                sourceRevision < assignment.sourceRevision -> {
-                    OpResult.Fail(BusinessError.CONFLICT, "stale_source_revision")
-                }
-
-                assignment.status == "REVOKED" && newStatus != "REVOKED" -> {
-                    OpResult.Fail(BusinessError.CONFLICT, "revoked_assignment_is_terminal")
-                }
-
-                breaksLastAdmin(assignment, now) -> {
-                    OpResult.Fail(BusinessError.CONFLICT, "last_admin_required")
-                }
-
-                else -> {
-                    null
-                }
-            }
-        if (failure != null) return failure
-        val target = requireNotNull(assignment)
-        identityRepo.lockPrincipalsForUpdate(listOf(target.principalId))
-        grantRepo.updateAssignmentStatus(assignmentId, newStatus, sourceRevision, reason)
-        val affectedSids = identityRepo.listActiveSessionsByAssignment(assignmentId).map { it.sid }
-        identityRepo.revokeSessionsByIds(affectedSids)
-        return OpResult.Ok("assignment:$assignmentId:$newStatus", subjectPrincipalId = target.principalId)
     }
 
     private fun breaksLastAdmin(
         assignment: BusinessAssignmentRow,
         now: Instant,
     ): Boolean {
-        val isActiveAdmin =
+        val isAdministrator =
             assignment.roleNamespace == "standard" &&
                 assignment.roleId == BusinessSeedConstants.ADMIN_ROLE_ID &&
                 assignment.scope == "business" &&
                 assignment.status == "ACTIVE"
-        if (!isActiveAdmin) return false
-        val remaining =
-            grantRepo
-                .listActiveBusinessAdminAssignments()
-                .filter { it.id != assignment.id }
-                .map { ValidityInterval(it.validFrom, it.validUntil) }
+        if (!isAdministrator) return false
+        val remaining: List<ValidityInterval> = grantRepo.listBuiltInAssignments().filter { it.id != assignment.id }.map { it.interval() }
         return !BusinessAdminPolicy.survivesAllKnownBoundaries(remaining, now)
-    }
-
-    private fun activateManifest(
-        cmd: BusinessAdminCommand.ActivateManifest,
-        nextRevision: Long,
-    ): OpResult {
-        val current = definitionRepo.listActiveManifest().associate { (it.kind to it.definitionId) to it.selectedVersion }
-        val changedRoles = linkedSetOf<Pair<String, UUID>>()
-        cmd.selections.forEach { (key, version) ->
-            val (kind, defId) = key
-            val staged =
-                definitionRepo.findDefinitionVersion(kind.wire, defId, version)
-                    ?: return OpResult.Fail(BusinessError.CONCEALED, "definition_version_not_found")
-            if (staged.status != "RELEASED" || staged.retired) {
-                return OpResult.Fail(BusinessError.CONFLICT, "definition_not_releasable")
-            }
-            if (current[kind.wire to defId] != version) {
-                definitionRepo.upsertActiveManifestEntry(kind.wire, defId, version, nextRevision)
-                collectAffectedRolesForChange(kind, defId, changedRoles)
-            }
-        }
-        changedRoles.sortedBy { "${it.first}:${it.second}" }.forEach { (ns, roleId) ->
-            customRoleRepo.bumpPerRoleGeneration(ns, roleId)
-        }
-        return OpResult.Ok("manifest:rev=$nextRevision:roles_bumped=${changedRoles.size}")
-    }
-
-    private fun collectAffectedRolesForChange(
-        kind: BusinessDefinitionKind,
-        defId: UUID,
-        changedRoles: MutableSet<Pair<String, UUID>>,
-    ) {
-        when (kind) {
-            BusinessDefinitionKind.STANDARD_ROLE -> {
-                changedRoles += "standard" to defId
-            }
-
-            BusinessDefinitionKind.PERMISSION -> {
-                val refs = definitionRepo.findReverseReferences(defId, null)
-                refs.standardRoles.forEach { (roleId, _) -> changedRoles += "standard" to roleId }
-                refs.customRoles.forEach { (roleId, _) -> changedRoles += "custom" to roleId }
-            }
-
-            BusinessDefinitionKind.POLICY -> {
-                // Policy changes do not alter role permission sets.
-            }
-        }
-    }
-
-    private fun evictRoleCache(cmd: BusinessAdminCommand.EvictRoleCache): OpResult {
-        val updated = customRoleRepo.bumpEvictionGeneration(cmd.roleNamespace.wire, cmd.roleId)
-        return OpResult.Ok("role_cache_evicted:${cmd.roleNamespace.wire}:${cmd.roleId}:${updated.evictionGeneration}")
-    }
-
-    private fun retireDefinition(cmd: BusinessAdminCommand.RetireDefinition): OpResult {
-        val updated = definitionRepo.retireDefinition(cmd.kind.wire, cmd.definitionId, cmd.reason)
-        if (updated == 0) return OpResult.Fail(BusinessError.CONCEALED, "definition_not_found")
-        return OpResult.Ok("definition_retired:${cmd.kind.wire}:${cmd.definitionId}")
     }
 
     private fun recordApproval(
         cmd: BusinessAdminCommand.RecordApproval,
-        proof: BusinessAdminProof,
-        now: Instant,
+        facts: CommandFacts,
     ): OpResult {
-        if (cmd.initiatorPrincipalId == proof.callerPrincipalId) {
-            return OpResult.Fail(BusinessError.DENIED, "self_approval_refused")
-        }
-        if (!cmd.expiresAt.isAfter(now)) {
-            return OpResult.Fail(BusinessError.INVALID_INPUT, "approval_expiry_in_past")
-        }
-        identityRepo.lockPrincipalsForUpdate(listOf(cmd.initiatorPrincipalId, proof.callerPrincipalId))
-        val row =
+        val tenantId = cmd.targetScope.tenantId
+        val failure =
+            when {
+                cmd.initiatorPrincipalId in facts.attempt.editors -> {
+                    OpResult.Fail(BusinessError.DENIED, BusinessApprovalGate.SELF_APPROVAL)
+                }
+
+                !cmd.expiresAt.isAfter(facts.now) -> {
+                    OpResult.Fail(BusinessError.INVALID_INPUT, "approval_expiry_in_past")
+                }
+
+                !DIGEST.matches(cmd.changeDigest) -> {
+                    OpResult.Fail(BusinessError.INVALID_INPUT, "approval_digest_invalid")
+                }
+
+                BusinessApprovalGate.approvedRevision(cmd.expectedRevisionsJson) == null -> {
+                    OpResult.Fail(BusinessError.INVALID_INPUT, BusinessApprovalGate.REVISIONS_INVALID)
+                }
+
+                facts.principals[cmd.initiatorPrincipalId] == null -> {
+                    OpResult.Fail(BusinessError.CONCEALED, BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
+                }
+
+                tenantId != null && installationRepo.findTenant(tenantId) == null -> {
+                    OpResult.Fail(BusinessError.CONCEALED, "tenant_not_found")
+                }
+
+                else -> {
+                    null
+                }
+            }
+        return failure ?: OpResult.Ok("approval:${cmd.approvalId}", subjectPrincipalId = cmd.initiatorPrincipalId) {
             installationRepo.insertApproval(
                 id = cmd.approvalId,
                 initiatorPrincipalId = cmd.initiatorPrincipalId,
-                approverPrincipalId = proof.callerPrincipalId,
-                scope = cmd.scope.kind.wire,
-                tenantId = cmd.scope.tenantId,
+                approverPrincipalId = facts.attempt.proof.callerPrincipalId,
+                scope = cmd.targetScope.kind.wire,
+                tenantId = tenantId,
                 changeDigest = cmd.changeDigest,
                 expectedRevisionsJson = cmd.expectedRevisionsJson,
                 expiresAt = cmd.expiresAt,
             )
-        return OpResult.Ok("approval:${row.id}")
+        }
     }
 
-    private fun restoreQuarantine(cmd: BusinessAdminCommand.RestoreQuarantine): OpResult {
-        identityRepo.revokeAllActiveSessions()
-        identityRepo.quarantinePendingLinks()
-        cmd.revokedLinkIds.sortedBy { it.toString() }.forEach { linkId ->
-            val existing = identityRepo.findIdentityLinkForUpdate(linkId)
-            if (existing != null && existing.status != "REVOKED") {
-                identityRepo.revokeIdentityLink(linkId, existing.sourceRevision + 1, cmd.reason)
+    /** After a restore: every session ends, every pending link waits, and the named revocations are applied again. */
+    private fun restoreQuarantine(
+        cmd: BusinessAdminCommand.RestoreQuarantine,
+        facts: CommandFacts,
+    ): OpResult =
+        OpResult.Ok("restore_quarantine:epoch=${facts.installation.restoreEpoch + 1}", rotateRestoreEpoch = true) {
+            val reason = cmd.reason.trim()
+            cmd.revokedAssignmentIds.sortedBy { it.toString() }.mapNotNull(grantRepo::findAssignmentForUpdate).forEach {
+                if (it.status != "REVOKED") grantRepo.updateAssignmentStatus(it.id, "REVOKED", it.sourceRevision + 1, reason)
             }
-        }
-        cmd.revokedAssignmentIds.sortedBy { it.toString() }.forEach { assignmentId ->
-            val existing = grantRepo.findAssignmentForUpdate(assignmentId)
-            if (existing != null && existing.status != "REVOKED") {
-                grantRepo.updateAssignmentStatus(assignmentId, "REVOKED", existing.sourceRevision + 1, cmd.reason)
+            cmd.revokedLinkIds.sortedBy { it.toString() }.mapNotNull(identityRepo::findIdentityLinkForUpdate).forEach {
+                if (it.status != "REVOKED") identityRepo.revokeIdentityLink(it.id, it.sourceRevision + 1, reason)
             }
+            identityRepo.quarantinePendingLinks()
+            identityRepo.revokeAllActiveSessions()
         }
-        return OpResult.Ok("restore_quarantine:${cmd.reason}", rotateRestoreEpoch = true)
-    }
 
-    private fun prepareDisable(cmd: BusinessAdminCommand.PrepareDisable): OpResult {
-        val unsettled = installationRepo.countUnsettledBusinessWork()
-        if (unsettled > 0L) {
-            return OpResult.Fail(BusinessError.CONFLICT, "unsettled_business_work")
+    private fun prepareDisable(): OpResult =
+        if (installationRepo.countUnsettledBusinessWork() > 0L) {
+            OpResult.Fail(BusinessError.CONFLICT, "unsettled_business_work")
+        } else {
+            OpResult.Ok("prepare_disable", serviceState = "DISABLED")
         }
-        return OpResult.Ok("prepare_disable:${cmd.reason}", serviceState = "DISABLED")
+
+    private fun staleSource() = OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.STALE_SOURCE)
+
+    private companion object {
+        val DIGEST = Regex("^[0-9a-f]{64}$")
     }
 }
