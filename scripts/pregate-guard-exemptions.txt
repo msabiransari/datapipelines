@@ -108,16 +108,7 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessAdministratorInvariantIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessCallerAuthorityIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessDefinitionIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessGrantResolutionIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessIdentityIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessReductionIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.application.business.BusinessTenantAndSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.business.BusinessSetupAndRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.admin.DpAdminBusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.checks.PipelineCheckRunRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -435,11 +426,7 @@ waived-for-cost co.datapipelines.integration.AuthSurfaceInventoryE2eTest  starts
 waived-for-cost co.datapipelines.integration.ScriptNodeMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspaceRolesMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WriteAdmissionContractTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.integration.BusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.integration.BenchmarkBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PackagingBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.integration.RaceBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.integration.RestoreBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer

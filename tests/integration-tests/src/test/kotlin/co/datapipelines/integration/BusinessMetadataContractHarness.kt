@@ -18,20 +18,20 @@ import java.util.concurrent.TimeUnit
  * `dp-admin` as a child process. No `@SpringBootTest`.
  */
 internal class BusinessMetadataContractHarness(
-    val db: SharedE2e.SharedPostgresRef,
+    private val contractDb: SharedE2e.SharedPostgresRef,
 ) {
     val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
     val digests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() })
 
     /** Owns the schema: for reading rows and for planting states no port can produce. */
-    val migrator = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password))
+    val migrator = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password))
 
     /** Autocommit, and the administrator's: it sees the wait state of every login. */
-    private val observer = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, db.username, db.password))
+    private val observer = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, contractDb.username, contractDb.password))
 
     fun provisionAndMigrate() {
-        DpAdminCli.migrateWithSplitLogins(db)
-        migrateBusiness(db)
+        DpAdminCli.migrateWithSplitLogins(contractDb)
+        migrateBusiness(contractDb)
     }
 
     fun migrateBusiness(targetDb: SharedE2e.SharedPostgresRef) {
@@ -74,7 +74,7 @@ internal class BusinessMetadataContractHarness(
     fun openReplica(
         poolSize: Int = 4,
         controlled: ContractControlledAuthority = ContractControlledAuthority(),
-    ): BusinessContractReplica = BusinessContractReplica(db, digests, poolSize, controlled)
+    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled)
 
     /** Runs [block] with two independent replicas of one deployment. */
     fun <T> onTwoReplicas(block: (BusinessContractReplica, BusinessContractReplica) -> T): T {
@@ -93,7 +93,7 @@ internal class BusinessMetadataContractHarness(
         first: () -> A,
         second: () -> B,
     ): Pair<A, B> =
-        DriverManager.getConnection(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password).use { holder ->
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
             holder.autoCommit = false
             check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
             val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
@@ -170,16 +170,16 @@ internal class BusinessMetadataContractHarness(
     /** Writes the whole database to a file inside the PostgreSQL container, as an operator's backup would. */
     fun checkpoint(): String {
         val file = "/tmp/${databaseName()}.dump"
-        inContainer("pg_dump", "-U", db.username, "-Fc", "-f", file, databaseName())
+        inContainer("pg_dump", "-U", contractDb.username, "-Fc", "-f", file, databaseName())
         return file
     }
 
     /** Drops the database and creates it again from [checkpoint]. Every replica must be closed. */
     fun restore(checkpoint: String) {
-        inContainer("pg_restore", "-U", db.username, "--clean", "--if-exists", "--create", "-d", "postgres", checkpoint)
+        inContainer("pg_restore", "-U", contractDb.username, "--clean", "--if-exists", "--create", "-d", "postgres", checkpoint)
     }
 
-    private fun databaseName(): String = db.jdbcUrl.substringAfterLast('/').substringBefore('?')
+    private fun databaseName(): String = contractDb.jdbcUrl.substringAfterLast('/').substringBefore('?')
 
     private fun inContainer(vararg command: String) {
         val result = SharedE2e.postgres.execInContainer(*command)
