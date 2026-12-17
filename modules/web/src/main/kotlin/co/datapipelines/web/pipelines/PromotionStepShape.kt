@@ -42,7 +42,6 @@ object PromotionStepShape {
         val ids: List<String> get() = entries.map { it.id }.distinct()
     }
 
-    const val REASON_RUN_ID_INVALID = "run_id_invalid"
     const val REASON_OPERATION_ID_INVALID = "operation_id_invalid"
     const val REASON_STEP_ID_INVALID = "step_id_invalid"
     const val REASON_DIGEST_INVALID = "digest_invalid"
@@ -50,7 +49,6 @@ object PromotionStepShape {
     const val REASON_NO_ENTRY = "no_entry"
     const val REASON_IDENTITY_MISSING = "identity_missing"
     const val REASON_VERSION_MISSING = "version_missing"
-    const val REASON_PINS_MISSING = "pins_missing"
     const val REASON_PINS_INVALID = "pins_invalid"
     const val REASON_OBJECTS_NOT_TIED = "objects_not_tied"
     const val REASON_VERSIONS_NOT_ASCENDING = "versions_not_ascending"
@@ -75,56 +73,6 @@ object PromotionStepShape {
             formatVersion = push.formatVersion,
             entries = entries,
         )
-    }
-
-    /** Validates an in-process [GenericPromotionStep] against [descriptor]. */
-    fun checkGeneric(
-        step: GenericPromotionStep,
-        descriptor: PromotableFamilyDescriptor,
-    ): List<String> {
-        val arm = descriptor.key.wire
-        val ids = step.entries.map { it.legacyId }.distinct()
-        val failure =
-            when {
-                !canonicalUuid(step.runId) -> malformed(REASON_RUN_ID_INVALID)
-                step.entries.isEmpty() -> malformed(REASON_NO_ENTRY)
-                else -> firstGenericEntryFailure(step, arm) ?: checkGenericOrdering(step, descriptor, arm, ids)
-            }
-        if (failure != null) throw failure
-        return ids
-    }
-
-    private fun checkGenericOrdering(
-        step: GenericPromotionStep,
-        descriptor: PromotableFamilyDescriptor,
-        arm: String,
-        ids: List<String>,
-    ): ApiException? {
-        val tied =
-            descriptor.groupingPolicy != GroupingPolicy.SINGLE_OBJECT &&
-                tied(step.family, step.entries.map { it.legacyId to it.version }.toSet(), step.entries.map { it.legacyId to it.pins })
-        if (ids.size > 1 && !tied) return malformed(REASON_OBJECTS_NOT_TIED, "family" to arm)
-        val ascending =
-            step.entries
-                .groupBy { it.legacyId }
-                .values
-                .all { it.zipWithNext().all { (a, b) -> a.version < b.version } }
-        return if (!ascending) malformed(REASON_VERSIONS_NOT_ASCENDING, "family" to arm) else null
-    }
-
-    private fun firstGenericEntryFailure(
-        step: GenericPromotionStep,
-        arm: String,
-    ): ApiException? {
-        step.entries.forEachIndexed { index, entry ->
-            if (entry.version < 1) return malformed(REASON_VERSION_MISSING, "family" to arm, "path" to "entries[$index].version")
-            val distinct = entry.pins.distinctBy { Triple(it.family, it.key, it.version) }.size
-            if (distinct != entry.pins.size) return malformed(REASON_PINS_INVALID, "family" to arm, "path" to "entries[$index].pins")
-            if (entry.formatVersion != step.formatVersion) {
-                return malformed(REASON_ENTRY_INVALID, "family" to arm, "path" to "entries[$index].format_version")
-            }
-        }
-        return null
     }
 
     /** True when [text] is the canonical text of a UUID (`UUID.fromString(x).toString() == x`). Never throws. */
@@ -267,23 +215,6 @@ object PromotionStepShape {
                 .forEach { edges.getOrPut(from) { HashSet() } += it.identity }
         }
         return keys.all { start -> reachGeneric(start, edges).containsAll(keys) }
-    }
-
-    /** Strong-connectivity tie rule over legacy single-string ids and [PlannedPin] rows. */
-    fun tied(
-        family: FamilyKey,
-        carried: Set<Pair<String, Int>>,
-        rows: List<Pair<String, List<PlannedPin>>>,
-    ): Boolean {
-        val ids = carried.map { it.first }.distinct()
-        if (ids.size < 2) return true
-        val edges = HashMap<String, MutableSet<String>>()
-        rows.forEach { (from, pins) ->
-            pins
-                .filter { it.family == family && (it.id to it.version) in carried && it.id != from }
-                .forEach { edges.getOrPut(from) { HashSet() } += it.id }
-        }
-        return ids.all { start -> reachGeneric(start, edges).containsAll(ids) }
     }
 
     private fun <K> reachGeneric(

@@ -228,6 +228,19 @@ class PromotionReceiveStepShapeTest {
             .shouldAnswer(STEP_MALFORMED, 400, PromotionStepShape.REASON_IDENTITY_MISSING)
     }
 
+    @Test
+    fun `an entry without pins or with a null one is the strict binder's refusal, so no step reason names it`() {
+        listOf<(ObjectNode) -> Unit>({ it.remove("pins") }, { it.putNull("pins") }).forEach { spoil ->
+            val body = PromotionWireParser.EXACT_STRICT_MAPPER.readTree(PromotionWireParser.writePushBytes(push())) as ObjectNode
+            spoil(body["entries"][0] as ObjectNode)
+
+            val refusal = shouldThrow<ApiException> { PromotionWireParser.parsePushObject(body) }
+
+            refusal.code shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+            refusal.details["path"] shouldBe "entries[0].pins"
+        }
+    }
+
     private companion object {
         val WORKSPACE_ID: UUID = UUID.fromString("00000000-0000-4000-8000-000000000100")
         const val OP_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"

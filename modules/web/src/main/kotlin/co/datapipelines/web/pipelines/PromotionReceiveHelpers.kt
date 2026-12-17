@@ -205,11 +205,8 @@ internal object PromotionReceiveHelpers {
         result: StructuralPinResult,
     ): ApiException =
         when (result) {
-            is StructuralPinResult.Missing -> {
-                PromotionStepShape.malformed(PromotionStepShape.REASON_PINS_MISSING, "family" to family.wire, "version" to entry.version)
-            }
-
-            is StructuralPinResult.Mismatch -> {
+            // An entry without `pins` never gets here: the strict binder refused the body.
+            is StructuralPinResult.Missing, is StructuralPinResult.Mismatch -> {
                 PromotionStepShape.malformed(PromotionStepShape.REASON_PINS_MISMATCH, "family" to family.wire, "version" to entry.version)
             }
 

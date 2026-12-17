@@ -286,6 +286,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.ui.ScriptVocabularyGuardTest"  # 
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.ChartInteractionsLoadOrderTest"  # walks the tree (git ls-files)
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.ClientLibraryTest"  # reads modules/js-rendered (the engine's LOAD-ORDER.txt and files, to build the expected client library)
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.ScopedStylesheetSheetsTest"  # reads modules/mcp-server/src/main/resources/skill/dashboards-embedding.md (the skill's sentence 6 names the names the scoped stylesheet defines for the whole page)
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionStepReasonsDocTest"  # reads docs/pipeline-contract.md and docs/rest-api.md (#1291: the push's step_malformed reasons and JSON examples)
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.UiScreensTransportVocabularyTest"  # inventory 995: reads docs/ui-screens.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.WebsiteFactsGuardTest"  # inventory 995: reads scripts/sample-data-trade/content/examples.json scripts/sample-data/content/examples-lake.json
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteDemoDataGuardsTest"  # inventory 995: reads deploy/env/defaults.env

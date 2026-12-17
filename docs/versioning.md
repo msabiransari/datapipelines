@@ -1,9 +1,9 @@
 # Versioning: Draft, Release, Promotion
 
-**Status:** v1.50 — #1234: a dashboard's end-user lookup in an import and in a promotion (§9.2, §10.4, §10.5). v1.49 — #1133: dashboard lookups protect their exact template pin and named datasource (§3.5.3). v1.48 — #1158: a pipeline's name cannot be changed — a draft write or a release that names another name is refused (§3.7). v1.47 — #792: the sender asks the target which lake table names it can serve, before the first push (§10.5). v1.46 — APIs are promotion rows at level 2, with the same version numbers on every server (§10.2). v1.45 — #523: the planning deadline is cooperative; its allowances are not a time bound (§10.4). v1.44 — #523: one listing rule for the five families by N and T (R2a), promotion as steps — one object (or one group) per push, each saved in its own transaction, what was saved stays — and the pointer rule (§10.2–§10.5). v1.43 — #791 refuses a bare lake table name the receiver cannot resolve and reports a different resolution (§10.5). v1.42 — #1153 keeps API keys and bindings local during promotion (§10.2). v1.41 — #1152 covers onward promotion from a receiver with authoring disabled (§10.1). v1.40 — #876: the bare legacy release alias is refused `428 <family>.release.plan_required`; every release dialog renders and posts the release plan (§5.3). v1.39 — #877: a template importing a library protects it like any other pinner, and the `template.in_use` echo narrows by the caller's view on every surface; every reverse arrow reads one inverse definition, with the adoption table and its exceptions (§3.5.3). v1.38 — #894: a template the API release cascades names the API in its audit row (§5.3). v1.37 — #786 (U2): schedules pin an exact pipeline version and no longer follow the pointer (§3.4, the NULL pointer, the edge list, the pin table). v1.36 — #786 (U1): published APIs pin an exact pipeline version and no longer follow the pipeline's pointer (§3.4, §3.5.3, §7, §7.2, §10.2). v1.35 — #841 (G0): §5.3's workspace writer guard is one class of the metadata writer protocol; `lock-wait-seconds` is one cumulative budget per write. v1.34 — #778: the receiver refuses a promotion batch that reads a lake table its registry does not hold, after landing, inside the batch transaction (§10.5). v1.33 — #737: a parameter-set restore tells `template_not_found` from `template_version_not_found` by the template entity row, as a pipeline restore does since #733 (§3.5.3). v1.32 — #575: all five wire inventory arms require a RELEASED current pointer (§10.2). v1.31 — #733: a pipeline restore tells `template_not_found` from `template_version_not_found` by the template entity row, not a version-1 probe (§3.5.3). v1.30 — #517: a release takes its whole dependency closure, flips consented dependency drafts in one transaction with strict audit, and every pin-affecting write takes the workspace writer guard (§5.3, §3.5, §10.4); a pipeline or parameter-set restore re-judges its outbound pins (§3.5.3). v1.29 — #563: an object whose current pointer names a DRAFT is not promotable and is invisible to a promoter whatever releases it holds (§10.2, §3.4). v1.28 — #459: draft authoring may pin DRAFT or RELEASED children (D58, §3); #462: both pipeline draft purges refuse named parent/dashboard pins before destructive writes. #328: the release flip records the caller output (§5.3). #349: the UI workspace row states the in-page version switch (§7.2); #344: the push closure is read at the pinned versions without the promoter lens (§10.4); #332: the three families audit every lifecycle verb (§7's blanket sentence); #348: §7.2's table disambiguates the REST `GET /api/v1/pipelines/{id}` from the UI read workspace `GET /pipelines/{id}`; #10 L1c-c: the count ceiling stated as aggregate; the receive's refused-dashboard rollback witnessed (§10.4); #320: the reverse arrows into other families (§3.5.3); #10: visualizations and dashboards join the lifecycle table (§3.5)
+**Status:** v1.51 — #1291: one promotion wire, envelope v1 (§10.2–§10.5). v1.50 — #1234: a dashboard's end-user lookup in an import and in a promotion (§9.2, §10.4, §10.5). v1.49 — #1133: dashboard lookups protect their exact template pin and named datasource (§3.5.3). v1.48 — #1158: a pipeline's name cannot be changed — a draft write or a release that names another name is refused (§3.7). v1.47 — #792: the sender asks the target which lake table names it can serve, before the first push (§10.5). v1.46 — APIs are promotion rows at level 2, with the same version numbers on every server (§10.2). v1.45 — #523: the planning deadline is cooperative; its allowances are not a time bound (§10.4). v1.44 — #523: one listing rule for the five families by N and T (R2a), promotion as steps — one object (or one group) per push, each saved in its own transaction, what was saved stays — and the pointer rule (§10.2–§10.5). v1.43 — #791 refuses a bare lake table name the receiver cannot resolve and reports a different resolution (§10.5). v1.42 — #1153 keeps API keys and bindings local during promotion (§10.2). v1.41 — #1152 covers onward promotion from a receiver with authoring disabled (§10.1). v1.40 — #876: the bare legacy release alias is refused `428 <family>.release.plan_required`; every release dialog renders and posts the release plan (§5.3). v1.39 — #877: a template importing a library protects it like any other pinner, and the `template.in_use` echo narrows by the caller's view on every surface; every reverse arrow reads one inverse definition, with the adoption table and its exceptions (§3.5.3). v1.38 — #894: a template the API release cascades names the API in its audit row (§5.3). v1.37 — #786 (U2): schedules pin an exact pipeline version and no longer follow the pointer (§3.4, the NULL pointer, the edge list, the pin table). v1.36 — #786 (U1): published APIs pin an exact pipeline version and no longer follow the pipeline's pointer (§3.4, §3.5.3, §7, §7.2, §10.2). v1.35 — #841 (G0): §5.3's workspace writer guard is one class of the metadata writer protocol; `lock-wait-seconds` is one cumulative budget per write. v1.34 — #778: the receiver refuses a promotion batch that reads a lake table its registry does not hold, after landing, inside the batch transaction (§10.5). v1.33 — #737: a parameter-set restore tells `template_not_found` from `template_version_not_found` by the template entity row, as a pipeline restore does since #733 (§3.5.3). v1.32 — #575: all five wire inventory arms require a RELEASED current pointer (§10.2). v1.31 — #733: a pipeline restore tells `template_not_found` from `template_version_not_found` by the template entity row, not a version-1 probe (§3.5.3). v1.30 — #517: a release takes its whole dependency closure, flips consented dependency drafts in one transaction with strict audit, and every pin-affecting write takes the workspace writer guard (§5.3, §3.5, §10.4); a pipeline or parameter-set restore re-judges its outbound pins (§3.5.3). v1.29 — #563: an object whose current pointer names a DRAFT is not promotable and is invisible to a promoter whatever releases it holds (§10.2, §3.4). v1.28 — #459: draft authoring may pin DRAFT or RELEASED children (D58, §3); #462: both pipeline draft purges refuse named parent/dashboard pins before destructive writes. #328: the release flip records the caller output (§5.3). #349: the UI workspace row states the in-page version switch (§7.2); #344: the push closure is read at the pinned versions without the promoter lens (§10.4); #332: the three families audit every lifecycle verb (§7's blanket sentence); #348: §7.2's table disambiguates the REST `GET /api/v1/pipelines/{id}` from the UI read workspace `GET /pipelines/{id}`; #10 L1c-c: the count ceiling stated as aggregate; the receive's refused-dashboard rollback witnessed (§10.4); #320: the reverse arrows into other families (§3.5.3); #10: visualizations and dashboards join the lifecycle table (§3.5)
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Contract](pipeline-contract.md) (§13 error catalog, §17 persistence), [Templates](templates.md), [Metadata DB](metadata-db.md) (§4.4/§4.5/§4.8/§4.9 — DDL authority), [REST API](rest-api.md), [Pipeline Editor UI](pipeline-editor.md)
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-17
 
 ---
 
@@ -1334,7 +1334,7 @@ The wire inventory ([REST API §18.1](rest-api.md#181-promotion-inventory)) obey
 
 **APIs (#786, #1153, #523).** No key binding or grant travels (#1153): who may call an API is
 decided on each server, by its own bindings ([REST API §18.2](rest-api.md#182-promotion-push)).
-At promotion level 2 an API is promoted as its OWN row, by the same rule as the five families (N > T,
+An API is promoted as its OWN row, by the same rule as the five families (N > T,
 T matched by the route's `path` and `method`), in a step of its own: every server stores the SAME
 version numbers. A pipeline brings no API: an API whose pinned pipeline release the target lacks
 sends that release first, as the walk sends any pin. The step checks three things (R8): the body hash
@@ -1344,8 +1344,8 @@ target's bounds — never clamped. It never changes a route's `enabled` flag or 
 existing route with a pointer keeps it, and one without a pointer is pointed at the highest release
 the step added. A number the target holds with another body is
 `endpoint.version.conflict` (`version_taken`), and the message names the two ways on: publish the API
-at a new path, or rebuild the target empty (O11). Against a level-1 target no API is listed, and a
-ticked one is refused with `pipeline.promotion.steps_unsupported`.
+at a new path, or rebuild the target empty (O11). A route whose method or body mode the target does
+not declare is refused with `pipeline.promotion.steps_unsupported` before it is sent.
 
 **The same rule is the promoter LENS (178, [Auth §11A.1](auth.md#11a1-the-404-rule)).** A
 promoter sees, on EVERY read surface — lists, levels, counts, search, gets, the editor source,
@@ -1356,26 +1356,30 @@ inventory), so they cannot disagree. A hidden object answers a promoter exactly 
 one, and a visible object's pending DRAFT is invisible as well — the working version a promoter
 reads (§7) is the current release, never the draft — on every read that resolves version
 content, the node SQL, the checks and the used-by pins included (178b); when the target cannot
-be read, or is older than this server (it reports no `promotion_steps`), the lens shows NOTHING
+be read, or does not speak envelope v1 (its inventory reports no `envelope_version`), the lens shows NOTHING
 (fail closed) and the screens say why.
 
 ### 10.3 Server-side guards (independent of the UI)
 
 The UI rule is convenience; the server enforces the same constraints regardless of caller:
 
-1. A press is refused before anything is sent when the target reports no `promotion_steps`, or
-   a lower level than this sender needs → `pipeline.promotion.steps_unsupported`, whose message
-   says to upgrade the target.
+1. A press is refused before anything is sent when the target does not speak envelope v1, or does
+   not declare a family, a payload format or a capability the press needs →
+   `pipeline.promotion.steps_unsupported`, whose message says to upgrade the target.
 2. The sender refuses a ticked object whose current version is not RELEASED →
    `pipeline.promotion.not_released`, and one whose newest RELEASED number is not greater than
    T, the newest one the target stores → `pipeline.promotion.not_newer`. Both are judged by §10.2's
    rows over the FRESH inventory of the press.
-3. Planning has two limits: past `max-plan-versions` distinct releases, or at planning's first
+3. The plan has two limits: past `max-plan-versions` distinct releases, or at planning's first
    read of its clock after the `plan-deadline-seconds` deadline has passed, the press is refused
    `pipeline.promotion.plan_limit_exceeded`, with nothing sent. The deadline is cooperative: what
    is in flight when it passes finishes first, so the refusal can come later than the deadline by
    those named allowances, which are not a time bound
-   ([Configuration §3.19](configuration.md#319-deployment)).
+   ([Configuration §3.19](configuration.md#319-deployment)). Each planned step has bounds of its own,
+   checked by the same refusal before the first push and before anything is recorded (#1291): the
+   step in the form its digest is taken over may not be larger than this server's
+   `datapipelines.web.max-request-bytes`, nested too deeply, or hold a value that form cannot
+   carry. The plan as a whole has no byte limit.
 4. Every planned release's tree is read at its exact pinned versions. What would refuse at the
    target is refused here first, all of it at once, before any push: a pinned release that is not
    RELEASED, a pinned object missing, a cycle between exact releases, releases that cannot be put
@@ -1383,9 +1387,9 @@ The UI rule is convenience; the server enforces the same constraints regardless 
    a name another object already holds on the target (`pipeline.promotion.name_held`) and a pin
    name the target would read as another object (`pipeline.promotion.pin_name_unknown`).
 5. The receiver enforces §9.2's import table — conflict, idempotency, hash recompute — for every
-   release of a step, and refuses a step that is not one object (or one group, §10.4) in one arm
-   (`pipeline.promotion.step_malformed`) and a body from an older sender that carries no `run_id`
-   (`pipeline.promotion.sender_outdated`).
+   release of a step, and refuses a step that is not one object (or one group, §10.4) of one family
+   (`pipeline.promotion.step_malformed`) and a body from an older sender, which has no
+   `envelope_version` (`pipeline.promotion.sender_outdated`).
 
 Both ends guard; a client bug cannot smuggle a draft or a stale version through.
 
@@ -1538,6 +1542,9 @@ registered extension family) without family-name branches in the shared transpor
 - **Human retry and reconciliation.** Unfinished operations persist in `promotion_send` across
   reloads and restarts. On an uncertain step, the sender first queries scoped uncached
   `GET /promotion/inventory?workspace=...&operation_id=...&step_id=...` for the peer's own receipt;
+  a step stays uncertain until the target itself has answered for it: a refused or unreachable resend
+  does not end it. Before a resend the sender checks again what the target declares and what it
+  stores of the step's pins;
   when no receipt exists and source or prerequisite rechecks fail, the sender issues locked
   `reconcile_only: true` settlement on `POST /promotion/push`, which returns the winning receipt if
   the step committed or atomically records terminal `stopped_step` so a late data push is refused
@@ -1548,7 +1555,13 @@ registered extension family) without family-name branches in the shared transpor
   land in `promotion_staged_version` instead of runtime version tables. Staged versions never
   resolve on ordinary execution, render, lookup, API serve, MCP, or switch paths, and reserve their
   identity, name, version, and route under the same writer locks across local save, import, restore,
-  and switch. Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
+  and switch. A push of a number that is staged with another body is the family's conflict, whose
+  details name the staged row (REST §18.2). Deciding what is exposed reads the target's schedules and
+  consumers under the writer guard and is bounded by
+  `datapipelines.release.dependencies.metadata-timeout-seconds`: past it the step is refused with
+  `503 <family>.release.metadata_unavailable`, nothing is written, and the same step can be sent
+  again. A staged pipeline or parameter set is checked against this target's lake tables (§10.5) like
+  one that lands. Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
   read staged versions while transferring zero local grants or authority.
 
 ---
@@ -1841,6 +1854,7 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-17 | v1.51 | 1291 (#1291, P01b promotion transport) | **§10.2, §10.3:** one wire, envelope v1 — a target that does not speak it lists nothing and takes no press; the two promotion levels are retired. **§10.3** item 3: the bounds of one step, beside the plan's two limits. **§10.5** (the #1291 block): an uncertain step stays so until the target answers for it, what is checked again before a resend, the bound on the receiver's exposure read, the conflict with a staged release, and the lake check of a staged one. |
 | 2026-12-10 | v1.50 | #1234 | §9.2: the templates a dashboard's export brings follow the import table and land with it. §10.4: where a lookup's templates stand in the order, and the two-release step saved whole or not at all. §10.5: the lookup's datasource is a prerequisite of the press. |
 | 2026-12-09 | v1.49 | #1133 | §3.5.3 lists both dashboard lookup references and the operations each protects. |
 | 2026-12-05 | v1.48 | #1158 a pipeline's name cannot be changed | **§3.7:** a pipeline is never renamed — a draft write whose body names another name is refused (`pipeline.validation.name_invalid`, reason `immutable`), and so is a release of a draft that carries one, before its checks and again under its writer guard; the draft-write-time `duplicate_name` check is gone; `display_name` and `description` still ride the release; an import is unchanged. §6's template paragraph, §12.1's error-handling row and §15 decision 1 (amended) follow. |

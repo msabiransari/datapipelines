@@ -303,7 +303,7 @@ object PromotionPinResolver {
 
     /**
      * Structural body-vs-wire check executed BEFORE writes (`400 pipeline.promotion.step_malformed`):
-     * - `wirePins == null` -> `pins_missing`
+     * - `wirePins == null` -> [StructuralPinResult.Missing] (no wire body reaches it: the receiver's strict binder refuses one)
      * - Disallowed target family via [PromotableFamilyRegistry.validatePin] -> `pins_mismatch`
      * - Duplicate `(family, identity, version)` in [wirePins] -> `pins_mismatch`
      * - Count mismatch vs deduplicated [declaredPins] or `(family, version)` multiset mismatch -> `pins_mismatch`

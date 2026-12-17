@@ -85,7 +85,7 @@ import java.util.UUID
  * - Pure body-derived `declaredPins` with zero repository queries
  * - Unified promotion-only [RegistryPromotionPinView] + [LayeredPromotionPinView] over eligible, staged-only, and
  *   same-step tied `[B1, A1, B2]` entries (rejecting `DRAFT`/`DISCARDED`)
- * - Structural `400 pins_missing` / `pins_mismatch`, locked missing dependency, `409 pin_identity_mismatch`,
+ * - Structural `400 pins_mismatch`, locked missing dependency, `409 pin_identity_mismatch`,
  *   `409 <family>.version_conflict`, and A4 rule 3 staged-only propagation.
  */
 class PromotionPinResolutionContractTest {
