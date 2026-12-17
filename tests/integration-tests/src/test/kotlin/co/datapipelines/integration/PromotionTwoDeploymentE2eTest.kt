@@ -163,8 +163,12 @@ class PromotionTwoDeploymentE2eTest {
         // against a deployment that DOES accept the credential, so the refusal is the
         // authoring guard and not the credential gate: uat's key is presented to a dev
         // configured, for this one probe, to accept it.
-        val response =
-            pushTo(portDevReceiver, key = SERVER_KEY, body = """{"source_env":"uat","key_fingerprint":"none","workspace":"$WORKSPACE"}""")
+        val opId = UUID.randomUUID().toString()
+        val zeroHash = "0".repeat(64)
+        val probeBody =
+            """{"envelope_version":1,"reconcile_only":true,"workspace":"$WORKSPACE","source_env":"uat",""" +
+                """"operation_id":"$opId","step_id":1,"plan_sha256":"$zeroHash","payload_sha256":"$zeroHash"}"""
+        val response = pushTo(portDevReceiver, key = SERVER_KEY, body = probeBody)
 
         assertEquals(409, response.statusCode())
         assertEquals("pipeline.promotion.target_is_authoring", errorCodeOf(response))
