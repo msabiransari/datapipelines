@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.87 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.89 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-17
 
 ---
 
@@ -3891,6 +3891,8 @@ DROP TABLE public.promotion_send;
 DELETE FROM public.flyway_schema_history WHERE version = '76';
 ```
 
+5. **Apply every later revocation again before anything opens.** A checkpoint holds each authority as it was when the checkpoint was taken, so an API key or membership revoked after it works again on the restored copy. List what was revoked since the checkpoint from the database being replaced, while it can still be read, revoke the same rows on the restored one, and only then start the older binary.
+
 ---
 
 ## 8. Operational Jobs
@@ -4078,6 +4080,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |
 | 2026-12-17 | v1.88 | V76 (#1291, P01b promotion transport) | **V76.** New **§4.81 `promotion_send`**, **§4.82 `promotion_receive`**, **§4.83 `promotion_receipt`** and **§4.84 `promotion_staged_version`** in `public` under V70's DML grants (no triggers; no lifecycle status CHECK on `promotion_staged_version`): durable sender operation/submission state, peer-bound receiver operation and terminal settlement markers, immutable per-step receipt bytes, and inert staged portable versions separate from ordinary runtime tables. §5 nine index rows, §5A (`environment-local` for all four) and **§7.14** rollback added. |
 | 2026-12-16 | v1.87 | V75 (#1289, R02b result recovery) | **V75.** New **§4.75 `result_restore_state`**, **§4.76 `result_fill_heads`**, **§4.77 `result_fill_attempts`**, **§4.78 `result_waiters`**, **§4.79 `result_purge_targets`** and **§4.80 `result_purge_markers`** in `public` under V70's DML grants (no triggers): the restore epoch shared results are trusted under, one active computation per result with its lease, fixed deadline and single retry, an execution's assignment, and removals that outlive the bytes. Waiter assignments include `min_eviction_generation BIGINT NOT NULL` with `chk_result_waiters_generation` to enforce the generation floor in binding and recovery. Partial unique index on the active attempt; `ON DELETE RESTRICT` to attempts, `CASCADE` from the execution. §3 ERD, §5 nineteen index rows, §5A (`environment-local` for all six), §8.1 retention and recovery steps and **§7.13** rollback added. |
 | 2026-12-15 | v1.86 | V74 (#1288, R02a result references) | **V74.** New **§4.74 `execution_result_references`** in `public` under V70's DML grants (no triggers): the stored content an execution's caller result is, its access and route pins and its fixed expiry; locator-grammar, kind, audience, version, non-blank and object-shape CHECKs; `ON DELETE CASCADE` from the execution. §4.6 gains **`result_reference_required`** (default `FALSE` for every existing row). §3 ERD, §5 two index rows, §5A (`environment-local`), §8.1's binding step and **§7.12** rollback added. |
