@@ -284,8 +284,72 @@ class IntegrationShardsTest {
         assertStrayClassRefused("MultiProbe")
     }
 
+    @Test
+    fun `spaced qualified annotations and unqualified annotation text in nested raw strings pass and fail both scanners`() {
+        val raw = "\"\"\""
+        val nestedUnqualifiedTest = "$raw\${$raw@Test$raw}$raw"
+        val nestedMultiDollarTest = "\$\$$raw\${@Test}$raw"
+        val nestedComment = "$raw\${$raw/*$raw}$raw"
+        write("co/x/ATest.kt", "package co.x\n\nclass ATest {\n    @Test fun a() {}\n}\n")
+        write("co/x/BTest.kt", "package co.x\n\nclass BTest {\n    @Test fun b() {}\n}\n")
+        write("co/x/CTest.kt", "package co.x\n\nclass CTest {\n    @Test fun c() {}\n}\n")
+        write(
+            "co/x/Helper.kt",
+            "package co.x\n\n" +
+                "class Helper {\n" +
+                "    val fixture = $nestedUnqualifiedTest\n" +
+                "    val multi = $nestedMultiDollarTest\n" +
+                "    @[Marker<org.junit.jupiter.api.Test>()] fun typedMarker() {}\n" +
+                "    fun run() { listOf(1).forEach Test@{ return@Test } }\n" +
+                "}\n",
+        )
+
+        assertEquals(emptyList<String>(), BalancedTestForks.unscannableSources(root))
+        assertEquals(emptyList<String>(), IntegrationShards.unshardableSources(root))
+        val shards = IntegrationShards.verifyPartition(root, minClasses = 3, shardCount = 3)
+        assertEquals(listOf(listOf("co.x.ATest"), listOf("co.x.BTest"), listOf("co.x.CTest")), shards)
+
+        val probes =
+            listOf(
+                "Probe" to
+                    "package co.x\n\nclass Probe {\n    val fixture = $nestedComment\n\n" +
+                    "    @org.junit.jupiter.api . Test\n    fun runs() {}\n}\n",
+                "SpacedParamProbe" to
+                    "package co.x\n\nclass SpacedParamProbe {\n" +
+                    "    @org . junit . jupiter . params .\n     ParameterizedTest\n    fun runs(v: String) {}\n}\n",
+                "CommentedApiProbe" to
+                    "package co.x\n\nclass/*c*/CommentedApiProbe {\n" +
+                    "    @org/*c*/.junit.jupiter.api./*c*/Test\n    fun runs() {}\n}\n",
+                "BracketProbe" to
+                    "package co.x\n\nclass BracketProbe {\n" +
+                    "    @[Suppress(\"x\") org.junit.jupiter.api . Test]\n    fun runs() {}\n}\n",
+                "BacktickProbe" to
+                    "package co.x\n\nclass `BacktickProbe` {\n" +
+                    "    @org.junit.jupiter.api . `Test`\n    fun runs() {}\n}\n",
+                "AliasProbe" to
+                    "package co.x\n\nimport org.junit.jupiter.api . Test as JunitCase\n\n" +
+                    "class AliasProbe {\n    @JunitCase\n    fun runs() {}\n}\n",
+                "LambdaCtorProbe" to
+                    "package co.x\n\nclass LambdaCtorProbe(val f: () -> Unit = {}) {\n" +
+                    "    @get:[org.junit.jupiter.api . Test]\n    fun runs() {}\n}\n",
+            )
+        for ((className, body) in probes) {
+            write("co/x/$className.kt", body)
+            assertStrayClassRefusedByBothScanners(className)
+            assertTrue(root.resolve("co/x/$className.kt").delete())
+        }
+    }
+
     private fun assertStrayClassRefused(className: String) {
         val finding = "co/x/$className.kt: concrete class $className declares JUnit tests outside a *Test.kt file"
+        assertEquals(listOf(finding), IntegrationShards.unshardableSources(root))
+        val error = assertThrows<GradleException> { IntegrationShards.verifyPartition(root, minClasses = 3, shardCount = 3) }
+        assertTrue(error.message.orEmpty().contains(finding), error.message)
+    }
+
+    private fun assertStrayClassRefusedByBothScanners(className: String) {
+        val finding = "co/x/$className.kt: concrete class $className declares JUnit tests outside a *Test.kt file"
+        assertEquals(listOf(finding), BalancedTestForks.unscannableSources(root))
         assertEquals(listOf(finding), IntegrationShards.unshardableSources(root))
         val error = assertThrows<GradleException> { IntegrationShards.verifyPartition(root, minClasses = 3, shardCount = 3) }
         assertTrue(error.message.orEmpty().contains(finding), error.message)

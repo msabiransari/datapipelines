@@ -71,7 +71,8 @@ object IntegrationShards {
      * in concrete classes outside a matching `*Test.kt` file or in non-`inner` nested classes.
      */
     fun unshardableSources(sourceRoot: File): List<String> =
-        (BalancedTestForks.unscannableSources(sourceRoot) + KotlinTestClassScanner.scan(sourceRoot))
+        BalancedTestForks
+            .unscannableSources(sourceRoot)
             .distinct()
             .sorted()
 
@@ -274,303 +275,10 @@ object IntegrationShards {
     }
 }
 
-private object KotlinTestClassScanner {
-    private const val TEST_FILE_SUFFIX = "Test.kt"
+internal object KotlinSourceStripper {
     private const val TRIPLE_QUOTE_LEN = 3
 
-    private val JUNIT_TEST_ANNOTATION =
-        Regex(
-            """@(?:(?:org\.junit\.jupiter\.api\.)?(?:Test|RepeatedTest|TestFactory|TestTemplate)|""" +
-                """(?:org\.junit\.jupiter\.params\.)?ParameterizedTest)\b""",
-        )
-
-    private val CLASS_MODIFIERS =
-        setOf(
-            "public",
-            "internal",
-            "private",
-            "protected",
-            "open",
-            "abstract",
-            "final",
-            "sealed",
-            "data",
-            "value",
-            "inline",
-            "inner",
-            "enum",
-            "annotation",
-            "expect",
-            "actual",
-            "external",
-            "companion",
-        )
-
-    private val DECLARATION_BREAKERS =
-        setOf("fun", "val", "var", "interface", "object", "typealias", "package", "import")
-
-    private data class PendingClass(
-        val name: String,
-        val isAbstract: Boolean,
-        val isInner: Boolean,
-        val isTopLevel: Boolean,
-        val startBraceDepth: Int,
-        val startParenDepth: Int,
-    )
-
-    private data class ClassScope(
-        val name: String,
-        val isAbstract: Boolean,
-        val isInner: Boolean,
-        val isTopLevel: Boolean,
-        val parent: ClassScope?,
-        val bodyDepth: Int,
-        var hasTestAnnotation: Boolean = false,
-    )
-
-    private class ScanState {
-        var braceDepth = 0
-        var parenDepth = 0
-        val modifiers = mutableSetOf<String>()
-        var pending: PendingClass? = null
-        val stack = ArrayDeque<ClassScope>()
-        val completed = mutableListOf<ClassScope>()
-        var hasTestOutsideClass = false
-    }
-
-    fun scan(sourceRoot: File): List<String> =
-        sourceRoot
-            .walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .flatMap { file -> scanFile(sourceRoot, file) }
-            .toList()
-
-    private fun scanFile(
-        sourceRoot: File,
-        file: File,
-    ): List<String> {
-        val path = file.relativeTo(sourceRoot).invariantSeparatorsPath
-        val stripped = stripKotlinCode(file.readText())
-        val state = ScanState()
-        walkTokens(stripped, state)
-        while (state.stack.isNotEmpty()) {
-            state.completed += state.stack.removeLast()
-        }
-        return collectFindings(path, file, state)
-    }
-
-    private fun collectFindings(
-        path: String,
-        file: File,
-        state: ScanState,
-    ): List<String> {
-        val findings = mutableListOf<String>()
-        val isTestFile = file.name.endsWith(TEST_FILE_SUFFIX)
-        val concreteOwners =
-            state.completed
-                .filter { it.hasTestAnnotation }
-                .map(::owningNonInnerClass)
-                .filterNot { it.isAbstract }
-        for (owner in concreteOwners) {
-            if (!isTestFile) {
-                findings += "$path: concrete class ${owner.name} declares JUnit tests outside a *Test.kt file"
-            } else if (!owner.isTopLevel || owner.name != file.nameWithoutExtension) {
-                findings +=
-                    "$path: concrete class ${owner.name} declares JUnit tests in a file named for ${file.nameWithoutExtension}"
-            }
-        }
-        if (state.hasTestOutsideClass) {
-            findings += "$path: JUnit tests declared outside any class"
-        }
-        return findings
-    }
-
-    private fun owningNonInnerClass(scope: ClassScope): ClassScope {
-        var current = scope
-        while (current.isInner && current.parent != null) {
-            current = current.parent
-        }
-        return current
-    }
-
-    private fun walkTokens(
-        code: String,
-        state: ScanState,
-    ) {
-        var i = 0
-        val n = code.length
-        while (i < n) {
-            val ch = code[i]
-            i =
-                when {
-                    ch == '@' -> {
-                        handleAnnotation(code, i, state)
-                    }
-
-                    ch == '{' -> {
-                        handleOpenBrace(i, state)
-                    }
-
-                    ch == '}' -> {
-                        handleCloseBrace(i, state)
-                    }
-
-                    ch == '(' -> {
-                        state.parenDepth++
-                        i + 1
-                    }
-
-                    ch == ')' -> {
-                        state.parenDepth = (state.parenDepth - 1).coerceAtLeast(0)
-                        i + 1
-                    }
-
-                    isIdentStart(ch) -> {
-                        handleIdentifier(code, i, state)
-                    }
-
-                    ch.isWhitespace() -> {
-                        i + 1
-                    }
-
-                    else -> {
-                        state.modifiers.clear()
-                        i + 1
-                    }
-                }
-        }
-    }
-
-    private fun handleAnnotation(
-        code: String,
-        pos: Int,
-        state: ScanState,
-    ): Int {
-        val match = JUNIT_TEST_ANNOTATION.find(code, pos)
-        if (match != null && match.range.first == pos) {
-            val current = state.stack.lastOrNull()
-            if (current == null) {
-                state.hasTestOutsideClass = true
-            } else {
-                current.hasTestAnnotation = true
-            }
-            return match.range.last + 1
-        }
-        return pos + 1
-    }
-
-    private fun handleOpenBrace(
-        pos: Int,
-        state: ScanState,
-    ): Int {
-        state.braceDepth++
-        val pending = state.pending
-        if (pending != null &&
-            state.parenDepth == pending.startParenDepth &&
-            state.braceDepth == pending.startBraceDepth + 1
-        ) {
-            state.stack.addLast(
-                ClassScope(
-                    name = pending.name,
-                    isAbstract = pending.isAbstract,
-                    isInner = pending.isInner,
-                    isTopLevel = pending.isTopLevel,
-                    parent = state.stack.lastOrNull(),
-                    bodyDepth = state.braceDepth,
-                ),
-            )
-            state.pending = null
-        }
-        state.modifiers.clear()
-        return pos + 1
-    }
-
-    private fun handleCloseBrace(
-        pos: Int,
-        state: ScanState,
-    ): Int {
-        if (state.stack.isNotEmpty() && state.stack.last().bodyDepth == state.braceDepth) {
-            state.completed += state.stack.removeLast()
-        }
-        state.braceDepth = (state.braceDepth - 1).coerceAtLeast(0)
-        state.pending = null
-        state.modifiers.clear()
-        return pos + 1
-    }
-
-    private fun handleIdentifier(
-        code: String,
-        start: Int,
-        state: ScanState,
-    ): Int {
-        val end = scanIdentEnd(code, start)
-        val word = code.substring(start, end)
-        if (word == "class" && !isMemberOrClassLiteral(code, start)) {
-            return parseClassKeyword(code, end, state)
-        }
-        if (word in CLASS_MODIFIERS) {
-            state.modifiers.add(word)
-            return end
-        }
-        if (word in DECLARATION_BREAKERS && isAtPendingHeaderLevel(state)) {
-            state.pending = null
-        }
-        state.modifiers.clear()
-        return end
-    }
-
-    private fun parseClassKeyword(
-        code: String,
-        afterClass: Int,
-        state: ScanState,
-    ): Int {
-        var pos = afterClass
-        while (pos < code.length && code[pos].isWhitespace()) pos++
-        if (pos < code.length && isIdentStart(code[pos])) {
-            val nameEnd = scanIdentEnd(code, pos)
-            val name = code.substring(pos, nameEnd)
-            state.pending =
-                PendingClass(
-                    name = name,
-                    isAbstract = "abstract" in state.modifiers,
-                    isInner = "inner" in state.modifiers,
-                    isTopLevel = state.stack.isEmpty(),
-                    startBraceDepth = state.braceDepth,
-                    startParenDepth = state.parenDepth,
-                )
-            state.modifiers.clear()
-            return nameEnd
-        }
-        state.modifiers.clear()
-        return afterClass
-    }
-
-    private fun isMemberOrClassLiteral(
-        code: String,
-        pos: Int,
-    ): Boolean {
-        var back = pos - 1
-        while (back >= 0 && code[back].isWhitespace()) back--
-        return back >= 0 && (code[back] == '.' || code[back] == ':')
-    }
-
-    private fun isAtPendingHeaderLevel(state: ScanState): Boolean {
-        val pending = state.pending ?: return false
-        return state.braceDepth == pending.startBraceDepth && state.parenDepth == pending.startParenDepth
-    }
-
-    private fun isIdentStart(ch: Char): Boolean = ch == '_' || ch.isLetter()
-
-    private fun scanIdentEnd(
-        code: String,
-        start: Int,
-    ): Int {
-        var i = start + 1
-        while (i < code.length && (code[i] == '_' || code[i].isLetterOrDigit())) i++
-        return i
-    }
-
-    private fun stripKotlinCode(text: String): String {
+    fun stripKotlinCode(text: String): String {
         val out = StringBuilder(text.length)
         var i = 0
         val n = text.length
@@ -642,6 +350,7 @@ private object KotlinTestClassScanner {
         n: Int,
         out: StringBuilder,
     ): Int {
+        out.append(' ')
         var i = start + 2
         var depth = 1
         while (i < n && depth > 0) {
@@ -805,7 +514,7 @@ private object KotlinTestClassScanner {
         var i = start + 1
         while (i < n) {
             when (text[i]) {
-                '\\' -> i += 2
+                '\\' -> i = if (i + 1 < n && text[i + 1] != '\n') i + 2 else i + 1
                 '\'' -> return i + 1
                 '\n' -> return i
                 else -> i++
@@ -820,14 +529,587 @@ private object KotlinTestClassScanner {
         n: Int,
         out: StringBuilder,
     ): Int {
-        out.append("`id`")
         var i = start + 1
         while (i < n) {
-            if (text[i] == '`') return i + 1
-            if (text[i] == '\n') return i
+            if (text[i] == '`') {
+                out.append(text, start, i + 1)
+                return i + 1
+            }
+            if (text[i] == '\n') {
+                out.append(text, start, i)
+                return i
+            }
             i++
         }
+        out.append(text, start, n)
         return n
+    }
+}
+
+internal object KotlinTestClassScanner {
+    private const val TEST_FILE_SUFFIX = "Test.kt"
+
+    private val QUALIFIED_JUNIT_ANNOTATIONS =
+        setOf(
+            "org.junit.jupiter.api.Test",
+            "org.junit.jupiter.api.RepeatedTest",
+            "org.junit.jupiter.api.TestFactory",
+            "org.junit.jupiter.api.TestTemplate",
+            "org.junit.jupiter.params.ParameterizedTest",
+        )
+
+    private val DEFAULT_JUNIT_ANNOTATIONS =
+        QUALIFIED_JUNIT_ANNOTATIONS +
+            setOf(
+                "Test",
+                "RepeatedTest",
+                "TestFactory",
+                "TestTemplate",
+                "ParameterizedTest",
+            )
+
+    private val USE_SITE_TARGETS =
+        setOf("field", "property", "get", "set", "receiver", "param", "setparam", "delegate", "all")
+
+    private val CLASS_MODIFIERS =
+        setOf(
+            "public",
+            "internal",
+            "private",
+            "protected",
+            "open",
+            "abstract",
+            "final",
+            "sealed",
+            "data",
+            "value",
+            "inline",
+            "inner",
+            "enum",
+            "annotation",
+            "expect",
+            "actual",
+            "external",
+            "companion",
+        )
+
+    private val DECLARATION_BREAKERS =
+        setOf("fun", "val", "var", "interface", "object", "typealias", "package", "import")
+
+    private data class IdentToken(
+        val name: String,
+        val end: Int,
+        val isBackticked: Boolean,
+    )
+
+    private data class PendingClass(
+        val name: String,
+        val isAbstract: Boolean,
+        val isInner: Boolean,
+        val isTopLevel: Boolean,
+        val startBraceDepth: Int,
+        val startParenDepth: Int,
+    )
+
+    private data class ClassScope(
+        val name: String,
+        val isAbstract: Boolean,
+        val isInner: Boolean,
+        val isTopLevel: Boolean,
+        val parent: ClassScope?,
+        val bodyDepth: Int,
+        var hasTestAnnotation: Boolean = false,
+    )
+
+    private class BracketCursor(
+        var bracketDepth: Int = 1,
+        var parenDepth: Int = 0,
+        var angleDepth: Int = 0,
+    ) {
+        fun atTopLevel(): Boolean = bracketDepth == 1 && parenDepth == 0 && angleDepth == 0
+    }
+
+    private class ScanState {
+        var braceDepth = 0
+        var parenDepth = 0
+        val modifiers = mutableSetOf<String>()
+        val testAnnotations = DEFAULT_JUNIT_ANNOTATIONS.toMutableSet()
+        var pending: PendingClass? = null
+        val stack = ArrayDeque<ClassScope>()
+        val completed = mutableListOf<ClassScope>()
+        var hasTestOutsideClass = false
+    }
+
+    fun scan(sourceRoot: File): List<String> =
+        sourceRoot
+            .walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file -> scanFile(sourceRoot, file) }
+            .toList()
+
+    private fun scanFile(
+        sourceRoot: File,
+        file: File,
+    ): List<String> {
+        val path = file.relativeTo(sourceRoot).invariantSeparatorsPath
+        val stripped = KotlinSourceStripper.stripKotlinCode(file.readText())
+        val state = ScanState()
+        walkTokens(stripped, state)
+        while (state.stack.isNotEmpty()) {
+            state.completed += state.stack.removeLast()
+        }
+        return collectFindings(path, file, state)
+    }
+
+    private fun collectFindings(
+        path: String,
+        file: File,
+        state: ScanState,
+    ): List<String> {
+        val findings = mutableListOf<String>()
+        val isTestFile = file.name.endsWith(TEST_FILE_SUFFIX)
+        val concreteOwners =
+            state.completed
+                .filter { it.hasTestAnnotation }
+                .map(::owningNonInnerClass)
+                .filterNot { it.isAbstract }
+                .distinct()
+        for (owner in concreteOwners) {
+            if (!isTestFile) {
+                findings += "$path: concrete class ${owner.name} declares JUnit tests outside a *Test.kt file"
+            } else if (!owner.isTopLevel || owner.name != file.nameWithoutExtension) {
+                findings +=
+                    "$path: concrete class ${owner.name} declares JUnit tests in a file named for ${file.nameWithoutExtension}"
+            }
+        }
+        val concreteOwnerSet = concreteOwners.toSet()
+        for (nested in state.completed) {
+            if (isUnscannableNestedTest(nested, concreteOwnerSet)) {
+                findings += "$path: nested class ${nested.name} is neither `inner` nor top-level"
+            }
+        }
+        if (state.hasTestOutsideClass) {
+            findings += "$path: JUnit tests declared outside any class"
+        }
+        return findings
+    }
+
+    private fun isUnscannableNestedTest(
+        nested: ClassScope,
+        concreteOwnerSet: Set<ClassScope>,
+    ): Boolean {
+        val isConcreteNested = nested.parent != null && !nested.isInner && !nested.isAbstract
+        return isConcreteNested && nested.name.endsWith("Test") && nested !in concreteOwnerSet
+    }
+
+    private fun owningNonInnerClass(scope: ClassScope): ClassScope {
+        var current = scope
+        while (current.isInner && current.parent != null) {
+            current = current.parent
+        }
+        return current
+    }
+
+    private fun walkTokens(
+        code: String,
+        state: ScanState,
+    ) {
+        var i = 0
+        val n = code.length
+        while (i < n) {
+            val ch = code[i]
+            i =
+                when {
+                    ch == '@' -> {
+                        handleAnnotation(code, i, state)
+                    }
+
+                    ch == '{' -> {
+                        handleOpenBrace(i, state)
+                    }
+
+                    ch == '}' -> {
+                        handleCloseBrace(i, state)
+                    }
+
+                    ch == '(' -> {
+                        state.parenDepth++
+                        i + 1
+                    }
+
+                    ch == ')' -> {
+                        state.parenDepth = (state.parenDepth - 1).coerceAtLeast(0)
+                        i + 1
+                    }
+
+                    ch == '`' || isIdentStart(ch) -> {
+                        handleIdentifier(code, i, state)
+                    }
+
+                    ch.isWhitespace() -> {
+                        i + 1
+                    }
+
+                    else -> {
+                        if (state.parenDepth == 0) state.modifiers.clear()
+                        i + 1
+                    }
+                }
+        }
+    }
+
+    private fun handleAnnotation(
+        code: String,
+        pos: Int,
+        state: ScanState,
+    ): Int {
+        if (pos > 0 && (isIdentPart(code[pos - 1]) || code[pos - 1] == '`')) return pos + 1
+        val targetStart = skipUseSiteTarget(code, skipWhitespace(code, pos + 1))
+        if (targetStart < code.length && code[targetStart] == '[') {
+            return handleBracketAnnotations(code, targetStart, state)
+        }
+        val qualified = readQualifiedName(code, targetStart) ?: return pos + 1
+        if (qualified.first in state.testAnnotations) {
+            markTestAnnotation(state)
+        }
+        return qualified.second
+    }
+
+    private fun skipUseSiteTarget(
+        code: String,
+        start: Int,
+    ): Int {
+        val tok = readIdent(code, start) ?: return start
+        val colonPos = if (!tok.isBackticked && tok.name in USE_SITE_TARGETS) skipWhitespace(code, tok.end) else -1
+        val isSingleColon =
+            colonPos in code.indices &&
+                code[colonPos] == ':' &&
+                (colonPos + 1 >= code.length || code[colonPos + 1] != ':')
+        return if (isSingleColon) skipWhitespace(code, colonPos + 1) else start
+    }
+
+    private fun handleBracketAnnotations(
+        code: String,
+        openBracket: Int,
+        state: ScanState,
+    ): Int {
+        val cursor = BracketCursor()
+        var i = openBracket + 1
+        while (i < code.length && cursor.bracketDepth > 0) {
+            i = advanceBracketToken(code, i, cursor, state)
+        }
+        return i
+    }
+
+    private fun advanceBracketToken(
+        code: String,
+        pos: Int,
+        cursor: BracketCursor,
+        state: ScanState,
+    ): Int {
+        val ch = code[pos]
+        if (updateBracketDepth(ch, cursor)) return pos + 1
+        return advanceBracketFallback(code, pos, ch, cursor, state)
+    }
+
+    private fun updateBracketDepth(
+        ch: Char,
+        cursor: BracketCursor,
+    ): Boolean =
+        when (ch) {
+            '[' -> {
+                cursor.bracketDepth++
+                true
+            }
+
+            ']' -> {
+                cursor.bracketDepth--
+                true
+            }
+
+            '(' -> {
+                cursor.parenDepth++
+                true
+            }
+
+            ')' -> {
+                cursor.parenDepth = (cursor.parenDepth - 1).coerceAtLeast(0)
+                true
+            }
+
+            '<' -> {
+                if (cursor.parenDepth == 0 && cursor.bracketDepth == 1) cursor.angleDepth++
+                true
+            }
+
+            '>' -> {
+                if (cursor.parenDepth == 0 && cursor.angleDepth > 0) cursor.angleDepth--
+                true
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    private fun advanceBracketFallback(
+        code: String,
+        pos: Int,
+        ch: Char,
+        cursor: BracketCursor,
+        state: ScanState,
+    ): Int =
+        when {
+            cursor.atTopLevel() && (ch == '`' || isIdentStart(ch)) -> readBracketEntry(code, pos, state)
+            ch == '`' -> readIdent(code, pos)?.end ?: (pos + 1)
+            else -> pos + 1
+        }
+
+    private fun readBracketEntry(
+        code: String,
+        pos: Int,
+        state: ScanState,
+    ): Int {
+        val qualified = readQualifiedName(code, pos) ?: return pos + 1
+        if (qualified.first in state.testAnnotations) {
+            markTestAnnotation(state)
+        }
+        return qualified.second
+    }
+
+    private fun markTestAnnotation(state: ScanState) {
+        val current = state.stack.lastOrNull()
+        if (current == null) {
+            state.hasTestOutsideClass = true
+        } else {
+            current.hasTestAnnotation = true
+        }
+    }
+
+    private fun handleOpenBrace(
+        pos: Int,
+        state: ScanState,
+    ): Int {
+        state.braceDepth++
+        val pending = state.pending
+        if (pending != null &&
+            state.parenDepth == pending.startParenDepth &&
+            state.braceDepth == pending.startBraceDepth + 1
+        ) {
+            state.stack.addLast(
+                ClassScope(
+                    name = pending.name,
+                    isAbstract = pending.isAbstract,
+                    isInner = pending.isInner,
+                    isTopLevel = pending.isTopLevel,
+                    parent = state.stack.lastOrNull(),
+                    bodyDepth = state.braceDepth,
+                ),
+            )
+            state.pending = null
+        }
+        state.modifiers.clear()
+        return pos + 1
+    }
+
+    private fun handleCloseBrace(
+        pos: Int,
+        state: ScanState,
+    ): Int {
+        if (state.stack.isNotEmpty() && state.stack.last().bodyDepth == state.braceDepth) {
+            state.completed += state.stack.removeLast()
+        }
+        state.braceDepth = (state.braceDepth - 1).coerceAtLeast(0)
+        val pending = state.pending
+        if (pending != null && shouldClearPending(state, pending)) {
+            state.pending = null
+        }
+        state.modifiers.clear()
+        return pos + 1
+    }
+
+    private fun shouldClearPending(
+        state: ScanState,
+        pending: PendingClass,
+    ): Boolean =
+        state.braceDepth < pending.startBraceDepth ||
+            (state.braceDepth == pending.startBraceDepth && state.parenDepth <= pending.startParenDepth)
+
+    private fun handleIdentifier(
+        code: String,
+        start: Int,
+        state: ScanState,
+    ): Int {
+        val tok = readIdent(code, start)
+        if (tok == null) {
+            if (state.parenDepth == 0) state.modifiers.clear()
+            return start + 1
+        }
+        if (tok.isBackticked) {
+            if (state.parenDepth == 0) state.modifiers.clear()
+            return tok.end
+        }
+        return handleKeywordOrWord(code, start, tok, state)
+    }
+
+    private fun handleKeywordOrWord(
+        code: String,
+        start: Int,
+        tok: IdentToken,
+        state: ScanState,
+    ): Int {
+        if (tok.name == "class" && !isMemberOrClassLiteral(code, start)) {
+            return parseClassKeyword(code, tok.end, state)
+        }
+        if (tok.name == "import" && !isMemberOrClassLiteral(code, start)) {
+            if (isAtPendingHeaderLevel(state)) state.pending = null
+            state.modifiers.clear()
+            return parseImportAlias(code, tok.end, state)
+        }
+        if (tok.name in CLASS_MODIFIERS) {
+            state.modifiers.add(tok.name)
+            return tok.end
+        }
+        if (tok.name in DECLARATION_BREAKERS) {
+            if (isAtPendingHeaderLevel(state)) state.pending = null
+            state.modifiers.clear()
+        } else if (state.parenDepth == 0) {
+            state.modifiers.clear()
+        }
+        return tok.end
+    }
+
+    private fun parseImportAlias(
+        code: String,
+        afterImport: Int,
+        state: ScanState,
+    ): Int {
+        val qStart = skipWhitespace(code, afterImport)
+        val qualified = readQualifiedName(code, qStart) ?: return afterImport
+        val asStart = skipWhitespace(code, qualified.second)
+        val asTok = readIdent(code, asStart)
+        if (asTok == null || asTok.isBackticked || asTok.name != "as") return qualified.second
+        val aliasStart = skipWhitespace(code, asTok.end)
+        val aliasTok = readIdent(code, aliasStart) ?: return asTok.end
+        if (qualified.first in QUALIFIED_JUNIT_ANNOTATIONS) {
+            state.testAnnotations.add(aliasTok.name)
+        }
+        return aliasTok.end
+    }
+
+    private fun parseClassKeyword(
+        code: String,
+        afterClass: Int,
+        state: ScanState,
+    ): Int {
+        val pos = skipWhitespace(code, afterClass)
+        val nameTok = readIdent(code, pos)
+        if (nameTok != null) {
+            state.pending =
+                PendingClass(
+                    name = nameTok.name,
+                    isAbstract = "abstract" in state.modifiers,
+                    isInner = "inner" in state.modifiers,
+                    isTopLevel = state.stack.isEmpty(),
+                    startBraceDepth = state.braceDepth,
+                    startParenDepth = state.parenDepth,
+                )
+            state.modifiers.clear()
+            return nameTok.end
+        }
+        state.modifiers.clear()
+        return afterClass
+    }
+
+    private fun isMemberOrClassLiteral(
+        code: String,
+        pos: Int,
+    ): Boolean {
+        var back = pos - 1
+        while (back >= 0 && code[back].isWhitespace()) back--
+        return back >= 0 && (code[back] == '.' || code[back] == ':')
+    }
+
+    private fun isAtPendingHeaderLevel(state: ScanState): Boolean {
+        val pending = state.pending ?: return false
+        return state.braceDepth == pending.startBraceDepth && state.parenDepth == pending.startParenDepth
+    }
+
+    private fun skipWhitespace(
+        code: String,
+        start: Int,
+    ): Int {
+        var i = start
+        while (i < code.length && code[i].isWhitespace()) i++
+        return i
+    }
+
+    private fun readIdent(
+        code: String,
+        pos: Int,
+    ): IdentToken? =
+        when {
+            pos >= code.length -> {
+                null
+            }
+
+            code[pos] == '`' -> {
+                var i = pos + 1
+                while (i < code.length && code[i] != '`' && code[i] != '\n') i++
+                if (i < code.length && code[i] == '`') {
+                    IdentToken(name = code.substring(pos + 1, i), end = i + 1, isBackticked = true)
+                } else {
+                    null
+                }
+            }
+
+            isIdentStart(code[pos]) -> {
+                val end = scanIdentEnd(code, pos)
+                IdentToken(name = code.substring(pos, end), end = end, isBackticked = false)
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun readQualifiedName(
+        code: String,
+        start: Int,
+    ): Pair<String, Int>? {
+        val first = readIdent(code, start) ?: return null
+        val parts = mutableListOf(first.name)
+        var end = first.end
+        var next = nextQualifiedSegment(code, end)
+        while (next != null) {
+            parts += next.name
+            end = next.end
+            next = nextQualifiedSegment(code, end)
+        }
+        return parts.joinToString(".") to end
+    }
+
+    private fun nextQualifiedSegment(
+        code: String,
+        end: Int,
+    ): IdentToken? {
+        val dotPos = skipWhitespace(code, end)
+        if (dotPos >= code.length || code[dotPos] != '.') return null
+        if (dotPos + 1 < code.length && code[dotPos + 1] == '.') return null
+        return readIdent(code, skipWhitespace(code, dotPos + 1))
+    }
+
+    private fun isIdentStart(ch: Char): Boolean = ch == '_' || ch.isLetter()
+
+    private fun isIdentPart(ch: Char): Boolean = ch == '_' || ch.isLetterOrDigit()
+
+    private fun scanIdentEnd(
+        code: String,
+        start: Int,
+    ): Int {
+        var i = start + 1
+        while (i < code.length && isIdentPart(code[i])) i++
+        return i
     }
 }
 

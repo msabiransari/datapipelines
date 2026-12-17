@@ -26,7 +26,6 @@ object BalancedTestForks {
     const val GROUP_MAP_FILE = "group-map.tsv"
     const val DEFAULT_FORK_EVERY = 64
     private const val SUPERCLASS_LOOKAHEAD = 200
-    private const val TRIPLE_QUOTE_LEN = 3
 
     /**
      * Source-derived shared-context grouping for one test class (#1259).
@@ -60,9 +59,6 @@ object BalancedTestForks {
     private val ANNOTATION_TPS = Regex("""@(?:org\.springframework\.test\.context\.)?TestPropertySource\b""")
     private val ANNOTATION_DIRTIES = Regex("""@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b""")
 
-    private val TEST_ANNOTATION = Regex("""@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b""")
-    private val NESTED_STATIC_TEST =
-        Regex("""^[ \t]+(?:(?:public|internal|open|final)\s+)*class\s+(\w+Test)\b""", RegexOption.MULTILINE)
     private val LINE = Regex("""(\d+(?:\.\d+)?) ([\w.]+)""")
 
     /** `<seconds> <class>` per line; blank lines and `#` comments are skipped, anything else is refused. */
@@ -84,16 +80,7 @@ object BalancedTestForks {
      */
     fun unscannableSources(sourceRoot: File): List<String> =
         BrowserShards.unshardableSources(sourceRoot) +
-            sourceRoot
-                .walkTopDown()
-                .filter { it.isFile && it.extension == "kt" }
-                .flatMap { file ->
-                    val text = file.readText()
-                    val path = file.relativeTo(sourceRoot).invariantSeparatorsPath
-                    val stray = !file.name.endsWith("Test.kt") && "abstract class" !in text && TEST_ANNOTATION.containsMatchIn(text)
-                    listOfNotNull("$path: JUnit tests outside a *Test.kt file".takeIf { stray }) +
-                        NESTED_STATIC_TEST.findAll(text).map { "$path: nested class ${it.groupValues[1]} is neither `inner` nor top-level" }
-                }.sorted()
+            KotlinTestClassScanner.scan(sourceRoot).sorted()
 
     /**
      * [names], each exactly once, ordered for `position % forks` dealing: longest class first, each to
@@ -163,7 +150,7 @@ object BalancedTestForks {
             .toList()
 
     private fun parseFileClasses(file: File): List<ParsedClass> {
-        val stripped = stripCommentsAndStrings(file.readText())
+        val stripped = KotlinSourceStripper.stripKotlinCode(file.readText())
         val pkg =
             PACKAGE_DECL
                 .find(stripped)
@@ -245,124 +232,6 @@ object BalancedTestForks {
             curr = curr.superSimple?.let { bySimple[it] }
         }
         return false
-    }
-
-    /** Strips Kotlin line/block comments and string literals while preserving line structure. */
-    private fun stripCommentsAndStrings(text: String): String {
-        val out = StringBuilder(text.length)
-        var i = 0
-        val n = text.length
-        while (i < n) {
-            i = advanceStripper(text, i, n, out)
-        }
-        return out.toString()
-    }
-
-    private fun advanceStripper(
-        text: String,
-        start: Int,
-        n: Int,
-        out: StringBuilder,
-    ): Int =
-        when {
-            text.startsWith("//", start) -> {
-                skipLineComment(text, start, n, out)
-            }
-
-            text.startsWith("/*", start) -> {
-                skipBlockComment(text, start, n, out)
-            }
-
-            text.startsWith("\"\"\"", start) -> {
-                skipTripleString(text, start, n, out)
-            }
-
-            text[start] == '"' -> {
-                skipDoubleString(text, start, n, out)
-            }
-
-            else -> {
-                out.append(text[start])
-                start + 1
-            }
-        }
-
-    private fun skipLineComment(
-        text: String,
-        start: Int,
-        n: Int,
-        out: StringBuilder,
-    ): Int {
-        var i = start + 2
-        while (i < n && text[i] != '\n') i++
-        if (i < n) {
-            out.append('\n')
-            i++
-        }
-        return i
-    }
-
-    private fun skipBlockComment(
-        text: String,
-        start: Int,
-        n: Int,
-        out: StringBuilder,
-    ): Int {
-        var i = start + 2
-        var depth = 1
-        while (i < n && depth > 0) {
-            when {
-                text.startsWith("/*", i) -> {
-                    depth++
-                    i += 2
-                }
-
-                text.startsWith("*/", i) -> {
-                    depth--
-                    i += 2
-                }
-
-                else -> {
-                    if (text[i] == '\n') out.append('\n')
-                    i++
-                }
-            }
-        }
-        return i
-    }
-
-    private fun skipTripleString(
-        text: String,
-        start: Int,
-        n: Int,
-        out: StringBuilder,
-    ): Int {
-        out.append("\"\"")
-        var i = start + TRIPLE_QUOTE_LEN
-        while (i < n) {
-            if (text.startsWith("\"\"\"", i)) return i + TRIPLE_QUOTE_LEN
-            if (text[i] == '\n') out.append('\n')
-            i++
-        }
-        return n
-    }
-
-    private fun skipDoubleString(
-        text: String,
-        start: Int,
-        n: Int,
-        out: StringBuilder,
-    ): Int {
-        out.append("\"\"")
-        var i = start + 1
-        while (i < n) {
-            when (text[i]) {
-                '\\' -> i += 2
-                '"' -> return i + 1
-                else -> i++
-            }
-        }
-        return n
     }
 
     private data class PackingUnit(

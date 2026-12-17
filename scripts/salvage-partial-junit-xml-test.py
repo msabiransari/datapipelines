@@ -394,6 +394,70 @@ class SalvagePartialJunitXmlTest(unittest.TestCase):
             self.assertEqual(lines[0], "files=1 tests=1 failures=0 errors=0 skipped=0 unreadable=1")
             self.assertIn("TEST-co.x.ATest.xml", lines[1])
 
+    def test_11_deeply_nested_unpublishable_partial_checkpoint_falls_back_per_class_and_keeps_intact_classes(
+        self,
+    ) -> None:
+        for outcome, expected_exit in (("cancelled", 0), ("success", 1)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                canonical = base / "canonical"
+                checkpoints = base / "checkpoints"
+                published = base / "published"
+                canonical.mkdir()
+                checkpoints.mkdir()
+
+                (checkpoints / "PARTIAL-co.x.ATest.xml").write_text(
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<testsuite name="co.x.ATest" tests="1" skipped="0" failures="0" errors="0" '
+                    'time="0.100" partial="true">\n'
+                    '  <testcase name="a()" classname="co.x.ATest" time="0.100"/>\n'
+                    + ("<a>" * 1500)
+                    + ("</a>" * 1500)
+                    + "\n</testsuite>\n",
+                    encoding="utf-8",
+                )
+                intact_bytes = make_suite_xml("co.x.BTest", [("b1()", "ok"), ("b2()", "ok")]).encode("utf-8")
+                (canonical / "TEST-co.x.BTest.xml").write_bytes(intact_bytes)
+
+                proc = run_salvage(canonical, checkpoints, published, outcome)
+                self.assertEqual(proc.returncode, expected_exit, proc.stdout + proc.stderr)
+                self.assertEqual("::error" in proc.stdout, outcome == "success", proc.stdout)
+                files = sorted(p.name for p in published.iterdir())
+                self.assertEqual(files, [SENTINEL, "TEST-co.x.ATest.xml", "TEST-co.x.BTest.xml"])
+
+                recovered = ET.parse(published / "TEST-co.x.ATest.xml").getroot()
+                self.assertEqual(recovered.get("tests"), "1")
+                self.assertEqual(recovered.get("errors"), "1")
+                self.assertEqual(recovered.get("failures"), "0")
+                err = recovered.find(".//error")
+                self.assertIsNotNone(err)
+                assert err is not None
+                self.assertEqual(err.get("type"), "CorruptJUnitXmlError")
+                err_msg = err.get("message", "")
+                self.assertIn("RecursionError", err_msg)
+                self.assertIn("PARTIAL-co.x.ATest.xml", err_msg)
+
+                self.assertEqual((published / "TEST-co.x.BTest.xml").read_bytes(), intact_bytes)
+
+                sentinel = ET.parse(published / SENTINEL).getroot()
+                self.assertEqual(sentinel.get("tests"), "1")
+                self.assertEqual(sentinel.get("errors"), "1")
+                sentinel_err = sentinel.find(".//error")
+                self.assertIsNotNone(sentinel_err)
+                assert sentinel_err is not None
+                sentinel_msg = sentinel_err.get("message", "")
+                self.assertIn(f"BUILD_OUTCOME={outcome}", sentinel_msg)
+                self.assertIn("co.x.ATest", sentinel_msg)
+                self.assertIn("RecursionError", sentinel_msg)
+
+                recounted = run_recount(published)
+                self.assertEqual(recounted.returncode, 0, recounted.stdout + recounted.stderr)
+                self.assertEqual(recounted.stderr, "")
+                self.assertEqual(
+                    recounted.stdout.strip(),
+                    "files=3 tests=4 failures=0 errors=2 skipped=0 unreadable=0",
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

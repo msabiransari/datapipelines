@@ -44,6 +44,23 @@ def escape_gha(text: str) -> str:
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def sanitize_xml_text(raw: str) -> str:
+    """Replace characters illegal in XML 1.0 with '?' so synthetic suites are always well-formed."""
+    out: list[str] = []
+    for ch in raw:
+        cp = ord(ch)
+        if (
+            cp in (0x09, 0x0A, 0x0D)
+            or 0x20 <= cp <= 0xD7FF
+            or 0xE000 <= cp <= 0xFFFD
+            or 0x10000 <= cp <= 0x10FFFF
+        ):
+            out.append(ch)
+        else:
+            out.append("?")
+    return "".join(out)
+
+
 def parse_valid_suite(path: Path) -> tuple[ET.ElementTree | None, ET.Element | str | None]:
     """Parse a JUnit XML `<testsuite>` file.
 
@@ -108,10 +125,15 @@ def write_synthetic_error_suite(
     detail: str,
     error_type: str = "ShardInterruptedError",
 ) -> None:
+    safe_suite_name = sanitize_xml_text(suite_name)
+    safe_case_name = sanitize_xml_text(case_name)
+    safe_message = sanitize_xml_text(message)
+    safe_detail = sanitize_xml_text(detail)
+    safe_error_type = sanitize_xml_text(error_type)
     suite = ET.Element(
         "testsuite",
         {
-            "name": suite_name,
+            "name": safe_suite_name,
             "tests": "1",
             "skipped": "0",
             "failures": "0",
@@ -123,8 +145,8 @@ def write_synthetic_error_suite(
         suite,
         "testcase",
         {
-            "classname": suite_name,
-            "name": case_name,
+            "classname": safe_suite_name,
+            "name": safe_case_name,
             "time": "0.0",
         },
     )
@@ -132,11 +154,11 @@ def write_synthetic_error_suite(
         testcase,
         "error",
         {
-            "message": message,
-            "type": error_type,
+            "message": safe_message,
+            "type": safe_error_type,
         },
     )
-    error.text = detail
+    error.text = safe_detail
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
     tree.write(dest_path, encoding="utf-8", xml_declaration=True)
@@ -160,52 +182,69 @@ def publish_class(
     # Precedence 1: valid canonical XML -> byte-identical copy.
     tree, root_or_err = parse_valid_suite(canonical_path)
     if tree is not None and isinstance(root_or_err, ET.Element):
-        shutil.copyfile(canonical_path, dest_path)
-        return int(root_or_err.get("failures", "0")), int(root_or_err.get("errors", "0"))
-    if isinstance(root_or_err, str):
+        try:
+            shutil.copyfile(canonical_path, dest_path)
+        except OSError as err:
+            dest_path.unlink(missing_ok=True)
+            recovery_events.append(f"unreadable canonical TEST-{cls}.xml: {type(err).__name__}: {err}")
+            parse_errors.append(f"canonical TEST-{cls}.xml: {type(err).__name__}: {err}")
+        else:
+            return int(root_or_err.get("failures", "0")), int(root_or_err.get("errors", "0"))
+    elif isinstance(root_or_err, str):
         recovery_events.append(f"corrupt canonical TEST-{cls}.xml: {root_or_err}")
         parse_errors.append(f"canonical TEST-{cls}.xml: {root_or_err}")
 
     # Precedence 2: valid COMPLETED checkpoint (wins over any lingering PARTIAL checkpoint).
     tree, root_or_err = parse_valid_suite(completed_path)
     if tree is not None and isinstance(root_or_err, ET.Element):
-        shutil.copyfile(completed_path, dest_path)
-        recovery_events.append(f"recovered completed checkpoint for {cls}")
-        return int(root_or_err.get("failures", "0")), int(root_or_err.get("errors", "0"))
-    if isinstance(root_or_err, str):
+        try:
+            shutil.copyfile(completed_path, dest_path)
+        except OSError as err:
+            dest_path.unlink(missing_ok=True)
+            parse_errors.append(f"COMPLETED-{cls}.xml: {type(err).__name__}: {err}")
+        else:
+            recovery_events.append(f"recovered completed checkpoint for {cls}")
+            return int(root_or_err.get("failures", "0")), int(root_or_err.get("errors", "0"))
+    elif isinstance(root_or_err, str):
         parse_errors.append(f"COMPLETED-{cls}.xml: {root_or_err}")
 
     # Precedence 3: valid PARTIAL checkpoint -> preserve completed testcases and append interruption error.
     tree, root_or_err = parse_valid_suite(partial_path)
     if tree is not None and isinstance(root_or_err, ET.Element):
-        root = root_or_err
-        tests_count = int(root.get("tests", "0")) + 1
-        failures_count = int(root.get("failures", "0"))
-        errors_count = int(root.get("errors", "0")) + 1
-        root.set("tests", str(tests_count))
-        root.set("errors", str(errors_count))
-        interrupted_case = ET.SubElement(
-            root,
-            "testcase",
-            {
-                "classname": cls,
-                "name": "[interrupted before suite completion]",
-                "time": "0.0",
-            },
-        )
-        ET.SubElement(
-            interrupted_case,
-            "error",
-            {
-                "message": f"Shard step interrupted before test class completed (outcome={build_outcome})",
-                "type": "ShardInterruptedError",
-            },
-        )
-        ET.indent(tree, space="  ")
-        tree.write(dest_path, encoding="utf-8", xml_declaration=True)
-        recovery_events.append(f"recovered partial checkpoint for {cls}")
-        return failures_count, errors_count
-    if isinstance(root_or_err, str):
+        try:
+            root = root_or_err
+            tests_count = int(root.get("tests", "0")) + 1
+            failures_count = int(root.get("failures", "0"))
+            errors_count = int(root.get("errors", "0")) + 1
+            root.set("tests", str(tests_count))
+            root.set("errors", str(errors_count))
+            interrupted_case = ET.SubElement(
+                root,
+                "testcase",
+                {
+                    "classname": cls,
+                    "name": "[interrupted before suite completion]",
+                    "time": "0.0",
+                },
+            )
+            ET.SubElement(
+                interrupted_case,
+                "error",
+                {
+                    "message": f"Shard step interrupted before test class completed (outcome={build_outcome})",
+                    "type": "ShardInterruptedError",
+                },
+            )
+            ET.indent(tree, space="  ")
+            xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            dest_path.write_bytes(xml_bytes)
+        except (ET.ParseError, OSError, LookupError, ValueError, RecursionError) as err:
+            dest_path.unlink(missing_ok=True)
+            parse_errors.append(f"PARTIAL-{cls}.xml: {type(err).__name__}: {err}")
+        else:
+            recovery_events.append(f"recovered partial checkpoint for {cls}")
+            return failures_count, errors_count
+    elif isinstance(root_or_err, str):
         parse_errors.append(f"PARTIAL-{cls}.xml: {root_or_err}")
 
     # Precedence 4: every present XML source for this class was corrupt/unreadable.
