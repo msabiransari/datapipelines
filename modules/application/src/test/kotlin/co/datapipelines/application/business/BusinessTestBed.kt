@@ -1,0 +1,297 @@
+package co.datapipelines.application.business
+
+import co.datapipelines.application.MetadataLogins
+import co.datapipelines.application.SharedPostgres
+import co.datapipelines.application.TestRepoFiles
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
+import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.transition.WriteRecoveryAssembly
+import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.business.BusinessCustomRoleRepository
+import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.business.BusinessSeedConstants
+import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.authorization.BusinessControlledAuthority
+import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
+import co.datapipelines.authorization.BusinessControlledAuthorityKind
+import co.datapipelines.authorization.BusinessDomainOccupancy
+import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.CredentialIssuance
+import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.WriteAdmissionCommand
+import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriterLookupOutcome
+import co.datapipelines.authorization.WriterSettlement
+import co.datapipelines.authorization.WriterSettlementOutcome
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import org.springframework.aop.framework.ProxyFactory
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.TransactionManager
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource
+import org.springframework.transaction.interceptor.TransactionInterceptor
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The controlled authority a test sets by hand. A kind nobody was given answers unavailable, as in production; once a
+ * kind is configured it is held by exactly the principals it was given to.
+ */
+internal class TestControlledAuthority : BusinessControlledAuthority {
+    private val holders = ConcurrentHashMap<BusinessControlledAuthorityKind, Set<UUID>>()
+
+    fun configure(
+        kind: BusinessControlledAuthorityKind,
+        vararg principals: UUID,
+    ) {
+        holders[kind] = principals.toSet()
+    }
+
+    fun give(
+        kind: BusinessControlledAuthorityKind,
+        principal: UUID,
+    ) {
+        holders.merge(kind, setOf(principal)) { held, more -> held + more }
+    }
+
+    fun clear() = holders.clear()
+
+    override fun check(
+        kind: BusinessControlledAuthorityKind,
+        principalId: UUID,
+        scope: BusinessScope,
+    ): BusinessControlledAuthorityAnswer {
+        val held = holders[kind] ?: return BusinessControlledAuthority.FAIL_CLOSED.check(kind, principalId, scope)
+        return if (principalId in held) BusinessControlledAuthorityAnswer.Held else BusinessControlledAuthorityAnswer.NotHeld
+    }
+}
+
+/** A writer database with nothing in it: a decision it never saw is cancelled for good when the worker settles it. */
+private object EmptyWriter : WriterSettlement {
+    override fun settle(
+        decisionId: UUID,
+        commandDigest: Digest32,
+        datasourceId: String,
+        deadline: Instant,
+    ): WriterSettlementOutcome = WriterSettlementOutcome.Cancelled
+
+    override fun lookup(
+        decisionId: UUID,
+        commandDigest: Digest32,
+        datasourceId: String,
+        deadline: Instant,
+    ): WriterLookupOutcome = WriterLookupOutcome.NotFound
+}
+
+/**
+ * The Business metadata runtime over a real PostgreSQL 16 scratch database with the two shipped logins (#1292): real
+ * repositories, the real admission store and the real transition service behind Spring transaction proxies. Only what
+ * later lanes own is set by the test: domain occupancy, controlled authority, the selected assignment, the writer.
+ */
+internal class BusinessTestBed private constructor(
+    private val scratch: SharedPostgres.ScratchRef,
+) {
+    /** Owns the schema: for planting states no port can produce, and for reading rows. */
+    val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+
+    /** Autocommit, and the administrator's: it sees the wait state of every login. */
+    private val observer = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, scratch.username, scratch.password))
+    val dataSource = RecordingDataSource(runtimePool())
+    val transactionManager = DataSourceTransactionManager(dataSource)
+    private val jdbc = JdbcTemplate(dataSource)
+    private val customRoles = BusinessCustomRoleRepository(jdbc)
+    val repositories =
+        BusinessRepositories(
+            installation = BusinessInstallationRepository(jdbc),
+            identity = BusinessIdentityRepository(jdbc),
+            customRoles = customRoles,
+            definitions = BusinessDefinitionRepository(jdbc, customRoles),
+            grants = BusinessGrantRepository(jdbc),
+        )
+    val controlled = TestControlledAuthority()
+
+    @Volatile var occupancy: BusinessDomainOccupancy = BusinessDomainOccupancy.FAIL_CLOSED
+
+    /** The assignment each write relies on, by its operation id. */
+    val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
+
+    private val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
+    lateinit var admissionStore: WriteAdmissionStore
+        private set
+    lateinit var recovery: WriteRecoveryAssembly
+        private set
+    val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(::transitionsOver))
+
+    /** The same rows behind the form production has today: no transition service. */
+    val withoutTransitions: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(null))
+
+    val operators =
+        BusinessOperatorFacade(
+            BusinessSetupService(repositories.installation, repositories.identity, repositories.grants),
+            repositories.installation,
+            transactionManager,
+        )
+
+    /** Admits a write after creating the fences it needs, as the owner of each authority would have done. */
+    fun admit(command: WriteAdmissionCommand): WriteAdmissionOutcome {
+        admissionStore.provisionFences(command.fenceTargets.map(digests::fenceKey))
+        return admissionStore.admit(command)
+    }
+
+    private fun spec(transitions: ((BusinessTransitionAdapters) -> TransitionService)?) =
+        BusinessMetadataSpec(
+            repositories = repositories,
+            metadataTransactionManager = transactionManager,
+            domainOccupancy = { occupancy.checkNonDefaultTenants(it) },
+            controlledAuthority = controlled,
+            assignments = { selectedAssignments[it.operationId] },
+            transitions = transitions,
+        )
+
+    private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
+        val named = NamedParameterJdbcTemplate(dataSource)
+        val repository = WriteAdmissionRepository(named)
+        val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
+        val hook = WriteRecoveryAssembly.enqueueHook(factory)
+        admissionStore = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        recovery =
+            WriteRecoveryAssembly.create(
+                WriteRecoverySpec(
+                    runtimeFactory = factory,
+                    admissionStore = admissionStore,
+                    metadataTransactionManager = transactionManager,
+                    settlement = EmptyWriter,
+                    eligibility = adapters.eligibility,
+                    targetResolver = adapters.targetResolver,
+                    applier = adapters.applier,
+                    issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                ),
+            )
+        return recovery.transitions
+    }
+
+    /** Spring's own class proxy with its transaction interceptor, as `@EnableTransactionManagement` would make it. */
+    private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {
+        val manager: TransactionManager = transactionManager
+        val factory = ProxyFactory(store)
+        factory.isProxyTargetClass = true
+        factory.addAdvice(TransactionInterceptor(manager, AnnotationTransactionAttributeSource()))
+        return factory.proxy as WriteAdmissionStore
+    }
+
+    private fun runtimePool() =
+        HikariDataSource(
+            HikariConfig().apply {
+                jdbcUrl = scratch.jdbcUrl
+                username = MetadataLogins.RUNTIME
+                password = scratch.password
+                maximumPoolSize = POOL_SIZE
+                minimumIdle = 0
+                poolName = "business-test-bed"
+            },
+        )
+
+    /** A connection of its own, for holding a lock that a command then waits for. */
+    fun migratorConnection(): Connection = DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password)
+
+    fun backendPid(connection: Connection): Int =
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT pg_backend_pid()").use { rows -> if (rows.next()) rows.getInt(1) else 0 }
+        }
+
+    /** Returns once another backend waits for a lock that [blockerPid] holds, as an independent observer sees it. */
+    fun awaitBlockedBy(blockerPid: Int) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(BLOCK_WAIT_SECONDS).toNanos()
+        while (blockedBy(blockerPid) == 0) {
+            check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
+            Thread.sleep(OBSERVER_PAUSE_MS)
+        }
+    }
+
+    private fun blockedBy(blockerPid: Int): Int =
+        observer.queryForObject(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))",
+            Int::class.java,
+            blockerPid,
+        ) ?: 0
+
+    /** Back to the state right after the migration. */
+    fun reset() {
+        controlled.clear()
+        occupancy = BusinessDomainOccupancy.FAIL_CLOSED
+        selectedAssignments.clear()
+        migrator.execute(RESET_SQL)
+    }
+
+    companion object {
+        private const val POOL_SIZE = 6
+        private const val BLOCK_WAIT_SECONDS = 15L
+        private const val OBSERVER_PAUSE_MS = 20L
+        private const val ADMIN_ROLE = "'00000000-0000-4000-8000-00000000b100'"
+        private const val SEEDED_IDS = "(SELECT permission_id FROM business_auth.role_permissions WHERE role_id = $ADMIN_ROLE)"
+
+        /** One database for every Business suite of this module's test JVM; each test starts with [reset]. */
+        val shared: BusinessTestBed by lazy { open(SharedPostgres.scratchDatabase("business_app")) }
+
+        private fun open(scratch: SharedPostgres.ScratchRef): BusinessTestBed {
+            MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
+            val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+            owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+            listOf(
+                "db/migration/V72__write_admission.sql",
+                "db/migration/V73__write_recovery.sql",
+                "db/business-auth/V1__business_metadata.sql",
+            ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
+            return BusinessTestBed(scratch)
+        }
+
+        private val RESET_SQL =
+            """
+            TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
+                     public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
+                     public.write_admission_fences, public.write_admissions, public.write_fences,
+                     business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
+                     business_auth.approvals, business_auth.sessions, business_auth.assignments,
+                     business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
+                     business_auth.memberships, business_auth.identity_links, business_auth.principals,
+                     business_auth.datasource_bindings, business_auth.custom_role_permissions,
+                     business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
+            DELETE FROM business_auth.active_manifest WHERE kind = 'policy';
+            DELETE FROM business_auth.policy_permissions;
+            DELETE FROM business_auth.policy_versions;
+            DELETE FROM business_auth.policies;
+            DELETE FROM business_auth.tenants WHERE NOT is_default;
+            DELETE FROM business_auth.active_manifest
+             WHERE definition_id <> $ADMIN_ROLE AND definition_id NOT IN $SEEDED_IDS;
+            DELETE FROM business_auth.role_generations WHERE role_id <> $ADMIN_ROLE;
+            INSERT INTO business_auth.role_generations
+                (role_namespace, role_id, per_role_generation, eviction_generation, standard_role_id, custom_role_id)
+            VALUES ('standard', $ADMIN_ROLE, 1, 1, $ADMIN_ROLE, NULL)
+            ON CONFLICT (role_namespace, role_id) DO UPDATE SET per_role_generation = 1, eviction_generation = 1;
+            DELETE FROM business_auth.role_permissions WHERE role_id <> $ADMIN_ROLE;
+            DELETE FROM business_auth.standard_role_versions WHERE role_id <> $ADMIN_ROLE;
+            DELETE FROM business_auth.standard_roles WHERE id <> $ADMIN_ROLE;
+            DELETE FROM business_auth.permission_versions WHERE permission_id NOT IN $SEEDED_IDS;
+            DELETE FROM business_auth.permissions WHERE id NOT IN $SEEDED_IDS;
+            DELETE FROM business_auth.role_codes WHERE code <> '${BusinessSeedConstants.ADMIN_ROLE_CODE}';
+            UPDATE business_auth.installation
+               SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
+                   setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED';
+            """.trimIndent()
+    }
+}
