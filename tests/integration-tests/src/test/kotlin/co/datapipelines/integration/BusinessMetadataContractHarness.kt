@@ -35,7 +35,6 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean
-import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
@@ -304,7 +303,6 @@ internal class BusinessMetadataContractHarness {
         }
     }
 
-    @Configuration
     @EnableTransactionManagement(proxyTargetClass = true)
     internal open class ReplicaTxConfig {
         @Bean(name = ["metadataTransactionManager"])
