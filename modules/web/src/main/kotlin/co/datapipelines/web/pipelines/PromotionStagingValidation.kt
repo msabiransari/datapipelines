@@ -287,6 +287,16 @@ class PromotionStagingValidation(
         }
     }
 
+    /** [block] over a template registry answering staged releases first, and a caller-owned engine over it, closed on return. */
+    fun <R> withTemplateView(
+        workspaceId: UUID,
+        registry: PromotableFamilyRegistry,
+        block: (TemplateRegistry, TemplateEngine) -> R,
+    ): R {
+        val overlay = StagedTemplateRegistry(stagedTemplateVersions(workspaceId, registry), engines.registryFor(workspaceId))
+        return engines.engineOver(overlay).use { engine -> block(overlay, engine) }
+    }
+
     private fun <R> withTemplateOverlay(
         workspaceId: UUID,
         registry: PromotableFamilyRegistry,

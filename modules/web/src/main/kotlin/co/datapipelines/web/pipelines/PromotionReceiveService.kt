@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.lake.LakePromotionCheck
+import co.datapipelines.application.lake.LakeTableReference
 import co.datapipelines.application.lake.PromotionRoutes
 import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.application.promotion.PromotionPayloadJson
@@ -64,6 +65,7 @@ class PromotionReceiveService(
     private val exposureClassifier: PromotionExposureClassifier = PromotionExposureClassifier(),
     private val afterCommitInvalidator: (UUID, FamilyKey) -> Unit = { _, _ -> },
     private val stagingValidation: PromotionStagingValidation? = null,
+    private val stagedLakeScan: PromotionStagedLakeScan? = null,
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
@@ -656,10 +658,10 @@ class PromotionReceiveService(
             val existedBefore = snapshotExistedBefore()
             val outcomesByIdentity = LinkedHashMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>()
             run.step.identities.forEach { outcomesByIdentity[it] = ArrayList() }
-            val eligibleAdded = persistStepEntries(scope, looks, lockedView, effectiveStage, outcomesByIdentity)
+            val added = persistStepEntries(scope, looks, lockedView, effectiveStage, outcomesByIdentity)
             proveTie(looks, lockedView)
-            updateEligiblePointers(effectiveStage, eligibleAdded)
-            return commitReceiptAndAudit(effectiveStage, eligibleAdded, existedBefore, outcomesByIdentity)
+            updateEligiblePointers(effectiveStage, added)
+            return commitReceiptAndAudit(effectiveStage, added, existedBefore, outcomesByIdentity)
         }
 
         private fun decideEffectiveStage(
@@ -702,13 +704,13 @@ class PromotionReceiveService(
             effectiveStage: Boolean,
             outcomesByIdentity: MutableMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>,
         ): List<DecodedEntry> {
-            val eligibleAdded = ArrayList<DecodedEntry>()
+            val added = ArrayList<DecodedEntry>()
             val preparedRows = HashSet<LogicalObjectKey>()
             run.decoded.forEachIndexed { idx, dec ->
-                val outcome = persistSingleEntry(scope, dec, looks[idx], lockedView, effectiveStage, preparedRows, eligibleAdded)
+                val outcome = persistSingleEntry(scope, dec, looks[idx], lockedView, effectiveStage, preparedRows, added)
                 outcomesByIdentity.getValue(dec.entry.key) += outcome
             }
-            return eligibleAdded
+            return added
         }
 
         @Suppress("LongParameterList")
@@ -719,12 +721,12 @@ class PromotionReceiveService(
             lockedView: LayeredPromotionPinView,
             effectiveStage: Boolean,
             preparedRows: MutableSet<LogicalObjectKey>,
-            eligibleAdded: MutableList<DecodedEntry>,
+            added: MutableList<DecodedEntry>,
         ): PromotionWire.ReceiptOutcome =
             when (look) {
                 Look.DUPLICATE_ELIGIBLE -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.ELIGIBLE)
                 Look.DUPLICATE_STAGED -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.STAGED)
-                Look.ABSENT -> persistAbsentEntry(scope, dec, lockedView, effectiveStage, preparedRows, eligibleAdded)
+                Look.ABSENT -> persistAbsentEntry(scope, dec, lockedView, effectiveStage, preparedRows, added)
                 Look.CONFLICT -> throw port.conflict(workspaceId, dec.item)
             }
 
@@ -749,9 +751,10 @@ class PromotionReceiveService(
             lockedView: LayeredPromotionPinView,
             effectiveStage: Boolean,
             preparedRows: MutableSet<LogicalObjectKey>,
-            eligibleAdded: MutableList<DecodedEntry>,
+            added: MutableList<DecodedEntry>,
         ): PromotionWire.ReceiptOutcome {
             verifyLockedPins(dec, lockedView)
+            added += dec
             return if (effectiveStage) {
                 stageEntry(scope, dec, lockedView)
                 PromotionWire.ReceiptOutcome(
@@ -762,7 +765,6 @@ class PromotionReceiveService(
                 )
             } else {
                 landEligibleEntry(scope, dec, lockedView, preparedRows)
-                eligibleAdded += dec
                 PromotionWire.ReceiptOutcome(
                     dec.entry.version,
                     dec.entry.bodyHash,
@@ -774,21 +776,21 @@ class PromotionReceiveService(
 
         private fun updateEligiblePointers(
             effectiveStage: Boolean,
-            eligibleAdded: List<DecodedEntry>,
+            added: List<DecodedEntry>,
         ) {
             if (effectiveStage) return
-            eligibleAdded.groupBy { it.entry.key }.forEach { (_, addedForObj) ->
+            added.groupBy { it.entry.key }.forEach { (_, addedForObj) ->
                 addedForObj.maxByOrNull { it.entry.version }?.let { port.setPointer(workspaceId, it.item) }
             }
         }
 
         private fun commitReceiptAndAudit(
             effectiveStage: Boolean,
-            eligibleAdded: List<DecodedEntry>,
+            added: List<DecodedEntry>,
             existedBefore: Map<LogicalObjectKey, Boolean>,
             outcomesByIdentity: Map<LogicalObjectKey, List<PromotionWire.ReceiptOutcome>>,
         ): JsonNode {
-            val lakeWarnings = lakeCheckOf(eligibleAdded)
+            val lakeWarnings = lakeCheckOf(effectiveStage, added)
             val receipt =
                 PromotionReceiveHelpers.buildReceipt(
                     push = run.push,
@@ -816,7 +818,7 @@ class PromotionReceiveService(
                 userId = run.peerActorId,
                 details = PromotionReceiveHelpers.auditDetails(run.push.sourceEnv, run.push.workspace, run.peerKeyId, receipt),
             )
-            scheduleCacheInvalidation(effectiveStage, eligibleAdded)
+            scheduleCacheInvalidation(effectiveStage, added)
             log.info(
                 "event=$AUDIT_ACCEPTED source_env={} workspace={} operation_id={} step_id={} family={} added={} unchanged={} staged={}",
                 run.push.sourceEnv,
@@ -833,9 +835,9 @@ class PromotionReceiveService(
 
         private fun scheduleCacheInvalidation(
             effectiveStage: Boolean,
-            eligibleAdded: List<DecodedEntry>,
+            added: List<DecodedEntry>,
         ) {
-            if (!effectiveStage && eligibleAdded.isNotEmpty() && TransactionSynchronizationManager.isSynchronizationActive()) {
+            if (!effectiveStage && added.isNotEmpty() && TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(
                     object : TransactionSynchronization {
                         override fun afterCommit() {
@@ -1044,15 +1046,31 @@ class PromotionReceiveService(
             }
         }
 
-        private fun lakeCheckOf(eligibleAdded: List<DecodedEntry>): PromotionWire.LakeWarnings {
+        /**
+         * Judges EVERY release this step added against this deployment's lake registry, eligible or staged (R3-D3): an
+         * eligible one by the rows its import indexed, a staged one by the same scanner's in-memory answer. `compared` is
+         * claimed only when the sender's positions were held against all of them.
+         */
+        private fun lakeCheckOf(
+            effectiveStage: Boolean,
+            added: List<DecodedEntry>,
+        ): PromotionWire.LakeWarnings {
             val check = lakeCheck ?: return PromotionWire.LakeWarnings.NOT_COMPARED
-            val landed = eligibleAdded.mapNotNull { port.landed(workspaceId, it.item) }
-            check.refuseUnavailable(landed, PromotionRoutes.of(mapOf(family.wire to run.step.entries.map { it.body })))
+            val landed = added.mapNotNull { dec -> port.landed(workspaceId, dec.item)?.let { dec to it } }
+            val judged = landed.map { (dec, entry) -> if (effectiveStage) entry.copy(references = stagedReferences(dec, entry)) else entry }
+            check.refuseUnavailable(judged, PromotionRoutes.of(mapOf(family.wire to run.step.entries.map { it.body })))
             val senderRefs = run.push.lakeReferences ?: return PromotionWire.LakeWarnings.NOT_COMPARED
             return PromotionReceiveHelpers.lakeWarningsOf(
-                check.compareResolutions(landed, senderRefs.map(PromotionReceiveHelpers::senderResolution)),
+                check.compareResolutions(judged, senderRefs.map(PromotionReceiveHelpers::senderResolution)),
             )
         }
+
+        private fun stagedReferences(
+            dec: DecodedEntry,
+            entry: LakePromotionCheck.Landed,
+        ): List<LakeTableReference> =
+            requireNotNull(stagedLakeScan) { "PromotionStagedLakeScan is required when staging a release the lake check judges" }
+                .referencesOf(workspaceId, run.registry, entry, dec.definition)
     }
 
     fun refuseIfAuthoring() {

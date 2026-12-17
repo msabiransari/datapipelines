@@ -1,6 +1,7 @@
 package co.datapipelines.templates
 
 import co.datapipelines.pipeline.OrgContext
+import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -337,6 +338,42 @@ class NodeSqlResolverTest {
             }
 
         thrown.code shouldBe co.datapipelines.pipeline.PipelineErrorCodes.Node.SQL_PARAMETER_MISSING
+    }
+
+    @Test
+    fun `#1291 an unstored pipeline renders over the caller's registry and engine - no pipeline or template row is read`() {
+        val staged = version("test/fetch.sql").copy(body = "SELECT :start_date, :limit, :org_region")
+        val overlay =
+            object : TemplateRegistry {
+                override fun lookup(
+                    id: String,
+                    version: Int,
+                ) = staged.takeIf { id == it.id && version == it.version }
+
+                override fun existsId(id: String) = id == staged.id
+            }
+        val noRows = mockk<PipelineRepository>()
+        val noTemplates = mockk<TemplateRepository>()
+        val noEngines = mockk<WorkspaceTemplateEngines>()
+        val deployment = OrgContext.ofValues(OrgContext.DEFAULTS.values + ("org_region" to "EU"))
+
+        val outcome =
+            WorkspaceTemplateEngines(noTemplates, 16, 5_000, 1_000_000).engineOver(overlay).use { engine ->
+                NodeSqlResolver(noRows, noTemplates, noEngines, deployment)
+                    .resolveUnstored(released, PipelineDeserializer().readOrThrow(draftBody), "fetch", overlay, engine)
+            } as NodeSqlResolution.Rendered
+
+        outcome.positionalSql shouldBe "SELECT ?, ?, ?"
+        outcome.sampledParameters shouldBe listOf("start_date")
+        outcome.bindValues.drop(1) shouldBe listOf(100, "EU")
+        NodeSqlResolver(noRows, noTemplates, noEngines, deployment)
+            .resolveUnstored(
+                released,
+                PipelineDeserializer().readOrThrow(draftBody.replace("test/fetch.sql", "test/gone.sql")),
+                "fetch",
+                overlay,
+                engine,
+            )::class shouldBe NodeSqlResolution.TemplateMissing::class
     }
 
     // --------------------------------------------------------- writer-key sampling opt-in (#1256)

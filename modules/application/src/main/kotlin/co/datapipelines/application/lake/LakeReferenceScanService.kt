@@ -4,6 +4,7 @@ import co.datapipelines.datasources.LakeTableCatalog
 import co.datapipelines.datasources.SqlTableExtraction
 import co.datapipelines.datasources.SqlTableReferenceExtractor
 import co.datapipelines.parameters.ParameterDefinition
+import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.SelectorProbe
 import co.datapipelines.parameters.SelectorRender
@@ -14,10 +15,10 @@ import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.Parameter
 import co.datapipelines.pipeline.ParameterBinder
+import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleasedVersion
@@ -85,28 +86,70 @@ class LakeReferenceScanService(
 
     /** Scans [version] and replaces its index rows. Returns what was written. */
     fun scan(version: ScannedVersion): LakeReferenceScan {
-        val (name, sites) =
-            when (version.family) {
-                ReleaseFamily.PIPELINE -> pipelineSites(version)
-                ReleaseFamily.PARAMETER_SET -> selectorSites(version)
-                else -> error("unreachable: ScannedVersion admits ${SCANNED_FAMILIES.joinToString()} only")
-            }
-        var ordinal = 0
-        val references = sites.flatMap { site -> site.references.map { it.copy(ordinal = ordinal++) } }
+        val reading = StoredLakeScanReading(version, nodeSql, templates, selectors)
         val scan =
-            LakeReferenceScan(
-                version = version,
-                name = name,
-                status = sites.maxOfOrNull { it.status } ?: LakeScanStatus.EXACT,
-                reasons = sites.flatMap { it.reasons }.take(MAX_REASONS),
-                scannerVersion = SCANNER_VERSION,
-                references = references,
-            )
+            when (version.family) {
+                ReleaseFamily.PIPELINE -> {
+                    val (name, pipeline) = storedPipeline(version)
+                    assembled(version, name, pipelineSites(version, pipeline, reading))
+                }
+
+                ReleaseFamily.PARAMETER_SET -> {
+                    val stored =
+                        checkNotNull(parameterSets.findVersion(version.workspaceId, version.entityId, version.version)) {
+                            "parameter set ${version.entityId} has no version ${version.version}"
+                        }
+                    assembled(version, stored.record.name, selectorSites(version, stored.body, reading))
+                }
+
+                else -> {
+                    error("unreachable: ScannedVersion admits ${SCANNED_FAMILIES.joinToString()} only")
+                }
+            }
         index.replace(scan)
         return scan
     }
 
-    private fun pipelineSites(version: ScannedVersion): Pair<String, List<SiteScan>> {
+    /**
+     * The scan of a pipeline release no runtime row holds (#1291 R3-D3): [bodyJson] over [overlay], by the same rules as
+     * [scan], answered and written NOWHERE — a staged release has no index row until it lands.
+     */
+    fun scanUnstoredPipeline(
+        version: ScannedVersion,
+        name: String,
+        bodyJson: String,
+        overlay: LakeScanTemplates,
+    ): LakeReferenceScan {
+        val pipeline = deserializer.readOrThrow(bodyJson)
+        return assembled(version, name, pipelineSites(version, pipeline, UnstoredLakeScanReading(version, nodeSql, overlay, pipeline)))
+    }
+
+    /** The parameter-set twin of [scanUnstoredPipeline]. */
+    fun scanUnstoredParameterSet(
+        version: ScannedVersion,
+        name: String,
+        body: ParameterSetBody,
+        overlay: LakeScanTemplates,
+    ): LakeReferenceScan = assembled(version, name, selectorSites(version, body, UnstoredLakeScanReading(version, nodeSql, overlay)))
+
+    private fun assembled(
+        version: ScannedVersion,
+        name: String,
+        sites: List<SiteScan>,
+    ): LakeReferenceScan {
+        var ordinal = 0
+        val references = sites.flatMap { site -> site.references.map { it.copy(ordinal = ordinal++) } }
+        return LakeReferenceScan(
+            version = version,
+            name = name,
+            status = sites.maxOfOrNull { it.status } ?: LakeScanStatus.EXACT,
+            reasons = sites.flatMap { it.reasons }.take(MAX_REASONS),
+            scannerVersion = SCANNER_VERSION,
+            references = references,
+        )
+    }
+
+    private fun storedPipeline(version: ScannedVersion): Pair<String, Pipeline> {
         val record =
             checkNotNull(pipelines.findById(version.workspaceId, version.entityId)) {
                 "pipeline ${version.entityId} is not in its workspace"
@@ -115,42 +158,37 @@ class LakeReferenceScanService(
             checkNotNull(pipelines.findVersionBody(version.workspaceId, version.entityId, version.version)) {
                 "pipeline ${version.entityId} has no version ${version.version}"
             }
-        val sites =
-            deserializer
-                .readOrThrow(body)
-                .nodes
-                .filter { it.type !in NON_SQL_NODES && it.template.id.isNotBlank() }
-                .filter { datasources.dialectOf(it.source, version.workspaceId) == Dialect.LAKE }
-                .map { node ->
-                    val site = Site(nodeId = node.id, selector = null, datasource = node.source, template = node.template)
-                    scanPipelineSite(version, node.id, site)
-                }
-        return record.name to sites
+        return record.name to deserializer.readOrThrow(body)
     }
+
+    private fun pipelineSites(
+        version: ScannedVersion,
+        pipeline: Pipeline,
+        reading: LakeScanReading,
+    ): List<SiteScan> =
+        pipeline.nodes
+            .filter { it.type !in NON_SQL_NODES && it.template.id.isNotBlank() }
+            .filter { datasources.dialectOf(it.source, version.workspaceId) == Dialect.LAKE }
+            .map { node ->
+                val site = Site(nodeId = node.id, selector = null, datasource = node.source, template = node.template)
+                scanPipelineSite(version, node.id, site, reading)
+            }
 
     private fun scanPipelineSite(
         version: ScannedVersion,
         nodeId: String,
         site: Site,
+        reading: LakeScanReading,
     ): SiteScan {
         val resolution =
             try {
-                nodeSql.resolve(
-                    version.workspaceId,
-                    version.entityId,
-                    nodeId,
-                    version.version,
-                    parameterInputs = null,
-                    pipelineLens = ReadLens.Everything,
-                    templateLens = ReadLens.Everything,
-                    sampleWriterKeys = true,
-                )
+                reading.node(nodeId)
             } catch (e: DatapipelinesException) {
                 if (e.code != PipelineErrorCodes.Node.SQL_PARAMETER_MISSING) throw e
                 return site.unscannable(KIND_RENDER_FAILED)
             }
         return when (resolution) {
-            is NodeSqlResolution.Rendered -> parsed(version, site, resolution.positionalSql)
+            is NodeSqlResolution.Rendered -> parsed(version, site, resolution.positionalSql, reading)
             is NodeSqlResolution.TemplateMissing -> site.unscannable(KIND_TEMPLATE_MISSING)
             is NodeSqlResolution.RenderFailed -> site.unscannable(KIND_RENDER_FAILED)
             is NodeSqlResolution.ParameterRejected -> site.unscannable(KIND_RENDER_FAILED)
@@ -158,31 +196,29 @@ class LakeReferenceScanService(
         }
     }
 
-    private fun selectorSites(version: ScannedVersion): Pair<String, List<SiteScan>> {
-        val stored =
-            checkNotNull(parameterSets.findVersion(version.workspaceId, version.entityId, version.version)) {
-                "parameter set ${version.entityId} has no version ${version.version}"
-            }
-        val byName = stored.body.parameters.associateBy { it.name }
-        val sites =
-            stored.body.parameters
-                .filter { it.source?.kind == SelectorSourceKind.TEMPLATE }
-                .filter { datasources.dialectOf(checkNotNull(it.source?.datasource), version.workspaceId) == Dialect.LAKE }
-                .map { parameter ->
-                    val source = checkNotNull(parameter.source)
-                    val site =
-                        Site(
-                            nodeId = null,
-                            selector = parameter.name,
-                            datasource = checkNotNull(source.datasource),
-                            template = checkNotNull(source.template),
-                        )
-                    when (val render = selectors.render(version.workspaceId, site.template, selectorContext(parameter, byName))) {
-                        is SelectorRender.Rendered -> parsed(version, site, positional(render.sql))
-                        is SelectorRender.Failed -> site.unscannable(KIND_RENDER_FAILED)
-                    }
+    private fun selectorSites(
+        version: ScannedVersion,
+        body: ParameterSetBody,
+        reading: LakeScanReading,
+    ): List<SiteScan> {
+        val byName = body.parameters.associateBy { it.name }
+        return body.parameters
+            .filter { it.source?.kind == SelectorSourceKind.TEMPLATE }
+            .filter { datasources.dialectOf(checkNotNull(it.source?.datasource), version.workspaceId) == Dialect.LAKE }
+            .map { parameter ->
+                val source = checkNotNull(parameter.source)
+                val site =
+                    Site(
+                        nodeId = null,
+                        selector = parameter.name,
+                        datasource = checkNotNull(source.datasource),
+                        template = checkNotNull(source.template),
+                    )
+                when (val render = reading.selector(site.template, selectorContext(parameter, byName))) {
+                    is SelectorRender.Rendered -> parsed(version, site, positional(render.sql), reading)
+                    is SelectorRender.Failed -> site.unscannable(KIND_RENDER_FAILED)
                 }
-        return stored.record.name to sites
+            }
     }
 
     /**
@@ -213,10 +249,10 @@ class LakeReferenceScanService(
         version: ScannedVersion,
         site: Site,
         sql: String,
+        reading: LakeScanReading,
     ): SiteScan {
-        val template = templates.findVersion(version.workspaceId, site.template.id, site.template.version)
         val classification =
-            template?.let { TemplateCompletenessClassifier.classify(it.body, importsLibraries = it.imports.isNotEmpty()) }
+            reading.text(site.template)?.let { TemplateCompletenessClassifier.classify(it.body, importsLibraries = it.importsLibraries) }
         val completenessReasons =
             classification
                 ?.findings

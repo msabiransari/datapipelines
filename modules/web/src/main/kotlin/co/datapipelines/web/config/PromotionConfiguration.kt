@@ -20,6 +20,7 @@ import co.datapipelines.pipeline.ScheduleConsumers
 import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.pipelines.EndpointPromotion
+import co.datapipelines.web.pipelines.OverlayStagedLakeScan
 import co.datapipelines.web.pipelines.PromotableViews
 import co.datapipelines.web.pipelines.PromotionExposureClassifier
 import co.datapipelines.web.pipelines.PromotionInventoryService
@@ -129,6 +130,7 @@ class PromotionConfiguration {
         exposureClassifier: PromotionExposureClassifier,
         endpointRegistry: EndpointRegistry,
         stagingValidation: PromotionStagingValidation,
+        lakeScanner: co.datapipelines.application.lake.LakeReferenceScanService,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory = inventory,
@@ -146,6 +148,7 @@ class PromotionConfiguration {
                 if (family == FamilyKey.API_ENDPOINT) endpointRegistry.invalidate()
             },
             stagingValidation = stagingValidation,
+            stagedLakeScan = OverlayStagedLakeScan(lakeScanner, stagingValidation),
         )
 
     /**

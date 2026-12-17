@@ -9,6 +9,7 @@ import co.datapipelines.application.lake.ScannedVersion
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.PipelinePromotableFamily
 import co.datapipelines.application.promotion.PipelineReleasedDef
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthMethod
@@ -32,7 +33,8 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionStatus
@@ -43,7 +45,8 @@ import java.util.UUID
 /**
  * #791 §A/§B / #1291 A1 on the RECEIVER: envelope v1 push parsed through [PromotionWireParser.parsePushBody],
  * applied by [PromotionReceiveService.applyPush] with the REAL [LakePromotionCheck] over a stubbed index and an
- * in-memory registry.
+ * in-memory registry. Every case runs twice (#1291 R3-D3): the release lands eligible, its rows read from the index, or
+ * STAGED, its rows answered by the in-memory scan — the lake outcome is the same, and a staged release reaches no index row.
  */
 class PromotionReceiveLakeWarningsTest {
     private val inventory = mockk<PromotionInventoryService>()
@@ -94,6 +97,11 @@ class PromotionReceiveLakeWarningsTest {
             familyRegistry,
         )
 
+    /** The rows the in-memory scan of a STAGED release answers; the index holds none for it. */
+    private var stagedRows: List<LakeTableReference> = emptyList()
+    private var stagedScans = 0
+    private val stagedVersions = mockk<PromotionStagedVersionRepository>(relaxed = true)
+
     private val service =
         PromotionReceiveService(
             inventory,
@@ -102,6 +110,13 @@ class PromotionReceiveLakeWarningsTest {
             TransactionTemplate(NoopTransactionManager()),
             authoringEnabled = false,
             lakeCheck = LakePromotionCheck(index, RegisteredLakeTableAvailability(LakeTableCatalog { lakeRegistry[it].orEmpty() })),
+            stagedVersionRepository = stagedVersions,
+            stagedLakeScan =
+                PromotionStagedLakeScan { _, _, landed, _ ->
+                    landed.version shouldBe landedVersion
+                    stagedScans++
+                    stagedRows
+                },
         )
 
     private val peer =
@@ -134,9 +149,33 @@ class PromotionReceiveLakeWarningsTest {
         every { pipelinePort.prepareRow(WORKSPACE, any(), false, WORKSPACE) } returns true
         every { pipelinePort.land(WORKSPACE, any(), WORKSPACE) } returns Unit
         every { pipelinePort.setPointer(WORKSPACE, any()) } returns true
+        every { pipelinePort.validateForStaging(WORKSPACE, any(), any(), any(), any()) } returns Unit
+        every { stagedVersions.findExact(any(), FamilyKey.PIPELINE, any(), any()) } returns null
+        every { stagedVersions.findByIdentity(any(), FamilyKey.PIPELINE, any()) } returns emptyList()
+        every { stagedVersions.existsNameOwnedByOther(any(), FamilyKey.PIPELINE, any(), any()) } returns null
+        every { stagedVersions.toOverlayPinEntries(any()) } returns emptyList()
         every { pipelinePort.landed(WORKSPACE, any()) } answers {
             LakePromotionCheck.Landed(landedVersion, secondArg<StepItem>().name)
         }
+    }
+
+    /** The added release reads [rows]: indexed by its import when eligible, answered by the in-memory scan when [staged]. */
+    private fun reads(
+        staged: Boolean,
+        vararg rows: LakeTableReference,
+    ) {
+        if (staged) stagedRows = rows.toList() else every { index.references(landedVersion) } returns rows.toList()
+    }
+
+    /** Where the release went: a staged one touches no runtime row and no index row. */
+    private fun assertWritten(
+        staged: Boolean,
+        times: Int,
+    ) {
+        verify(exactly = if (staged) times else 0) { stagedVersions.insertStaged(any()) }
+        verify(exactly = if (staged) 0 else times) { pipelinePort.land(any(), any(), any()) }
+        verify(exactly = 0) { index.replace(any()) }
+        if (staged) verify(exactly = 0) { index.references(any()) }
     }
 
     private fun register(
@@ -165,7 +204,10 @@ class PromotionReceiveLakeWarningsTest {
         statementIndex = 0,
     )
 
-    private fun pushStep(lakeReferencesJson: String): PromotionWire.PushStep {
+    private fun pushStep(
+        staged: Boolean,
+        lakeReferencesJson: String?,
+    ): PromotionWire.PushStep {
         val raw =
             """
             {
@@ -193,8 +235,8 @@ class PromotionReceiveLakeWarningsTest {
                 },
                 "pins": []
               }],
-              "lake_references": $lakeReferencesJson,
-              "stage_required": false,
+              ${lakeReferencesJson?.let { "\"lake_references\": $it," }.orEmpty()}
+              "stage_required": $staged,
               "payload_sha256": "$HASH"
             }
             """.trimIndent()
@@ -224,22 +266,40 @@ class PromotionReceiveLakeWarningsTest {
     private fun receiptOf(node: JsonNode): PromotionWire.StepReceipt =
         PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(node, PromotionWire.StepReceipt::class.java)
 
-    @Test
-    fun `empty lake_references array - compared, total 0`() {
-        register("lake_main", NORTH)
-        every { index.references(landedVersion) } returns listOf(receiverRow(NORTH))
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `member absent, and member null - not compared, audit lake_compared false and lake_warnings 0`(staged: Boolean) {
+        register("lake_main", SOUTH)
+        reads(staged, receiverRow(SOUTH))
 
-        receiptOf(service.applyPush(pushStep("[]"), peer)).lakeWarnings shouldBe
+        listOf(null, "null").forEachIndexed { index, member ->
+            val receipt = receiptOf(service.applyPush(pushStep(staged, member), peer))
+            receipt.lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = false, total = 0, rows = emptyList())
+            receipt.counts.staged shouldBe if (staged) 1 else 0
+            auditDetails()["lake_compared"] shouldBe false
+            auditDetails()["lake_warnings"] shouldBe 0
+            assertWritten(staged, times = index + 1)
+        }
+    }
+
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `empty lake_references array - compared, total 0`(staged: Boolean) {
+        register("lake_main", NORTH)
+        reads(staged, receiverRow(NORTH))
+
+        receiptOf(service.applyPush(pushStep(staged, "[]"), peer)).lakeWarnings shouldBe
             PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())
         auditDetails()["lake_compared"] shouldBe true
     }
 
-    @Test
-    fun `one differing row - the reply names sender and target, the audit counts 1`() {
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `one differing row - the reply names sender and target, the audit counts 1`(staged: Boolean) {
         register("lake_main", SOUTH)
-        every { index.references(landedVersion) } returns listOf(receiverRow(SOUTH))
+        reads(staged, receiverRow(SOUTH))
 
-        val node = service.applyPush(pushStep("[${senderRow("""["north"]""")}]"), peer)
+        val node = service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}]"), peer)
         val applied = receiptOf(node)
 
         applied.lakeWarnings shouldBe
@@ -270,53 +330,58 @@ class PromotionReceiveLakeWarningsTest {
             )
     }
 
-    @Test
-    fun `a sender row naming another workspace's object - no warning, and no row of that object in the reply`() {
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `a sender row naming another workspace's object - no warning, and no row of that object in the reply`(staged: Boolean) {
         register("lake_main", SOUTH)
-        every { index.references(landedVersion) } returns listOf(receiverRow(SOUTH))
+        reads(staged, receiverRow(SOUTH))
 
-        val node = service.applyPush(pushStep("[${senderRow("""["north"]""", name = "other/ws/secret_read")}]"), peer)
+        val node = service.applyPush(pushStep(staged, "[${senderRow("""["north"]""", name = "other/ws/secret_read")}]"), peer)
 
         receiptOf(node).lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())
         node.toString().contains("other/ws/secret_read") shouldBe false
     }
 
-    @Test
-    fun `an empty resolved namespace on a landed position refuses 400 before anything is written - no import, no audit`() {
-        every { index.references(landedVersion) } returns listOf(receiverRow(NORTH))
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `an empty resolved namespace on a landed position refuses 400 before anything is written - no import, no audit`(staged: Boolean) {
+        reads(staged, receiverRow(NORTH))
 
-        val refused = shouldThrow<ApiException> { service.applyPush(pushStep("[${senderRow("[]")}]"), peer) }
+        val refused = shouldThrow<ApiException> { service.applyPush(pushStep(staged, "[${senderRow("[]")}]"), peer) }
 
         refused.code shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
         refused.details shouldBe
             mapOf("reason" to "wrong_type", "path" to "lake_references[0].resolved.namespace", "expected" to "a non-empty array")
         refused.message shouldBe "'lake_references[0].resolved.namespace' must be a non-empty array."
-        verify(exactly = 0) { pipelinePort.land(any(), any(), any()) }
+        assertWritten(staged, times = 0)
         verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
     }
 
-    @Test
-    fun `an empty resolved namespace on a row of an unknown family refuses the same 400, at its own index`() {
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `an empty resolved namespace on a row of an unknown family refuses the same 400, at its own index`(staged: Boolean) {
         val refused =
             shouldThrow<ApiException> {
-                service.applyPush(pushStep("[${senderRow("""["north"]""")}, ${senderRow("[]", family = "notebook")}]"), peer)
+                service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}, ${senderRow("[]", family = "notebook")}]"), peer)
             }
         refused.details["path"] shouldBe "lake_references[1].resolved.namespace"
         refused.details["reason"] shouldBe "wrong_type"
-        verify(exactly = 0) { pipelinePort.land(any(), any(), any()) }
+        assertWritten(staged, times = 0)
     }
 
-    @Test
-    fun `a null namespace segment is refused by the strict bind, never bound as a null the comparison would trip over`() {
-        val refused = shouldThrow<ApiException> { pushStep("[${senderRow("[null]")}]") }
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `a null namespace segment is refused by the strict bind, never bound as a null the comparison would trip over`(staged: Boolean) {
+        val refused = shouldThrow<ApiException> { pushStep(staged, "[${senderRow("[null]")}]") }
 
         refused.code shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
         refused.details["reason"] shouldBe "missing"
         refused.details["path"] shouldBe "lake_references[0].resolved.namespace[0]"
     }
 
-    @Test
-    fun `whitespace is not a defect - an absent table named with a space refuses 409 the same with and without references`() {
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `whitespace is not a defect - an absent table named with a space refuses 409 the same with and without references`(staged: Boolean) {
         val space = LakeTableIdentity(listOf(" "), "events")
         val spaceTable = LakeTableIdentity(listOf("north"), " ")
         listOf(
@@ -324,10 +389,10 @@ class PromotionReceiveLakeWarningsTest {
             Triple(spaceTable, " ", """["north"]"""),
         ).forEach { (identity, table, namespace) ->
             val schema = identity.namespace.single()
-            every { index.references(landedVersion) } returns listOf(receiverRow(identity, writtenTable = table, writtenSchema = schema))
+            reads(staged, receiverRow(identity, writtenTable = table, writtenSchema = schema))
             val rows =
                 listOf("[]", "[${senderRow(namespace, table = table, writtenSchema = "\"$schema\"")}]").map { member ->
-                    shouldThrow<DatapipelinesException> { service.applyPush(pushStep(member), peer) }
+                    shouldThrow<DatapipelinesException> { service.applyPush(pushStep(staged, member), peer) }
                         .also { it.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE }
                         .details["unavailable"]
                 }
@@ -337,11 +402,12 @@ class PromotionReceiveLakeWarningsTest {
         }
     }
 
-    @Test
-    fun `unresolved bare name refuses 409 with no audit`() {
-        every { index.references(landedVersion) } returns listOf(receiverRow(null))
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `unresolved bare name refuses 409 with no audit`(staged: Boolean) {
+        reads(staged, receiverRow(null))
 
-        val refused = shouldThrow<DatapipelinesException> { service.applyPush(pushStep("[]"), peer) }
+        val refused = shouldThrow<DatapipelinesException> { service.applyPush(pushStep(staged, "[]"), peer) }
 
         refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE
         @Suppress("UNCHECKED_CAST")
@@ -349,13 +415,14 @@ class PromotionReceiveLakeWarningsTest {
         verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
     }
 
-    @Test
-    fun `a refusal of A thrown - the comparison is never reached, the index read once`() {
-        every { index.references(landedVersion) } returns listOf(receiverRow(SOUTH))
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `a refusal of A thrown - the comparison is never reached, the index read once`(staged: Boolean) {
+        reads(staged, receiverRow(SOUTH))
 
-        shouldThrow<DatapipelinesException> { service.applyPush(pushStep("[${senderRow("""["north"]""")}]"), peer) }
+        shouldThrow<DatapipelinesException> { service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}]"), peer) }
             .code shouldBe PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE
-        verify(exactly = 1) { index.references(landedVersion) }
+        if (staged) stagedScans shouldBe 1 else verify(exactly = 1) { index.references(landedVersion) }
     }
 
     private class NoopTransactionManager : PlatformTransactionManager {

@@ -14,6 +14,7 @@ import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
@@ -177,7 +178,63 @@ class NodeSqlResolver(
         val body =
             pipelines.findVersionBody(workspaceId, pipelineId, detail.version)
                 ?: throw NoSuchElementException("Pipeline $pipelineId version ${detail.version} body not found")
-        val pipeline = deserializer.readOrThrow(body)
+        // Through the façade with the caller's lens (178b): a template version the lens does not admit — hidden by name, or
+        // a DRAFT — is `TemplateMissing`, exactly as an unknown one, BEFORE the engine is asked to render it.
+        val source =
+            RenderSource(
+                facts = { ref ->
+                    templateReads.lookupVersion(workspaceId, templateLens, ref.id, ref.version)?.let { TemplateFacts(it.dialect, it.type) }
+                },
+                engine = { engines.engineFor(workspaceId) },
+            )
+        return resolveNode(source, detail, deserializer.readOrThrow(body), nodeId, parameterInputs.orEmpty(), sampleWriterKeys)
+    }
+
+    /**
+     * [resolve] for a [pipeline] no runtime row holds (#1291 R3-D3: a staged promotion release the lake scan judges): the
+     * same steps over a caller-owned [registry] and [engine], with no parameter inputs and every writer key sampled, so the
+     * SQL judged is the SQL the stored scan would render. Reads no pipeline row; [detail] names the release for the outcome.
+     */
+    fun resolveUnstored(
+        detail: PipelineVersionDetail,
+        pipeline: Pipeline,
+        nodeId: String,
+        registry: TemplateRegistry,
+        engine: TemplateEngine,
+    ): NodeSqlResolution =
+        resolveNode(
+            source =
+                RenderSource(
+                    facts = { ref -> registry.lookup(ref.id, ref.version)?.let { TemplateFacts(it.dialect, it.type) } },
+                    engine = { engine },
+                ),
+            detail = detail,
+            pipeline = pipeline,
+            nodeId = nodeId,
+            parameterInputs = emptyMap(),
+            sampleWriterKeys = true,
+        )
+
+    /** Where one resolution reads a template's facts and which engine renders it. */
+    private class RenderSource(
+        val facts: (TemplateRef) -> TemplateFacts?,
+        val engine: () -> TemplateEngine,
+    )
+
+    private class TemplateFacts(
+        val dialect: Dialect?,
+        val type: TemplateType,
+    )
+
+    @Suppress("LongParameterList") // the render source rides beside the five values a resolution needs
+    private fun resolveNode(
+        source: RenderSource,
+        detail: PipelineVersionDetail,
+        pipeline: Pipeline,
+        nodeId: String,
+        parameterInputs: Map<String, JsonNode>,
+        sampleWriterKeys: Boolean,
+    ): NodeSqlResolution {
         val node = pipeline.node(nodeId) ?: return NodeSqlResolution.NodeMissing(detail, nodeId)
 
         // Node.template is NEVER null — Node.fromJson binds `template ?: TemplateRef()`, whose
@@ -194,14 +251,14 @@ class NodeSqlResolver(
         // debug panel and the executor cannot disagree about which keys are legal inputs.
         val deployment = deploymentValues(pipeline)
         val binder = ParameterBinder(pipeline.parameters, pipeline.calculatorOutputs(), scriptKeys = pipeline.scriptOutputKeys())
-        return when (val binding = binder.bind(parameterInputs ?: emptyMap())) {
+        return when (val binding = binder.bind(parameterInputs)) {
             is ParameterBindingResult.Bound -> {
                 val context = boundContext(pipeline, deployment, binder, binding.context.asMap(), sampleWriterKeys)
-                render(workspaceId, templateLens, detail, node, context, sampled = emptyList())
+                render(source, detail, node, context, sampled = emptyList())
             }
 
             is ParameterBindingResult.Rejected -> {
-                rejected(workspaceId, templateLens, detail, node, deployment, binder, binding.failures)
+                rejected(source, detail, node, deployment, binder, binding.failures)
             }
         }
     }
@@ -263,10 +320,9 @@ class NodeSqlResolver(
      * SQL); every remaining failure is an unsupplied REQUIRED parameter, so the §12.6
      * dry-render sample context renders instead, labelled with what was sampled.
      */
-    @Suppress("LongParameterList") // the lens rides beside the five values the two outcomes need
+    @Suppress("LongParameterList") // the render source rides beside the five values the two outcomes need
     private fun rejected(
-        workspaceId: UUID,
-        templateLens: ReadLens,
+        source: RenderSource,
         detail: PipelineVersionDetail,
         node: Node,
         deployment: Map<String, Any?>,
@@ -286,27 +342,22 @@ class NodeSqlResolver(
             )
         }
         val sampled = failures.mapNotNull { it.details["parameter"]?.toString() }
-        return render(workspaceId, templateLens, detail, node, deployment + binder.sampleContext(), sampled)
+        return render(source, detail, node, deployment + binder.sampleContext(), sampled)
     }
 
-    @Suppress("LongParameterList") // the lens rides beside the five values a render needs
     private fun render(
-        workspaceId: UUID,
-        templateLens: ReadLens,
+        source: RenderSource,
         detail: PipelineVersionDetail,
         node: Node,
         context: Map<String, Any?>,
         sampled: List<String>,
     ): NodeSqlResolution {
         val ref = node.template
-        // Through the façade with the caller's lens (178b): a template version the lens does
-        // not admit — hidden by name, or a DRAFT — is `TemplateMissing`, exactly as an unknown
-        // one, BEFORE the engine is asked to render it.
         val templateVersion =
-            templateReads.lookupVersion(workspaceId, templateLens, ref.id, ref.version)
+            source.facts(ref)
                 ?: return NodeSqlResolution.TemplateMissing(detail, ref.id, ref.version)
         return try {
-            val sql = engines.engineFor(workspaceId).render(ref, context)
+            val sql = source.engine().render(ref, context)
             val (positionalSql, bindValues) = translateBinds(sql, context, ref)
             // A node-referenced template is 'sql' (reference legality, 046 §7), so its version
             // carries a dialect by the chk_type_dialect invariant; the null branch is the

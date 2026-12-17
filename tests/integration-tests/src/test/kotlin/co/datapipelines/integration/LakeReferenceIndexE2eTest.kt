@@ -564,6 +564,103 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(20)
+    fun `#1291 a STAGED pipeline reading an unregistered table is refused, and nothing of its step is stored`() {
+        val datasource = "lk1291a_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = emptyList())
+        val pipeline = releasedReader(datasource, "1291a", "SELECT id FROM north.events")
+        val operation = UUID.randomUUID().toString()
+        val (template, step) = stagedOperation(operation, pinnedTemplateEntries(pipeline), pipelineStep(pipeline))
+        pushStep(template).first shouldBe 200
+
+        assertStagedRefusal(step, operation, family = "pipeline", name = pipeline, site = "node_id" to "read_events")
+    }
+
+    @Test
+    @Order(21)
+    fun `#1291 a STAGED parameter set whose picker reads an unregistered table is refused the same way`() {
+        val datasource = "lk1291b_$RUN"
+        registerLakeDatasourceOn(port, datasource)
+        registerEventsTableOn(port, datasource, "north", "events")
+        // The receiver's engine can RUN the picker (the table is in its database file), so §4's probe passes: only the
+        // registry can say that the table is not one this deployment serves.
+        val database = Files.createTempDirectory("lake-1291-it").resolve("f1291$RUN.db")
+        DriverManager.getConnection("jdbc:duckdb:${database.toAbsolutePath()}").use { connection ->
+            connection.createStatement().use {
+                it.execute("CREATE SCHEMA north")
+                it.execute("CREATE TABLE north.events AS SELECT 1 AS id")
+            }
+        }
+        registerLakeDatasourceOn(receiverPort, datasource, url = "jdbc:duckdb:${database.toAbsolutePath()}")
+        val (set, exported) = releasedPickerSet(datasource, "1291b", PICKER_SQL)
+        val templates = templateEntries(exported)
+        val operation = UUID.randomUUID().toString()
+        val (template, step) = stagedOperation(operation, templates, parameterSetStep(exported))
+        pushStep(template).first shouldBe 200
+
+        assertStagedRefusal(step, operation, family = "parameter_set", name = set, site = "selector" to "region")
+    }
+
+    @Test
+    @Order(22)
+    fun `#1291 a STAGED release resolved to another table is staged, its warning counted, and no index row exists for it`() {
+        val datasource = "lk1291c_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("south" to "events"))
+        val pipeline = releasedReader(datasource, "1291c", "SELECT id FROM events")
+        val senderRow =
+            mapper.readTree(
+                """[{"family": "pipeline", "name": "$pipeline", "version": 1, "node_id": "read_events", "datasource": "$datasource",
+                    "written": {"catalog": null, "schema": null, "table": "events"},
+                    "resolved": {"namespace": ["north"], "table": "events"}}]""",
+            ) as ArrayNode
+        val operation = UUID.randomUUID().toString()
+        val measured = pipelineStep(pipeline).also { it.set<JsonNode>("lake_references", senderRow) }
+        val (template, step) = stagedOperation(operation, pinnedTemplateEntries(pipeline), measured)
+        pushStep(template).first shouldBe 200
+        val baseline = acceptedAuditBaseline()
+
+        val (status, body) = pushStep(step)
+
+        withClue("the staged step: $body") { status shouldBe 200 }
+        val receipt = body.path("data")
+        receipt.path("counts").path("staged").asInt() shouldBe 1
+        receipt.path("lake_warnings").path("compared").asBoolean() shouldBe true
+        receipt.path("lake_warnings").path("total").asInt() shouldBe 1
+        receipt.path("lake_warnings").path("rows").map {
+            it.path("sender").path("namespace").toString() to it.path("target").path("namespace").toString()
+        } shouldBe listOf("""["north"]""" to """["south"]""")
+        val audit = acceptedAuditSince(baseline, expected = 1).single()
+        audit.path("lake_compared").asBoolean() shouldBe true
+        audit.path("lake_warnings").asInt() shouldBe 1
+        assertStagedOnly(pipelineId(pipeline))
+    }
+
+    @Test
+    @Order(23)
+    fun `#1291 lake_references absent or null - a STAGED step is judged, and reports that nothing was compared`() {
+        listOf("absent", "null").forEach { form ->
+            val datasource = "lk1291d${form}_$RUN"
+            lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("south" to "events"))
+            val pipeline = releasedReader(datasource, "1291d_$form", "SELECT id FROM events")
+            val operation = UUID.randomUUID().toString()
+            val measured = pipelineStep(pipeline, includeLakeReferences = false)
+            val (template, step) = stagedOperation(operation, pinnedTemplateEntries(pipeline), measured)
+            if (form == "null") step.putNull("lake_references") // an absent and a null member have ONE digest: the absent one's
+            pushStep(template).first shouldBe 200
+            val baseline = acceptedAuditBaseline()
+
+            val (status, body) = pushStep(step)
+
+            withClue("$form: $body") {
+                status shouldBe 200
+                body.path("data").path("lake_warnings") shouldBe mapper.readTree("""{"compared":false,"total":0,"rows":[]}""")
+                acceptedAuditSince(baseline, expected = 1).single().path("lake_compared").asBoolean() shouldBe false
+            }
+            assertStagedOnly(pipelineId(pipeline))
+        }
+    }
+
+    @Test
     @Order(14)
     fun `the receiver with no currency code indexes the guarded fallback table`() {
         registerEventsTableOn(receiverPort, table = "uncoded")
@@ -821,6 +918,133 @@ class LakeReferenceIndexE2eTest {
         }
     }
 
+    /** A RELEASED pipeline of one node `read_events` running [sql] on [datasource]; answers its name. */
+    private fun releasedReader(
+        datasource: String,
+        tag: String,
+        sql: String,
+    ): String {
+        val template = "lk$RUN/${tag}_events.sql"
+        createTemplate(template, sql)
+        releaseTemplate(template)
+        val name = "lk$RUN/lake/${tag}_events_read"
+        val (id, hash) = createPipeline(name, listOf("read_events" to template), datasource)
+        release(id, hash).first shouldBe 200
+        return name
+    }
+
+    /** A RELEASED set of one picker `region` running [sql] on [datasource]; its name and the source's export. */
+    private fun releasedPickerSet(
+        datasource: String,
+        tag: String,
+        sql: String,
+    ): Pair<String, JsonNode> {
+        val template = "lk$RUN/${tag}_picker.sql"
+        createTemplate(template, sql)
+        releaseTemplate(template)
+        val name = "lk$RUN/lake/${tag}_filters"
+        val source = mapOf("template" to mapOf("id" to template, "version" to 1), "datasource" to datasource)
+        val region = mapOf("name" to "region", "label" to "Region", "type" to "STRING", "kind" to "SELECT", "required" to false)
+        val document =
+            mapOf(
+                "name" to name,
+                "display_name" to "1291 filters",
+                "description" to "lake picker",
+                "parameters" to listOf(region + ("cardinality" to "SINGLE") + ("source" to source)),
+            )
+        val (created, body) = rest("POST", "/api/v1/parameter-sets", mapper.writeValueAsString(document))
+        withClue("the set must create: $body") { created shouldBe 201 }
+        val id = body.path("data").path("id").asText()
+        val hash = sourceJdbc.scalar("SELECT body_hash FROM parameter_set_versions WHERE parameter_set_id = '$id' AND version = 1")
+        rest("POST", "/api/v1/parameter-sets/$id/release", headers = mapOf("If-Match" to hash)).first shouldBe 200
+        val (exported, export) = rest("GET", "/api/v1/parameter-sets/$id/export")
+        withClue("the set must export: $export") { exported shouldBe 200 }
+        return name to export.path("data")
+    }
+
+    /** The set's step, built from the source's export as the sender ships it. */
+    private fun parameterSetStep(exported: JsonNode): ObjectNode {
+        val payload = PromotionEnvelopeV1Helper.stripExportMeta("parameter_set", exported.path("parameter_set").deepCopy<ObjectNode>())
+        val entry =
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(payload.path("id").asText()),
+                version = payload.path("version").asInt(),
+                bodyHash = payload.path("body_hash").asText(),
+                payload = payload,
+                pins =
+                    exported.path("templates").map {
+                        PromotionEnvelopeV1Helper.buildPin("template", listOf(it.path("id").asText()), 1, it.path("body_hash").asText())
+                    },
+            )
+        return PromotionEnvelopeV1Helper.buildStep(WORKSPACE, "parameter_set", listOf(entry), sourceEnv = "lk-src")
+    }
+
+    private fun pinnedTemplateEntries(pipeline: String): List<ObjectNode> = templateEntries(export(pipeline))
+
+    private fun templateEntries(exported: JsonNode): List<ObjectNode> =
+        exported.path("templates").map { template ->
+            val payload = PromotionEnvelopeV1Helper.stripExportMeta("template", template.deepCopy<ObjectNode>())
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(payload.path("id").asText()),
+                version = payload.path("version").asInt(),
+                bodyHash = payload.path("body_hash").asText(),
+                payload = payload,
+                pins = emptyList(),
+            )
+        }
+
+    /** One operation of two STAGED steps: the pinned templates, then [measured] — signed over one plan. */
+    private fun stagedOperation(
+        operationId: String,
+        templates: List<ObjectNode>,
+        measured: ObjectNode,
+    ): Pair<ObjectNode, ObjectNode> {
+        val first = PromotionEnvelopeV1Helper.buildStep(WORKSPACE, "template", templates, sourceEnv = "lk-src", operationId = operationId)
+        first.put("stage_required", true)
+        measured.put("operation_id", operationId).put("step_id", 2).put("stage_required", true)
+        val (one, two) = PromotionEnvelopeV1Helper.signPlan(listOf(first, measured))
+        return one to two
+    }
+
+    /** [step], the operation's second, answers the lake refusal of ONE absent table, and stores nothing. */
+    private fun assertStagedRefusal(
+        step: ObjectNode,
+        operationId: String,
+        family: String,
+        name: String,
+        site: Pair<String, String>,
+    ) {
+        val content = receiverFingerprint()
+        val baseline = acceptedAuditBaseline()
+
+        val (status, body) = pushStep(step)
+
+        withClue("the staged step must be refused: $body") {
+            status shouldBe 409
+            body.path("error").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
+            val row = body.path("error").path("details").path("unavailable").single()
+            row.path("family").asText() shouldBe family
+            row.path("name").asText() shouldBe name
+            row.path("table").asText() shouldBe "north.events"
+            row.path("state").asText() shouldBe "absent"
+            row.path(site.first).asText() shouldBe site.second
+        }
+        val operation = "FROM promotion_staged_version WHERE source_operation_id = '$operationId'"
+        receiverJdbc.scalar("SELECT count(*) $operation AND family = '$family'") shouldBe "0"
+        receiverJdbc.scalar("SELECT string_agg(step_id::text, ',') FROM promotion_receipt WHERE operation_id = '$operationId'") shouldBe "1"
+        receiverJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operationId'") shouldBe "2"
+        acceptedAuditSince(baseline) shouldBe emptyList()
+        receiverFingerprint() shouldBe content
+    }
+
+    /** The release of [entityId] is one staged row on the receiver: no runtime version, and no row of the lake index. */
+    private fun assertStagedOnly(entityId: String) {
+        receiverJdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE canonical_identity::text LIKE '%$entityId%'") shouldBe "1"
+        receiverJdbc.scalar("SELECT count(*) FROM pipeline_versions WHERE pipeline_id = '$entityId'") shouldBe "0"
+        receiverJdbc.scalar("SELECT count(*) FROM lake_reference_scans WHERE entity_id = '$entityId'") shouldBe "0"
+        receiverJdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$entityId'") shouldBe "0"
+    }
+
     /** The receiver's highest audit row id so far: the baseline [acceptedAuditSince] counts from. */
     private fun acceptedAuditBaseline(): Long = receiverJdbc.scalar("SELECT coalesce(max(id), 0)::text FROM audit_log").toLong()
 
@@ -878,13 +1102,14 @@ class LakeReferenceIndexE2eTest {
     private fun registerLakeDatasourceOn(
         target: Int,
         name: String = DATASOURCE,
+        url: String = "jdbc:duckdb::memory:",
     ) {
         val (status, body) =
             rest(
                 "POST",
                 "/api/v1/datasources",
                 """{"name": "$name", "display_name": "778 lake", "dialect": "LAKE",
-                   "jdbc_url": "jdbc:duckdb::memory:", "credential": {"kind": "none"}}""",
+                   "jdbc_url": "$url", "credential": {"kind": "none"}}""",
                 target = target,
             )
         withClue("the lake datasource must register: $body") { status shouldBe 201 }
@@ -1180,6 +1405,10 @@ class LakeReferenceIndexE2eTest {
 
         /** The five name lists of `PromotionService.promote` (templates, parameter sets, pipelines, charts, dashboards). */
         private const val FAMILY_LISTS = 6
+
+        /** #1291 — a picker over a lake table, in the three columns a SELECT source answers. */
+        private const val PICKER_SQL =
+            "SELECT CAST(id AS VARCHAR) AS value, CAST(id AS VARCHAR) AS display_value, FALSE AS is_default FROM north.events ORDER BY 1"
 
         /** Every arm a level-1 step writes, each present even when empty (#523 §A). */
         private val STEP_ARMS = listOf("templates", "parameter_sets", "pipelines", "endpoints", "visualizations", "dashboards")
