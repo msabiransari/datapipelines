@@ -8,7 +8,6 @@ import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.promotion.TemplateReleasedDef
 import co.datapipelines.application.promotion.VisualizationReleasedDef
 import co.datapipelines.application.visualization.PipelineReleaseFactsReader
-import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.parameters.EndUserDatasources
@@ -211,7 +210,7 @@ class PromotionStagingValidation(
                     ?: return@PipelineResolver null
             val fam = registry.requirePortable(FamilyKey.PIPELINE)
             val decoded =
-                fam.decode(staged.portableBytes, staged.formatVersion, CodecLimits.DEFAULT) as? PipelineReleasedDef
+                fam.decode(staged.portableBytes, staged.formatVersion, PromotionWireLimits.CODEC) as? PipelineReleasedDef
                     ?: return@PipelineResolver null
             ResolvedPipeline(
                 pipeline = deserializer.readOrThrow(decoded.bodyJson),
@@ -245,7 +244,7 @@ class PromotionStagingValidation(
         return ParameterSetFacts { wsId, ref ->
             val row = stagedSets.firstOrNull { it.workspaceId == wsId && it.logicalName == ref.name && it.version == ref.version }
             if (row != null) {
-                val decoded = fam.decode(row.portableBytes, row.formatVersion, CodecLimits.DEFAULT) as? ParameterSetReleasedDef
+                val decoded = fam.decode(row.portableBytes, row.formatVersion, PromotionWireLimits.CODEC) as? ParameterSetReleasedDef
                 if (decoded != null) {
                     val params = decoded.body.parameters
                     return@ParameterSetFacts ParameterSetFact(
@@ -278,7 +277,7 @@ class PromotionStagingValidation(
         return VisualizationPins { wsId, ref ->
             val row = stagedViz.firstOrNull { it.workspaceId == wsId && it.logicalName == ref.name && it.version == ref.version }
             if (row != null) {
-                val decoded = fam.decode(row.portableBytes, row.formatVersion, CodecLimits.DEFAULT) as? VisualizationReleasedDef
+                val decoded = fam.decode(row.portableBytes, row.formatVersion, PromotionWireLimits.CODEC) as? VisualizationReleasedDef
                 if (decoded != null) {
                     return@VisualizationPins PinnedVisualization(PipelineVersionStatus.RELEASED, decoded.body)
                 }
@@ -328,7 +327,7 @@ class PromotionStagingValidation(
             .listByWorkspace(workspaceId)
             .filter { it.family == FamilyKey.TEMPLATE }
             .forEach { row ->
-                val decoded = fam.decode(row.portableBytes, row.formatVersion, CodecLimits.DEFAULT) as? TemplateReleasedDef
+                val decoded = fam.decode(row.portableBytes, row.formatVersion, PromotionWireLimits.CODEC) as? TemplateReleasedDef
                 val tpl = decoded?.template ?: return@forEach
                 result["${tpl.id}@${row.version}"] =
                     TemplateVersion(

@@ -7,7 +7,6 @@ import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.promotion.RegistryPromotionPinView
 import co.datapipelines.dependencies.Capabilities
-import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.Edge
@@ -131,7 +130,7 @@ class PromotionSourceReads(
         val registry = storedReleases.registry
         val promotable = registry.requirePortable(family) as PromotableFamily<Any>
         val scope = OwnerScope.Workspace(workspaceId)
-        val definition = promotable.decode(record.portableBytes, record.formatVersion, CodecLimits.DEFAULT)
+        val definition = promotable.decode(record.portableBytes, record.formatVersion, PromotionWireLimits.CODEC)
         val view = LayeredPromotionPinView(RegistryPromotionPinView(registry, scope), stagedRepo.toOverlayPinEntries(workspaceId))
         val lookupScope = LookupScope(workspaceId)
         val rootId = "n0"
@@ -386,7 +385,7 @@ class PromotionStepPayloads(
         val live = checkNotNull(family.storage).readReleased(scope, ScopedObjectKey(scope, key), version)
         if (live != null) return live
         val staged = stagedVersions?.findExact(workspaceId, family.descriptor.key, key, version) ?: return null
-        return family.decode(staged.portableBytes, staged.formatVersion, CodecLimits.DEFAULT)
+        return family.decode(staged.portableBytes, staged.formatVersion, PromotionWireLimits.CODEC)
     }
 
     private fun <T : Any> buildStepEntry(

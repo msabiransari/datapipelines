@@ -15,7 +15,6 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
 import com.fasterxml.jackson.databind.json.JsonMapper
-import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.type.LogicalType.Textual
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
@@ -133,27 +132,23 @@ object PromotionWireParser {
     /** Serializes a [PromotionWire.StepReceipt] to canonical UTF-8 bytes for durable storage and exact replay. */
     fun writeCanonicalReceiptBytes(receipt: PromotionWire.StepReceipt): ByteArray {
         val node = EXACT_STRICT_MAPPER.valueToTree<JsonNode>(receipt)
-        return PromotionCanonicalJson.encode(node)
+        return PromotionCanonicalJson.encode(node, PromotionWireLimits.DERIVED)
     }
 
-    /** Computes `plan_sha256`: canonical SHA-256 over ordered step push objects excluding `plan_sha256` and `payload_sha256`. */
-    fun planSha256(steps: List<PromotionWire.PushStep>): String {
-        val array: ArrayNode = EXACT_STRICT_MAPPER.createArrayNode()
-        steps.forEach { step ->
-            val obj = EXACT_STRICT_MAPPER.valueToTree<ObjectNode>(step)
-            obj.remove("plan_sha256")
-            obj.remove("payload_sha256")
-            array.add(obj)
-        }
-        return PromotionCanonicalJson.sha256Hex(array)
-    }
+    /**
+     * Computes `plan_sha256`: canonical SHA-256 over ordered step push objects excluding `plan_sha256` and `payload_sha256`.
+     * [limits] bound one step; the plan has no byte bound (#1291 R3-D4).
+     */
+    fun planSha256(
+        steps: List<PromotionWire.PushStep>,
+        limits: PromotionCanonicalJson.Limits = PromotionCanonicalJson.Limits.DEFAULT,
+    ): String = PromotionCanonicalJson.planSha256(steps.map { EXACT_STRICT_MAPPER.valueToTree<ObjectNode>(it) }, limits)
 
     /** Computes `payload_sha256`: canonical SHA-256 over the complete push object excluding `payload_sha256` itself. */
-    fun payloadSha256(step: PromotionWire.PushStep): String {
-        val obj = EXACT_STRICT_MAPPER.valueToTree<ObjectNode>(step)
-        obj.remove("payload_sha256")
-        return PromotionCanonicalJson.sha256Hex(obj)
-    }
+    fun payloadSha256(
+        step: PromotionWire.PushStep,
+        limits: PromotionCanonicalJson.Limits = PromotionCanonicalJson.Limits.DEFAULT,
+    ): String = PromotionCanonicalJson.payloadSha256(EXACT_STRICT_MAPPER.valueToTree<ObjectNode>(step), limits)
 
     private fun validateStrictUtf8(bytes: ByteArray) {
         val decoder =

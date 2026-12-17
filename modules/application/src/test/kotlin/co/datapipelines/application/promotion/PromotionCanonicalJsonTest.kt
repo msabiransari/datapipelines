@@ -100,4 +100,55 @@ class PromotionCanonicalJsonTest {
             PromotionCanonicalJson.encode(badSurrogate)
         }.message shouldContain "surrogate"
     }
+
+    /** One step whose canonical form is written out here, so its digests can be computed by any SHA-256 tool. */
+    private fun goldenStep(stepId: Int) =
+        PromotionPayloadJson.read(
+            (
+                """{"entries":[],"envelope_version":1,"family":"template","format_version":1,"lake_references":[],""" +
+                    """"operation_id":"00000000-0000-0000-0000-000000000001","source_env":"dev","stage_required":false,""" +
+                    """"step_id":$stepId,"workspace":"default"}"""
+            ).toByteArray(),
+        )
+
+    @Test
+    fun `plan_sha256 is the digest of the canonical array, computed without one`() {
+        // Both values: `sha256sum` over `[step1]` and `[step1,step2]`, outside this code base.
+        PromotionCanonicalJson.planSha256(listOf(goldenStep(1))) shouldBe
+            "a0bfc7d6666deb4f40906e2888a1e685295cc61a95600b519cb96ac2a4522961"
+        PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(2))) shouldBe
+            "fe95b0c8c4f205a31eb768864b8e6aa6c7b0cdc4dd86b1a820b7e60df1731259"
+        val array = PromotionCodecSupport.MAPPER.createArrayNode().add(goldenStep(1)).add(goldenStep(2))
+        PromotionCanonicalJson.sha256Hex(array) shouldBe PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(2)))
+    }
+
+    @Test
+    fun `a plan is bounded per step - its total has no limit, and one step past the limit is refused`() {
+        val stepBytes = PromotionCanonicalJson.encode(goldenStep(1)).size
+        val perStep = PromotionCanonicalJson.Limits(maxBytes = stepBytes)
+        PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(2)), perStep) shouldBe
+            "fe95b0c8c4f205a31eb768864b8e6aa6c7b0cdc4dd86b1a820b7e60df1731259"
+        shouldThrow<CanonicalLimitException> {
+            PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(10)), perStep)
+        }.let { it.bound to it.maximum } shouldBe (CanonicalLimitException.Bound.BYTES to stepBytes)
+    }
+
+    @Test
+    fun `every bound is refused by its own name`() {
+        fun boundOf(
+            limits: PromotionCanonicalJson.Limits,
+            node: com.fasterxml.jackson.databind.JsonNode,
+        ) = shouldThrow<CanonicalLimitException> { PromotionCanonicalJson.encode(node, limits) }.let { it.bound.wire to it.maximum }
+
+        val objects = PromotionCodecSupport.MAPPER
+        val default = PromotionCanonicalJson.Limits.DEFAULT
+        boundOf(PromotionCanonicalJson.Limits(maxBytes = 3), objects.readTree("""{"a":1}""")) shouldBe ("max_request_bytes" to 3)
+        boundOf(PromotionCanonicalJson.Limits(maxDepth = 1), objects.readTree("""{"a":[]}""")) shouldBe ("max_depth" to 1)
+        boundOf(default, PromotionPayloadJson.read("""{"a":1e2000}""".toByteArray())) shouldBe ("max_numeric_digits" to 1024)
+        boundOf(default, objects.createObjectNode().put("a", "x\uD800")) shouldBe ("unpaired_surrogate" to null)
+        boundOf(default, objects.createObjectNode().put("a", "\uDC00x")) shouldBe ("unpaired_surrogate" to null)
+        boundOf(default, objects.createObjectNode().put("\uD800", 1)) shouldBe ("unpaired_surrogate" to null)
+        boundOf(default, objects.createObjectNode().put("a", byteArrayOf(1))) shouldBe ("unsupported_node" to null)
+        boundOf(default, DoubleNode.valueOf(Double.POSITIVE_INFINITY)) shouldBe ("unsupported_node" to null)
+    }
 }

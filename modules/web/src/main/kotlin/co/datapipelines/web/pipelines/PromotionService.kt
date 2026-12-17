@@ -36,6 +36,7 @@ class PromotionService(
     private val registry: PromotableFamilyRegistry? = null,
     private val sendRepository: PromotionSendRepository? = null,
     private val exposureClassifier: PromotionExposureClassifier = PromotionExposureClassifier(),
+    private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
     private val runIds: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
@@ -59,6 +60,7 @@ class PromotionService(
             registry = registry,
             sendRepository = sendRepository,
             targetIdentity = ::targetIdentity,
+            wireLimits = wireLimits,
         )
 
     /** One listed row: object name, display label, N, T, optional API route, and stable UI selection token. */
@@ -212,7 +214,7 @@ class PromotionService(
         submissionId: UUID? = null,
     ): PromotionRun {
         require(selection.values.any { it.isNotEmpty() }) { "promote() needs at least one ticked name" }
-        val normalizedSelectionJson = PromotionSendState.encodeSelectionJson(selection)
+        val normalizedSelectionJson = wireLimits.orRefusePress { PromotionSendState.encodeSelectionJson(selection) }
         if (submissionId != null && sendRepository != null) {
             val existing = sendRepository.findBySubmission(workspaceId, submissionId)
             if (existing != null) {

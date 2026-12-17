@@ -37,8 +37,9 @@ internal class PromotionSendExecutor(
     private val registry: PromotableFamilyRegistry?,
     private val sendRepository: PromotionSendRepository?,
     private val targetIdentity: () -> String,
+    wireLimits: PromotionWireLimits,
 ) {
-    private val rechecks = PromotionSendRechecks(deploymentName, payloads, lakeReferences, lakeTablesQuestion, registry)
+    private val rechecks = PromotionSendRechecks(deploymentName, payloads, lakeReferences, lakeTablesQuestion, registry, wireLimits)
     private val progress = PromotionSendProgress(sendRepository) { client.targetBaseUrl }
     private val pending = PromotionPendingStep(client, pushStep, rechecks, progress)
 

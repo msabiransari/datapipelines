@@ -154,7 +154,7 @@ internal object PromotionReceiveHelpers {
         )
 
     private fun canonicalJsonOf(value: Any): String =
-        String(PromotionCanonicalJson.encode(PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(value)))
+        String(PromotionCanonicalJson.encode(PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(value), PromotionWireLimits.DERIVED))
 
     fun auditDetails(
         sourceEnv: String,

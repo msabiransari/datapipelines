@@ -44,6 +44,7 @@ import co.datapipelines.web.config.EndpointsConfiguration
 import co.datapipelines.web.config.EndpointsProperties
 import co.datapipelines.web.config.PipelineProperties
 import co.datapipelines.web.config.PromotionConfiguration
+import co.datapipelines.web.config.RequestLimitsProperties
 import co.datapipelines.web.pipelines.InMemoryExtensionBridge
 import co.datapipelines.web.pipelines.PipelineImportService
 import co.datapipelines.web.schedules.PipelineJobExecutor
@@ -158,6 +159,9 @@ internal object PromotionProductionWiring {
 
         @Bean
         fun parametersConfig(): ParametersConfig = ParametersConfig()
+
+        @Bean
+        fun requestLimits(): RequestLimitsProperties = RequestLimitsProperties()
 
         @Bean
         fun orgContext(): OrgContext = OrgContext.DEFAULTS

@@ -11,7 +11,6 @@ import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.promotion.RegistryPromotionPinView
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthenticatedPrincipal
-import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LayeredPromotionPinView
 import co.datapipelines.dependencies.LocalRequirement
@@ -66,6 +65,7 @@ class PromotionReceiveService(
     private val afterCommitInvalidator: (UUID, FamilyKey) -> Unit = { _, _ -> },
     private val stagingValidation: PromotionStagingValidation? = null,
     private val stagedLakeScan: PromotionStagedLakeScan? = null,
+    private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
@@ -79,8 +79,9 @@ class PromotionReceiveService(
     ): JsonNode {
         refuseIfAuthoring()
         requireCanonicalOperationId(push.operationId)
+        // The digest first (R3-D4): it is what refuses a body past a canonical bound, before any of it reaches a read.
+        val recomputedSha = wireLimits.payloadSha256OrMalformed(push)
         val workspace = inventory.contextFor(push.workspace)
-        val recomputedSha = PromotionWireParser.payloadSha256(push)
         val peerKeyId = PromotionInventoryService.peerKeyIdOf(peer)
         val operationId = UUID.fromString(push.operationId)
 
@@ -189,9 +190,9 @@ class PromotionReceiveService(
                 stageRequired = false,
                 payloadSha256 = ZERO_SHA256,
             )
-        val planSha = PromotionWireParser.planSha256(listOf(draft))
+        val planSha = PromotionWireParser.planSha256(listOf(draft), wireLimits.canonical)
         val withPlan = draft.copy(planSha256 = planSha)
-        val payloadSha = PromotionWireParser.payloadSha256(withPlan)
+        val payloadSha = PromotionWireParser.payloadSha256(withPlan, wireLimits.canonical)
         val finalPush = withPlan.copy(payloadSha256 = payloadSha)
         val receiptNode = applyPush(finalPush, peer)
         return PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(receiptNode, PromotionWire.StepReceipt::class.java)
@@ -442,7 +443,7 @@ class PromotionReceiveService(
     ): Any {
         val payloadBytes = PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(entry.body)
         return try {
-            typed.decode(payloadBytes, step.formatVersion, CodecLimits.DEFAULT)
+            typed.decode(payloadBytes, step.formatVersion, PromotionWireLimits.CODEC)
         } catch (e: IllegalArgumentException) {
             val cause = e.cause as? DatapipelinesException
             if (cause != null) throw cause
@@ -977,7 +978,7 @@ class PromotionReceiveService(
                         ?: return@PipelineResolver null
                 val fam = run.registry.requirePortable(FamilyKey.PIPELINE)
                 val decoded =
-                    fam.decode(staged.portableBytes, staged.formatVersion, CodecLimits.DEFAULT) as? PipelineReleasedDef
+                    fam.decode(staged.portableBytes, staged.formatVersion, PromotionWireLimits.CODEC) as? PipelineReleasedDef
                         ?: return@PipelineResolver null
                 ResolvedPipeline(
                     pipeline = deserializer.readOrThrow(decoded.bodyJson),

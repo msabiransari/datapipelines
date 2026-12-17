@@ -57,7 +57,7 @@ object PromotionSendState {
                         .sorted()
             }
         val tree = PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree<JsonNode>(normalized)
-        return String(PromotionCanonicalJson.encode(tree))
+        return String(PromotionCanonicalJson.encode(tree, PromotionWireLimits.DERIVED))
     }
 
     /** Encodes ordered immutable push bytes as a JSONB array of base64 strings. */

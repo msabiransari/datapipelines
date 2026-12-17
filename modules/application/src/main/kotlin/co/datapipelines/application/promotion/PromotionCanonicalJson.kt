@@ -1,14 +1,16 @@
 package co.datapipelines.application.promotion
 
+import co.datapipelines.application.promotion.CanonicalLimitException.Bound
 import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.PortableDigests
 import co.datapipelines.pipeline.release.Utf8Bytes
 import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.HexFormat
 
 /**
  * Bounded canonical JSON encoder and SHA-256 digest engine for promotion transport v1 (#1291 A1, consumed by #1297).
@@ -20,6 +22,7 @@ import java.nio.charset.StandardCharsets
  * - Finite base-ten numbers in plain form without redundant zeros (`3.10` -> `3.1`, `1e3` -> `1000`), negative zero
  *   normalized to `0`. Enforces [Limits.maxNumericDigits] BEFORE expanding via [BigDecimal.toPlainString].
  * - Enforces [Limits.maxDepth] and [Limits.maxBytes] during serialization before allocating unbounded buffers.
+ * - Every refusal is a [CanonicalLimitException] naming the bound.
  */
 object PromotionCanonicalJson {
     data class Limits(
@@ -70,20 +73,24 @@ object PromotionCanonicalJson {
 
     /**
      * Computes `plan_sha256` over the ordered array of data push objects excluding both `plan_sha256` and
-     * `payload_sha256` from each step object.
+     * `payload_sha256` from each step object. [limits] bound ONE step, never the plan: the steps' canonical bytes are fed
+     * into one digest as the canonical array, so the digest is that of the whole array and no buffer holds it.
      */
     fun planSha256(
         pushes: List<ObjectNode>,
         limits: Limits = Limits.DEFAULT,
     ): String {
-        val array = ArrayNode(PromotionCodecSupport.MAPPER.nodeFactory)
-        for (push in pushes) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update('['.code.toByte())
+        pushes.forEachIndexed { idx, push ->
+            if (idx > 0) digest.update(','.code.toByte())
             val stripped = push.deepCopy()
             stripped.remove(FIELD_PLAN_SHA256)
             stripped.remove(FIELD_PAYLOAD_SHA256)
-            array.add(stripped)
+            digest.update(encode(stripped, limits))
         }
-        return sha256Hex(array, limits)
+        digest.update(']'.code.toByte())
+        return HexFormat.of().formatHex(digest.digest())
     }
 
     private fun writeNode(
@@ -99,7 +106,7 @@ object PromotionCanonicalJson {
             node.isTextual -> writeString(node.textValue(), out)
             node.isArray -> writeArray(node, depth + 1, limits, out)
             node.isObject -> writeObject(node, depth + 1, limits, out)
-            else -> throw IllegalArgumentException("unsupported JSON node type: ${node.nodeType}")
+            else -> throw unsupported("unsupported JSON node type: ${node.nodeType}")
         }
     }
 
@@ -109,7 +116,7 @@ object PromotionCanonicalJson {
         limits: Limits,
         out: BoundedWriter,
     ) {
-        require(nextDepth <= limits.maxDepth) { "canonical JSON depth exceeds limit (${limits.maxDepth})" }
+        requireDepth(nextDepth, limits)
         val entries = ArrayList<Map.Entry<String, JsonNode>>(node.size())
         node.properties().forEach { entries += it }
         entries.sortWith { a, b -> Utf8Bytes.compare(a.key, b.key) }
@@ -129,7 +136,7 @@ object PromotionCanonicalJson {
         limits: Limits,
         out: BoundedWriter,
     ) {
-        require(nextDepth <= limits.maxDepth) { "canonical JSON depth exceeds limit (${limits.maxDepth})" }
+        requireDepth(nextDepth, limits)
         out.writeByte('['.code)
         for (i in 0 until node.size()) {
             if (i > 0) out.writeByte(','.code)
@@ -138,7 +145,19 @@ object PromotionCanonicalJson {
         out.writeByte(']'.code)
     }
 
-    @Suppress("ThrowsCount")
+    private fun requireDepth(
+        nextDepth: Int,
+        limits: Limits,
+    ) {
+        if (nextDepth > limits.maxDepth) {
+            throw CanonicalLimitException(Bound.DEPTH, limits.maxDepth, "canonical JSON depth exceeds limit (${limits.maxDepth})")
+        }
+    }
+
+    private fun unsupported(message: String) = CanonicalLimitException(Bound.NODE, null, message)
+
+    private fun unpairedSurrogate() = CanonicalLimitException(Bound.SURROGATE, null, "unpaired surrogate in JSON string")
+
     private fun writeNumber(
         node: JsonNode,
         limits: Limits,
@@ -146,7 +165,7 @@ object PromotionCanonicalJson {
     ) {
         if (node.isDouble || node.isFloat) {
             val d = node.doubleValue()
-            require(d.isFinite()) { "non-finite JSON number rejected" }
+            if (!d.isFinite()) throw unsupported("non-finite JSON number rejected")
         }
         val decimal =
             if (node.isBigDecimal) {
@@ -169,8 +188,12 @@ object PromotionCanonicalJson {
                 scale >= precision -> scale.toLong() + 2L
                 else -> precision.toLong() + 1L
             }
-        require(expandedDigits <= limits.maxNumericDigits.toLong()) {
-            "numeric expansion ($expandedDigits digits) exceeds limit (${limits.maxNumericDigits})"
+        if (expandedDigits > limits.maxNumericDigits.toLong()) {
+            throw CanonicalLimitException(
+                Bound.DIGITS,
+                limits.maxNumericDigits,
+                "numeric expansion ($expandedDigits digits) exceeds limit (${limits.maxNumericDigits})",
+            )
         }
         out.writeAscii(stripped.toPlainString())
     }
@@ -225,15 +248,13 @@ object PromotionCanonicalJson {
                 }
 
                 Character.isHighSurrogate(ch) -> {
-                    require(i + 1 < value.length && Character.isLowSurrogate(value[i + 1])) {
-                        "unpaired high surrogate in JSON string"
-                    }
+                    if (i + 1 >= value.length || !Character.isLowSurrogate(value[i + 1])) throw unpairedSurrogate()
                     out.writeUtf8(value.substring(i, i + 2))
                     i += 2
                 }
 
                 Character.isLowSurrogate(ch) -> {
-                    throw IllegalArgumentException("unpaired low surrogate in JSON string")
+                    throw unpairedSurrogate()
                 }
 
                 else -> {
@@ -251,23 +272,29 @@ object PromotionCanonicalJson {
         private val buffer = ByteArrayOutputStream()
 
         fun writeByte(b: Int) {
-            require(buffer.size() + 1 <= maxBytes) { "canonical JSON exceeds byte limit ($maxBytes)" }
+            requireRoom(1)
             buffer.write(b)
         }
 
         fun writeAscii(text: String) {
             val bytes = text.toByteArray(StandardCharsets.US_ASCII)
-            require(buffer.size() + bytes.size <= maxBytes) { "canonical JSON exceeds byte limit ($maxBytes)" }
+            requireRoom(bytes.size)
             buffer.write(bytes)
         }
 
         fun writeUtf8(text: String) {
             val bytes = text.toByteArray(StandardCharsets.UTF_8)
-            require(buffer.size() + bytes.size <= maxBytes) { "canonical JSON exceeds byte limit ($maxBytes)" }
+            requireRoom(bytes.size)
             buffer.write(bytes)
         }
 
         fun toByteArray(): ByteArray = buffer.toByteArray()
+
+        private fun requireRoom(added: Int) {
+            if (buffer.size().toLong() + added > maxBytes) {
+                throw CanonicalLimitException(Bound.BYTES, maxBytes, "canonical JSON exceeds byte limit ($maxBytes)")
+            }
+        }
     }
 
     private const val CONTROL_LIMIT = 0x20

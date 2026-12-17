@@ -32,6 +32,7 @@ import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
+import co.datapipelines.web.pipelines.PromotionWireLimits
 import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -131,6 +132,7 @@ class PromotionConfiguration {
         endpointRegistry: EndpointRegistry,
         stagingValidation: PromotionStagingValidation,
         lakeScanner: co.datapipelines.application.lake.LakeReferenceScanService,
+        requestLimits: RequestLimitsProperties,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory = inventory,
@@ -149,6 +151,7 @@ class PromotionConfiguration {
             },
             stagingValidation = stagingValidation,
             stagedLakeScan = OverlayStagedLakeScan(lakeScanner, stagingValidation),
+            wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
         )
 
     /**
@@ -347,6 +350,7 @@ class PromotionConfiguration {
         registry: PromotableFamilyRegistry,
         sendRepository: PromotionSendRepository,
         exposureClassifier: PromotionExposureClassifier,
+        requestLimits: RequestLimitsProperties,
     ): PromotionService =
         PromotionService(
             client = client,
@@ -360,6 +364,7 @@ class PromotionConfiguration {
             registry = registry,
             sendRepository = sendRepository,
             exposureClassifier = exposureClassifier,
+            wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
         )
 
     /**

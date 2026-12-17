@@ -10,9 +10,10 @@ import co.datapipelines.web.api.ApiException
  * usual envelope. No message names a key, a token or a body; a name or an id an object carries is written as it is.
  */
 object PromotionRefusals {
-    /** R11's two limits, as `details.limit` names them. */
+    /** The limits of R11 and, since #1291 R3-D4, of one step's bytes, as `details.limit` names them. */
     const val LIMIT_VERSIONS = "max_plan_versions"
     const val LIMIT_DEADLINE = "plan_deadline_seconds"
+    const val LIMIT_BYTES = "max_request_bytes"
 
     /** The most offenders one refusal lists; `total` stays exact. */
     const val LISTED = 50
@@ -47,16 +48,19 @@ object PromotionRefusals {
             linkedMapOf("family" to family),
         )
 
-    /** R4.3 — a limit of R11, ALONE: the limit and its configured value, the three ways on, no offenders. */
+    /**
+     * R4.3 — a limit, ALONE: the limit and its configured value, the ways on, no offenders. [maximum] is null, and absent
+     * from the details, where the bound is a rule of the canonical form and not a number.
+     */
     fun planLimitExceeded(
         limit: String,
-        maximum: Int,
+        maximum: Int?,
         cause: Throwable? = null,
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED,
             PromotionMessages.planLimit(limit, maximum),
-            linkedMapOf("limit" to limit, "maximum" to maximum),
+            linkedMapOf<String, Any>("limit" to limit).apply { if (maximum != null) put("maximum", maximum) },
             cause,
         )
 
@@ -151,18 +155,34 @@ object PromotionMessages {
     /** R4.3's message: the limit, then the three ways on. */
     fun planLimit(
         limit: String,
-        maximum: Int,
-    ): String {
-        val what =
-            if (limit == PromotionRefusals.LIMIT_VERSIONS) {
-                "the plan holds more than $maximum releases (datapipelines.deployment.promotion.max-plan-versions)"
-            } else {
-                "planning took longer than $maximum seconds (datapipelines.deployment.promotion.plan-deadline-seconds)"
+        maximum: Int?,
+    ): String =
+        when (limit) {
+            PromotionRefusals.LIMIT_VERSIONS -> {
+                planTooLarge("the plan holds more than $maximum releases (datapipelines.deployment.promotion.max-plan-versions)")
             }
-        return "Planning was not completed: $what. Nothing was sent. Ways on: tick fewer objects; for one object that is " +
+
+            PromotionRefusals.LIMIT_DEADLINE -> {
+                planTooLarge("planning took longer than $maximum seconds (datapipelines.deployment.promotion.plan-deadline-seconds)")
+            }
+
+            PromotionRefusals.LIMIT_BYTES -> {
+                "Planning was not completed: one step is larger than $maximum bytes (datapipelines.web.max-request-bytes). " +
+                    "Nothing was sent. Ways on: promote some of the objects it carries together first, where they do not need " +
+                    "each other; or an operator raises the key on this server and on the target."
+            }
+
+            else -> {
+                "Planning was not completed: a planned release cannot be written in the form a push is checked by " +
+                    "(${limit.replace('_', ' ')}${maximum?.let { " $it" }.orEmpty()}). Nothing was sent. Release a version " +
+                    "without that value, then press Promote again."
+            }
+        }
+
+    private fun planTooLarge(what: String): String =
+        "Planning was not completed: $what. Nothing was sent. Ways on: tick fewer objects; for one object that is " +
             "too large by itself, promote something it uses first — the tree shows what — and whatever lands leaves the " +
             "next plan; or an operator of this server raises the key."
-    }
 
     /** A23's rule, a pure function of the bytes sent and the target's `limit_bytes` (R11). */
     fun bodyTooLarge(

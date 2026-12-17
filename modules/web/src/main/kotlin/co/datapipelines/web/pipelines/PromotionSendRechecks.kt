@@ -19,6 +19,7 @@ internal class PromotionSendRechecks(
     private val lakeReferences: PromotionLakeReferences?,
     private val lakeTablesQuestion: PromotionLakeTablesQuestion?,
     private val registry: PromotableFamilyRegistry?,
+    private val wireLimits: PromotionWireLimits,
 ) {
     private sealed interface DraftOutcome {
         data class Ready(
@@ -55,14 +56,23 @@ internal class PromotionSendRechecks(
             if (built is DraftOutcome.Failed) return PromotionSendExecutor.BuiltSteps.SourceFailure(built.run)
             drafts += (built as DraftOutcome.Ready).draft
         }
-        val planSha = PromotionWireParser.planSha256(drafts)
-        val pushes =
-            drafts.mapIndexed { idx, draft ->
-                val withPlan = draft.copy(planSha256 = planSha)
-                val finalized = withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
-                PromotionSendState.StoredPush(idx + 1, PromotionWireParser.writePushBytes(finalized), finalized)
-            }
-        return PromotionSendExecutor.BuiltSteps.Ready(pushes)
+        return PromotionSendExecutor.BuiltSteps.Ready(signed(drafts))
+    }
+
+    /**
+     * The plan's steps with both digests and their exact bytes. A step over this deployment's request cap, and any step the
+     * canonical form cannot hold, refuses the whole press here: no row is written yet and nothing was sent (R3-D4).
+     */
+    fun signed(drafts: List<PromotionWire.PushStep>): List<PromotionSendState.StoredPush> {
+        val planSha = wireLimits.orRefusePress { PromotionWireParser.planSha256(drafts, wireLimits.canonical) }
+        return drafts.mapIndexed { idx, draft ->
+            val withPlan = draft.copy(planSha256 = planSha)
+            val payloadSha = wireLimits.orRefusePress { PromotionWireParser.payloadSha256(withPlan, wireLimits.canonical) }
+            val finalized = withPlan.copy(payloadSha256 = payloadSha)
+            val bytes = PromotionWireParser.writePushBytes(finalized)
+            wireLimits.requireStepFits(bytes.size)
+            PromotionSendState.StoredPush(idx + 1, bytes, finalized)
+        }
     }
 
     @Suppress("LongParameterList")

@@ -142,11 +142,13 @@ object PromotionStepShape {
     fun malformed(
         reason: String,
         vararg members: Pair<String, Any?>,
+        cause: Throwable? = null,
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED,
             "The push is not one step the receiver can read (${reason.replace('_', ' ')}). Nothing was saved.",
             linkedMapOf<String, Any?>("reason" to reason).apply { members.forEach { (k, v) -> put(k, v) } },
+            cause,
         )
 
     private fun entryOf(

@@ -3,7 +3,6 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.ScannedVersion
 import co.datapipelines.application.promotion.PromotionPayloadJson
-import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LocalRequirement
 import co.datapipelines.dependencies.LogicalObjectKey
@@ -175,7 +174,7 @@ class PromotableFamilyStepPort<T : Any>(
         formatVersion: Int,
     ): T =
         try {
-            promotable.decode(bytes, formatVersion, CodecLimits.DEFAULT)
+            promotable.decode(bytes, formatVersion, PromotionWireLimits.CODEC)
         } catch (e: IllegalArgumentException) {
             val refusal = identityInvalid("payload")
             throw ApiException(refusal.code, refusal.message.orEmpty(), refusal.details, e)

@@ -439,9 +439,79 @@ class PromotionTransportContractTest {
         val oversized = templatePushStep("test/tx_oversized.sql", hugeBody)
         val (status, body) = pushRawToUat(oversized)
         assertSoftly {
-            withClue("oversized payload rejected: $body") { (status in 400..413) shouldBe true }
+            withClue("oversized payload rejected: $body") { status shouldBe 413 }
+            body.at("/error/code").asText() shouldBe "request.body_too_large"
             uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = 'test/tx_oversized.sql'").toInt() shouldBe 0
             uatAcceptedCount() shouldBe auditBefore
+        }
+    }
+
+    /** Every row an accepted push may write on uat, as one line. */
+    private fun uatRows(): String =
+        listOf("template_versions", "promotion_staged_version", "promotion_receive", "promotion_receipt", "audit_log")
+            .joinToString(" ") { table ->
+                val where = if (table == "audit_log") " WHERE event = 'auth.promotion.accepted'" else ""
+                "$table=${uatJdbc.scalar("SELECT COUNT(*) FROM $table$where")}"
+            }
+
+    @Test
+    @Order(9)
+    fun `A3b a push past a canonical bound is a coded malformed step that names the bound and writes nothing`() {
+        val before = uatRows()
+        val deep = "[".repeat(DEEP_PAYLOAD) + "]".repeat(DEEP_PAYLOAD)
+        val expanding = List(EXPANDING_NUMBERS) { "1e1000" }.joinToString(",", "[", "]")
+        val cases =
+            mapOf(
+                "max_numeric_digits" to "1e2000",
+                "unpaired_surrogate" to "\"\\ud800\"",
+                "max_depth" to deep,
+                // Small on the wire, and over this deployment's configured cap only once written in the canonical form.
+                "max_request_bytes" to expanding,
+            )
+        cases.forEach { (limit, value) ->
+            val step = mapper.writeValueAsString(templatePushStep("test/tx_bound.sql", "SELECT 1 AS n"))
+            val raw = step.replaceFirst("\"payload\":{", "\"payload\":{\"extra\":$value,")
+            check(raw != step && raw.length < REQUEST_CAP) { "the planted member did not land" }
+            val (status, body) = pushTextToUat(raw)
+            withClue("$limit answered $status $body") {
+                status shouldBe 400
+                body.at("/error/code").asText() shouldBe "pipeline.promotion.step_malformed"
+                body.at("/error/details/reason").asText() shouldBe "entry_invalid"
+                body.at("/error/details/limit").asText() shouldBe limit
+            }
+            withClue(limit) { uatRows() shouldBe before }
+        }
+    }
+
+    @Test
+    @Order(10)
+    fun `A3c a plan whose third step is over the sender's configured cap is refused before any row or push`() {
+        val names = listOf("a", "b", "c").map { "test/tx_cap_$it.sql" }
+        createAndReleaseTemplateOn(portDev, names[0], "SELECT 1 AS n")
+        createAndReleaseTemplateOn(portDev, names[1], "SELECT 2 AS n")
+        // Fits the create's own request, and passes the cap once the envelope is around it.
+        createAndReleaseTemplateOn(portDev, names[2], "SELECT '${"x".repeat(REQUEST_CAP - CREATE_OVERHEAD)}' AS n")
+        relay.reset()
+        val sendsBefore = devJdbc.scalar("SELECT COUNT(*) FROM promotion_send")
+        val before = uatRows()
+
+        val refused =
+            shouldThrow<co.datapipelines.web.api.ApiException> {
+                devPromotionService().promoteSelection(
+                    workspaceId = devWorkspaceId(),
+                    workspaceName = WORKSPACE,
+                    actor = ADMIN_USER_ID,
+                    lensed = false,
+                    selection = mapOf(FamilyKey.TEMPLATE to names),
+                )
+            }
+
+        assertSoftly {
+            refused.code shouldBe "pipeline.promotion.plan_limit_exceeded"
+            refused.details shouldBe mapOf("limit" to "max_request_bytes", "maximum" to REQUEST_CAP)
+            relay.pushCount.get() shouldBe 0
+            devJdbc.scalar("SELECT COUNT(*) FROM promotion_send") shouldBe sendsBefore
+            uatRows() shouldBe before
         }
     }
 
@@ -810,13 +880,15 @@ class PromotionTransportContractTest {
 
     private fun uatAcceptedCount(): Int = uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()
 
-    private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> {
+    private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> = pushTextToUat(mapper.writeValueAsString(body))
+
+    private fun pushTextToUat(body: String): Pair<Int, JsonNode> {
         val req =
             HttpRequest
                 .newBuilder(URI.create("http://127.0.0.1:$portUat/api/v1/promotion/push"))
                 .header("Content-Type", "application/json")
                 .header("DP-Promotion-Key", SERVER_KEY)
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build()
         val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
         return resp.statusCode() to mapper.readTree(resp.body())
@@ -1109,6 +1181,12 @@ class PromotionTransportContractTest {
         private const val DATASOURCE = "tx_contract_h2"
         private const val TEMPLATE_ID = "test/tx_contract_leaf.sql"
         private const val PIPELINE_NAME = "test/tx_contract_pipe"
+
+        /** Both servers' `datapipelines.web.max-request-bytes`: not the default, so a test that sees it proves the wiring. */
+        private const val REQUEST_CAP = 262_144
+        private const val CREATE_OVERHEAD = 400
+        private const val DEEP_PAYLOAD = 80
+        private const val EXPANDING_NUMBERS = 400
         private const val SERVER_KEY = "promotion-transport-test-key-not-a-real-secret"
         private val ADMIN_USER_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000911")
         private val SECRET: String =
@@ -1229,6 +1307,7 @@ class PromotionTransportContractTest {
                             "--datapipelines.auth.base-url=http://localhost:8080",
                             "--datapipelines.env=$name",
                             "--datapipelines.posture=development",
+                            "--datapipelines.web.max-request-bytes=$REQUEST_CAP",
                             "--datapipelines.deployment.authoring-enabled=$authoring",
                         ) + extra,
                 )
