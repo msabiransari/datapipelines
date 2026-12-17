@@ -154,7 +154,12 @@ class PromotionReceiveRepositoryIntegrationTest {
         shouldThrow<DataIntegrityViolationException> {
             repo.insertReceipt(wsA, opId, 1, "pipeline", 1, HASH_B, secondBytes)
         }
-        repo.findReceipt(wsA, opId, 1).shouldNotBeNull().receiptBytes.contentEquals(firstBytes).shouldBeTrue()
+        repo
+            .findReceipt(wsA, opId, 1)
+            .shouldNotBeNull()
+            .receiptBytes
+            .contentEquals(firstBytes)
+            .shouldBeTrue()
     }
 
     @Test
@@ -181,22 +186,29 @@ class PromotionReceiveRepositoryIntegrationTest {
         dataSource.connection.use { conn ->
             conn.autoCommit = false
             try {
-                conn
-                    .prepareStatement(
-                        "SELECT operation_id FROM public.promotion_receive " +
-                            "WHERE workspace_id = ? AND operation_id = ? FOR UPDATE NOWAIT",
-                    ).use { stmt ->
-                        stmt.setObject(1, ws)
-                        stmt.setObject(2, opId)
-                        stmt.executeQuery().use { rs ->
-                            check(rs.next()) { "expected receive row to exist" }
-                            rs.getObject(1, UUID::class.java)
-                        }
-                    }
+                queryForUpdateNoWait(conn, ws, opId)
             } finally {
                 conn.rollback()
             }
         }
+
+    private fun queryForUpdateNoWait(
+        conn: java.sql.Connection,
+        ws: UUID,
+        opId: UUID,
+    ): UUID {
+        val sql =
+            "SELECT operation_id FROM public.promotion_receive " +
+                "WHERE workspace_id = ? AND operation_id = ? FOR UPDATE NOWAIT"
+        return conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, ws)
+            stmt.setObject(2, opId)
+            stmt.executeQuery().use { rs ->
+                check(rs.next()) { "expected receive row to exist" }
+                rs.getObject(1, UUID::class.java)
+            }
+        }
+    }
 
     private companion object {
         val HASH_A = "a".repeat(64)

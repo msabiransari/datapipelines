@@ -111,7 +111,10 @@ class StagedVersionReservationLifecycleTest {
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("visualization", listOf(id.toString()), 2, "save"))
         h.visualizations.listVersions(WORKSPACE, ReadLens.Everything, id).map { it.version } shouldBe listOf(1)
-        h.visualizations.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe 1
+        h.visualizations
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe 1
     }
 
     @Test
@@ -129,7 +132,10 @@ class StagedVersionReservationLifecycleTest {
             h.visualizations.restoreVersion(WORKSPACE, id, 1)
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("visualization", listOf(id.toString()), 1, "restore"))
-        h.visualizations.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe null
+        h.visualizations
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe null
 
         reservation.reset()
         h.visualizations.restoreVersion(WORKSPACE, id, 1)
@@ -139,7 +145,10 @@ class StagedVersionReservationLifecycleTest {
             h.visualizations.switchCurrent(WORKSPACE, id, 1)
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("visualization", listOf(id.toString()), 1, "switch"))
-        h.visualizations.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe 1
+        h.visualizations
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe 1
 
         val importId = UUID.randomUUID()
         val importDoc = h.visualizationDocument(name = "finance/visualizations/imported_rev")
@@ -203,7 +212,10 @@ class StagedVersionReservationLifecycleTest {
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("dashboard", listOf(id.toString()), 2, "save"))
         h.dashboards.listVersions(WORKSPACE, ReadLens.Everything, id).map { it.version } shouldBe listOf(1)
-        h.dashboards.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe 1
+        h.dashboards
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe 1
     }
 
     @Test
@@ -225,7 +237,10 @@ class StagedVersionReservationLifecycleTest {
             h.dashboards.restoreVersion(WORKSPACE, id, 1)
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("dashboard", listOf(id.toString()), 1, "restore"))
-        h.dashboards.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe null
+        h.dashboards
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe null
 
         reservation.reset()
         h.dashboards.restoreVersion(WORKSPACE, id, 1)
@@ -235,7 +250,10 @@ class StagedVersionReservationLifecycleTest {
             h.dashboards.switchCurrent(WORKSPACE, id, 1)
         }.code shouldBe "test.staged.version_reserved"
         reservation.versionCalls shouldBe listOf(VersionCall("dashboard", listOf(id.toString()), 1, "switch"))
-        h.dashboards.findWorking(WORKSPACE, ReadLens.Everything, id)?.record?.currentVersion shouldBe 1
+        h.dashboards
+            .findWorking(WORKSPACE, ReadLens.Everything, id)
+            ?.record
+            ?.currentVersion shouldBe 1
 
         val importId = UUID.randomUUID()
         val importDoc = h.dashboardDocument(visualizationVersion = 1, name = "finance/dashboards/imported_dash")

@@ -223,7 +223,11 @@ class PromotionStagedVersionRepositoryIntegrationTest {
 
         val rows = stagedRepo.findByIdentity(wsA, FamilyKey.PIPELINE, id)
         rows.size shouldBe 1
-        rows.single().portableBytes.contentEquals(firstBytes).shouldBeTrue()
+        rows
+            .single()
+            .portableBytes
+            .contentEquals(firstBytes)
+            .shouldBeTrue()
     }
 
     @Test
