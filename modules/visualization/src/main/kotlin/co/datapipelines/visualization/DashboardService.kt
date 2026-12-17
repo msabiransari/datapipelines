@@ -913,7 +913,7 @@ fun DashboardService.validateForStaging(
     pipelinesOverlay: PipelineReleaseFacts,
     setsOverlay: ParameterSetFacts,
     visualizationsOverlay: VisualizationPins,
-    lookup: DashboardService.LookupPreparation? = null,
+    lookup: LookupPreparation? = null,
 ): DashboardDocument =
     validateWith(
         workspaceId,

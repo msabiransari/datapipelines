@@ -133,19 +133,28 @@ class PromotionPinResolutionContractTest {
         dashboards: DashboardRepository,
         endpoints: PublishedEndpointVersionRepository,
     ) {
-        val hooks = FamilySaveHooks.readOnlyForUnitTest()
-        TemplatePromotableFamily(templates, hooks).declaredPins(ws, sampleTemplateDef()) shouldContainExactly
+        TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
+            .declaredPins(ws, sampleTemplateDef()) shouldContainExactly
             listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")))
-        ParameterSetPromotableFamily(parameterSets, templates, hooks).declaredPins(ws, sampleParamSetDef()) shouldContainExactly
+        ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest())
+            .declaredPins(ws, sampleParamSetDef()) shouldContainExactly
             listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/sel", 1, directKey = LogicalObjectKey.of("acme/sel")))
-        PipelinePromotableFamily(pipelines, templates, hooks).declaredPins(ws, samplePipelineDef()) shouldContainExactly
+        PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest())
+            .declaredPins(ws, samplePipelineDef()) shouldContainExactly
             listOf(
                 DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")),
                 DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
             )
-        VisualizationPromotableFamily(visualizations, templates, hooks = hooks).declaredPins(ws, sampleVizDef()) shouldBe emptyList()
-        DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, hooks = hooks)
-            .declaredPins(ws, sampleDashboardDef()) shouldContainExactly
+        VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest())
+            .declaredPins(ws, sampleVizDef()) shouldBe emptyList()
+        DashboardPromotableFamily(
+            dashboards,
+            templates,
+            parameterSets,
+            pipelines,
+            visualizations,
+            hooks = FamilySaveHooks.readOnlyForUnitTest(),
+        ).declaredPins(ws, sampleDashboardDef()) shouldContainExactly
             listOf(
                 DeclaredPin(FamilyKey.PARAMETER_SET, "regions", 1, directKey = null),
                 DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
@@ -153,7 +162,7 @@ class PromotionPinResolutionContractTest {
                 DeclaredPin(FamilyKey.TEMPLATE, "acme/lookup", 1, directKey = LogicalObjectKey.of("acme/lookup")),
             )
         val epDef = EndpointReleasedDef("/sales/v1/orders", EndpointMethod.GET, 1, hashDrift, EndpointVersionBody("child_pipe", 1, 30, ""))
-        EndpointPromotableFamily(endpoints, pipelines, hooks).declaredPins(ws, epDef) shouldContainExactly
+        EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()).declaredPins(ws, epDef) shouldContainExactly
             listOf(DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null))
     }
 
@@ -324,17 +333,23 @@ class PromotionPinResolutionContractTest {
                 every { status } returns PipelineVersionStatus.RELEASED
                 every { bodyHash } returns hashPipeA
             }
-        val hooks = FamilySaveHooks.readOnlyForUnitTest()
         return PromotableFamilyRegistry.assemble(
             declarations = BuiltInPromotableFamilies.ALL + spi.declaration(),
             providers =
                 listOf(
-                    TemplatePromotableFamily(templates, hooks),
-                    ParameterSetPromotableFamily(parameterSets, templates, hooks),
-                    PipelinePromotableFamily(pipelines, templates, hooks),
-                    VisualizationPromotableFamily(visualizations, templates, hooks = hooks),
-                    DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, hooks = hooks),
-                    EndpointPromotableFamily(endpoints, pipelines, hooks),
+                    TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
+                    ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                    PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest()),
+                    VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest()),
+                    DashboardPromotableFamily(
+                        dashboards,
+                        templates,
+                        parameterSets,
+                        pipelines,
+                        visualizations,
+                        hooks = FamilySaveHooks.readOnlyForUnitTest(),
+                    ),
+                    EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()),
                     extFamily,
                 ) + BuiltInPromotableFamilies.localOnlyProviders(),
             requireBuiltIns = true,

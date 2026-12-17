@@ -338,7 +338,7 @@ internal class PromotionPlanWalk(
         }
     }
 
-    private fun checkContentDiffersForState(state: ObjectState) {
+    private fun checkContentDiffersForState(state: ObjState) {
         val key = LogicalObjectKey(state.keyComponents)
         val targetVersions =
             input.target.versionsFor(state.ref.family).filter {
@@ -358,7 +358,7 @@ internal class PromotionPlanWalk(
     }
 
     private fun findSourceRelease(
-        state: ObjectState,
+        state: ObjState,
         version: Int,
     ): SourceRelease? =
         state.releases.firstOrNull {

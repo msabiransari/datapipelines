@@ -173,7 +173,7 @@ class PromotionSourceReads(
         lookupScope: LookupScope,
         lookupKey: String,
         version: Int,
-        record: co.datapipelines.application.promotion.PromotionStagedVersionRecord,
+        record: co.datapipelines.application.promotion.StagedVersionRecord,
         promotable: PromotableFamily<Any>,
     ): Node =
         Node(

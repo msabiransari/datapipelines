@@ -110,10 +110,10 @@ class JdbcStagedVersionReservation(
 
     private fun checkSingleStagedRoute(
         workspaceId: UUID,
-        candidate: EndpointPath,
+        candidate: EndpointPath.Parsed,
         candidateMethod: EndpointMethod,
         allowExactSameRoute: Boolean,
-        row: PromotionStagedVersionRecord,
+        row: StagedVersionRecord,
     ) {
         val comps = row.canonicalIdentity.components
         val existingMethod = comps.getOrNull(1)?.let(EndpointMethod::of)

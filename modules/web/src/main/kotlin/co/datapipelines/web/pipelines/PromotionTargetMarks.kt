@@ -90,7 +90,7 @@ private fun familyFacts(
         if (dupVersion || !validTop) {
             unusable += key
         } else {
-            usable[key] = Release(top!!.version, top.bodyHash)
+            usable[key] = Release(top.version, top.bodyHash)
         }
     }
     return FamilyFacts.Rows(usable, unusable)

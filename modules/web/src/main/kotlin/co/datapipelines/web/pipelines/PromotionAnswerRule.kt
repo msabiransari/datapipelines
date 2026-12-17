@@ -51,7 +51,7 @@ object PromotionAnswerRule {
         val validHeader = data != null && data.isObject && exactKeys(data, RECEIPT_FIELDS) && headerMatches(sent, data)
         if (!validHeader) return false
         val byObject = sent.entries.groupBy { it.identity }
-        val objectsNode = data!!.get("objects")
+        val objectsNode = data.get("objects")
         return objectsMatch(objectsNode, byObject) &&
             countsMatch(data.get("counts"), objectsNode, sent.entries.size) &&
             lakeWarningsValid(data.get("lake_warnings"))
