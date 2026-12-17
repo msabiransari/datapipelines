@@ -25,13 +25,14 @@ import java.util.UUID
  * The receiver's walk from what this server already exposes - published APIs, key-bound dashboards, scheduled pipelines -
  * to every object those reach (#1291 A4 rule 2). It runs under the workspace lock, so it is bounded (R3-D5): one read per
  * root kind whatever the number of objects, one per release reached, and one [Deadline] over all of it. Each listed row, each
- * release read and each pin followed is a unit of that deadline's meter, and a statement is cancelled at the budget
- * left when the walk began. A walk that runs out refuses the step; it never answers "not exposed".
+ * release read and each pin followed is a unit of that deadline's meter. The ceiling applies the remaining budget before
+ * each built-in statement and before each reader call, including extensions. A walk that runs out refuses the step.
  */
 class PromotionExposureWalk(
     private val dashboardKeyBindings: DashboardKeyBindingRepository?,
     private val scheduleConsumers: ScheduleConsumers?,
     private val bound: Bound,
+    private val builtInReaders: PromotableFamilyRegistry? = null,
 ) {
     /**
      * The walk's one budget, `datapipelines.release.dependencies.metadata-timeout-seconds`, and the ceiling its statements
@@ -123,7 +124,7 @@ class PromotionExposureWalk(
 
         private fun listed(family: FamilyKey): List<StoredObjectSummary> {
             if (!registry.isPortable(family)) return emptyList()
-            val storage = registry.requirePortable(family).storage ?: return emptyList()
+            val storage = reader(family).storage ?: return emptyList()
             return read { storage.listStoredObjects(scope, meter) }.filterNot { it.legacy }
         }
 
@@ -143,22 +144,25 @@ class PromotionExposureWalk(
         @Suppress("UNCHECKED_CAST")
         private fun expandPins(release: Release) {
             if (!registry.isPortable(release.family)) return
-            val promotable = registry.requirePortable(release.family) as PromotableFamily<Any>
+            val promotable = reader(release.family) as PromotableFamily<Any>
             val storage = promotable.storage ?: return
             val definition = read { storage.readReleased(scope, ScopedObjectKey(scope, release.key), release.version) } ?: return
             read { promotable.declaredPins(scope, definition) }.forEach { pin ->
                 meter.unit()
                 if (!registry.isPortable(pin.family)) return@forEach
-                val target = registry.requirePortable(pin.family).storage ?: return@forEach
+                val target = reader(pin.family).storage ?: return@forEach
                 val key = pin.directKey ?: read { target.resolvePinTarget(scope, pin.lookupKey)?.key } ?: return@forEach
                 reach(pin.family, key, pin.version)
             }
         }
 
-        /** One read: a unit of work, with the deadline read immediately before and after it. */
+        private fun reader(family: FamilyKey): PromotableFamily<*> = builtInReaders?.get(family) ?: registry.requirePortable(family)
+
+        /** Refreshes the transaction's timeout for readers that use a plain template and checks the deadline after the call. */
         private fun <T> read(block: () -> T): T {
             meter.unit()
             meter.check()
+            bound.ceiling.reapply()
             return block().also { meter.check() }
         }
     }

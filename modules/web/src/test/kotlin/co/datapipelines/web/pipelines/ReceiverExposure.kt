@@ -5,4 +5,6 @@ import java.time.Duration
 
 /** The exposure check of a receiver whose stores are doubles: no local consumer, and no statement for a ceiling to bound. */
 internal fun receiverExposure() =
-    PromotionExposureClassifier(walkBound = PromotionExposureWalk.Bound(Duration.ofMinutes(1), StatementCeiling.NONE))
+    PromotionExposureClassifier(
+        exposureWalk = PromotionExposureWalk(null, null, PromotionExposureWalk.Bound(Duration.ofMinutes(1), StatementCeiling.NONE)),
+    )

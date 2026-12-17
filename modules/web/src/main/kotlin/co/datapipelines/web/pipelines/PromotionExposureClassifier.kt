@@ -10,19 +10,17 @@ import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotionPinView
 import co.datapipelines.dependencies.ReleaseVisibility
 import co.datapipelines.dependencies.ScopedObjectKey
-import co.datapipelines.pipeline.ScheduleConsumers
 import java.util.UUID
 
 /**
  * A4 exposure classification (rules 1–3, #1291 A4): decides whether each step requires staging (`stage_required`)
  * on the sender across the whole intended transfer graph, and independently re-evaluates local reachability
  * under lock on the receiver (which may upgrade staging, never downgrade it). Only a receiver walks, so a sender's has no
- * [walkBound]; a receiver without one refuses to walk instead of walking unbounded.
+ * [exposureWalk]; a receiver requires a bounded walk.
  */
 class PromotionExposureClassifier(
     private val dashboardKeyBindings: DashboardKeyBindingRepository? = null,
-    private val scheduleConsumers: ScheduleConsumers? = null,
-    private val walkBound: PromotionExposureWalk.Bound? = null,
+    private val exposureWalk: PromotionExposureWalk? = null,
 ) {
     /** Decoded incoming release pair for receiver under-lock classification. */
     data class IncomingRelease(
@@ -96,11 +94,8 @@ class PromotionExposureClassifier(
             return absent.any { !isPresentationOnlyAgainstLive(scope, promotable, it) }
         }
         val exposed =
-            PromotionExposureWalk(
-                dashboardKeyBindings,
-                scheduleConsumers,
-                requireNotNull(walkBound) { "a receiver names the bound of its exposure walk" },
-            ).exposedObjects(workspaceId, registry, family)
+            requireNotNull(exposureWalk) { "a receiver requires an exposure walk with a deadline" }
+                .exposedObjects(workspaceId, registry, family)
         return absent.any { release ->
             val directlyExposed =
                 (family to release.key) in exposed ||

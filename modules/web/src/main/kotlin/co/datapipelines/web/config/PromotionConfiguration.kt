@@ -16,7 +16,6 @@ import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.ScheduleConsumers
 import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.pipelines.EndpointPromotion
@@ -42,7 +41,6 @@ import org.springframework.core.env.Environment
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
-import java.time.Duration
 
 /**
  * Promotion's beans (versioning §10) — the sender, the receiver and the credential-derived
@@ -59,20 +57,13 @@ import java.time.Duration
  * deployment that has not yet renamed the variable keeps promoting under its own name.
  */
 @Configuration
-@Import(PromotionFamilyConfiguration::class, PromotionStorageConfiguration::class)
+@Import(PromotionFamilyConfiguration::class, PromotionStorageConfiguration::class, PromotionExposureConfiguration::class)
 class PromotionConfiguration {
     @Bean
     fun promotionExposureClassifier(
         dashboardKeyBindings: DashboardKeyBindingRepository,
-        scheduleConsumers: ScheduleConsumers,
-        releaseDependencies: ReleaseDependencyProperties,
-        ceiling: co.datapipelines.application.dependencies.PostgresStatementCeiling,
-    ): PromotionExposureClassifier =
-        PromotionExposureClassifier(
-            dashboardKeyBindings,
-            scheduleConsumers,
-            PromotionExposureWalk.Bound(Duration.ofSeconds(releaseDependencies.metadataTimeoutSeconds.toLong()), ceiling),
-        )
+        exposureWalk: PromotionExposureWalk,
+    ): PromotionExposureClassifier = PromotionExposureClassifier(dashboardKeyBindings, exposureWalk)
 
     @Bean
     @Suppress("LongParameterList")

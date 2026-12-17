@@ -28,6 +28,9 @@ interface StatementCeiling {
         read: () -> T,
     ): T
 
+    /** Inside [within], applies the current bound to the transaction connection before a reader using a plain template. */
+    fun reapply() = Unit
+
     companion object {
         /** No ceiling: for sources that issue no statement (in-memory sources, unit tests). Production never wires it. */
         val NONE: StatementCeiling =
@@ -87,6 +90,7 @@ class PostgresStatementCeiling(
 ) : StatementCeiling {
     private val active = ThreadLocal<() -> Duration?>()
     private val template = BoundedJdbcTemplate(source)
+    private val transactionJdbc = JdbcTemplate(source)
 
     /** The template every release source's repositories issue their statements through (each one bounded inside [within]). */
     val jdbc: NamedParameterJdbcTemplate = NamedParameterJdbcTemplate(template)
@@ -113,6 +117,12 @@ class PostgresStatementCeiling(
             }
         template.queryForObject(SET_SQL, String::class.java, previous)
         return value
+    }
+
+    override fun reapply() {
+        val bound = active.get()?.invoke() ?: return
+        if (bound <= Duration.ZERO) throw StatementBudgetExhausted()
+        transactionJdbc.queryForObject(SET_SQL, String::class.java, "${millis(bound)}ms")
     }
 
     /** Runs [read] with [bound] as this thread's live per-statement bound; the hook is off again however [read] ends. */

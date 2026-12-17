@@ -1561,8 +1561,9 @@ registered extension family) without family-name branches in the shared transpor
   identity, name, version, and route under the same writer locks across local save, import, restore,
   and switch. A push of a number that is staged with another body is the family's conflict, whose
   details name the staged row (REST §18.2). Deciding what is exposed reads the target's schedules and
-  consumers under the writer guard and is bounded by
-  `datapipelines.release.dependencies.metadata-timeout-seconds`: past it the step is refused with
+  consumers under the writer guard. One deadline uses `datapipelines.release.dependencies.metadata-timeout-seconds`.
+  Each built-in query starts with the time still available on that deadline. Extension readers receive the
+  remaining timeout before each call. If the budget runs out, the step is refused with
   `503 <family>.release.metadata_unavailable`, nothing is written, and the same step can be sent
   again. A staged pipeline or parameter set is checked against this target's lake tables (§10.5) like
   one that lands. Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
@@ -1858,7 +1859,7 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-17 | v1.52 | #1291 | §10.5: promotion receipts and acceptance audits report full lake comparison coverage. |
+| 2026-12-17 | v1.52 | #1291 | §10.5: promotion receipts and acceptance audits report full lake comparison coverage. The receiver applies the remaining exposure deadline to each built-in query and before each extension reader call. |
 | 2026-12-17 | v1.51 | 1291 (#1291, P01b promotion transport) | **§10.2, §10.3:** one wire, envelope v1 — a target that does not speak it lists nothing and takes no press; the two promotion levels are retired. **§10.3** item 3: the bounds of one step, beside the plan's two limits. **§10.5** (the #1291 block): an uncertain step stays so until the target answers for it, what is checked again before a resend, the bound on the receiver's exposure read, the conflict with a staged release, and the lake check of a staged one. |
 | 2026-12-10 | v1.50 | #1234 | §9.2: the templates a dashboard's export brings follow the import table and land with it. §10.4: where a lookup's templates stand in the order, and the two-release step saved whole or not at all. §10.5: the lookup's datasource is a prerequisite of the press. |
 | 2026-12-09 | v1.49 | #1133 | §3.5.3 lists both dashboard lookup references and the operations each protects. |
