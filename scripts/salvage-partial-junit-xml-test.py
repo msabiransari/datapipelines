@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "salvage-partial-junit-xml.py"
+RECOUNT = ROOT / "scripts" / "test-recount.sh"
 SENTINEL = "TEST-_InterruptedIntegrationShard.xml"
 
 
@@ -66,6 +67,27 @@ def run_salvage(
         text=True,
         check=False,
     )
+
+
+def run_recount(*roots: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(RECOUNT), *(str(root) for root in roots)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def publish_leg(base: Path, leg: str, cls: str, outcome: str) -> tuple[Path, subprocess.CompletedProcess[str]]:
+    """Publish one leg holding one passing case: canonical on `success`, a COMPLETED checkpoint otherwise."""
+    canonical = base / leg / "canonical"
+    checkpoints = base / leg / "checkpoints"
+    published = base / leg / "published"
+    canonical.mkdir(parents=True)
+    checkpoints.mkdir()
+    source = canonical / f"TEST-{cls}.xml" if outcome == "success" else checkpoints / f"COMPLETED-{cls}.xml"
+    source.write_text(make_suite_xml(cls, [("done()", "ok")]), encoding="utf-8")
+    return published, run_salvage(canonical, checkpoints, published, outcome)
 
 
 class SalvagePartialJunitXmlTest(unittest.TestCase):
@@ -250,6 +272,127 @@ class SalvagePartialJunitXmlTest(unittest.TestCase):
             broken_root = ET.parse(published / "TEST-co.x.BrokenTest.xml").getroot()
             self.assertEqual(broken_root.get("tests"), "1")
             self.assertEqual(broken_root.get("errors"), "1")
+
+    def test_8_unknown_xml_encoding_in_canonical_recovers_completed_checkpoint_and_keeps_other_classes(self) -> None:
+        for outcome, expected_exit in (("cancelled", 0), ("success", 1)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                canonical = base / "canonical"
+                checkpoints = base / "checkpoints"
+                published = base / "published"
+                canonical.mkdir()
+                checkpoints.mkdir()
+
+                (canonical / "TEST-co.x.ATest.xml").write_bytes(
+                    b'<?xml version="1.0" encoding="x-no-such-encoding-1308"?>\n'
+                    b'<testsuite name="co.x.ATest" tests="1" skipped="0" failures="0" errors="0">'
+                    b'<testcase name="a()" classname="co.x.ATest" time="0.1"/></testsuite>\n'
+                )
+                (checkpoints / "COMPLETED-co.x.ATest.xml").write_text(
+                    make_suite_xml("co.x.ATest", [("a()", "ok")]), encoding="utf-8"
+                )
+                intact_bytes = make_suite_xml("co.x.IntactTest", [("i1()", "ok"), ("i2()", "ok")]).encode("utf-8")
+                (canonical / "TEST-co.x.IntactTest.xml").write_bytes(intact_bytes)
+
+                proc = run_salvage(canonical, checkpoints, published, outcome)
+                self.assertEqual(proc.returncode, expected_exit, proc.stdout + proc.stderr)
+                self.assertEqual("::error" in proc.stdout, outcome == "success", proc.stdout)
+                files = sorted(p.name for p in published.iterdir())
+                self.assertEqual(files, [SENTINEL, "TEST-co.x.ATest.xml", "TEST-co.x.IntactTest.xml"])
+
+                recovered = ET.parse(published / "TEST-co.x.ATest.xml").getroot()
+                self.assertEqual(recovered.get("tests"), "1")
+                self.assertEqual(recovered.get("errors"), "0")
+                self.assertEqual([tc.get("name") for tc in recovered.findall("testcase")], ["a()"])
+
+                self.assertEqual((published / "TEST-co.x.IntactTest.xml").read_bytes(), intact_bytes)
+                intact = ET.parse(published / "TEST-co.x.IntactTest.xml").getroot()
+                self.assertEqual(intact.get("tests"), "2")
+                self.assertEqual(intact.get("errors"), "0")
+
+                sentinel = ET.parse(published / SENTINEL).getroot()
+                self.assertEqual(sentinel.get("tests"), "1")
+                self.assertEqual(sentinel.get("errors"), "1")
+                err = sentinel.find(".//error")
+                self.assertIsNotNone(err)
+                assert err is not None
+                message = err.get("message", "")
+                self.assertIn(f"BUILD_OUTCOME={outcome}", message)
+                self.assertIn("LookupError", message)
+                self.assertIn("co.x.ATest", message)
+
+    def test_9_multi_interrupted_legs_recount_sums_sentinels_while_duplicate_real_class_exits_4(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            leg1, proc1 = publish_leg(base, "leg1", "co.x.Leg1Test", "cancelled")
+            leg2, proc2 = publish_leg(base, "leg2", "co.x.Leg2Test", "cancelled")
+            leg3, proc3 = publish_leg(base, "leg3", "co.x.Leg3Test", "success")
+            for proc in (proc1, proc2, proc3):
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue((leg1 / SENTINEL).is_file())
+            self.assertTrue((leg2 / SENTINEL).is_file())
+            self.assertFalse((leg3 / SENTINEL).exists())
+
+            summed = run_recount(leg1, leg2, leg3)
+            self.assertEqual(summed.returncode, 0, summed.stdout + summed.stderr)
+            self.assertEqual(summed.stderr, "")
+            self.assertEqual(summed.stdout.strip(), "files=5 tests=5 failures=0 errors=2 skipped=0 unreadable=0")
+
+            # DEVELOPMENT.md §9.4: the gate, the browser legs and the integration legs in one recount.
+            gate = base / "gate"
+            gate_results = gate / "modules" / "web" / "build" / "test-results" / "test"
+            gate_results.mkdir(parents=True)
+            (gate_results / "TEST-co.x.WebTest.xml").write_text(
+                make_suite_xml("co.x.WebTest", [("w1()", "ok"), ("w2()", "ok")]), encoding="utf-8"
+            )
+            browsers: list[Path] = []
+            for i in (1, 2, 3):
+                browser = base / f"browser-{i}"
+                results = browser / "test-results" / "test"
+                results.mkdir(parents=True)
+                (results / f"TEST-co.x.B{i}Test.xml").write_text(
+                    make_suite_xml(f"co.x.B{i}Test", [("b()", "ok")]), encoding="utf-8"
+                )
+                browsers.append(browser)
+            whole_run = run_recount(gate, *browsers, leg1, leg2, leg3)
+            self.assertEqual(whole_run.returncode, 0, whole_run.stdout + whole_run.stderr)
+            self.assertEqual(whole_run.stdout.strip(), "files=9 tests=10 failures=0 errors=2 skipped=0 unreadable=0")
+
+            # The sentinel-only root proves the sentinel itself collides, not a real class published beside it.
+            sentinel_only = base / "sentinel-only"
+            sentinel_only.mkdir()
+            (sentinel_only / SENTINEL).write_bytes((leg1 / SENTINEL).read_bytes())
+            for same_root in (leg1, sentinel_only):
+                twice = run_recount(same_root, same_root)
+                self.assertEqual(twice.returncode, 4, twice.stdout + twice.stderr)
+                self.assertEqual(twice.stdout, "")
+                self.assertIn(SENTINEL, twice.stderr)
+
+            (leg2 / "TEST-co.x.Leg1Test.xml").write_bytes((leg1 / "TEST-co.x.Leg1Test.xml").read_bytes())
+            duplicate = run_recount(leg1, leg2, leg3)
+            self.assertEqual(duplicate.returncode, 4, duplicate.stdout + duplicate.stderr)
+            self.assertEqual(duplicate.stdout, "")
+            self.assertIn("TEST-co.x.Leg1Test.xml", duplicate.stderr)
+            self.assertNotIn(SENTINEL, duplicate.stderr)
+
+            green1, _ = publish_leg(base, "green1", "co.x.Leg1Test", "success")
+            green2, _ = publish_leg(base, "green2", "co.x.Leg2Test", "success")
+            green = run_recount(green1, green2, leg3)
+            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+            self.assertEqual(green.stdout.strip(), "files=3 tests=3 failures=0 errors=0 skipped=0 unreadable=0")
+
+    def test_10_recount_names_an_unknown_encoding_file_as_unreadable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "TEST-co.x.ATest.xml").write_bytes(
+                b'<?xml version="1.0" encoding="x-no-such-encoding-1308"?>\n<testsuite tests="1"/>\n'
+            )
+            (root / "TEST-co.x.BTest.xml").write_text(make_suite_xml("co.x.BTest", [("b()", "ok")]), encoding="utf-8")
+            proc = run_recount(root)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lines = proc.stdout.splitlines()
+            self.assertEqual(lines[0], "files=1 tests=1 failures=0 errors=0 skipped=0 unreadable=1")
+            self.assertIn("TEST-co.x.ATest.xml", lines[1])
 
 
 if __name__ == "__main__":

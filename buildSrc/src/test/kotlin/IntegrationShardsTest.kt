@@ -251,6 +251,47 @@ class IntegrationShardsTest {
     }
 
     @Test
+    fun `verifyPartition and unshardableSources handle nested raw-string and multi-dollar interpolations`() {
+        val raw = "\"\"\""
+        val test = "@org.junit.jupiter.api.Test"
+        val nestedAnnotation = "$raw\${$raw$test$raw}$raw"
+        val nestedComment = "$raw\${$raw/*$raw}$raw"
+        val literalDollarBrace = "\$\$$raw\${$raw"
+        val multiDollarComment = "\$\$$raw\$\${$raw/*$raw}$raw"
+        write("co/x/ATest.kt", "package co.x\n\nval topFixture = $nestedAnnotation\n\nclass ATest {\n    $test fun a() {}\n}\n")
+        write("co/x/Helper.kt", "package co.x\n\nclass Helper {\n    val memberFixture = $nestedAnnotation\n}\n")
+        write(
+            "co/x/BTest.kt",
+            "package co.x\n\nclass BTest {\n    val multiLiteral = $literalDollarBrace\n\n    $test fun b() {}\n}\n",
+        )
+        write("co/x/CTest.kt", "package co.x\n\nclass CTest {\n    $test fun c() {}\n}\n")
+
+        assertEquals(emptyList<String>(), IntegrationShards.unshardableSources(root))
+        val shards = IntegrationShards.verifyPartition(root, minClasses = 3, shardCount = 3)
+        assertEquals(3, shards.size)
+        assertTrue(shards.none { it.isEmpty() }, "empty shard: $shards")
+        assertEquals(listOf("co.x.ATest", "co.x.BTest", "co.x.CTest"), shards.flatten().sorted())
+
+        write("co/x/Probe.kt", "package co.x\n\nclass Probe {\n    val fixture = $nestedComment\n\n    $test fun runs() {}\n}\n")
+        assertStrayClassRefused("Probe")
+        assertTrue(root.resolve("co/x/Probe.kt").delete())
+
+        write(
+            "co/x/MultiProbe.kt",
+            "package co.x\n\nclass MultiProbe {\n    val a = $literalDollarBrace\n    val b = $multiDollarComment\n\n" +
+                "    $test fun runs() {}\n}\n",
+        )
+        assertStrayClassRefused("MultiProbe")
+    }
+
+    private fun assertStrayClassRefused(className: String) {
+        val finding = "co/x/$className.kt: concrete class $className declares JUnit tests outside a *Test.kt file"
+        assertEquals(listOf(finding), IntegrationShards.unshardableSources(root))
+        val error = assertThrows<GradleException> { IntegrationShards.verifyPartition(root, minClasses = 3, shardCount = 3) }
+        assertTrue(error.message.orEmpty().contains(finding), error.message)
+    }
+
+    @Test
     fun `verifyPartition refuses split shared-context group naming the group and verifyShardExecuted checks exact XML set`() {
         write("co/x/SharedOneProviderOidcE2eBase.kt", "package co.x\n\nabstract class SharedOneProviderOidcE2eBase\n")
         write("co/x/G1Test.kt", "package co.x\n\nclass G1Test : SharedOneProviderOidcE2eBase() { @Test fun a() {} }\n")

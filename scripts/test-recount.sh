@@ -44,9 +44,12 @@
 #     `TEST-*.xml` files from `published-shard-results/`, so it extracts directly at
 #     the root and recounts identically alongside `gate-reports` and `browser-reports-<i>`.
 #     Each root is read exactly as a single root is.
-#     A TEST-*.xml file name found under two roots is refused (exit 4, each one named):
-#     the same class would be counted twice — a shard overlap, or one artifact passed
-#     twice. A root with no result XML is named and exits 3. Unreadable files are named
+#     A real class's TEST-*.xml file name found under two roots is refused (exit 4, each one
+#     named): the same class would be counted twice — a shard overlap, or one artifact passed
+#     twice. Distinct interrupted integration legs each carry their own synthetic
+#     TEST-_InterruptedIntegrationShard.xml diagnostic, and all of them are summed (#1308);
+#     the same physical one passed twice is still exit 4.
+#     A root with no result XML is named and exits 3. Unreadable files are named
 #     with their root. Zero and one root behave exactly as before. Never pass the
 #     pre-gate's stage roots together: they overlap by design (above), and exit 4 says so.
 #
@@ -74,8 +77,9 @@
 #
 # Reads only build output; writes nothing; needs python3 and no network.
 # Exit 0 whatever the counts say, 2 for a root that is not a directory,
-# 3 for a root with no result XML at all, 4 for a result file name under two
-# roots (nothing counted) — it REPORTS, it does not judge.
+# 3 for a root with no result XML at all, 4 for a real class's result file name
+# (or one physical interruption diagnostic) under two roots (nothing counted) —
+# it REPORTS, it does not judge.
 # Read the numbers.
 #
 # A result file that does not parse (a test JVM killed mid-write, a disk-full,
@@ -129,7 +133,11 @@ for root in roots:
     # One path is one file: the fallback above and the opt-in can name the same buildSrc file.
     rel = list(dict.fromkeys(rel))
     per_root.append((root, rel))
-# #669: one class's result file under two roots would be counted twice — refuse, count nothing.
+# #669, #1308: one real class's result file under two roots would be counted twice — refuse, count
+# nothing. Distinct interrupted integration legs each write their own synthetic
+# TEST-_InterruptedIntegrationShard.xml diagnostic, keyed by realpath so multiple interrupted legs
+# sum while the same physical sentinel root passed twice still exits 4.
+SENTINEL_XML = "TEST-_InterruptedIntegrationShard.xml"
 if len(roots) > 1:
     # Keyed by the root's POSITION, not its spelling: the same root passed twice is an overlap.
     seen: dict[str, int] = {}
@@ -137,9 +145,12 @@ if len(roots) > 1:
     for i, (root, rel) in enumerate(per_root):
         for p in rel:
             name = os.path.basename(p)
-            if name.startswith("TEST-") and name in seen and seen[name] != i:
-                twice.append(f"{name} under both '{roots[seen[name]]}' and '{root}'")
-            seen.setdefault(name, i)
+            if not name.startswith("TEST-"):
+                continue
+            key = f"{name}:{os.path.realpath(os.path.join(root, p))}" if name == SENTINEL_XML else name
+            if key in seen and seen[key] != i:
+                twice.append(f"{name} under both '{roots[seen[key]]}' and '{root}'")
+            seen.setdefault(key, i)
     if twice:
         for why in twice:
             print(f"test-recount.sh: duplicate result file {why}", file=sys.stderr)
@@ -155,7 +166,7 @@ for root, rel in per_root:
             failures = int(r.get("failures", 0))
             errors = int(r.get("errors", 0))
             skipped = int(r.get("skipped", 0))
-        except (ET.ParseError, OSError, ValueError) as err:
+        except (ET.ParseError, OSError, ValueError, LookupError) as err:
             unreadable.append((shown, str(err)))
             continue
         n+=1; t+=tests; f+=failures; e+=errors; s+=skipped

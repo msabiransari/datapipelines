@@ -1099,8 +1099,11 @@ every root to one recount, which prints ONE line over all of them:
 )
 ```
 
-Read every exit: a missing root is exit 2, a root with no XML exit 3, and the same `TEST-*.xml`
-under two roots exit 4 with each named — a class counted twice, nothing summed. The invariant the
+Read every exit: a missing root is exit 2, a root with no XML exit 3, and a real class's
+`TEST-*.xml` under two roots (or one physical `TEST-_InterruptedIntegrationShard.xml` root passed
+twice) exit 4 with each named — a class counted twice, nothing summed. Distinct interrupted
+integration legs each publish their own synthetic `TEST-_InterruptedIntegrationShard.xml`
+diagnostic, and the recount sums them all, one error case per interrupted leg. The invariant the
 lander checks: each sharded suite's `files=` equals its module's `*Test.kt` count at that SHA
 (`find tests/browser-tests/src/test/kotlin -name '*Test.kt' | wc -l`, 153 on 2026-11-13;
 `find tests/integration-tests/src/test/kotlin -name '*Test.kt' | wc -l`, 212 on 2026-12-15), the

@@ -595,12 +595,16 @@ private object KotlinTestClassScanner {
                 skipBlockComment(text, start, n, out)
             }
 
+            text[start] == '$' -> {
+                skipDollarOrString(text, start, n, out)
+            }
+
             text.startsWith("\"\"\"", start) -> {
-                skipTripleString(text, start, n, out)
+                skipTripleString(text, start, n, out, interpDollars = 1)
             }
 
             text[start] == '"' -> {
-                skipDoubleString(text, start, n, out)
+                skipDoubleString(text, start, n, out, interpDollars = 1)
             }
 
             text[start] == '\'' -> {
@@ -661,22 +665,81 @@ private object KotlinTestClassScanner {
         return i
     }
 
-    private fun skipTripleString(
+    private fun dollarRun(
+        text: String,
+        start: Int,
+        n: Int,
+    ): Int {
+        var d = 0
+        while (start + d < n && text[start + d] == '$') d++
+        return d
+    }
+
+    /** A multi-dollar string prefix (`$$"…"`): an interpolation then needs that many `$` before its brace. */
+    private fun skipDollarOrString(
         text: String,
         start: Int,
         n: Int,
         out: StringBuilder,
     ): Int {
+        val dollars = dollarRun(text, start, n)
+        val quotePos = start + dollars
+        return when {
+            text.startsWith("\"\"\"", quotePos) -> {
+                skipTripleString(text, quotePos, n, out, dollars)
+            }
+
+            quotePos < n && text[quotePos] == '"' -> {
+                skipDoubleString(text, quotePos, n, out, dollars)
+            }
+
+            else -> {
+                repeat(dollars) { out.append('$') }
+                quotePos
+            }
+        }
+    }
+
+    /** Past a `$` run inside a string: past the whole interpolation it opens, or just past literal `$`s. */
+    private fun skipDollarsInString(
+        text: String,
+        start: Int,
+        n: Int,
+        out: StringBuilder,
+        interpDollars: Int,
+    ): Int {
+        val run = dollarRun(text, start, n)
+        val next = start + run
+        val opensTemplate = run >= interpDollars && next < n && text[next] == '{'
+        return if (opensTemplate) skipTemplateBlock(text, next + 1, n, out) else next
+    }
+
+    private fun skipTripleString(
+        text: String,
+        start: Int,
+        n: Int,
+        out: StringBuilder,
+        interpDollars: Int,
+    ): Int {
         out.append("\"\"")
         var i = start + TRIPLE_QUOTE_LEN
         while (i < n) {
-            if (text.startsWith("\"\"\"", i)) {
-                var end = i + TRIPLE_QUOTE_LEN
-                while (end < n && text[end] == '"') end++
-                return end
+            when {
+                text[i] == '$' -> {
+                    i = skipDollarsInString(text, i, n, out, interpDollars)
+                }
+
+                text.startsWith("\"\"\"", i) -> {
+                    var end = i + TRIPLE_QUOTE_LEN
+                    while (end < n && text[end] == '"') end++
+                    return end
+                }
+
+                else -> {
+                    if (text[i] == '\n') out.append('\n')
+                    i++
+                }
             }
-            if (text[i] == '\n') out.append('\n')
-            i++
         }
         return n
     }
@@ -686,36 +749,39 @@ private object KotlinTestClassScanner {
         start: Int,
         n: Int,
         out: StringBuilder,
+        interpDollars: Int,
     ): Int {
         out.append("\"\"")
         var i = start + 1
-        while (i < n) {
-            when {
-                text[i] == '\\' -> i += 2
-                text.startsWith("\${", i) -> i = skipTemplateBlock(text, i + 2, n)
-                text[i] == '"' -> return i + 1
+        while (i < n && text[i] != '\n') {
+            when (text[i]) {
+                '\\' -> i = if (i + 1 < n && text[i + 1] != '\n') i + 2 else i + 1
+                '$' -> i = skipDollarsInString(text, i, n, out, interpDollars)
+                '"' -> return i + 1
                 else -> i++
             }
         }
-        return n
+        return i
     }
 
+    /** Past the `}` that closes an interpolation. Its code is dropped; its line breaks are kept in [out]. */
     private fun skipTemplateBlock(
         text: String,
         start: Int,
         n: Int,
+        out: StringBuilder,
     ): Int {
         var i = start
         var depth = 1
         val discard = StringBuilder()
         while (i < n && depth > 0) {
-            when {
-                text[i] == '{' -> {
+            when (text[i]) {
+                '{' -> {
                     depth++
                     i++
                 }
 
-                text[i] == '}' -> {
+                '}' -> {
                     depth--
                     i++
                 }
@@ -725,6 +791,7 @@ private object KotlinTestClassScanner {
                 }
             }
         }
+        repeat(discard.count { it == '\n' }) { out.append('\n') }
         return i
     }
 

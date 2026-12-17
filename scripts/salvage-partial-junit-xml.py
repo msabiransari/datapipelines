@@ -58,7 +58,9 @@ def parse_valid_suite(path: Path) -> tuple[ET.ElementTree | None, ET.Element | s
     try:
         tree = ET.parse(path)
         root = tree.getroot()
-    except (ET.ParseError, OSError) as err:
+    except (ET.ParseError, OSError, LookupError, ValueError, RecursionError) as err:
+        # LookupError: unknown declared encoding; ValueError: codec decode failure; RecursionError:
+        # pathological nesting. One unreadable source must not cost the other classes their reports.
         return None, f"{type(err).__name__}: {err}"
     if root.tag != "testsuite":
         return None, f"unexpected root tag <{root.tag}> (expected <testsuite>)"
