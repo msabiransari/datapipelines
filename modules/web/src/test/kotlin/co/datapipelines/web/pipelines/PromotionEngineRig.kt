@@ -14,6 +14,8 @@ import co.datapipelines.application.promotion.FamilySaveHooks
 import co.datapipelines.application.promotion.ParameterSetPromotableFamily
 import co.datapipelines.application.promotion.PipelinePromotableFamily
 import co.datapipelines.application.promotion.PipelineReleasedDef
+import co.datapipelines.application.promotion.PromotionReceiveRepository
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.promotion.StandardVersionedAdapter
 import co.datapipelines.application.promotion.TemplatePromotableFamily
 import co.datapipelines.application.promotion.VisualizationPromotableFamily
@@ -58,19 +60,24 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Duration
 import java.util.UUID
+import javax.sql.DataSource
 
 /**
  * The production promotion engine over a real PostgreSQL, with one test extension family registered: the inventory read, the
  * view, the planner over the real graph walk, the sender's generic steps and the receiver's save. Two workspaces of one
  * database stand for the two servers, so a built-in object (its id is global) is taken off the source before it is saved on
  * the target ([forgetSourcePipelines]). Only the pipeline validator is a double: it judges content no case here is about.
+ *
+ * [dataSource] lets a case watch the statements, and [exposure] gives the receiver its exposure check, built over the rig's
+ * own connections, with the durable receipts and the staging table; without one the receiver has none of the three.
  */
 internal class PromotionEngineRig(
     spi: PromotableExtensionTestSpi,
+    private val dataSource: DataSource = SharedPostgres.dataSource(),
+    exposure: ((PromotionEngineRig) -> PromotionExposureClassifier)? = null,
 ) {
-    private val dataSource = SharedPostgres.dataSource()
     val jdbc = NamedParameterJdbcTemplate(dataSource)
-    private val ceiling = PostgresStatementCeiling(dataSource)
+    val ceiling = PostgresStatementCeiling(dataSource)
     private val manager = DataSourceTransactionManager(dataSource)
     private val limits = ReleasePlanningLimits()
     private val seed = ReleaseArtifactSeed(jdbc, SharedPostgres.ownerJdbc).also { it.reset() }
@@ -124,6 +131,9 @@ internal class PromotionEngineRig(
             TransactionTemplate(manager),
             authoringEnabled = false,
             guard = JdbcReleaseMutationGuard(JdbcTemplate(dataSource), GUARD_WAIT_SECONDS),
+            receiveRepository = exposure?.let { PromotionReceiveRepository(jdbc) },
+            stagedVersionRepository = exposure?.let { PromotionStagedVersionRepository(jdbc) },
+            exposureClassifier = exposure?.invoke(this) ?: PromotionExposureClassifier(),
         )
 
     val peer =
@@ -186,16 +196,28 @@ internal class PromotionEngineRig(
         )
     }
 
-    /** Releases [versions] of the pipeline [name] on the source, each with the hash its own body has. */
+    /**
+     * Releases [versions] of the pipeline [name] in [workspace], each with the hash its own body has. Two versions differ in
+     * their description alone, a presentation change, unless [parameterised]: then each takes a parameter of its own.
+     * [child] names the pipeline release a version runs, if any.
+     */
     fun releasePipeline(
         name: String,
         versions: Int,
+        workspace: UUID = source,
+        parameterised: Boolean = false,
+        child: (Int) -> Pair<String, Int>? = { null },
     ): UUID {
         val id = UUID.randomUUID()
         (1..versions).forEach { version ->
-            val body = """{"schema_version":1,"name":"$name","display_name":"Orders","description":"v$version","nodes":[]}"""
+            val nodes =
+                child(version)
+                    ?.let { (pinned, at) -> """{"id":"c","type":"PIPELINE","pipeline":{"name":"$pinned","version":$at},"depends_on":[]}""" }
+                    .orEmpty()
+            val parameters = if (parameterised) """"parameters":{"p$version":{"type":"INTEGER"}},""" else ""
+            val body = """{"schema_version":1,"name":"$name","display_name":"Orders","description":"v$version",$parameters"nodes":[$nodes]}"""
             val pipeline = PipelineDeserializer().readOrThrow(body)
-            if (version == 1) pipelines.createStepPipeline(source, NewPipeline.from(pipeline, ownerId = actor, id = id))
+            if (version == 1) pipelines.createStepPipeline(workspace, NewPipeline.from(pipeline, ownerId = actor, id = id))
             val canonical = PipelineSerializer().write(pipeline)
             jdbc.update(
                 "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at)" +

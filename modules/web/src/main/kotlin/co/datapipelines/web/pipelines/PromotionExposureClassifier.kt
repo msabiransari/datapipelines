@@ -10,7 +10,6 @@ import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotionPinView
 import co.datapipelines.dependencies.ReleaseVisibility
 import co.datapipelines.dependencies.ScopedObjectKey
-import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.ScheduleConsumers
 import java.util.UUID
 
@@ -22,6 +21,7 @@ import java.util.UUID
 class PromotionExposureClassifier(
     private val dashboardKeyBindings: DashboardKeyBindingRepository? = null,
     private val scheduleConsumers: ScheduleConsumers? = null,
+    private val walkBound: PromotionExposureWalk.Bound = PromotionExposureWalk.Bound(),
 ) {
     /** Decoded incoming release pair for receiver under-lock classification. */
     data class IncomingRelease(
@@ -94,7 +94,7 @@ class PromotionExposureClassifier(
         if (family == FamilyKey.API_ENDPOINT) {
             return absent.any { !isPresentationOnlyAgainstLive(scope, promotable, it) }
         }
-        val exposed = locallyExposedObjects(workspaceId, registry)
+        val exposed = PromotionExposureWalk(dashboardKeyBindings, scheduleConsumers, walkBound).exposedObjects(workspaceId, registry, family)
         return absent.any { release ->
             val directlyExposed =
                 (family to release.key) in exposed ||
@@ -249,106 +249,5 @@ class PromotionExposureClassifier(
         if (bindings.isEmpty()) return false
         val prefixes = bindings.mapTo(HashSet()) { it.namePrefix }
         return DashboardKeyAuthorizer.ancestors(dashboardName).any { it in prefixes }
-    }
-
-    /** Walks existing live exposed roots (all published endpoints + key-bound dashboards) to all transitively pinned objects. */
-    private fun locallyExposedObjects(
-        workspaceId: UUID,
-        registry: PromotableFamilyRegistry,
-    ): Set<Pair<FamilyKey, LogicalObjectKey>> {
-        val scope = OwnerScope.Workspace(workspaceId)
-        val exposed = LinkedHashSet<Pair<FamilyKey, LogicalObjectKey>>()
-        val queue = ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>()
-        enqueueExposedEndpoints(scope, registry, exposed, queue)
-        enqueueBoundDashboards(workspaceId, scope, registry, exposed, queue)
-        enqueueScheduledPipelines(workspaceId, scope, registry, exposed, queue)
-        while (queue.isNotEmpty()) {
-            val (fam, key, ver) = queue.removeFirst()
-            expandPins(scope, registry, fam, key, ver, exposed, queue)
-        }
-        return exposed
-    }
-
-    private fun enqueueExposedEndpoints(
-        scope: OwnerScope,
-        registry: PromotableFamilyRegistry,
-        exposed: MutableSet<Pair<FamilyKey, LogicalObjectKey>>,
-        queue: ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>,
-    ) {
-        if (!registry.isPortable(FamilyKey.API_ENDPOINT)) return
-        val storage = registry.requirePortable(FamilyKey.API_ENDPOINT).storage ?: return
-        storage.listStoredObjects(scope, WorkMeter.NONE).filterNot { it.legacy }.forEach { summary ->
-            exposed += FamilyKey.API_ENDPOINT to summary.key.key
-            val ver = summary.currentVersion ?: summary.newestVersion
-            queue.addLast(Triple(FamilyKey.API_ENDPOINT, summary.key.key, ver))
-        }
-    }
-
-    private fun enqueueBoundDashboards(
-        workspaceId: UUID,
-        scope: OwnerScope,
-        registry: PromotableFamilyRegistry,
-        exposed: MutableSet<Pair<FamilyKey, LogicalObjectKey>>,
-        queue: ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>,
-    ) {
-        if (dashboardKeyBindings == null || !registry.isPortable(FamilyKey.DASHBOARD)) return
-        val bindings = dashboardKeyBindings.findByWorkspace(workspaceId)
-        if (bindings.isEmpty()) return
-        val prefixes = bindings.mapTo(HashSet()) { it.namePrefix }
-        val storage = registry.requirePortable(FamilyKey.DASHBOARD).storage ?: return
-        storage.listStoredObjects(scope, WorkMeter.NONE).filterNot { it.legacy }.forEach { summary ->
-            if (DashboardKeyAuthorizer.ancestors(summary.name).any { it in prefixes }) {
-                exposed += FamilyKey.DASHBOARD to summary.key.key
-                val ver = summary.currentVersion ?: summary.newestVersion
-                queue.addLast(Triple(FamilyKey.DASHBOARD, summary.key.key, ver))
-            }
-        }
-    }
-
-    private fun enqueueScheduledPipelines(
-        workspaceId: UUID,
-        scope: OwnerScope,
-        registry: PromotableFamilyRegistry,
-        exposed: MutableSet<Pair<FamilyKey, LogicalObjectKey>>,
-        queue: ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>,
-    ) {
-        val consumers = scheduleConsumers ?: return
-        if (!registry.isPortable(FamilyKey.PIPELINE)) return
-        val storage = registry.requirePortable(FamilyKey.PIPELINE).storage ?: return
-        storage.listStoredObjects(scope, WorkMeter.NONE).filterNot { it.legacy }.forEach { summary ->
-            val pins = consumers.anyVersionPins(workspaceId, summary.name)
-            if (pins.isNotEmpty()) {
-                exposed += FamilyKey.PIPELINE to summary.key.key
-                pins.map { it.pipelineVersion ?: summary.currentVersion ?: summary.newestVersion }.distinct().forEach { ver ->
-                    queue.addLast(Triple(FamilyKey.PIPELINE, summary.key.key, ver))
-                }
-            }
-        }
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun expandPins(
-        scope: OwnerScope,
-        registry: PromotableFamilyRegistry,
-        family: FamilyKey,
-        key: LogicalObjectKey,
-        version: Int,
-        exposed: MutableSet<Pair<FamilyKey, LogicalObjectKey>>,
-        queue: ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>,
-    ) {
-        if (!registry.isPortable(family)) return
-        val promotable = registry.requirePortable(family) as PromotableFamily<Any>
-        val def = promotable.storage?.readReleased(scope, ScopedObjectKey(scope, key), version) ?: return
-        promotable.declaredPins(scope, def).forEach { pin ->
-            if (!registry.isPortable(pin.family)) return@forEach
-            val targetStorage = registry.requirePortable(pin.family).storage ?: return@forEach
-            val targetKey =
-                pin.directKey
-                    ?: targetStorage.resolvePinTarget(scope, pin.lookupKey)?.key
-                    ?: return@forEach
-            if (exposed.add(pin.family to targetKey)) {
-                queue.addLast(Triple(pin.family, targetKey, pin.version))
-            }
-        }
     }
 }

@@ -101,11 +101,17 @@ class EndpointVersionPipelineConsumers(
  * protects the version CURRENT names now, and nothing while CURRENT is NULL; the entity scope counts every schedule
  * regardless, because the entity purge removes the name it targets. Both questions read the entity-wide arm and filter
  * here: an exact-version inverse never matches a schema-1 row, which stores no version.
+ *
+ * The workspace-wide question is one statement of its own ([ScheduleTargetQueries.findWorkspaceTargets], the same
+ * [shape]): the inverse arm answers one target per call.
  */
 class SchedulePipelineConsumers(
     private val incoming: IncomingRows,
     private val jdbc: NamedParameterJdbcTemplate,
+    private val shape: ScheduleTargetShape,
 ) : ScheduleConsumers {
+    private val targets = ScheduleTargetQueries(jdbc)
+
     override fun liveVersionPins(
         workspaceId: UUID,
         pipelineName: String,
@@ -116,6 +122,12 @@ class SchedulePipelineConsumers(
         workspaceId: UUID,
         pipelineName: String,
     ): List<SchedulePin> = resolved(workspaceId, pipelineName)
+
+    override fun workspaceVersionPins(workspaceId: UUID): Map<String, List<SchedulePin>> =
+        targets
+            .findWorkspaceTargets(workspaceId, shape)
+            .groupBy({ it.pipelineName }) { SchedulePin(it.scheduleName, it.version) }
+            .mapValues { (_, pins) -> pins.sortedBy { it.name } }
 
     /** Each live schedule targeting [pipelineName] with the version it runs, by schedule name. */
     private fun resolved(

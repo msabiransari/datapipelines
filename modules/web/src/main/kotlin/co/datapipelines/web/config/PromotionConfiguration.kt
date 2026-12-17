@@ -23,6 +23,7 @@ import co.datapipelines.web.pipelines.EndpointPromotion
 import co.datapipelines.web.pipelines.OverlayStagedLakeScan
 import co.datapipelines.web.pipelines.PromotableViews
 import co.datapipelines.web.pipelines.PromotionExposureClassifier
+import co.datapipelines.web.pipelines.PromotionExposureWalk
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionService
@@ -41,6 +42,7 @@ import org.springframework.core.env.Environment
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
 
 /**
  * Promotion's beans (versioning §10) — the sender, the receiver and the credential-derived
@@ -63,7 +65,14 @@ class PromotionConfiguration {
     fun promotionExposureClassifier(
         dashboardKeyBindings: DashboardKeyBindingRepository,
         scheduleConsumers: ScheduleConsumers,
-    ): PromotionExposureClassifier = PromotionExposureClassifier(dashboardKeyBindings, scheduleConsumers)
+        releaseDependencies: ReleaseDependencyProperties,
+        ceiling: co.datapipelines.application.dependencies.PostgresStatementCeiling,
+    ): PromotionExposureClassifier =
+        PromotionExposureClassifier(
+            dashboardKeyBindings,
+            scheduleConsumers,
+            PromotionExposureWalk.Bound(Duration.ofSeconds(releaseDependencies.metadataTimeoutSeconds.toLong()), ceiling = ceiling),
+        )
 
     @Bean
     @Suppress("LongParameterList")

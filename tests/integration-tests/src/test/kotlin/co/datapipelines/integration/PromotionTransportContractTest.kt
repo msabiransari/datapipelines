@@ -515,6 +515,40 @@ class PromotionTransportContractTest {
         }
     }
 
+    @Test
+    @Order(11)
+    fun `A4b an exposure read the database cannot answer in time is refused 503, writes nothing and leaves the step next`() {
+        val operationId = UUID.randomUUID().toString()
+        val (first, second) =
+            PromotionEnvelopeV1Helper.signPlan(
+                listOf("a", "b").mapIndexed { i, name ->
+                    templatePushStep("test/tx_walk_$name.sql", "SELECT $i AS n", operationId).put("step_id", i + 1)
+                },
+            )
+        pushRawToUat(first).first shouldBe 200
+        val before = uatRows()
+
+        val (status, body, retryAfter) = uatJdbc.holdingTable("schedules") { pushForRetryAfter(second) }
+
+        withClue("answered $status $body") {
+            status shouldBe 503
+            body.at("/error/code").asText() shouldBe "template.release.metadata_unavailable"
+            (retryAfter.toInt() > 0) shouldBe true
+            uatRows() shouldBe before
+            uatNextStep(operationId) shouldBe "2"
+        }
+        pushRawToUat(second).first shouldBe 200
+        uatNextStep(operationId) shouldBe "3"
+    }
+
+    private fun uatNextStep(operationId: String): String =
+        uatJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operationId'")
+
+    private fun pushForRetryAfter(body: JsonNode): Triple<Int, JsonNode, String> {
+        val answer = postToUat(mapper.writeValueAsString(body))
+        return Triple(answer.statusCode(), mapper.readTree(answer.body()), answer.headers().firstValue("Retry-After").orElse("0"))
+    }
+
     /** The sender's durable row of [operationId], as `status|pending_step|pending_intent`. */
     private fun sendRow(operationId: String): String =
         devJdbc.scalar(
@@ -882,7 +916,10 @@ class PromotionTransportContractTest {
 
     private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> = pushTextToUat(mapper.writeValueAsString(body))
 
-    private fun pushTextToUat(body: String): Pair<Int, JsonNode> {
+    private fun pushTextToUat(body: String): Pair<Int, JsonNode> =
+        postToUat(body).let { it.statusCode() to mapper.readTree(it.body()) }
+
+    private fun postToUat(body: String): HttpResponse<String> {
         val req =
             HttpRequest
                 .newBuilder(URI.create("http://127.0.0.1:$portUat/api/v1/promotion/push"))
@@ -890,8 +927,7 @@ class PromotionTransportContractTest {
                 .header("DP-Promotion-Key", SERVER_KEY)
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build()
-        val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
-        return resp.statusCode() to mapper.readTree(resp.body())
+        return HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
     }
 
     private fun inventoryLookupOnUat(
@@ -1164,6 +1200,21 @@ class PromotionTransportContractTest {
                 }
             }
 
+        /** Runs [block] while nothing can read [table]: a read of it waits for its own statement bound. */
+        fun <T> holdingTable(
+            table: String,
+            block: () -> T,
+        ): T =
+            DriverManager.getConnection(url, user, password).use { conn ->
+                conn.autoCommit = false
+                conn.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+                try {
+                    block()
+                } finally {
+                    conn.rollback()
+                }
+            }
+
         fun seedAdmin() {
             execute(
                 """
@@ -1187,6 +1238,16 @@ class PromotionTransportContractTest {
         private const val CREATE_OVERHEAD = 400
         private const val DEEP_PAYLOAD = 80
         private const val EXPANDING_NUMBERS = 400
+
+        /** uat's metadata budget: short, so the case that spends it whole ends soon. */
+        private const val METADATA_SECONDS = 4
+        private val UAT_SETTINGS
+            get() =
+                arrayOf(
+                    "--datapipelines.deployment.promotion.server-key=$SERVER_KEY",
+                    "--datapipelines.release.dependencies.metadata-timeout-seconds=$METADATA_SECONDS",
+                    "--datapipelines.release.dependencies.statement-timeout-seconds=$METADATA_SECONDS",
+                )
         private const val SERVER_KEY = "promotion-transport-test-key-not-a-real-secret"
         private val ADMIN_USER_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000911")
         private val SECRET: String =
@@ -1227,7 +1288,7 @@ class PromotionTransportContractTest {
                     redis = redisUat,
                     name = "uat",
                     authoring = false,
-                    extra = arrayOf("--datapipelines.deployment.promotion.server-key=$SERVER_KEY"),
+                    extra = UAT_SETTINGS,
                 )
             portUat = portOf(uat)
             relay = PromotionFaultRelay(portUat)
@@ -1268,7 +1329,7 @@ class PromotionTransportContractTest {
                     redis = redisUat,
                     name = "uat",
                     authoring = false,
-                    extra = arrayOf("--datapipelines.deployment.promotion.server-key=$SERVER_KEY"),
+                    extra = UAT_SETTINGS,
                 )
             portUat = portOf(uat)
             relay.targetPort = portUat

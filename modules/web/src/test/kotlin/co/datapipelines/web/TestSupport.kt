@@ -354,6 +354,8 @@ val NO_SCHEDULE_PINS =
             workspaceId: java.util.UUID,
             pipelineName: String,
         ) = emptyList<co.datapipelines.pipeline.SchedulePin>()
+
+        override fun workspaceVersionPins(workspaceId: java.util.UUID) = emptyMap<String, List<co.datapipelines.pipeline.SchedulePin>>()
     }
 
 /** The 101 entity-purge port with an always-empty offer — the fixture default. */

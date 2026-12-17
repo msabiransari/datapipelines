@@ -63,4 +63,11 @@ interface ScheduleConsumers {
         workspaceId: UUID,
         pipelineName: String,
     ): List<SchedulePin>
+
+    /**
+     * [anyVersionPins] of every pipeline of the workspace that a live schedule targets, by pipeline name, in ONE read
+     * (#1291 R3-D5): the promotion receiver asks under the workspace lock, where a read per pipeline has no bound. A
+     * name no schedule targets is absent.
+     */
+    fun workspaceVersionPins(workspaceId: UUID): Map<String, List<SchedulePin>>
 }
