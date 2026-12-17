@@ -22,6 +22,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
@@ -547,6 +548,101 @@ class PromotionTransportContractTest {
         uatNextStep(operationId) shouldBe "3"
     }
 
+    private fun threeStepPlan(
+        name: String,
+        operationId: String,
+    ): List<ObjectNode> =
+        PromotionEnvelopeV1Helper.signPlan(
+            (1..3).map { step -> templatePushStep("test/${name}_$step.sql", "SELECT $step AS n", operationId).put("step_id", step) },
+        )
+
+    private fun settlementOf(step: JsonNode): ObjectNode =
+        PromotionEnvelopeV1Helper
+            .reconcileRequest(WORKSPACE, "dev", step["operation_id"].asText(), step["step_id"].asInt(), step["plan_sha256"].asText())
+            .put("payload_sha256", step["payload_sha256"].asText())
+
+    @Test
+    @Order(12)
+    fun `A6a an operation bound to another peer answers no replay, data step, settlement or lookup, and writes nothing`() {
+        val operationId = UUID.randomUUID().toString()
+        val plan = threeStepPlan("tx_peer", operationId)
+        val accepted = pushRawToUat(plan[0]).also { it.first shouldBe 200 }.second["data"]
+        val before = uatRows()
+        val where = "WHERE operation_id = '$operationId'"
+        mapOf("peer_key_id" to "another-key", "peer_actor_id" to "$ADMIN_USER_ID", "target_deployment" to "another-target")
+            .forEach { (column, other) ->
+                val own = uatJdbc.scalar("SELECT $column::text FROM promotion_receive $where")
+                uatJdbc.execute("UPDATE promotion_receive SET $column = '$other' $where")
+                assertSoftly {
+                    mapOf("replay" to plan[0], "data step" to plan[1], "settlement" to settlementOf(plan[1])).forEach { (what, body) ->
+                        val (status, answer) = pushRawToUat(body)
+                        withClue("$what of an operation whose $column is another's: $answer") {
+                            status shouldBe 401
+                            answer.at("/error/code").asText() shouldBe "auth.promotion.key_invalid"
+                            answer.toString() shouldNotContain other
+                        }
+                    }
+                    withClue("the lookup must not say that a receipt exists") {
+                        inventoryLookupOnUat(operationId, 1)["data"]["receipt"].isNull shouldBe true
+                    }
+                    uatRows() shouldBe before
+                    receiveRow(operationId) shouldBe "2|-"
+                }
+                uatJdbc.execute("UPDATE promotion_receive SET $column = '$own' $where")
+            }
+        pushRawToUat(plan[0]).second["data"] shouldBe accepted
+    }
+
+    @Test
+    @Order(13)
+    fun `A6a a step out of its order is refused with the step the operation expects, and writes nothing`() {
+        val operationId = UUID.randomUUID().toString()
+        val plan = threeStepPlan("tx_order", operationId)
+
+        fun refusedExpecting(
+            step: JsonNode,
+            expected: Int,
+        ) {
+            val before = uatRows()
+            val (status, answer) = pushRawToUat(step)
+            withClue("step ${step["step_id"]} while $expected is expected: $answer") {
+                status shouldBe 409
+                answer.at("/error/code").asText() shouldBe "pipeline.promotion.target_changed"
+                answer.at("/error/details/expected_step").asInt() shouldBe expected
+                uatRows() shouldBe before
+            }
+        }
+        refusedExpecting(plan[1], expected = 1)
+        pushRawToUat(plan[0]).first shouldBe 200
+        refusedExpecting(plan[2], expected = 2)
+        pushRawToUat(plan[1]).first shouldBe 200
+        pushRawToUat(plan[2]).first shouldBe 200
+        receiveRow(operationId) shouldBe "4|-"
+    }
+
+    @Test
+    @Order(14)
+    fun `A6a an exact replay answers the stored receipt though the release has changed since, and a new operation conflicts`() {
+        val template = "test/tx_replay_first.sql"
+        val step = templatePushStep(template, "SELECT 1 AS n")
+        val accepted = pushRawToUat(step).also { it.first shouldBe 200 }.second["data"]
+        val before = uatRows()
+
+        val (replay, fresh) =
+            withRowChanged(uatJdbc, "body_hash", "'${"b".repeat(64)}'", template) {
+                pushRawToUat(step) to pushRawToUat(templatePushStep(template, "SELECT 1 AS n"))
+            }
+
+        assertSoftly {
+            withClue("the exact replay: ${replay.second}") {
+                replay.first shouldBe 200
+                replay.second["data"] shouldBe accepted
+            }
+            withClue("the control, a new operation over the changed release: ${fresh.second}") { fresh.first shouldBe 409 }
+            uatRows() shouldBe before
+        }
+    }
+
     private fun uatNextStep(operationId: String): String =
         uatJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operationId'")
 
@@ -1007,10 +1103,7 @@ class PromotionTransportContractTest {
             )
         val earlier = plan.first()
         val data = plan.last()
-        val settlement: ObjectNode =
-            PromotionEnvelopeV1Helper
-                .reconcileRequest(WORKSPACE, "dev", operationId, 2, data["plan_sha256"].asText())
-                .put("payload_sha256", data["payload_sha256"].asText())
+        val settlement: ObjectNode = settlementOf(data)
         val earlierAnswer: JsonNode = pushRawToUat(earlier).also { it.first shouldBe 200 }.second["data"]
     }
 
