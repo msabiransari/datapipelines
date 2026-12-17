@@ -1069,15 +1069,17 @@ applies the conventions' `-XX:ErrorFile` (anywhere else, in the JVM's working di
 reports are counted (`older reports exist, not from this step: N`), never attributed or deleted.
 The pre-gate also keeps the lines in `stage-<id>.crash-reports.txt` beside the run's manifest.
 
-**One recount over a CI run (#669).** The gate and browser results span four artifacts:
-`gate-reports` (every test task of the gate job) and `browser-reports-1` … `browser-reports-3`
-(one per browser shard); integration results are recounted separately. Download each into its
-OWN directory. `gh run download` preserves the artifact's member paths under `-D`: the gate's
-upload paths share `modules/`, so its XML lands under `app/build/test-results/` and its sibling
-module directories. The browser paths share that module's build directory, so its XML lands
-under `test-results/test/`. The recount reads both artifact shapes, repository trees and flat
-XML. Pass every root to one
-recount, which prints ONE line over all of them:
+**One recount over a CI run (#669, #1308).** The gate, browser, and integration results span
+seven artifacts: `gate-reports` (every test task of the gate job), `browser-reports-1` …
+`browser-reports-3` (one per browser shard), and `integration-reports-1` …
+`integration-reports-3` (one per integration shard). Download each into its OWN directory.
+`gh run download` preserves the artifact's member paths under `-D`: the gate's upload paths
+share `modules/`, so its XML lands under `app/build/test-results/` and its sibling module
+directories; the browser paths share that module's build directory, so its XML lands under
+`test-results/test/`; each integration shard uploads `published-shard-results/TEST-*.xml` from
+one parent directory, so `gh run download` extracts flat `TEST-*.xml` directly at
+`$D/integration-$i/TEST-*.xml`. The recount reads all three artifact shapes natively. Pass
+every root to one recount, which prints ONE line over all of them:
 
 ```bash
 (
@@ -1086,23 +1088,36 @@ recount, which prints ONE line over all of them:
   gh run download "$R" -n gate-reports -D "$D/gate" || exit
   for i in 1 2 3; do
     gh run download "$R" -n "browser-reports-$i" -D "$D/browser-$i" || exit
+    gh run download "$R" -n "integration-reports-$i" -D "$D/integration-$i" || exit
   done
-  ./scripts/test-recount.sh "$D/gate" "$D/browser-1" "$D/browser-2" "$D/browser-3" || exit
-  ./scripts/test-recount.sh "$D/browser-1" "$D/browser-2" "$D/browser-3"    # the browser suite alone
+  ./scripts/test-recount.sh \
+    "$D/gate" \
+    "$D/browser-1" "$D/browser-2" "$D/browser-3" \
+    "$D/integration-1" "$D/integration-2" "$D/integration-3" || exit
+  ./scripts/test-recount.sh "$D/browser-1" "$D/browser-2" "$D/browser-3"             # the browser suite alone
+  ./scripts/test-recount.sh "$D/integration-1" "$D/integration-2" "$D/integration-3" # the integration suite alone
 )
 ```
 
-Read every exit: a missing root is exit 2, a root with no XML exit 3, and the same `TEST-*.xml`
-under two roots exit 4 with each named — a class counted twice, nothing summed. The invariant the
-lander checks: the browser line's `files=` equals the browser module's `*Test.kt` count at that SHA
-(`find tests/browser-tests/src/test/kotlin -name '*Test.kt' | wc -l`; 153 on 2026-11-13), the
-equality `verifyTestsExecuted` enforced when the suite ran unsharded, and `tests=` equals the
-previous unsharded total plus the cases the batch added. The legs are 1..`BROWSER_SHARDS`
-(`buildSrc/src/main/kotlin/BrowserShards.kt`); if that constant changes, so does the loop. A leg's
-`browser-reports-<i>` also carries the #698 site-section captures (`reports/site-section-alignment/`),
-which the recount's globs never match. Each leg is its own runner, so its own Postgres (#933):
-`BrowserSuite.checkConnectionBudget` prints the shared server's client count once per class and
-fails a class above 340 — on the first run, read each leg's highest printed count against 340.
+Read every exit: a missing root is exit 2, a root with no XML exit 3, and a real class's
+`TEST-*.xml` under two roots (or one physical `TEST-_InterruptedIntegrationShard.xml` root passed
+twice) exit 4 with each named — a class counted twice, nothing summed. Distinct interrupted
+integration legs each publish their own synthetic `TEST-_InterruptedIntegrationShard.xml`
+diagnostic, and the recount sums them all, one error case per interrupted leg. The invariant the
+lander checks: each sharded suite's `files=` equals its module's `*Test.kt` count at that SHA
+(`find tests/browser-tests/src/test/kotlin -name '*Test.kt' | wc -l`, 153 on 2026-11-13;
+`find tests/integration-tests/src/test/kotlin -name '*Test.kt' | wc -l`, 212 on 2026-12-15), the
+equality `verifyTestsExecuted` enforced when each suite ran unsharded, and `tests=` equals the
+previous unsharded total plus the cases the batch added. For green integration runs, also confirm
+no `$D/integration-$i/TEST-_InterruptedIntegrationShard.xml` sentinel and zero `partial="true"`
+attributes appear across `$D/integration-*/TEST-*.xml`. The browser legs are 1..`BROWSER_SHARDS`
+(`buildSrc/src/main/kotlin/BrowserShards.kt`) and the integration legs are
+1..`INTEGRATION_SHARDS` (`buildSrc/src/main/kotlin/IntegrationShards.kt`); if either constant
+changes, so does the loop. A browser leg's `browser-reports-<i>` also carries the #698
+site-section captures (`reports/site-section-alignment/`), which the recount's globs never match.
+Each browser leg is its own runner, so its own Postgres (#933): `BrowserSuite.checkConnectionBudget`
+prints the shared server's client count once per class and fails a class above 340 — on the first
+run, read each leg's highest printed count against 340.
 
 **The breach suite is a task of its own (#289).** `JsonataBreachTest` and, since #8,
 `JavaScriptBreachTest` (with `JavaScriptMeasurementsTest`, the JavaScript engine's costs) live in
@@ -1510,8 +1525,10 @@ run on `next`, [43574307936](https://github.com/msabiransari/datapipelines/actio
 at `c3c1dad1a` (2026-11-14), measured the successful gate build step at 32.48 minutes and the
 whole gate job at 35.80. The build step's limit became 50 minutes: 1.5 times the observation,
 rounded up to five minutes. The job's 70 minutes kept another 20 for setup, reports and
-uploads. These replace the initial 60/80 projections; the integration job retains its own
-90-minute budget. 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
+uploads. These replace the initial 60/80 projections; at that time the serial integration job
+retained its own 90-minute budget (since #1308, integration runs across three parallel
+`integration-shard` legs with a **60-minute** test-step ceiling and **75-minute** job ceiling,
+summarized by the 5-minute `integration` verdict job). 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
 exceeded 50 minutes. 2026-12-10 (#1230): step 70 → 95, job 90 → 115, by the same rule from the
 60 min 31 s of run 48279815646's successful build step. The build step's limit is **95 minutes**
 and the job's is **115 minutes**. One cold run is the measurement; the headroom is a sizing choice.
@@ -2547,7 +2564,8 @@ The verdict is read from the JUnit XML, not the exit code. A class with no resul
 zero tests or a skip fails the stage: Gradle exits 0 when one `--tests` filter of
 several matches nothing, and the XML is the only thing that notices. The full build
 has already run these classes; the stage gives them a line nobody can lose among
-thousands. CI's `integration` job re-runs them cold.
+thousands. CI's sharded integration legs (`integration-shard` 1..3, summarized by the
+`integration` verdict job) re-run them cold.
 
 **The mutation runner** (`scripts/security-mutations/`). Ten curated defects (record §9,
 B6), each a literal sed pair in one production file, and each naming the ONE test that

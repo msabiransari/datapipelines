@@ -102,9 +102,9 @@
 #         its summary and uploads `browser-reports-<i>` (its JUnit XML), pass or fail.
 #         fail-fast is off: a red leg never cancels the other two, and
 #         `gh run rerun <id> --failed` re-runs only the red legs. ONE recount over a run is
-#         `gate-reports` plus every `browser-reports-<i>` (DEVELOPMENT.md §9.4); its browser
-#         `files=` equals the module's *Test.kt count, the equality the zero-test guard
-#         enforced when the suite ran unsharded.
+#         `gate-reports` plus every `browser-reports-<i>` and `integration-reports-<i>`
+#         (DEVELOPMENT.md §9.4); each sharded suite's `files=` equals its module's *Test.kt
+#         count, the equality the zero-test guard enforced when the suites ran unsharded.
 #         `browser-verdict` (needs: browser, always) is red unless every leg succeeded: the
 #         ONE check name the `main` ruleset requires for the suite (owner ruling 2026-10-24).
 #         Measured basis: the rule split run 39689954314's XML (126 classes) into legs of
@@ -124,14 +124,23 @@
 #         the slowest observed step, rounded UP to five minutes; the job's 65 keeps another
 #         15 for setup, the summary and uploads. One cold run, with deliberate headroom.
 #
-#   integration (ubuntu-latest, Docker available and used):
-#     ./gradlew integrationTest             — the Testcontainers E2E suite AND the
+#   integration-shard (ubuntu-latest, Docker; three parallel legs, 60-min step / 75-min job, #1308):
+#     ./gradlew :tests:integration-tests:test -x :tests:integration-tests:verifyTestsExecuted
+#               -Pdp.integration.shard=<i>/3 — the Testcontainers E2E suite AND the
 #         JarSmokeE2eTest fat-jar boot smoke (its bootJar dependency is wired onto the
-#         test task, so it always exercises the current tree). Deliberately a separate
-#         job, not folded into gate: it adds several GB of images and minutes on top
-#         of the unit suite — keeping it apart is what keeps `gate` fast and
-#         required-check-ready. Uploads its test-result XML (the suites' application
-#         logs ride in system-out) as `integration-reports`, pass or fail (154, #137).
+#         test task, so it always exercises the current tree), split across `matrix.shard`
+#         1..3 by buildSrc/src/main/kotlin/IntegrationShards.kt: whole multi-class
+#         shared-context groups stay intact in one leg (zero timing weights), each leg pins
+#         maxParallelForks=1 and runs single-fork orderGrouped staging, and
+#         verifyIntegrationShardExecuted finalizes the leg for exact canonical XML parity.
+#         During execution an enclosing-class listener writes atomic incremental JUnit XML
+#         checkpoints under build/integration-shard-checkpoints/; post-step
+#         scripts/salvage-partial-junit-xml.py publishes one flat directory
+#         (build/published-shard-results/TEST-*.xml) for ci-name-failing-tests.py and
+#         `integration-reports-<i>` upload so completed cases survive a timeout.
+#   integration (needs: integration-shard, always; 5-minute ceiling):
+#     The ONE stable verdict job literally named `integration` (matching main ruleset
+#     23246563 with zero repository-settings change); red unless every leg succeeded.
 #
 #   cold-verify (E2, the T30 guard; no Docker, NO Gradle cache):
 #     ./gradlew help :modules:app:bootJar resolveDependencyVerificationSurface
@@ -172,12 +181,14 @@
 # Branch protection (E3, owner-owned — see the 025 handback) began as `gate` on main, PRs
 # only. Since 2026-10-09 ruleset 23246563 requires `gate`, `integration` and `cold-verify` for
 # every SHA on main; #669 adds `browser-verdict` (owner ruling 2026-10-24 — the owner edits
-# the ruleset; until then a browser-red SHA could reach main).
+# the ruleset; until then a browser-red SHA could reach main). #1308 keeps the required
+# `integration` check name stable via the `integration` verdict job over `integration-shard`.
 #
 # The develop workflow publishes the exact reviewed commit after the complete local gate,
 # including the browser suite. This workflow independently verifies it on a cold runner.
 # main is the release branch. During migration next still receives checks for older lanes.
-# Inspect a red run with `gh run view <id> --log-failed` and the gate and browser artifacts.
+# Inspect a red run with `gh run view <id> --log-failed` and the gate, browser, and
+# integration shard artifacts (`integration-reports-1..3`).
 
 name: ci
 
@@ -484,9 +495,18 @@ jobs:
           echo "browser legs: $LEGS"
           [ "$LEGS" = success ] || { echo "::error title=browser suite::a browser leg did not succeed ($LEGS) — read its summary and browser-reports-<i>"; exit 1; }
 
-  integration:
+  # The Testcontainers integration suite, sharded into three group-preserving legs (#1308).
+  # Each leg runs one test JVM (effectiveE2eForks=1) with atomic incremental JUnit XML
+  # checkpoints so a 60-minute step timeout still publishes completed cases before the
+  # 75-minute job ceiling.
+  integration-shard:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1..IntegrationShards.INTEGRATION_SHARDS (buildSrc/src/main/kotlin/IntegrationShards.kt).
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
@@ -496,12 +516,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
-      # Size Gradle for THIS runner (2 vCPU / 7 GB), not for the repo's defaults, which
-      # gradle.properties sizes for a 96-thread dev box (DEVELOPMENT.md §9.5). A per-machine
-      # gradle.properties in the Gradle user home wins over the repo's — the documented
-      # override path. At the repo defaults (workers 6, forked test JVMs, 3+4 GB daemons)
-      # this runner is oversubscribed and load-sensitive UI assertions lose their race
-      # (2026-09-13: an entrance animation measured 116.7 ms against its 120 ms floor).
       - name: size Gradle for the runner
         run: |
           mkdir -p ~/.gradle
@@ -515,23 +529,55 @@ jobs:
           EOF
       - name: every pinned test image still exists at its registry (cold — never the cache)
         run: ./scripts/verify-image-pins.sh
-      - name: integration tests + fat-jar smoke (Testcontainers; Docker required)
-        run: ./gradlew integrationTest
-      # The suite's test-result XML, kept for a week, pass or fail (154, #137). Every E2E suite
-      # boots the application in the test JVM, so each file's system-out IS the application log
-      # of that suite; a node_failed whose cause lives only in that log (2026-09-17: run
-      # 35263013651 failed UnsizedNumericStagingIntegrationTest with nothing but the lifecycle
-      # names, and the runner took the log with it) is diagnosable from the artifact alone.
-      # Pass or fail, like gate-reports: a red run is read against the green one before it —
-      # the heap and timing figures that decide an environment-vs-defect question live in both.
+      - name: integration tests + fat-jar smoke, shard ${{ matrix.shard }} of 3 (Testcontainers; Docker required)
+        id: build
+        timeout-minutes: 60
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          ./gradlew :tests:integration-tests:test -x :tests:integration-tests:verifyTestsExecuted
+          "-Pdp.integration.shard=${SHARD}/3"
+      - name: publish canonical or salvaged incremental JUnit XML for this shard
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: >-
+          python3 scripts/salvage-partial-junit-xml.py
+          tests/integration-tests/build/test-results/test
+          tests/integration-tests/build/integration-shard-checkpoints
+          tests/integration-tests/build/published-shard-results
+          "$BUILD_OUTCOME"
+      - name: name the failing tests
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: >-
+          python3 scripts/ci-name-failing-tests.py
+          'tests/integration-tests/build/published-shard-results/TEST-*.xml'
       - name: keep the test-result reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: integration-reports
-          path: tests/integration-tests/build/test-results/test/*.xml
+          name: integration-reports-${{ matrix.shard }}
+          path: tests/integration-tests/build/published-shard-results/TEST-*.xml
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
+
+  # ONE stable required-check name literally named `integration` over every integration leg
+  # (ruleset 23246563, owner ruling 2026-12-15, #1308). `always()` ensures a failed or
+  # cancelled leg still emits a red `integration` verdict check.
+  integration:
+    needs: integration-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every integration leg succeeded
+        env:
+          LEGS: ${{ needs.integration-shard.result }}
+        run: |
+          echo "integration legs: $LEGS"
+          [ "$LEGS" = success ] || { echo "::error title=integration suite::an integration leg did not succeed ($LEGS) — read its summary and integration-reports-<i>"; exit 1; }
 
   cold-verify:
     runs-on: ubuntu-latest
