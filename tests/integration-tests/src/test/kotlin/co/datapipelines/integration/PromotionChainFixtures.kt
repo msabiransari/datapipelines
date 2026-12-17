@@ -177,6 +177,7 @@ internal class PromotionChainFixtures(
         body: String,
         isLibrary: Boolean = false,
         imports: List<String> = emptyList(),
+        dialect: String = "H2",
     ) {
         val importsJson = imports.joinToString(",") { """{"id": "$it", "version": 1, "alias": "lib"}""" }
         val hash =
@@ -186,7 +187,7 @@ internal class PromotionChainFixtures(
                 .asSession(session())
                 .body(
                     """
-                    {"id": "$id", "dialect": "H2", "display_name": "Promotion chain $id",
+                    {"id": "$id", "dialect": "$dialect", "display_name": "Promotion chain $id",
                      "description": "Promotion chain E2E template", "is_library": $isLibrary,
                      "imports": [$importsJson], "body": ${mapper.writeValueAsString(body)}}
                     """.trimIndent(),

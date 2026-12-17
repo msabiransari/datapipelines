@@ -285,13 +285,62 @@ class PromotionReceiveLakeWarningsTest {
 
     @ParameterizedTest(name = "stage_required {0}")
     @ValueSource(booleans = [false, true])
-    fun `empty lake_references array - compared, total 0`(staged: Boolean) {
+    fun `empty lake_references array leaves a receiver position uncovered`(staged: Boolean) {
         register("lake_main", NORTH)
         reads(staged, receiverRow(NORTH))
 
         receiptOf(service.applyPush(pushStep(staged, "[]"), peer)).lakeWarnings shouldBe
-            PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())
+            PromotionWire.LakeWarnings(compared = false, total = 0, rows = emptyList())
+        auditDetails()["lake_compared"] shouldBe false
+        auditDetails()["lake_warnings"] shouldBe 0
+    }
+
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `unchanged release has no judged position even with a matching sender row`(staged: Boolean) {
+        if (staged) {
+            every { stagedVersions.findExact(any(), FamilyKey.PIPELINE, any(), 3) } returns
+                mockk { every { bodyHash } returns HASH }
+        } else {
+            every { pipelinePort.storedVersion(WORKSPACE, pipelineId.toString(), 3) } returns StepStoredVersion(true, HASH)
+        }
+        val receipt = receiptOf(service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}]"), peer))
+
+        receipt.counts.unchanged shouldBe 1
+        receipt.lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = false, total = 0, rows = emptyList())
+        auditDetails()["lake_compared"] shouldBe false
+        auditDetails()["lake_warnings"] shouldBe 0
+        assertWritten(staged, times = 0)
+    }
+
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `matching position and equal identity are compared without a warning`(staged: Boolean) {
+        register("lake_main", NORTH)
+        reads(staged, receiverRow(NORTH))
+
+        val receipt = receiptOf(service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}]"), peer))
+
+        receipt.lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())
         auditDetails()["lake_compared"] shouldBe true
+        auditDetails()["lake_warnings"] shouldBe 0
+    }
+
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `partly covered positions still return and audit their differences`(staged: Boolean) {
+        val second = SOUTH.copy(table = "customers")
+        register("lake_main", SOUTH, second)
+        reads(staged, receiverRow(SOUTH), receiverRow(second, writtenTable = second.table).copy(ordinal = 1))
+
+        val warnings = receiptOf(service.applyPush(pushStep(staged, "[${senderRow("""["north"]""")}]"), peer)).lakeWarnings
+
+        warnings.compared shouldBe false
+        warnings.total shouldBe 1
+        warnings.rows.single().sender shouldBe PromotionWire.LakeIdentity(listOf("north"), "events")
+        warnings.rows.single().target shouldBe PromotionWire.LakeIdentity(listOf("south"), "events")
+        auditDetails()["lake_compared"] shouldBe false
+        auditDetails()["lake_warnings"] shouldBe 1
     }
 
     @ParameterizedTest(name = "stage_required {0}")
@@ -339,8 +388,23 @@ class PromotionReceiveLakeWarningsTest {
 
         val node = service.applyPush(pushStep(staged, "[${senderRow("""["north"]""", name = "other/ws/secret_read")}]"), peer)
 
-        receiptOf(node).lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())
+        receiptOf(node).lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = false, total = 0, rows = emptyList())
+        auditDetails()["lake_compared"] shouldBe false
+        auditDetails()["lake_warnings"] shouldBe 0
         node.toString().contains("other/ws/secret_read") shouldBe false
+    }
+
+    @ParameterizedTest(name = "stage_required {0}")
+    @ValueSource(booleans = [false, true])
+    fun `added release without a resolved reference has no comparison`(staged: Boolean) {
+        reads(staged)
+
+        val receipt = receiptOf(service.applyPush(pushStep(staged, "[]"), peer))
+
+        receipt.counts.added shouldBe 1
+        receipt.lakeWarnings shouldBe PromotionWire.LakeWarnings(compared = false, total = 0, rows = emptyList())
+        auditDetails()["lake_compared"] shouldBe false
+        auditDetails()["lake_warnings"] shouldBe 0
     }
 
     @ParameterizedTest(name = "stage_required {0}")

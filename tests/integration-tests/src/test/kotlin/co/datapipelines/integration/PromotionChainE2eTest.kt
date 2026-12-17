@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.integration.PromotionChainFixtures.Companion.WORKSPACE
 import co.datapipelines.integration.PromotionChainFixtures.Companion.portOf
@@ -9,9 +10,12 @@ import co.datapipelines.integration.PromotionChainFixtures.Plan
 import co.datapipelines.integration.PromotionChainFixtures.Refused
 import co.datapipelines.integration.PromotionChainFixtures.Row
 import co.datapipelines.integration.PromotionChainFixtures.Sender
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
@@ -19,6 +23,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
@@ -28,8 +33,11 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Path
 import java.security.SecureRandom
+import java.sql.DriverManager
 import java.util.Base64
+import java.util.UUID
 
 /**
  * The promotion CHAIN, end to end (#1152): `dev` → `uat` → `prod`, where the middle server is a
@@ -61,6 +69,9 @@ import java.util.Base64
 @Suppress("LargeClass") // one chain of three booted deployments, its Orders in sequence; a split re-boots all three per part
 class PromotionChainE2eTest {
     private val mapper = ObjectMapper()
+
+    @TempDir
+    private lateinit var lakeFiles: Path
 
     private fun assertEquals(
         expected: Any?,
@@ -498,6 +509,134 @@ class PromotionChainE2eTest {
                 )
             },
         )
+    }
+
+    @Test
+    @Order(70)
+    fun `A1i a staged pipeline sent onward without lake positions lands staged and reports no comparison`() {
+        val pipeline = "test/staged_lake_present"
+        val route = "/promo/v1/staged-lake-present"
+        stageLakeOnMiddle(pipeline, route, "staged_lake_present", registerOnProd = true)
+        val mark = relayToProd.mark()
+
+        pressLakeRoute(portUat, route, "ok=promoted")
+
+        val push = lakePipelinePush(mark)
+        val request = mapper.readTree(push.body)
+        request.path("lake_references") shouldBe mapper.createArrayNode()
+        val receipt = mapper.readTree(push.answer).path("data")
+        receipt.path("lake_warnings") shouldBe mapper.readTree("""{"compared":false,"total":0,"rows":[]}""")
+        val audit = mapper.readTree(prodJdbc.scalar("SELECT details_json ${lakeStepAudit(request)}"))
+        audit.path("lake_compared").booleanValue() shouldBe false
+        audit.path("lake_warnings").asInt(-1) shouldBe 0
+        assertStagedLakeOnly(prodJdbc, pipeline)
+    }
+
+    @Test
+    @Order(71)
+    fun `A1j a staged pipeline sent onward still needs the destination lake table`() {
+        val pipeline = "test/staged_lake_missing"
+        val route = "/promo/v1/staged-lake-missing"
+        stageLakeOnMiddle(pipeline, route, "staged_lake_missing", registerOnProd = false)
+        val mark = relayToProd.mark()
+
+        pressLakeRoute(portUat, route, "error=stopped")
+
+        val push = lakePipelinePush(mark)
+        val request = mapper.readTree(push.body)
+        val error = mapper.readTree(push.answer).path("error")
+        push.status shouldBe 409
+        error.path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
+        error.path("details").path("unavailable").single().path("table").asText() shouldBe "events"
+        val operation = UUID.fromString(request.path("operation_id").asText())
+        val step = request.path("step_id").asInt()
+        val committedDependency = relayToProd.pushes(mark).first()
+        mapper.readTree(committedDependency.answer).path("data").path("step_id").asInt() shouldBe step - 1
+        prodJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operation'") shouldBe step.toString()
+        prodJdbc.scalar("SELECT count(*) FROM promotion_receipt WHERE operation_id = '$operation' AND step_id = $step") shouldBe "0"
+        prodJdbc.scalar("SELECT count(*) ${lakeStepAudit(request)}") shouldBe "0"
+        prodJdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE logical_name = '$pipeline'") shouldBe "0"
+        fixtures.versionRows(prodJdbc, Family.PIPELINE, pipeline) shouldBe 0
+    }
+
+    private fun stageLakeOnMiddle(
+        pipeline: String,
+        route: String,
+        datasource: String,
+        registerOnProd: Boolean,
+    ) {
+        val events = lakeFiles.resolve("events.parquet")
+        DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.createStatement().use { it.execute("COPY (SELECT 1 AS id) TO '$events' (FORMAT PARQUET)") }
+        }
+        listOf(portDev, portUat, portProd).forEach { port ->
+            postLakeFixture(
+                port,
+                "/api/v1/datasources",
+                """{"name":"$datasource","display_name":"Chain lake","dialect":"LAKE",""" +
+                    """"jdbc_url":"jdbc:duckdb::memory:","credential":{"kind":"none"}}""",
+            )
+            if (port != portProd || registerOnProd) {
+                val namespace = if (port == portProd) "south" else "north"
+                postLakeFixture(
+                    port,
+                    "/api/v1/datasources/$datasource/tables",
+                    """{"namespace":["$namespace"],"name":"events","format":"parquet","location":"${events.toUri()}"}""",
+                )
+            }
+        }
+        val template = "$pipeline.sql"
+        fixtures.createReleasedTemplateOn(portDev, template, "SELECT id FROM events", dialect = "LAKE")
+        val node = readNode() + mapOf("source" to datasource, "template" to mapOf("id" to template, "version" to 1))
+        fixtures.createReleasedPipelineOn(portDev, pipeline, listOf(node))
+        fixtures.publishGetOn(portDev, route, pipeline, 1)
+        pressLakeRoute(portDev, route, "ok=promoted")
+        assertStagedLakeOnly(uatJdbc, pipeline)
+    }
+
+    private fun postLakeFixture(
+        port: Int,
+        path: String,
+        json: String,
+    ) {
+        given().port(port).asSession(fixtures.session()).contentType(ContentType.JSON).body(json)
+            .post(path).then().statusCode(201)
+    }
+
+    private fun pressLakeRoute(
+        port: Int,
+        route: String,
+        outcome: String,
+    ) {
+        val identity = LogicalObjectKey.of(route, "GET").encode()
+        val response =
+            given().port(port).asSession(fixtures.session()).redirects().follow(false).contentType(ContentType.URLENC)
+                .formParam("selection", "api_endpoint|$identity")
+                .formParam("submission_id", UUID.randomUUID().toString())
+                .post("/promotion/promote")
+        response.statusCode() shouldBe 302
+        response.header("Location").substringAfter('?').substringBefore('&') shouldBe outcome
+    }
+
+    private fun lakePipelinePush(mark: Int): PromotionRecordingRelay.Exchange =
+        relayToProd.pushes(mark).single { mapper.readTree(it.body).path("family").asText() == "pipeline" }
+
+    private fun lakeStepAudit(request: JsonNode): String {
+        val operation = UUID.fromString(request.path("operation_id").asText())
+        val step = request.path("step_id").asInt()
+        return "FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$operation'" +
+            " AND details_json->>'step_id' = '$step'"
+    }
+
+    private fun assertStagedLakeOnly(
+        jdbc: Jdbc,
+        pipeline: String,
+    ) {
+        val id = devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$pipeline'")
+        jdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE logical_name = '$pipeline' AND version = 1") shouldBe "1"
+        jdbc.scalar("SELECT count(*) FROM pipeline_versions WHERE pipeline_id = '$id' AND version = 1") shouldBe "0"
+        jdbc.scalar("SELECT count(*) FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "0"
+        jdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$id' AND version = 1") shouldBe "0"
     }
 
     private fun seedPreviouslyEligibleProdRoute(eligiblePath: String): Pair<String, String> {
