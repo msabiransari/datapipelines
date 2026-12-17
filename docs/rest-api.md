@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.153 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.154 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-17
@@ -2370,8 +2370,9 @@ every row for an empty `resolved.namespace` before opening the transaction. That
 `details.expected` set to `a non-empty array`. The receiver uses the list only for comparisons and keeps its
 contents out of storage, logs and SQL.
 
-Once the receiver's own lake check passes, it compares the rows of versions landed by this push against the
-sender's rows. The position key contains the family, name, version, site, datasource and all three written
+Once the receiver's own lake check passes, it compares the distinct resolved positions of pipeline and parameter-set
+releases added by this step, including staged releases, against the sender's rows.
+The position key contains the family, name, version, site, datasource and all three written
 members. Key strings match exactly, including case, and null matches null. A position warns when its key matches
 at least one sender row and none of the sender identities equals the receiver's, comparing identity segments
 and table names without regard to case. An unmatched sender row, an unknown family or a row with both or neither
@@ -2381,9 +2382,9 @@ site member has no effect. A local refusal rolls back the step before comparison
 
 | Member | JSON type | Meaning |
 |---|---|---|
-| `compared` | boolean | False when the sender supplied no array or the receiver has no lake check |
-| `total` | integer | Exact warning count. Zero when no comparison ran. |
-| `rows` | array | First 50 warnings in landed-version order, then reference ordinal. Empty when no comparison ran. |
+| `compared` | boolean | True when the receiver has a lake check, the sender supplied a non-null array, at least one position resolved, and every resolved position matched a sender row. False otherwise. |
+| `total` | integer | Exact count of matched positions with differing identities, including when the sender covered only some positions. |
+| `rows` | array | First 50 differences in landed-version order, then reference ordinal. May contain differences when `compared` is false. |
 
 Each warning row carries the receiver's `family`, `name`, `version`, site, `datasource` and `written` fields,
 plus `sender` (the first matching sender identity) and `target` (the receiver identity). Both identities carry
@@ -2444,7 +2445,10 @@ The receiver records the step in its accepted audit row (`auth.promotion.accepte
 }
 ```
 
-A warning row of `lake_warnings`, when the comparison found one: `{ "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events", "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" }, "sender": { "namespace": ["north"], "table": "events" }, "target": { "namespace": ["south"], "table": "events" } }`. Compared, nothing differs: `"lake_warnings": {"compared": true, "total": 0, "rows": []}`. Not compared: `{"compared": false, "total": 0, "rows": []}`.
+A warning row of `lake_warnings` can read `{ "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events", "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" }, "sender": { "namespace": ["north"], "table": "events" }, "target": { "namespace": ["south"], "table": "events" } }`.
+When every resolved position is matched and the identities agree, the reply has `"lake_warnings": {"compared": true, "total": 0, "rows": []}`.
+An unchanged step or an onward transfer with no sender positions has `{"compared": false, "total": 0, "rows": []}`.
+A partly covered step also reports `compared: false` and includes any differences it found.
 
 **A settlement** (`reconcile_only`, #1291) ends a step whose answer never arrived, when the sender can no longer send it again. It carries the step's names and digests and no entry, and it can never save a release:
 
@@ -3937,6 +3941,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-17 | v2.154 | #1291 | §18.2: the receipt reports full lake comparison coverage separately from the warning count. |
 | 2026-12-17 | v2.153 | 1291 (#1291, P01b promotion transport) | **Breaking, deliberate: one promotion wire, envelope v1.** **§18.1:** the inventory is `envelope_version` and `families`, one member per registered portable family with its formats, capabilities and every stored release (`identity`, `version`, `body_hash`, `visibility`, `pointer_state`); the five family arrays, `promotion_steps`, `endpoint_capabilities` and the per-family `stored_releases` are retired. `operation_id` with `step_id` adds the peer-bound `receipt`. **§18.2:** the push is one step of one `family` with `operation_id`, `step_id`, two digests and `entries`, closed to unknown members; the answer is the step's stored receipt, replayed byte for byte on a retry; `reconcile_only` settles an uncertain step. `run_id`, `key_fingerprint`, the six arms, `callable_keys` and `bound_nodes` are retired. A conflict with a staged release names it (`target_visibility` / `current_visibility`). A step past a canonical bound is `400` with `details.limit`; an exposure read past its time bound is `503 <family>.release.metadata_unavailable`. |
 | 2026-12-16 | v2.152 | 1289 (#1289, R02b result recovery) | **No route, field or code changes.** §7.3: what a shared result looks like to its callers. §7.6: the reasons of `503 result.storage_unavailable` while an execution waits for a shared computation, and after a restore. §19.4: the prose said a pending result route answers `404`; it answers `409 result.execution_incomplete`, as §7.6 always listed. |
 | 2026-12-15 | v2.151 | 1288 (#1288, R02a result references) | **No route or field changes.** §7.3: the order of the checks on every result read, and a published run readable only under its own route. §7.5: a CSV download that fails after its first byte breaks the connection. §7.6: the reasons `content_unreadable` and `execution_unrecorded` of `503 result.storage_unavailable`; content that is lost before its expiry was `410 result.expired`. |

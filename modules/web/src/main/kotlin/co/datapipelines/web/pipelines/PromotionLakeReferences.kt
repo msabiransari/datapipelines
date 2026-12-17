@@ -18,6 +18,8 @@ import java.util.UUID
  *
  * Reads go through the existing parameterised, workspace-scoped [LakeReferenceIndexRepository.references]; [workspaceId]
  * is the promoting workspace, so a payload can only ever name this workspace's own rows.
+ * A release stored only as staged has no runtime index rows to send. When that leaves a receiver position uncovered,
+ * the onward receipt reports `compared: false`.
  */
 class PromotionLakeReferences(
     private val index: LakeReferenceIndexRepository,

@@ -82,11 +82,18 @@ class LakePromotionCheck(
         val target: LakeTableIdentity,
     )
 
-    /** [total] is EXACT; [rows] are its first `maxReported`, in the order of the landed versions, then `ordinal`. */
+    /**
+     * [positions] counts distinct resolved receiver positions and [matchedPositions] counts those covered by the sender.
+     * [total] counts all differences and [rows] holds the first `maxReported`, in landed-version order, then `ordinal`.
+     */
     data class ResolutionComparison(
+        val positions: Int,
+        val matchedPositions: Int,
         val total: Int,
         val rows: List<ResolutionWarning>,
-    )
+    ) {
+        val fullyCompared: Boolean get() = positions > 0 && matchedPositions == positions
+    }
 
     /** Throws the catalogued refusal when any [landed] version reads a lake table name this deployment cannot serve. */
     fun refuseUnavailable(
@@ -173,14 +180,18 @@ class LakePromotionCheck(
                     )
                 senderByKey.getOrPut(key) { ArrayList() } += row.resolved
             }
+        val positions = HashSet<PositionKey>()
+        var matchedPositions = 0
         val warnings =
             landed.flatMap { entry ->
                 referencesOf(entry)
                     .sortedBy { it.ordinal }
                     .mapNotNull { reference -> reference.resolved?.let { reference to it } }
-                    .distinctBy { (reference, _) -> keyOf(entry, reference) }
                     .mapNotNull { (reference, target) ->
-                        val senders = senderByKey[keyOf(entry, reference)] ?: return@mapNotNull null
+                        val key = keyOf(entry, reference)
+                        if (!positions.add(key)) return@mapNotNull null
+                        val senders = senderByKey[key] ?: return@mapNotNull null
+                        matchedPositions++
                         if (senders.any { it.sameAs(target) }) {
                             null
                         } else {
@@ -200,7 +211,12 @@ class LakePromotionCheck(
                         }
                     }
             }
-        return ResolutionComparison(total = warnings.size, rows = warnings.take(maxReported))
+        return ResolutionComparison(
+            positions = positions.size,
+            matchedPositions = matchedPositions,
+            total = warnings.size,
+            rows = warnings.take(maxReported),
+        )
     }
 
     /** The position key of §B: the members two deployments name a position by, compared exactly. */

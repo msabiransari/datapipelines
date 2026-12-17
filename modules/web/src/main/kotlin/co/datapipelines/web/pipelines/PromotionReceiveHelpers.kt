@@ -361,7 +361,7 @@ internal object PromotionReceiveHelpers {
 
     fun lakeWarningsOf(comparison: LakePromotionCheck.ResolutionComparison) =
         PromotionWire.LakeWarnings(
-            compared = true,
+            compared = comparison.fullyCompared,
             total = comparison.total,
             rows =
                 comparison.rows.map { warning ->
