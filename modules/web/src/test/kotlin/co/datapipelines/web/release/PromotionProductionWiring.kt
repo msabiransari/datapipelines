@@ -25,6 +25,8 @@ import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.SelectorProbe
 import co.datapipelines.pipeline.OrgContext
+import co.datapipelines.pipeline.PipelineResolver
+import co.datapipelines.pipeline.ScheduleConsumers
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.scheduler.JobExecutor
@@ -34,11 +36,13 @@ import co.datapipelines.visualization.ArtifactImportReleaseRules
 import co.datapipelines.visualization.ArtifactTransferService
 import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.DashboardRepository
+import co.datapipelines.visualization.ParameterSetFacts
 import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.config.DependencyGraphNonArtifactConfiguration
 import co.datapipelines.web.config.EndpointsConfiguration
 import co.datapipelines.web.config.EndpointsProperties
+import co.datapipelines.web.config.PipelineProperties
 import co.datapipelines.web.config.PromotionConfiguration
 import co.datapipelines.web.pipelines.InMemoryExtensionBridge
 import co.datapipelines.web.pipelines.PipelineImportService
@@ -122,6 +126,9 @@ internal object PromotionProductionWiring {
             EndpointRegistry::class,
             ApiKeyService::class,
             AuditLogger::class,
+            ScheduleConsumers::class,
+            PipelineResolver::class,
+            ParameterSetFacts::class,
         )
 
     @Configuration
@@ -145,6 +152,9 @@ internal object PromotionProductionWiring {
 
         @Bean
         fun endpointsProperties(): EndpointsProperties = EndpointsProperties()
+
+        @Bean
+        fun pipelineProperties(): PipelineProperties = PipelineProperties()
 
         @Bean
         fun parametersConfig(): ParametersConfig = ParametersConfig()

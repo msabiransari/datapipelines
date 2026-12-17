@@ -1522,6 +1522,35 @@ every allowance, the GATHER is the source's own work — one index read per plan
 pipeline or a parameter set, bounded in number by the plan limit and not in time, made whether or not
 one name comes of it. An observation, not a promise: 1,000 planned releases of pipelines (the default `max-plan-versions`), each its own step, with no index row, took 1,000 index reads and 191 ms (190,934,659 ns), with no request made — on PostgreSQL 16.15 (the test container), through a pool of two connections, at commit `5d4d99402` (`PromotionLakeGatherMeasurementTest`, #792 B4).
 
+**#1291 — envelope v1 transport, durable receipts, human resume, and inert staging.**
+Promotion speaks **envelope v1** (`envelope_version: 1`) across every registered portable family
+(`template`, `parameter_set`, `pipeline`, `visualization`, `dashboard`, `api_endpoint`, and any
+registered extension family) without family-name branches in the shared transport.
+
+- **Durable operation & receipts (`promotion_send`, `promotion_receive`, `promotion_receipt`).**
+  Every confirmed press assigns one `operation_id` UUID and sequential `step_id` numbers starting
+  at 1, binds the operation on the receiver to the authenticated peer, workspace, target deployment,
+  and `plan_sha256`, and commits each step's releases, immutable receipt bytes, `next_expected_step`
+  advance, and single `auth.promotion.accepted` audit row atomically under `MetadataWriterGuard`.
+  An exact retry replays the committed receipt bytes verbatim with zero re-validation, no second
+  write, and no second audit. A different digest or plan on an existing step key refuses with
+  `409 pipeline.promotion.receipt_conflict`.
+- **Human retry and reconciliation.** Unfinished operations persist in `promotion_send` across
+  reloads and restarts. On an uncertain step, the sender first queries scoped uncached
+  `GET /promotion/inventory?workspace=...&operation_id=...&step_id=...` for the peer's own receipt;
+  when no receipt exists and source or prerequisite rechecks fail, the sender issues locked
+  `reconcile_only: true` settlement on `POST /promotion/push`, which returns the winning receipt if
+  the step committed or atomically records terminal `stopped_step` so a late data push is refused
+  with `409 pipeline.promotion.target_changed`.
+- **Inert staging (`promotion_staged_version`).** Protected or uncertain arrivals (every new API
+  route, changed route pin, key-bound dashboard, schedule- or caller-exposed update that is not a
+  descriptor-allowed presentation-only change, and any release pinning a staged-only dependency)
+  land in `promotion_staged_version` instead of runtime version tables. Staged versions never
+  resolve on ordinary execution, render, lookup, API serve, MCP, or switch paths, and reserve their
+  identity, name, version, and route under the same writer locks across local save, import, restore,
+  and switch. Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
+  read staged versions while transferring zero local grants or authority.
+
 ---
 
 ### 10.6 The promotion-peer credential — a shared server key (ratified 2026-09-01)

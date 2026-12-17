@@ -8,6 +8,7 @@ import co.datapipelines.application.endpoints.EndpointPromotionImport
 import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.release.StepObject
 import java.util.UUID
@@ -154,6 +155,8 @@ class EndpointStepPort(
         workspaceId: UUID,
         item: StepItem,
         stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
     ) = importer.validateForStaging(workspaceId, item.api().parsed, item.api().release, stagedPipelines)
 
     override fun conflict(

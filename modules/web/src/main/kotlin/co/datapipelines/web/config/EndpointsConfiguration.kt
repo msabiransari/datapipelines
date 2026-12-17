@@ -45,6 +45,7 @@ import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ResolvedNode
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.web.bootstrap.DemoManagedEndpointKey
@@ -236,6 +237,7 @@ class EndpointsConfiguration {
         // #841 (G0) — every write under the writer guard, in the metadata transaction.
         transactionManager: PlatformTransactionManager,
         writeGuard: MetadataWriterGuard,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): EndpointPublishService =
         EndpointPublishService(
             endpoints = endpoints,
@@ -248,6 +250,7 @@ class EndpointsConfiguration {
             lens = lens,
             transactions = TransactionTemplate(transactionManager),
             writeGuard = writeGuard,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     /** #786 C.4 — an API restore's transitive recheck of its pin, through G1's planner walk. */
@@ -273,6 +276,7 @@ class EndpointsConfiguration {
         lens: PromoterLens,
         transactionManager: PlatformTransactionManager,
         writeGuard: MetadataWriterGuard,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): EndpointVersionService =
         EndpointVersionService(
             endpoints = endpoints,
@@ -286,6 +290,7 @@ class EndpointsConfiguration {
             lens = lens,
             transactions = TransactionTemplate(transactionManager),
             writeGuard = writeGuard,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     /** #786 C.2 — the API family's two release steps, consumed by the coordinator's participant. */

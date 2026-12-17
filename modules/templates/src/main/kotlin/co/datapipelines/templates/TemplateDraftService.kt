@@ -5,6 +5,7 @@ import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.release.GuardedTransaction
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.TransactionOperations
 import java.util.UUID
@@ -59,6 +60,7 @@ class TemplateDraftService(
     private val transactions: TransactionOperations = GuardedTransaction.DIRECT,
     /** #841 — the workspace writer guard; [ReleaseMutationGuard.NONE] in a directly constructed test. */
     private val guard: ReleaseMutationGuard = ReleaseMutationGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /**
      * [block] in one metadata transaction with the workspace writer guard acquired first — the shape every template
@@ -94,8 +96,10 @@ class TemplateDraftService(
     ): Template {
         authoring.requireTemplateAuthoring()
         return guarded(workspaceId) {
+            draft.id?.let { stagedReservation.requireIdentityNotStaged(workspaceId, "template", listOf(it), "create") }
             requireReferences(draft, workspaceId)
             val created = templates.create(workspaceId, draft, actor, lifecycle, via)
+            stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(created.id), created.version, "create")
             val cited = draft.implements?.let { ImplementsIds.parseLenient(it) }
             if (cited.isNullOrEmpty()) {
                 created
@@ -166,6 +170,7 @@ class TemplateDraftService(
         val written =
             templates.createDraft(workspaceId, id, resolved, expectedHash, actor, via)
                 ?: throw staleBase(workspaceId, id)
+        stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(id), written.version, "save")
         // A NEW draft (not the §5.1 no-op, which answers RELEASED) inherits from the released
         // version its hash was checked against — `current_version` by the guard's own predicate.
         val base =

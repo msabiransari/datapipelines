@@ -4,6 +4,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import java.util.UUID
@@ -33,6 +34,7 @@ class EndpointPromotionImport(
     registry: EndpointRegistry,
     private val timeouts: EndpointPublishService.TimeoutBounds,
     writeGuard: MetadataWriterGuard = MetadataWriterGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** No transaction of its own: the receiver's one transaction holds every write (`PromotionReceiveService`). */
     private val writes = EndpointWrites(endpoints, versions, registry, transactions = null, writeGuard = writeGuard)
@@ -135,6 +137,12 @@ class EndpointPromotionImport(
         refuseTimeoutOutOfBounds(release)
         writes.writeGuard.endpointRegistry(PipelineErrorCodes.Endpoint.WRITE_BUSY)
         endpoints.checkPathConflictForStaging(workspaceId, parsed, release.method)
+        stagedReservation.requireRouteNotStagedConflict(
+            workspaceId = workspaceId,
+            pathPattern = parsed.pattern,
+            method = release.method.name,
+            allowExactSameRoute = true,
+        )
         pins.checkForStaging(workspaceId, parsed, release.body, release.method, stagedPipelines)
     }
 

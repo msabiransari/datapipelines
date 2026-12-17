@@ -9,6 +9,7 @@ import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.pipeline.release.GuardedTransaction
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.CitableFacts
 import co.datapipelines.templates.ExactJsonText
 import co.datapipelines.templates.ImplementsIds
@@ -79,6 +80,7 @@ class TemplateImportService(
      */
     private val transactions: TransactionOperations = GuardedTransaction.DIRECT,
     private val guard: ReleaseMutationGuard = ReleaseMutationGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /**
      * Imports the `{"templates": [...]}` [body] into [workspaceId] on behalf of [actorId].
@@ -289,6 +291,25 @@ class TemplateImportService(
         if (cited != null) citations.replace(workspaceId, release.id, release.version, ImplementsIds.parseLenient(cited))
     }
 
+    /**
+     * #1291 A4 — validates a staged template release against a promotion-only [libraries] overlay and live/staged
+     * established type without touching runtime tables or warm template caches.
+     */
+    fun validateForStaging(
+        workspaceId: UUID,
+        release: StepRelease,
+        libraries: LibraryResolver,
+        establishedStagedType: TemplateType? = null,
+    ) {
+        val cited = release.draft.implements?.let { ImplementsIds.keepCitable(workspaceId, it, citableFacts) }
+        val draft = validator.over(libraries).validateOrThrow(release.draft.copy(implements = cited), workspaceId)
+        val established =
+            templates.findWorking(workspaceId, release.id)?.type
+                ?: templates.findEstablishedType(workspaceId, release.id)
+                ?: establishedStagedType
+        established?.let { TemplateTypeRule.forExisting(draft, it) } ?: TemplateTypeRule.forCreate(draft)
+    }
+
     /** #523 — the import's own version conflict for [release] against what is stored at its number. */
     fun stepConflict(
         workspaceId: UUID,
@@ -408,16 +429,19 @@ class TemplateImportService(
         actorId: UUID,
     ): Template {
         val id = draft.id
-        return if (id != null && templates.existsId(workspaceId, id)) {
-            // 046 §5.3: importing onto an existing template inherits its established type; a
-            // differing payload type is the same refusal a PUT would get.
-            val resolved = resolvedAgainstExisting(workspaceId, id, draft)
-            templates.appendReleasedVersion(workspaceId, id, resolved, actorId) ?: throw ApiErrors.templateNotFound(id)
-        } else {
-            // Not authoring (D55) — see PipelineImportService: promotion and the seeders land
-            // released content through this path.
-            templates.create(workspaceId, draft, actorId, CreateLifecycle.RELEASED, WriteSurface.SESSION)
-        }
+        val created =
+            if (id != null && templates.existsId(workspaceId, id)) {
+                // 046 §5.3: importing onto an existing template inherits its established type; a
+                // differing payload type is the same refusal a PUT would get.
+                val resolved = resolvedAgainstExisting(workspaceId, id, draft)
+                templates.appendReleasedVersion(workspaceId, id, resolved, actorId) ?: throw ApiErrors.templateNotFound(id)
+            } else {
+                // Not authoring (D55) — see PipelineImportService: promotion and the seeders land
+                // released content through this path.
+                templates.create(workspaceId, draft, actorId, CreateLifecycle.RELEASED, WriteSurface.SESSION)
+            }
+        stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(created.id), created.version, "import")
+        return created
     }
 
     /** Preserved-version import — §9.2's table, mirrored. */
@@ -430,6 +454,7 @@ class TemplateImportService(
     ): Landed {
         val id = requireId(draft, preserved)
         val declared = verifiedHash(id, draft, preserved)
+        stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(id), preserved.version, "import")
 
         if (!templates.existsId(workspaceId, id)) {
             return Landed(

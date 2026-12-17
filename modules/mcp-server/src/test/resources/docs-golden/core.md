@@ -42,12 +42,16 @@ and delete are UI/REST-only: ask a person to add the datasource, then read it ba
 executable immediately; a human releases it from the UI. There is no release tool, and the
 absence is deliberate: never say "released" or "live" about your own work — say it awaits
 review. Retirement (discard, purge, switch) and promotion (moving releases between
-deployments) are human actions too; no tool performs either. A receiver deployment refuses
-authoring writes with `pipeline.authoring.disabled` — that refusal is the system working; the
-fix belongs in the authoring environment. Because humans edit alongside you, every read
-returns a `body_hash` and every write requires the `expected_hash` you read — read, edit,
-write with the hash you read; a blind retry after a conflict overwrites a human's edit. A save
-whose body equals the released one is a no-op success, not an error.
+deployments) are human actions too; no tool performs either. On a receiver deployment, an
+eligible version remains callable under its usual rules (for example, `pipelines_execute`
+with `{"id": "...", "version": 1}` when version 1 is eligible), whereas requesting a staged
+version cannot execute it (for example, `pipelines_execute` with `{"id": "...", "version": 2}`
+when version 2 is staged-only is refused as `pipeline.execution.not_found`). A receiver
+deployment refuses authoring writes with `pipeline.authoring.disabled` — that refusal is the
+system working; the fix belongs in the authoring environment. Because humans edit alongside
+you, every read returns a `body_hash` and every write requires the `expected_hash` you read
+— read, edit, write with the hash you read; a blind retry after a conflict overwrites a
+human's edit. A save whose body equals the released one is a no-op success, not an error.
 
 **Parameter safety.** A declared parameter appears in SQL as `:name` — bound, never parsed as
 SQL. `${name}` is the interpolation syntax and is for STRUCTURE only (table names, dynamic

@@ -81,7 +81,7 @@ class PipelineValidator(
      * #1288 — the template half of the reuse rule ([ResultReuseRules]). The default finds nothing, which is a test's
      * shape; `web` passes the scan, and a wiring test asserts it.
      */
-    volatileReads: VolatileTemplateReads = VolatileTemplateReads { _, _ -> emptyList() },
+    private val volatileReads: VolatileTemplateReads = VolatileTemplateReads { _, _ -> emptyList() },
     /**
      * The calculator-catalog lookup (121) — the registry is a deployment constant, so production
      * constructs this class unchanged; a test injects a fixture kind through the seam, exactly as
@@ -91,6 +91,26 @@ class PipelineValidator(
     private val calculatorKinds: (String) -> CalculatorKind? = CalculatorRegistry::find,
 ) {
     private val reuseGraph = ResultReuseGraph(pipelines, templates, volatileReads, maxCompositionDepth)
+
+    /** Returns a validator using the same ceilings and rules over promotion-only dependency overlays (#1291 A4). */
+    fun over(
+        templates: TemplateDryRenderer = this.templates,
+        pipelines: PipelineResolver = this.pipelines,
+        pipelineNames: PipelineNames = this.pipelineNames,
+    ): PipelineValidator =
+        PipelineValidator(
+            datasources = datasources,
+            templates = templates,
+            pipelines = pipelines,
+            pipelineNames = pipelineNames,
+            maxCompositionDepth = maxCompositionDepth,
+            orgContext = orgContext,
+            nodeTimeoutMaxSeconds = nodeTimeoutMaxSeconds,
+            nodeTimeoutSeconds = nodeTimeoutSeconds,
+            nodeQueryTimeoutMaxSeconds = nodeQueryTimeoutMaxSeconds,
+            volatileReads = volatileReads,
+            calculatorKinds = calculatorKinds,
+        )
 
     /**
      * Derived metadata outside the portable body. Execute admission rechecks it so an edited

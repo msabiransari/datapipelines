@@ -14,8 +14,10 @@ import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.pipeline.PipelineNames
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineSerializer
 import co.datapipelines.pipeline.PipelineValidator
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -31,6 +33,7 @@ import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.pipeline.release.ReleasedVersion
 import co.datapipelines.pipeline.release.ReleasedVersionObserver
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.pipeline.sampleContext
 import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiErrors
@@ -98,6 +101,7 @@ class PipelineImportService(
      * (409 `pipeline.import.result_policy_conflict`).
      */
     private val resultRetentionPolicy: ResultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /**
      * What the import stored, plus whether the pipeline row was created (`201`) or gained a version (`200`). [version]
@@ -280,6 +284,23 @@ class PipelineImportService(
         )
 
     /**
+     * #1291 A4 — validates a staged pipeline release over promotion-only dependency overlays without writing runtime
+     * tables or touching warm template caches.
+     */
+    fun validateForStaging(
+        workspaceId: UUID,
+        release: StepRelease,
+        templatesOverlay: TemplateDryRenderer,
+        pipelinesOverlay: PipelineResolver,
+        pipelineNamesOverlay: PipelineNames,
+    ) {
+        refuseMissingContextKeys(release.pipeline, workspaceId, templatesOverlay)
+        val overlaid = validator.over(templatesOverlay, pipelinesOverlay, pipelineNamesOverlay)
+        importValidation(release.pipeline.name, overlaid.validate(release.pipeline, workspaceId)).orThrow()
+        requireImportResultPolicy(workspaceId, release.pipeline, release.bodyHash)
+    }
+
+    /**
      * #1287 — checks local result retention policy for a promotion step release before persistence.
      */
     fun requireStepResultPolicy(
@@ -310,6 +331,10 @@ class PipelineImportService(
                 null
             }
         requireImportResultPolicy(workspaceId, pipeline, policyBodyHash)
+        stagedReservation.requireNameNotStaged(workspaceId, "pipeline", pipeline.name, requestedId?.let { listOf(it.toString()) })
+        if (requestedId != null && preserved != null) {
+            stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(requestedId.toString()), preserved.version, "import")
+        }
 
         val imported =
             if (preserved != null) {
@@ -317,6 +342,7 @@ class PipelineImportService(
             } else {
                 importNextLocal(workspaceId, requestedId, pipeline, canonical, actorId)
             }
+        stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(imported.record.id.toString()), imported.version, "import")
         check(
             pipelines.recordManagedLakeWrites(
                 workspaceId,
@@ -680,6 +706,7 @@ class PipelineImportService(
     private fun refuseMissingContextKeys(
         pipeline: Pipeline,
         workspaceId: UUID,
+        rendererOverride: TemplateDryRenderer? = templates,
     ) {
         val provided =
             orgContext.keys + ContextKeys.PLATFORM + pipeline.parameters.keys +
@@ -687,7 +714,7 @@ class PipelineImportService(
                 // one derivation, so import and save-time validation cannot disagree about what the body itself provides.
                 // Whether the reader is ORDERED after the writer is the validator's verdict (400), never this one's.
                 pipeline.calculatorOutputs().keys + pipeline.scriptOutputKeys()
-        val referenced = pipeline.referencedContextKeys() + sqlContextKeys(pipeline, workspaceId, provided)
+        val referenced = pipeline.referencedContextKeys() + sqlContextKeys(pipeline, workspaceId, provided, rendererOverride)
         val missing = referenced.filter { it.startsWith(ORG_PREFIX) && it !in provided }.distinct().sorted()
         if (missing.isEmpty()) return
         throw ApiException(
@@ -709,8 +736,9 @@ class PipelineImportService(
         pipeline: Pipeline,
         workspaceId: UUID,
         provided: Set<String>,
+        rendererOverride: TemplateDryRenderer? = templates,
     ): Set<String> {
-        val renderer = templates ?: return emptySet()
+        val renderer = rendererOverride ?: return emptySet()
         val bound = renderer.boundParametersInClosure(workspaceId, pipeline.nodes.map { it.template }.filter { it.id.isNotBlank() })
         val sample = pipeline.sampleContext(orgContext)
         val directives =

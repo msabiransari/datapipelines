@@ -63,6 +63,7 @@ class PromotionReceiveService(
     private val stagedVersionRepository: PromotionStagedVersionRepository? = null,
     private val exposureClassifier: PromotionExposureClassifier = PromotionExposureClassifier(),
     private val afterCommitInvalidator: (UUID, FamilyKey) -> Unit = { _, _ -> },
+    private val stagingValidation: PromotionStagingValidation? = null,
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
@@ -499,7 +500,13 @@ class PromotionReceiveService(
     ): List<DecodedEntry> {
         if (absentIndexes.isEmpty()) return decoded
         val absentItems = absentIndexes.map { decoded[it].item }
-        val checked = port.precheck(workspaceId, absentItems, actor)
+        val stagedTemplates =
+            if (port.family == FamilyKey.PARAMETER_SET) {
+                stagingValidation?.stagedTemplatePayloads(workspaceId).orEmpty()
+            } else {
+                emptyList()
+            }
+        val checked = port.precheckWithStaged(workspaceId, absentItems, actor, stagedTemplates)
         val result = decoded.toMutableList()
         absentIndexes.zip(checked).forEach { (idx, item) -> result[idx] = result[idx].copy(item = item) }
         return result
@@ -802,7 +809,8 @@ class PromotionReceiveService(
                 requireNotNull(stagedVersionRepository) {
                     "PromotionStagedVersionRepository is required when staging a release"
                 }
-            port.validateForStaging(workspaceId, dec.item, stagedPipelineResolver(repo))
+            val resolver = stagingValidation?.stagedOnlyPipelineResolver(workspaceId, run.registry) ?: stagedPipelineResolver(repo)
+            port.validateForStaging(workspaceId, dec.item, resolver, stagingValidation, run.registry)
             val record =
                 PromotionReceiveHelpers.buildStagedRecord(
                     workspaceId = workspaceId,

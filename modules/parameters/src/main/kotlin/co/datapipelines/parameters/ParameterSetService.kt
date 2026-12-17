@@ -22,6 +22,7 @@ import co.datapipelines.pipeline.release.ReleasedVersion
 import co.datapipelines.pipeline.release.ReleasedVersionObserver
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreRechecks
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.pipeline.through
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.SimpleTransactionStatus
@@ -157,6 +158,7 @@ class ParameterSetService(
     private val coordination: ParameterSetReleaseCoordination? = null,
     /** #873 §D.3 — the transitive restore recheck; [RestoreDependencyGuard.DIRECT_ONLY] in a directly constructed test. */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** [block] in one metadata transaction with the workspace writer guard acquired first (#517). */
     private fun <T> guarded(
@@ -181,8 +183,10 @@ class ParameterSetService(
         val canonical = validOrThrow(validator.validate(workspaceId, document))
         val id = newId()
         return guarded(workspaceId) {
+            stagedReservation.requireNameNotStaged(workspaceId, "parameter_set", canonical.name)
             validator.validatePinMetadata(workspaceId, canonical.body).throwIfInvalid()
             val detail = repository.create(workspaceId, id, canonical.name, canonical.body, actor, CreateLifecycle.DRAFT, via)
+            stagedReservation.requireVersionNotStaged(workspaceId, "parameter_set", listOf(id.toString()), detail.version, "create")
             checkNotNull(repository.findVersion(workspaceId, id, detail.version))
         }
     }
@@ -222,6 +226,7 @@ class ParameterSetService(
             val written =
                 inPlace ?: repository.createDraft(workspaceId, id, canonical.body, expectedHash, actor, via)
                     ?: throw staleBase(workspaceId, id)
+            stagedReservation.requireVersionNotStaged(workspaceId, "parameter_set", listOf(id.toString()), written.version, "save")
             checkNotNull(repository.findVersion(workspaceId, id, written.version))
         }
     }
@@ -399,6 +404,7 @@ class ParameterSetService(
     ): VersionMoved {
         requireAuthoring()
         return guarded(workspaceId) {
+            stagedReservation.requireVersionNotStaged(workspaceId, "parameter_set", listOf(id.toString()), version, "restore")
             val stored = repository.findVersion(workspaceId, id, version) ?: throw notFound(id, version)
             if (stored.detail.status != PipelineVersionStatus.DISCARDED) {
                 throw wrongStatus(ParameterErrorCodes.VERSION_NOT_DISCARDED, id, version, stored.detail.status)
@@ -428,6 +434,7 @@ class ParameterSetService(
         version: Int,
     ): Switched =
         guarded(workspaceId) {
+            stagedReservation.requireVersionNotStaged(workspaceId, "parameter_set", listOf(id.toString()), version, "switch")
             val record = repository.findRecord(workspaceId, id) ?: throw notFound(id)
             repository.findVersionDetail(workspaceId, id, version) ?: throw notFound(id, version)
             val pointer =
@@ -512,6 +519,10 @@ class ParameterSetService(
         actor: UUID,
     ): ParameterSetImported {
         val canonical = export.body
+        stagedReservation.requireNameNotStaged(workspaceId, "parameter_set", export.name, listOf(export.id.toString()))
+        export.version?.let {
+            stagedReservation.requireVersionNotStaged(workspaceId, "parameter_set", listOf(export.id.toString()), it, "import")
+        }
         validator.validatePinMetadata(workspaceId, canonical).throwIfInvalid()
         if (export.version != null) {
             val declared = export.bodyHash ?: throw hashRefused("body_hash_missing", null, null)

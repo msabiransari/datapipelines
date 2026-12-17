@@ -11,6 +11,7 @@ import co.datapipelines.dependencies.PromotionPinView
 import co.datapipelines.dependencies.ReleaseVisibility
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.dependencies.WorkMeter
+import co.datapipelines.pipeline.ScheduleConsumers
 import java.util.UUID
 
 /**
@@ -20,6 +21,7 @@ import java.util.UUID
  */
 class PromotionExposureClassifier(
     private val dashboardKeyBindings: DashboardKeyBindingRepository? = null,
+    private val scheduleConsumers: ScheduleConsumers? = null,
 ) {
     /** Decoded incoming release pair for receiver under-lock classification. */
     data class IncomingRelease(
@@ -249,6 +251,7 @@ class PromotionExposureClassifier(
         val queue = ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>()
         enqueueExposedEndpoints(scope, registry, exposed, queue)
         enqueueBoundDashboards(workspaceId, scope, registry, exposed, queue)
+        enqueueScheduledPipelines(workspaceId, scope, registry, exposed, queue)
         while (queue.isNotEmpty()) {
             val (fam, key, ver) = queue.removeFirst()
             expandPins(scope, registry, fam, key, ver, exposed, queue)
@@ -288,6 +291,27 @@ class PromotionExposureClassifier(
                 exposed += FamilyKey.DASHBOARD to summary.key.key
                 val ver = summary.currentVersion ?: summary.newestVersion
                 queue.addLast(Triple(FamilyKey.DASHBOARD, summary.key.key, ver))
+            }
+        }
+    }
+
+    private fun enqueueScheduledPipelines(
+        workspaceId: UUID,
+        scope: OwnerScope,
+        registry: PromotableFamilyRegistry,
+        exposed: MutableSet<Pair<FamilyKey, LogicalObjectKey>>,
+        queue: ArrayDeque<Triple<FamilyKey, LogicalObjectKey, Int>>,
+    ) {
+        val consumers = scheduleConsumers ?: return
+        if (!registry.isPortable(FamilyKey.PIPELINE)) return
+        val storage = registry.requirePortable(FamilyKey.PIPELINE).storage ?: return
+        storage.listStoredObjects(scope, WorkMeter.NONE).filterNot { it.legacy }.forEach { summary ->
+            val pins = consumers.anyVersionPins(workspaceId, summary.name)
+            if (pins.isNotEmpty()) {
+                exposed += FamilyKey.PIPELINE to summary.key.key
+                pins.map { it.pipelineVersion ?: summary.currentVersion ?: summary.newestVersion }.distinct().forEach { ver ->
+                    queue.addLast(Triple(FamilyKey.PIPELINE, summary.key.key, ver))
+                }
             }
         }
     }

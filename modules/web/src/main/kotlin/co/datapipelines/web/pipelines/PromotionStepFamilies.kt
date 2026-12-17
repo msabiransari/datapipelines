@@ -129,6 +129,14 @@ interface PromotionStepPort {
         actor: UUID,
     ): List<StepItem> = absent
 
+    /** A4 precheck variant receiving staged template payloads for promotion-only overlay validation. */
+    fun precheckWithStaged(
+        workspaceId: UUID,
+        absent: List<StepItem>,
+        actor: UUID,
+        stagedTemplates: List<JsonNode>,
+    ): List<StepItem> = precheck(workspaceId, absent, actor)
+
     /** R7.4 (ii-a) — the object's registry row before the third pass, under [highest]'s name. True when created. */
     fun prepareRow(
         workspaceId: UUID,
@@ -149,6 +157,8 @@ interface PromotionStepPort {
         workspaceId: UUID,
         item: StepItem,
         stagedPipelines: PipelineResolver? = null,
+        stagingValidation: PromotionStagingValidation? = null,
+        registry: PromotableFamilyRegistry? = null,
     ) = Unit
 
     /** The family's own conflict answer for [item] against the row stored at its number. */
@@ -318,6 +328,18 @@ class TemplateStepPort(
         actor: UUID,
     ) = imports.landStepRelease(workspaceId, item.release(), actor)
 
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        if (stagingValidation != null && registry != null) {
+            stagingValidation.validateTemplate(workspaceId, registry, imports, item.release())
+        }
+    }
+
     override fun conflict(
         workspaceId: UUID,
         item: StepItem,
@@ -433,6 +455,18 @@ class PipelineStepPort(
         actor: UUID,
     ) = imports.landStepRelease(workspaceId, item.release(), actor)
 
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        if (stagingValidation != null && registry != null) {
+            stagingValidation.validatePipeline(workspaceId, registry, imports, item.release())
+        }
+    }
+
     override fun conflict(
         workspaceId: UUID,
         item: StepItem,
@@ -523,9 +557,16 @@ class ParameterSetStepPort(
         workspaceId: UUID,
         absent: List<StepItem>,
         actor: UUID,
+    ): List<StepItem> = precheckWithStaged(workspaceId, absent, actor, emptyList())
+
+    override fun precheckWithStaged(
+        workspaceId: UUID,
+        absent: List<StepItem>,
+        actor: UUID,
+        stagedTemplates: List<JsonNode>,
     ): List<StepItem> {
         if (absent.isEmpty()) return absent
-        val validated = promotion.validateBound(absent.map { it.bound() }, workspaceId)
+        val validated = promotion.validateBound(absent.map { it.bound() }, workspaceId, stagedTemplates)
         return absent.zip(validated) { item, done -> item.copy(prepared = done) }
     }
 
@@ -552,6 +593,16 @@ class ParameterSetStepPort(
     ) {
         sets.stepHash(item.canonical(), item.bodyHash)
         sets.landStepValidated(workspaceId, exportOf(item), actor)
+    }
+
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        sets.stepHash(item.canonical(), item.bodyHash)
     }
 
     override fun conflict(
@@ -715,6 +766,18 @@ class VisualizationStepPort(
         return service.validateForImport(workspaceId, VisualizationDocument(export.name, export.body)).body
     }
 
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        if (stagingValidation != null && registry != null) {
+            stagingValidation.validateVisualization(workspaceId, registry, service, item.export())
+        }
+    }
+
     override fun findVersionDetail(
         workspaceId: UUID,
         id: UUID,
@@ -764,6 +827,18 @@ class DashboardStepPort(
         val document = item.document()
         releaseRules.judgeDashboard(workspaceId, document.body)
         return service.validateForImport(workspaceId, document, item.prepared as? LookupPreparation).body
+    }
+
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        if (stagingValidation != null && registry != null) {
+            stagingValidation.validateDashboard(workspaceId, registry, service, item.export(), item.prepared as? LookupPreparation)
+        }
     }
 
     private fun StepItem.document() = DashboardDocument(export().name, export().body)

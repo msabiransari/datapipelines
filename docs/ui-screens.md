@@ -2129,6 +2129,21 @@ read the target", with the code) is the one place the target's state is shown as
 promoter — every list screen shows the same sentence as its empty state instead, and no read
 ever answers a 502.
 
+**#1291 — uniform family selection, durable progress, resume, and staged outcomes.**
+The promotion page renders one table per registered portable family from its descriptor metadata
+(including any registered extension family) using uniform checkboxes `name="selection"` with value
+`<family>|<encodedIdentity>`, plus a hidden single-use `submission_id` UUID bound to the signed-in
+actor, workspace, and configured target so double clicks and retries reuse the same `operation_id`
+without duplicating pushes (a changed selection under the same token is refused).
+
+When an incomplete operation exists in `promotion_send` for the current actor, workspace, and
+configured target, `GET /promotion` renders its durable progress banner (`data-promotion-incomplete`)
+even when zero promotable rows remain, with a CSRF-protected **Resume** form posting
+`operation_id` to `POST /promotion/promote` (never carrying step contents from the browser).
+In the result block (`data-promotion-result`), staged outcomes display `staged` visibility and
+staged API routes omit `callable_keys` / `bound_nodes` callability text because staged routes are
+never active on the serve path.
+
 **The `body_invalid` refusal (L1c-c, #523).** The receiver's strict readers refuse
 `visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the per-document ceiling among them;
 since #523 there is no batch ceiling (O19). Until L1c-c the key was UNMAPPED in this page's bin, and an unmapped key

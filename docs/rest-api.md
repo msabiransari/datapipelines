@@ -2234,10 +2234,18 @@ All five inventory arms carry only objects whose current pointer names a RELEASE
 
 Workspaces are addressed by **name**, because names are a global namespace and ids are not — a name is the one identifier that means the same thing on both deployments. An unknown name is `404 workspace.not_found`, not the no-oracle `403` an ordinary caller gets (§17): the peer is a trusted deployment, and "you do not have that workspace" is the answer its operator needs.
 
+**Envelope v1 (`envelope_version`, `supported_families`, `stored_releases`, and optional receipt lookup — #1291).**
+In addition to the legacy compatibility fields above, every inventory response carries:
+- `envelope_version`: `1` (the universal transport wire version spoken by this receiver);
+- `supported_families`: array of `{ "family": "<wire>", "format_versions": [1] }` for every portable family registered on this receiver;
+- `stored_releases` family arrays carrying `visibility` (`"eligible"` or `"staged"`) on each row (including staged-only first installs with `pointer: "none"` and `current_version: null`), plus an object-keyed `families` map covering every registered portable family (including extension families).
+- Optional query pair `operation_id` and `step_id` (both required together; one without the other is `400 pipeline.promotion.step_malformed`): skips shared inventory caches and includes a nullable `receipt` member containing the exact committed receipt object ONLY when the authenticated peer matches the operation's bound peer, or `null` when no receipt exists. Normal inventory requests omit `receipt`.
+
 | Error | HTTP | When |
 |---|---|---|
 | `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix, including no key configured here |
 | `workspace.not_found` | 404 | This deployment has no workspace with that name |
+| `pipeline.promotion.step_malformed` | 400 | `operation_id` or `step_id` supplied without the other, or non-UUID / non-positive value |
 
 ### 18.2 Promotion push
 
@@ -2378,9 +2386,15 @@ Each entry is the ordinary portable body plus the [§9.2](versioning.md#92-impor
 
 A warning row of `lake_warnings`, when the comparison found one: `{ "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events", "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" }, "sender": { "namespace": ["north"], "table": "events" }, "target": { "namespace": ["south"], "table": "events" } }`. Compared, nothing differs: `"lake_warnings": {"compared": true, "total": 0, "rows": []}`. Not compared: `{"compared": false, "total": 0, "rows": []}`.
 
+**Envelope v1 push and `reconcile_only` settlement (#1291).**
+A receiver on this version accepts two strict envelope v1 request shapes on `POST /promotion/push` (`Content-Type: application/json`):
+1. **Data step** (`envelope_version: 1`, `workspace`, `source_env`, `operation_id`, `step_id`, `plan_sha256`, `family`, `format_version`, `entries`, `stage_required`, `payload_sha256`, optional `lake_references`): each entry carries `identity` (array of strings), `version`, `body_hash`, `payload`, and `pins` (`family`, `identity`, `version`, `body_hash`). `payload_sha256` is recomputed over canonical JCS JSON of the step without `payload_sha256`. Legacy level-1/2 bodies lacking `envelope_version` are refused with `409 pipeline.promotion.sender_outdated`. A data step commits eligible or inert staged (`promotion_staged_version`) rows, its immutable receipt (`promotion_receipt`), `next_expected_step` advance, and one `auth.promotion.accepted` audit row (recording receiver-local `peer_key_id`, never a sender-supplied fingerprint) in one transaction. An exact retry replays the committed receipt verbatim; a different digest or plan on an existing step key refuses with `409 pipeline.promotion.receipt_conflict`; a different peer refuses with `401 auth.promotion.key_invalid`.
+2. **Locked settlement** (`envelope_version: 1`, `reconcile_only: true`, `workspace`, `source_env`, `operation_id`, `step_id`, `plan_sha256`, `payload_sha256` — exact 8-field shape, no `entries`): competes under the exact same workspace + operation lock order as a data step. Never saves a release. Returns the winning committed receipt if the step won, otherwise atomically records `stopped_step` and `stopped_payload_sha256` on `promotion_receive` and returns `{ "envelope_version": 1, "reconcile_only": true, "operation_id": "...", "step_id": N, "plan_sha256": "...", "payload_sha256": "...", "result": "stopped" }` with no accepted-step audit.
+
 | Error | HTTP | When |
 |---|---|---|
-| `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix |
+| `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix, or an authenticated peer that does not match the bound peer of `operation_id` |
+| `pipeline.promotion.receipt_conflict` | 409 | Existing `operation_id` + `step_id` received with a different `plan_sha256` or recomputed `payload_sha256` |
 | `workspace.not_found` | 404 | This deployment has no workspace with that name |
 | `pipeline.promotion.target_is_authoring` | 409 | This deployment has `authoring-enabled: true` — dev is where drafts live (§10.1 D7) |
 | `pipeline.promotion.sender_outdated` | 409 | The body has no `run_id`: a sender older than this receiver sent a whole batch. Nothing is read or written; upgrade the sender |

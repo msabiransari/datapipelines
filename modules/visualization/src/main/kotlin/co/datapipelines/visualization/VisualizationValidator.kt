@@ -39,6 +39,9 @@ class VisualizationValidator(
 ) {
     private val columns = ChartColumns(templates)
 
+    /** Returns a validator using the same renderer and chart rules over a promotion-only template overlay (#1291 A4). */
+    fun over(templates: TemplateContractFacts): VisualizationValidator = VisualizationValidator(templates, renderers, charts)
+
     /** A chart body's `columns` for the runtime ([ChartColumns]), from the contract this validator's save rules read. */
     fun chartColumns(
         workspaceId: UUID,

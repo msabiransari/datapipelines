@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointRegistry
+import co.datapipelines.application.promotion.JdbcStagedVersionReservation
 import co.datapipelines.application.promotion.PromotionReceiveRepository
 import co.datapipelines.application.promotion.PromotionSendRepository
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
@@ -15,6 +16,8 @@ import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.ScheduleConsumers
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.pipelines.EndpointPromotion
 import co.datapipelines.web.pipelines.PromotableViews
@@ -23,6 +26,7 @@ import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionSourceReads
+import co.datapipelines.web.pipelines.PromotionStagingValidation
 import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
@@ -64,8 +68,41 @@ class PromotionConfiguration {
         PromotionStagedVersionRepository(jdbc)
 
     @Bean
-    fun promotionExposureClassifier(dashboardKeyBindings: DashboardKeyBindingRepository): PromotionExposureClassifier =
-        PromotionExposureClassifier(dashboardKeyBindings)
+    fun stagedVersionReservation(stagedVersions: PromotionStagedVersionRepository): StagedVersionReservation =
+        JdbcStagedVersionReservation(stagedVersions)
+
+    @Bean
+    fun promotionExposureClassifier(
+        dashboardKeyBindings: DashboardKeyBindingRepository,
+        scheduleConsumers: ScheduleConsumers,
+    ): PromotionExposureClassifier = PromotionExposureClassifier(dashboardKeyBindings, scheduleConsumers)
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun promotionStagingValidation(
+        stagedVersions: PromotionStagedVersionRepository,
+        engines: co.datapipelines.templates.WorkspaceTemplateEngines,
+        templateRenderer: co.datapipelines.pipeline.TemplateDryRenderer,
+        templateStatuses: co.datapipelines.pipeline.TemplateVersionStatuses,
+        livePipelines: co.datapipelines.pipeline.PipelineResolver,
+        pipelineRepository: PipelineRepository,
+        datasources: co.datapipelines.pipeline.DatasourceRegistry,
+        parameterSetFacts: co.datapipelines.visualization.ParameterSetFacts,
+        visualizationRepository: co.datapipelines.visualization.VisualizationRepository,
+        pipelineProperties: PipelineProperties,
+    ): PromotionStagingValidation =
+        PromotionStagingValidation(
+            stagedVersions = stagedVersions,
+            engines = engines,
+            templateRenderer = templateRenderer,
+            templateStatuses = templateStatuses,
+            livePipelines = livePipelines,
+            pipelineRepository = pipelineRepository,
+            datasources = datasources,
+            parameterSetFacts = parameterSetFacts,
+            visualizationRepository = visualizationRepository,
+            maxCompositionDepth = pipelineProperties.maxCompositionDepth,
+        )
 
     @Bean
     @Suppress("LongParameterList")
@@ -105,6 +142,7 @@ class PromotionConfiguration {
         stagedVersions: PromotionStagedVersionRepository,
         exposureClassifier: PromotionExposureClassifier,
         endpointRegistry: EndpointRegistry,
+        stagingValidation: PromotionStagingValidation,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory = inventory,
@@ -121,6 +159,7 @@ class PromotionConfiguration {
             afterCommitInvalidator = { _, family ->
                 if (family == FamilyKey.API_ENDPOINT) endpointRegistry.invalidate()
             },
+            stagingValidation = stagingValidation,
         )
 
     /**
@@ -215,6 +254,7 @@ class PromotionConfiguration {
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
         bindings: co.datapipelines.application.endpoints.EndpointKeyBindingRepository,
         apiKeys: ApiKeyService,
+        stagedReservation: StagedVersionReservation,
     ): EndpointPromotion =
         EndpointPromotion(
             co.datapipelines.application.endpoints.EndpointPromotionImport(
@@ -230,6 +270,7 @@ class PromotionConfiguration {
                         maxSeconds = endpointsProperties.timeoutMaxSeconds,
                     ),
                 writeGuard = writeGuard,
+                stagedReservation = stagedReservation,
             ),
             co.datapipelines.application.endpoints.EndpointKeyCount(
                 bindings = bindings,

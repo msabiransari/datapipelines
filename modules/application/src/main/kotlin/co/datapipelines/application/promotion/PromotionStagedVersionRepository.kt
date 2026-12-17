@@ -83,6 +83,19 @@ class PromotionStagedVersionRepository(
             ::mapRow,
         )
 
+    /** Lists staged rows for [family] across all workspaces (used for global `api_endpoint` route overlap checks). */
+    fun listAllForFamily(family: FamilyKey): List<StagedVersionRecord> =
+        jdbc.query(
+            """
+            $SELECT_COLUMNS
+            FROM promotion_staged_version
+            WHERE family = :family
+            ORDER BY workspace_id, canonical_identity, version
+            """.trimIndent(),
+            mapOf("family" to family.wire),
+            ::mapRow,
+        )
+
     fun findByIdentity(
         workspaceId: UUID,
         family: FamilyKey,
