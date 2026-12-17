@@ -338,6 +338,7 @@ waived-for-cost co.datapipelines.visualization.DashboardRefreshRepositoryIntegra
 waived-for-cost co.datapipelines.visualization.DashboardServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.PinnedByBatchedStatementsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.RestoreDependenciesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.StagedVersionReservationDashboardLifecycleTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.StagedVersionReservationLifecycleTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.StagingValidationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.TestSessionServiceIntegrationTest  starts a container or context: PostgreSQLContainer
