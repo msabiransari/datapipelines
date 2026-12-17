@@ -144,10 +144,13 @@ internal class BusinessGrantResolutionIntegrationTest : BusinessPortTest() {
     fun `one resolution is one statement and one snapshot is one repeatable read transaction`() {
         val holder = Holder()
 
-        val resolving = bed.dataSource.record { biz.resolve(holder.request()) }
-        resolving shouldHaveSize 1
+        val resolvingRecord = bed.dataSource.record { biz.resolve(holder.request()) }
+        resolvingRecord.statementsOnly() shouldHaveSize 1
+        resolvingRecord.transactionEnds() shouldBe 0
 
-        val snapshot = bed.dataSource.record { bed.runtime.definitions.snapshot() }
+        val snapshotRecord = bed.dataSource.record { bed.runtime.definitions.snapshot() }
+        snapshotRecord.transactionEnds() shouldBe 1
+        val snapshot = snapshotRecord.statementsOnly()
         snapshot.size shouldBeGreaterThan 1
         snapshot.map { it.connectionId }.distinct() shouldHaveSize 1
         snapshot.map { it.autoCommit }.distinct() shouldBe listOf(false)

@@ -18,6 +18,12 @@ internal data class RecordedStatement(
     val isolation: Int,
 )
 
+/** The executed statements, without the markers where a transaction ended. */
+internal fun List<RecordedStatement>.statementsOnly(): List<RecordedStatement> = filter { it.sql != RecordingDataSource.TRANSACTION_END }
+
+/** How many transactions ended, by commit or rollback, while the statements were recorded. */
+internal fun List<RecordedStatement>.transactionEnds(): Int = count { it.sql == RecordingDataSource.TRANSACTION_END }
+
 /** Passes everything through to [target] and remembers which statements were executed while [record] runs. */
 internal class RecordingDataSource(
     target: DataSource,
