@@ -402,7 +402,7 @@ class IntegrationContextSharingGuardTest {
             listOf(".MockitoBean", ".MockitoSpyBean", ".MockBean", ".SpyBean")
 
         /**
-         * The 52 dedicated `@SpringBootTest` concrete classes that own private containers,
+         * Dedicated `@SpringBootTest` concrete classes that own private containers,
          * scratch metadata DBs, HTTP/SMTP stubs, `@Import` / `@SpringBootTest(classes = ...)`
          * test configs, `@MockitoSpyBean` overrides, boot-time `LocalAdminSeeder` credentials,
          * temp bootstrap files, per-class managed-lake buckets or non-`RANDOM_PORT` web
@@ -466,6 +466,8 @@ class IntegrationContextSharingGuardTest {
                     "@Import(PublicationFetchFixture::class) and per-class managed-lake bucket",
                 "co.datapipelines.integration.ManagedLakeReadsE2eTest" to
                     "scratch metadata DB and private MinIO (ManagedLakeReadsFixture)",
+                "co.datapipelines.integration.ManagedLakeWideTextOrderedAppendE2eTest" to
+                    "per-class managed-lake name and S3 bucket, and a private OIDC discovery stub",
                 "co.datapipelines.integration.MfaKeyRemovalE2eTest" to
                     "scratch metadata DB and multi-version encryption keys",
                 "co.datapipelines.integration.OverviewApiE2eTest" to
