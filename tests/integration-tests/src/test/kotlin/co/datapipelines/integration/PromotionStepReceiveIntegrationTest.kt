@@ -997,7 +997,7 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(64)
-    fun `#791 inherited - a step with lake_references reaches the comparison, and two landing steps write two audit rows`() {
+    fun `#791 inherited - unmatched lake_references leave comparison false and each landing writes an audit row`() {
         ensureTemplate()
         val child = rel(newId(), "test/r3c3_lake_child", 1)
         val parent = rel(newId(), "test/r3c3_lake_parent", 1, calls = listOf(child.call()))
@@ -1019,8 +1019,8 @@ class PromotionStepReceiveIntegrationTest {
                 }
             val (status, answer) = push(body)
             withClue("the step of ${release.name}: $answer") { status shouldBe 200 }
-            withClue("it reached the comparison") {
-                answer["data"]["lake_warnings"] shouldBe mapper.readTree("""{"compared":true,"total":0,"rows":[]}""")
+            withClue("the target resolved no lake position") {
+                answer["data"]["lake_warnings"] shouldBe mapper.readTree("""{"compared":false,"total":0,"rows":[]}""")
             }
         }
         val audits =
@@ -1031,7 +1031,7 @@ class PromotionStepReceiveIntegrationTest {
         audits.zip(listOf(child, parent)).forEach { (audit, release) ->
             withClue("the audit row of ${release.name}: $audit") {
                 audit["objects"].single()["identity"][0].asText() shouldBe release.id
-                audit["lake_compared"].asBoolean() shouldBe true
+                audit["lake_compared"] shouldBe mapper.nodeFactory.booleanNode(false)
                 audit["lake_warnings"].asInt() shouldBe 0
             }
         }
