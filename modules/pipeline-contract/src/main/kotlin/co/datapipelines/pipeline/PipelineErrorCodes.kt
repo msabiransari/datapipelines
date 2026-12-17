@@ -1505,8 +1505,14 @@ object PipelineErrorCodes {
          */
         const val PROMOTION_STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
 
-        /** §13.13 (#523, R10) — 409: a push without `run_id` — an older sender; refused whole, nothing written. */
+        /** §13.13 (#523, R10) — 409: a push without `envelope_version: 1` — an older sender; refused whole, nothing written. */
         const val PROMOTION_SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
+
+        /**
+         * §13.13 (#1291, A2/A3) — 409: an existing step key or stopped marker was retried with a different
+         * recomputed `payload_sha256` or changed `plan_sha256` (including a changed body with the old digest). No write.
+         */
+        const val PROMOTION_RECEIPT_CONFLICT = "pipeline.promotion.receipt_conflict"
 
         /**
          * §13.13 (#523, R10) — 400: a step the receiver cannot read as one object, or one group, of one family.

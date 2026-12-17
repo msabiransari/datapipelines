@@ -168,11 +168,12 @@ class PromotionProviderExpiryPressTest {
         var payloadsBuilt = 0
         // A value-class matcher (`any()` for a FamilyKey) cannot be built by mockk: one stub per family.
         FAMILIES.forEach { family ->
-            every { payloads.entryOf(seed.workspaceId, family, any()) } answers {
+            every { payloads.stepEntryOf(seed.workspaceId, family, any(), any()) } answers {
                 payloadsBuilt++
                 throw PromotionFamilies.notFound(family, "the control stops at its first step")
             }
         }
+        FAMILIES.forEach { family -> every { payloads.readDefinition(seed.workspaceId, family, any(), any()) } returns null }
         var minted = 0
         val service =
             PromotionService(
@@ -187,7 +188,7 @@ class PromotionProviderExpiryPressTest {
                 sourceReads = reads,
                 payloads = payloads,
                 clock = clock,
-                runIds = { "run-${++minted}" },
+                runIds = { java.util.UUID(0, (++minted).toLong()).toString() },
             )
         val logger = LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
         var refused: ApiException? = null
@@ -235,11 +236,19 @@ class PromotionProviderExpiryPressTest {
         every { client.invalidate(workspace) } returns Unit
         every { client.inventory(workspace) } returns
             PromotionWire.Inventory(
-                "uat",
-                false,
-                workspace,
-                promotionSteps = 1,
-                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = workspace,
+                families =
+                    linkedMapOf(
+                        "template" to PromotionWire.FamilyInventory(),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to PromotionWire.FamilyInventory(),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                        "api_endpoint" to PromotionWire.FamilyInventory(),
+                    ),
             )
         return client
     }

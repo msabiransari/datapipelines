@@ -1,7 +1,6 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.endpoints.ApiRoute
-import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
@@ -12,11 +11,10 @@ import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.release.StoredReleaseRow
 
 /**
- * The listing rule (promotion-tree-walk R2a, #523 §E, #1290 P01a A3), computed over family-keyed projections so any
- * registered portable family appears in [byFamily] with its descriptor label and deterministic key ordering, while
- * preserving all existing six-family accessors and lazy visualization/dashboard lens reads.
+ * The listing rule (promotion-tree-walk R2a, #523 §E, #1290 P01a A3, #1291 A1), computed over family-keyed
+ * projections across every registered portable family with descriptor labels and deterministic key ordering.
  */
-@Suppress("LongParameterList") // family-keyed view plus compatibility arms and counts
+@Suppress("LongParameterList")
 class PromotableView private constructor(
     val byFamily: Map<FamilyKey, List<Candidate>>,
     val familyLabels: Map<FamilyKey, String>,
@@ -109,9 +107,7 @@ class PromotableView private constructor(
             descriptor: PromotableFamilyDescriptor? = DEFAULT_DESCRIPTORS[family],
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): List<Candidate> {
-            if (family == FamilyKey.API_ENDPOINT && (target.promotionSteps ?: 0) < PromotionWire.API_PROMOTION_STEPS) {
-                return emptyList()
-            }
+            if (target.familyInfo(family) == null) return emptyList()
             val label = descriptor?.label ?: family.wire
             val comparator = candidateOrder(family, descriptor)
             return listed(projection, { it.pointer }, { it.newestVersion }, comparator, clock) { row ->
@@ -127,51 +123,20 @@ class PromotableView private constructor(
                     targetVersion = targetVersion,
                     bodyHash = row.newestHash,
                     id = row.id,
-                    route = PromotionWireBridge.routeFromComponents(family, row.keyComponents),
+                    route = PromotionIdentities.routeFromComponents(family, row.keyComponents),
                     keyComponents = row.keyComponents,
                     familyLabel = label,
                 )
             }
         }
 
-        /** Compatibility overload accepting legacy [PromotionWire.Inventory]. */
+        /** Computes listed candidates for one family over an envelope v1 [PromotionWire.Inventory]. */
         fun rowsOf(
             family: FamilyKey,
             projection: List<StoredReleaseRow>,
             inventory: PromotionWire.Inventory,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-        ): List<Candidate> = rowsOf(family, projection, PromotionWireBridge.fromWire(inventory), DEFAULT_DESCRIPTORS[family], clock)
-
-        /** API arm compatibility helper over [StoredEndpointReleaseRow] and [PromotionWire.Inventory]. */
-        fun endpointRowsOf(
-            projection: List<StoredEndpointReleaseRow>,
-            inventory: PromotionWire.Inventory,
-            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-        ): List<Candidate> {
-            if ((inventory.promotionSteps ?: 0) < PromotionWire.API_PROMOTION_STEPS) return emptyList()
-            val label = BuiltInPromotableFamilies.API_ENDPOINT.label
-            return listed(
-                projection,
-                { if (it.legacy) LEGACY else it.pointer },
-                { it.newestVersion },
-                compareBy(ApiRoute.ORDER) { requireNotNull(it.route) { "an API candidate holds its route" } },
-                clock,
-            ) { row ->
-                val phase = PromotionPlanDeadline.Phase.ROWS
-                val target = PromotionPlanner.targetVersion(inventory, FamilyKey.API_ENDPOINT, row.routeKey, clock, phase, row.route)
-                Candidate(
-                    name = row.routeKey,
-                    displayName = row.routeKey,
-                    localVersion = row.newestVersion,
-                    targetVersion = target,
-                    bodyHash = row.newestHash,
-                    id = row.routeKey,
-                    route = row.route,
-                    keyComponents = listOf(row.path, row.method),
-                    familyLabel = label,
-                )
-            }
-        }
+        ): List<Candidate> = rowsOf(family, projection, PromotionIdentities.fromWire(inventory, clock), DEFAULT_DESCRIPTORS[family], clock)
 
         private fun candidateOrder(
             family: FamilyKey,
@@ -190,8 +155,6 @@ class PromotableView private constructor(
                     compareBy { LogicalObjectKey(it.keyComponents) }
                 }
             }
-
-        private const val LEGACY = "legacy"
 
         private fun <R> listed(
             projection: List<R>,
@@ -217,25 +180,22 @@ class PromotableView private constructor(
             visualizations: List<StoredReleaseRow>,
             dashboards: List<StoredReleaseRow>,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-        ): DashboardArms =
-            DashboardArms(
-                rowsOf(FamilyKey.VISUALIZATION, visualizations, inventory, clock),
-                rowsOf(FamilyKey.DASHBOARD, dashboards, inventory, clock),
+        ): DashboardArms {
+            val target = PromotionIdentities.fromWire(inventory, clock)
+            return DashboardArms(
+                rowsOf(FamilyKey.VISUALIZATION, visualizations, target, DEFAULT_DESCRIPTORS[FamilyKey.VISUALIZATION], clock),
+                rowsOf(FamilyKey.DASHBOARD, dashboards, target, DEFAULT_DESCRIPTORS[FamilyKey.DASHBOARD], clock),
             )
+        }
 
-        /**
-         * Family-keyed view over ALL registered portable families in [registry] against a neutral
-         * [TargetInventoryProjection] (used for both production six-family and seven-family extension flows).
-         */
+        /** Family-keyed view over ALL registered portable families in [registry] against [target]. */
         fun of(
             projection: PromotionStoredReleases.Projection,
             target: TargetInventoryProjection,
             registry: PromotableFamilyRegistry? = null,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): PromotableView {
-            val descriptors =
-                registry?.portable?.map { it.descriptor }
-                    ?: BuiltInPromotableFamilies.PORTABLE
+            val descriptors = registry?.portable?.map { it.descriptor } ?: BuiltInPromotableFamilies.PORTABLE
             val byFamily = LinkedHashMap<FamilyKey, List<Candidate>>(descriptors.size)
             val labels = LinkedHashMap<FamilyKey, String>(descriptors.size)
             val plurals = LinkedHashMap<FamilyKey, String>(descriptors.size)
@@ -256,32 +216,36 @@ class PromotableView private constructor(
             return PromotableView(byFamily, labels, plurals, examined, arms)
         }
 
-        /** Compatibility overload over [PromotionWire.Inventory]. */
+        /** Envelope v1 overload over [PromotionWire.Inventory]. */
         fun of(
             projection: PromotionStoredReleases.Projection,
             inventory: PromotionWire.Inventory,
+            registry: PromotableFamilyRegistry? = null,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-        ): PromotableView = of(projection, PromotionWireBridge.fromWire(inventory), registry = null, clock = clock)
+        ): PromotableView = of(projection, PromotionIdentities.fromWire(inventory, clock), registry, clock)
 
-        /** Compatibility overload with lazy/external artifact arms (used by [PromotableViews.presentView]). */
-        fun of(
+        /** Lazy artifact-arm builder used by [PromotableViews] so non-dashboard requests skip visualization/dashboard reads. */
+        fun ofLazyArms(
             templates: List<StoredReleaseRow>,
             parameterSets: List<StoredReleaseRow>,
             pipelines: List<StoredReleaseRow>,
-            endpoints: List<StoredEndpointReleaseRow>,
+            endpoints: List<StoredReleaseRow>,
             inventory: PromotionWire.Inventory,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
             arms: () -> DashboardArms,
         ): PromotableView {
+            val target = PromotionIdentities.fromWire(inventory, clock)
             val evaluatedArms = arms()
             val byFamily =
                 linkedMapOf(
-                    FamilyKey.TEMPLATE to rowsOf(FamilyKey.TEMPLATE, templates, inventory, clock),
-                    FamilyKey.PARAMETER_SET to rowsOf(FamilyKey.PARAMETER_SET, parameterSets, inventory, clock),
-                    FamilyKey.PIPELINE to rowsOf(FamilyKey.PIPELINE, pipelines, inventory, clock),
+                    FamilyKey.TEMPLATE to rowsOf(FamilyKey.TEMPLATE, templates, target, DEFAULT_DESCRIPTORS[FamilyKey.TEMPLATE], clock),
+                    FamilyKey.PARAMETER_SET to
+                        rowsOf(FamilyKey.PARAMETER_SET, parameterSets, target, DEFAULT_DESCRIPTORS[FamilyKey.PARAMETER_SET], clock),
+                    FamilyKey.PIPELINE to rowsOf(FamilyKey.PIPELINE, pipelines, target, DEFAULT_DESCRIPTORS[FamilyKey.PIPELINE], clock),
                     FamilyKey.VISUALIZATION to evaluatedArms.visualizations,
                     FamilyKey.DASHBOARD to evaluatedArms.dashboards,
-                    FamilyKey.API_ENDPOINT to endpointRowsOf(endpoints, inventory, clock),
+                    FamilyKey.API_ENDPOINT to
+                        rowsOf(FamilyKey.API_ENDPOINT, endpoints, target, DEFAULT_DESCRIPTORS[FamilyKey.API_ENDPOINT], clock),
                 )
             val labels = BuiltInPromotableFamilies.PORTABLE.associate { it.key to it.label }
             val plurals = BuiltInPromotableFamilies.PORTABLE.associate { it.key to it.pluralLabel }

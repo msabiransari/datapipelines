@@ -2,11 +2,11 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeyFilter
-import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.slf4j.LoggerFactory
@@ -98,16 +98,7 @@ class PromotionTargetClient(
     /** The configured target's base URL, for display. Never the key. */
     val targetBaseUrl: String get() = promotionProperties.target.baseUrl.orEmpty()
 
-    /**
-     * §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory).
-     *
-     * #523 r9 (§A, R10) — an answer that advertises `promotion_steps` 1 or more is returned only when it carries
-     * `stored_releases` with all five families' lists, and level 2 at 2 or more the `endpoints` list too (an empty list is a
-     * valid one): T is read from those lists by
-     * identity, so an absent list would read as "the target stores none" and plan a release the target may hold. Such an
-     * answer is `malformed_response`, here, before posture, the page, the lens or the planner can read it. An answer with
-     * no level, a null one or one below 1 is an older target's and passes unchanged (R4.1's upgrade sentence).
-     */
+    /** §18.1 — fresh envelope v1 inventory of [workspace] (omits `receipt`). */
     fun inventory(workspace: String): PromotionWire.Inventory =
         try {
             inventoryAnswer(workspace).inventory
@@ -116,58 +107,96 @@ class PromotionTargetClient(
         }
 
     /**
-     * #888 (§C) — the ONE inventory request and decode, shared by [inventory] and [cachedInventory]: the GET, the envelope
-     * ([envelopeData]), a JSON-`null` `data` refused as `malformed_response`, the decode ([decode]), the presence evidence
-     * read from the SAME parsed `data`, then [requireStoredReleases]. A result is a value: no field keeps it between calls.
-     *
-     * #1167 — directly after the decode, an answer whose `workspace` is not EXACTLY [workspace] with its surrounding
-     * whitespace removed (what the target echoes) is refused `workspace_mismatch`: no case folding, and the answered name
-     * reaches no message, detail or log line. Nothing after the decode reads such an answer.
+     * §18.1 / A3 — uncached peer-bound receipt lookup for `(operationId, stepId)` in [workspace].
+     * Always bypasses the shared inventory cache and requires the `receipt` member (object or JSON `null`).
      */
+    fun inventoryLookup(
+        workspace: String,
+        operationId: String,
+        stepId: Int,
+    ): PromotionWire.InventoryLookup =
+        try {
+            val encodedWs = java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8)
+            val encodedOp = java.net.URLEncoder.encode(operationId, StandardCharsets.UTF_8)
+            val uri = uri("/api/v1/promotion/inventory?workspace=$encodedWs&operation_id=$encodedOp&step_id=$stepId")
+            val request = authorized(HttpRequest.newBuilder(uri).GET()).build()
+            val response = send(request)
+            val data = envelopeData(response)
+            requireEnvelopeV1(response, data)
+            if (!data.has("receipt")) throw malformed(response, "receipt lookup inventory lacks 'receipt'")
+            val lookup = decodeStrict(response, data, PromotionWire.InventoryLookup::class.java)
+            if (lookup.workspace != workspace.trim()) {
+                throw malformed(response.statusCode(), "the inventory names a workspace that was not the one asked", WORKSPACE_MISMATCH)
+            }
+            validateFamilies(response, data.get("families"), lookup.families)
+            lookup
+        } catch (e: ApiException) {
+            throw answerRefused(e)
+        }
+
     private fun inventoryAnswer(workspace: String): InventoryAnswer {
         val uri = uri("/api/v1/promotion/inventory?workspace=" + java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8))
         val request = authorized(HttpRequest.newBuilder(uri).GET()).build()
         val response = send(request)
         val data = envelopeData(response)
-        if (data.isNull) throw malformed(response, "the success envelope's 'data' is null")
-        val inventory = decode(response, data, PromotionWire.Inventory::class.java)
+        requireEnvelopeV1(response, data)
+        if (data.has("receipt")) throw malformed(response, "normal inventory must omit 'receipt'")
+        val inventory = decodeStrict(response, data, PromotionWire.Inventory::class.java)
         if (inventory.workspace != workspace.trim()) {
             throw malformed(response.statusCode(), "the inventory names a workspace that was not the one asked", WORKSPACE_MISMATCH)
         }
-        requireStoredReleases(response, inventory)
-        return InventoryAnswer(inventory, sentNames(data), sentNames(data.get(STORED_RELEASES)))
+        validateFamilies(response, data.get("families"), inventory.families)
+        return InventoryAnswer(inventory, sentNames(data), sentNames(data.get("families")))
     }
 
-    /** One decoded inventory with the names of the members the target sent (#888 §C): its own `data`, and `stored_releases`. */
     private class InventoryAnswer(
         val inventory: PromotionWire.Inventory,
         val sentMembers: Set<String>,
-        val sentReleaseLists: Set<String>,
+        val sentFamilies: Set<String>,
     )
 
-    /** §A — a step-capable [inventory] names all five stored-release lists; the members it lacks are named, never its bytes. */
-    private fun requireStoredReleases(
+    @Suppress("ThrowsCount")
+    private fun requireEnvelopeV1(
         response: Answer,
-        inventory: PromotionWire.Inventory,
+        data: JsonNode,
     ) {
-        val level = inventory.promotionSteps ?: return
-        if (level < 1) return
-        if (inventory.storedReleases == null) {
-            throw malformed(response, "reports promotion_steps $level with no 'stored_releases'")
+        if (!data.isObject) throw malformed(response, "the success envelope's 'data' is not an object")
+        val env = data.get("envelope_version")
+        if (env == null || env.isNull) {
+            throw PromotionRefusals.stepsUnsupported(required = PromotionWire.ENVELOPE_VERSION, reported = null)
         }
-        val absent =
-            PromotionFamilies.RANKED.filter { PromotionStoredReleases.targetRows(inventory, it) == null } +
-                // level 2 — at level 2 or more the API list is one of them: a missing list is never read as an empty one.
-                listOfNotNull(
-                    FamilyKey.API_ENDPOINT.takeIf {
-                        level >= PromotionWire.API_PROMOTION_STEPS && PromotionStoredReleases.targetEndpointRows(inventory) == null
-                    },
-                )
-        if (absent.isNotEmpty()) {
-            throw malformed(
-                response,
-                "reports promotion_steps $level with no 'stored_releases' list for ${absent.joinToString { PromotionFamilies.arm(it) }}",
-            )
+        if (!env.isIntegralNumber || !env.canConvertToInt()) {
+            throw malformed(response, "'envelope_version' is not an integer")
+        }
+        val version = env.intValue()
+        if (version != PromotionWire.ENVELOPE_VERSION) {
+            throw PromotionRefusals.stepsUnsupported(required = PromotionWire.ENVELOPE_VERSION, reported = version)
+        }
+    }
+
+    private fun validateFamilies(
+        response: Answer,
+        rawFamilies: JsonNode?,
+        families: Map<String, PromotionWire.FamilyInventory>,
+    ) {
+        if (rawFamilies == null || !rawFamilies.isObject) {
+            throw malformed(response, "inventory 'families' must be a JSON object")
+        }
+        families.forEach { (familyWire, info) ->
+            val rawInfo = rawFamilies.get(familyWire)
+            if (rawInfo == null || !rawInfo.isObject || !rawInfo.hasNonNull("transfer_classification") || !rawInfo.hasNonNull("format_versions")) {
+                throw malformed(response, "family '$familyWire' must declare transfer_classification and format_versions")
+            }
+            val rawStored = rawInfo.get("stored_releases")
+            if (rawStored == null || !rawStored.isArray || rawStored.any { it.isNull }) {
+                throw malformed(response, "family '$familyWire' must declare a non-null stored_releases array")
+            }
+            if (info.transferClassification != "portable") {
+                throw malformed(response, "family '$familyWire' is not portable")
+            }
+            if (info.formatVersions.isEmpty() || info.formatVersions.any { it < 1 }) {
+                throw malformed(response, "family '$familyWire' declares invalid format_versions")
+            }
         }
     }
 
@@ -224,14 +253,18 @@ class PromotionTargetClient(
         val fresh =
             try {
                 inventoryAnswer(workspace)
-                    .let { CachedInventory.Present(it.inventory, it.sentMembers, it.sentReleaseLists) }
+                    .let { CachedInventory.Present(it.inventory, it.sentMembers, it.sentFamilies) }
                     .also { count(OUTCOME_MISS) }
             } catch (e: ApiException) {
                 // Every failure the fresh read can raise is an ApiException carrying the §13
                 // code and a `reason` — the transport ones from unreachable()/malformed(),
                 // the target's own refusal from targetRefused(), the unconfigured target from
                 // uri(). The reason is what the operator needs; the key is never in it.
-                val reason = (e.details["reason"] as? String) ?: e.code
+                val reason =
+                    when {
+                        e.code == PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED -> "steps_unsupported"
+                        else -> (e.details["reason"] as? String) ?: e.code
+                    }
                 log.warn(
                     "event=pipeline.promotion.lens_unavailable target={} reason={} workspace={} code={}",
                     targetBaseUrl,
@@ -285,20 +318,18 @@ class PromotionTargetClient(
     }
 
     /**
-     * #523 (§C, "What one push can be") — ONE step sent, and what came back told apart: [Pushed.Applied] only for a 2xx
-     * whose `data` passes [PromotionAnswerRule] against the step that was SENT; the target's own refusal; a request that
-     * did not connect (nothing was sent); and everything else — no answer, or an answer that cannot be read as this
-     * step's — unknown. A transport or answer failure is never thrown: the runner reads the four outcomes.
+     * Envelope v1 push (#1291 A1/A2): sends exact immutable [rawBytes] for [step] and verifies the 2xx `data`
+     * against [PromotionAnswerRule.acceptsReceipt]. Any malformed/mismatched 2xx or lost reply returns [Pushed.Unknown].
      */
-    fun push(batch: PromotionWire.Batch): Pushed {
-        val body = MAPPER.writeValueAsString(batch)
-        val bytes = body.toByteArray(StandardCharsets.UTF_8).size
+    fun push(
+        step: PromotionWire.PushStep,
+        rawBytes: ByteArray = PromotionWireParser.writePushBytes(step),
+    ): Pushed {
         val request =
             authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/push")))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(rawBytes))
                 .build()
-        // #1169 — a closed client sends nothing: the push did not connect.
         if (closed.get()) return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), CLIENT_CLOSED)
         val deadline = nowNanos() + requestTimeout.toNanos()
         val response =
@@ -310,13 +341,48 @@ class PromotionTargetClient(
                 Thread.currentThread().interrupt()
                 return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e.javaClass.simpleName)
             }
-        // #1168/#1169 (§B.4) — the request was sent: an answer that is too large is unreadable, any other ending is no answer.
         return when (val read = boundedBody(response, deadline)) {
-            is BoundedRead.Bytes -> outcomeOf(batch, Answer(response.statusCode(), read.text()), bytes)
+            is BoundedRead.Bytes -> outcomeOfPush(step, Answer(response.statusCode(), read.text()), rawBytes.size)
             is BoundedRead.TooLarge -> pushFailed(Pushed.Unknown(Pushed.UNREADABLE_ANSWER), ANSWER_TOO_LARGE, maxResponseBytes)
             is BoundedRead.Deadline -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), ANSWER_DEADLINE)
             is BoundedRead.ClientClosed -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), CLIENT_CLOSED)
             is BoundedRead.Failed -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), read.causeName())
+        }
+    }
+
+    /**
+     * A3 locked `reconcile_only` settlement on `POST /api/v1/promotion/push`: returns [Reconciled.WinningReceipt] if
+     * the original step won the lock race, [Reconciled.Stopped] if definitively settled, or refused/unknown/unreachable.
+     */
+    fun reconcile(
+        settlement: PromotionWire.ReconcileRequest,
+        originalStep: PromotionWire.PushStep,
+    ): Reconciled {
+        val rawBytes = PromotionWireParser.writeReconcileBytes(settlement)
+        val request =
+            authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/push")))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(rawBytes))
+                .build()
+        if (closed.get()) return Reconciled.Unreachable(Pushed.CONNECT_FAILED)
+        val deadline = nowNanos() + requestTimeout.toNanos()
+        val response =
+            try {
+                httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            } catch (e: IOException) {
+                return if (e is java.net.ConnectException || e is java.net.http.HttpConnectTimeoutException) {
+                    Reconciled.Unreachable(Pushed.CONNECT_FAILED)
+                } else {
+                    Reconciled.Unknown(Pushed.NO_ANSWER)
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return Reconciled.Unknown(Pushed.NO_ANSWER)
+            }
+        return when (val read = boundedBody(response, deadline)) {
+            is BoundedRead.Bytes -> outcomeOfReconcile(settlement, originalStep, Answer(response.statusCode(), read.text()), rawBytes.size)
+            is BoundedRead.TooLarge -> Reconciled.Unknown(Pushed.UNREADABLE_ANSWER)
+            is BoundedRead.Deadline, is BoundedRead.ClientClosed, is BoundedRead.Failed -> Reconciled.Unknown(Pushed.NO_ANSWER)
         }
     }
 
@@ -328,36 +394,77 @@ class PromotionTargetClient(
             Pushed.Unknown(Pushed.NO_ANSWER)
         }
 
-    /** A response, read as one of [Pushed]'s answers. */
-    private fun outcomeOf(
-        batch: PromotionWire.Batch,
+    private fun outcomeOfPush(
+        step: PromotionWire.PushStep,
         response: Answer,
         bytes: Int,
     ): Pushed {
-        val tree = runCatching { MAPPER.readTree(response.body()) }.getOrNull()
+        val tree = runCatching { PromotionWireParser.EXACT_STRICT_MAPPER.readTree(response.body()) }.getOrNull()
         if (response.statusCode() in SUCCESS) {
-            val applied =
-                tree
-                    ?.get("data")
-                    ?.takeIf { PromotionAnswerRule.accepts(batch, it) }
-                    ?.let { runCatching { MAPPER.treeToValue(it, PromotionWire.Applied::class.java) }.getOrNull() }
-            return applied?.let(Pushed::Applied) ?: Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
+            val data = tree?.get("data")
+            if (PromotionAnswerRule.acceptsReceipt(step, data)) {
+                val receipt =
+                    runCatching {
+                        PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(data, PromotionWire.StepReceipt::class.java)
+                    }.getOrNull()
+                if (receipt != null) {
+                    return Pushed.Applied(receipt, PromotionWireParser.writeCanonicalReceiptBytes(receipt))
+                }
+            }
+            return Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
         }
+        return parseError(tree, response.statusCode(), bytes)
+    }
+
+    private fun outcomeOfReconcile(
+        settlement: PromotionWire.ReconcileRequest,
+        originalStep: PromotionWire.PushStep,
+        response: Answer,
+        bytes: Int,
+    ): Reconciled {
+        val tree = runCatching { PromotionWireParser.EXACT_STRICT_MAPPER.readTree(response.body()) }.getOrNull()
+        if (response.statusCode() in SUCCESS) {
+            val data = tree?.get("data")
+            if (PromotionAnswerRule.acceptsReconcileStopped(settlement, data)) {
+                val stopped =
+                    runCatching {
+                        PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(data, PromotionWire.ReconcileStopped::class.java)
+                    }.getOrNull()
+                if (stopped != null) return Reconciled.Stopped(stopped)
+            }
+            if (PromotionAnswerRule.acceptsReceipt(originalStep, data)) {
+                val receipt =
+                    runCatching {
+                        PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(data, PromotionWire.StepReceipt::class.java)
+                    }.getOrNull()
+                if (receipt != null) {
+                    return Reconciled.WinningReceipt(receipt, PromotionWireParser.writeCanonicalReceiptBytes(receipt))
+                }
+            }
+            return Reconciled.Unknown(Pushed.UNREADABLE_ANSWER)
+        }
+        return when (val err = parseError(tree, response.statusCode(), bytes)) {
+            is Pushed.Refused -> Reconciled.Refused(err.code, err.message, err.details, err.status)
+            else -> Reconciled.Unknown(Pushed.UNREADABLE_ANSWER)
+        }
+    }
+
+    private fun parseError(
+        tree: JsonNode?,
+        status: Int,
+        bytes: Int,
+    ): Pushed {
         val error = tree?.get("error")
         val code = error?.get("code")?.takeIf { it.isTextual && it.asText().isNotBlank() }?.asText()
         if (error == null || code == null) return Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
-        log.info("event=pipeline.promotion.target_refused target={} status={} code={}", targetBaseUrl, response.statusCode(), code)
+        log.info("event=pipeline.promotion.target_refused target={} status={} code={}", targetBaseUrl, status, code)
         val details = linkedMapOf<String, Any?>()
-        (error.get("details") as? com.fasterxml.jackson.databind.node.ObjectNode)?.properties()?.forEach { (key, value) ->
+        (error.get("details") as? ObjectNode)?.properties()?.forEach { (key, value) ->
             details[key] = MAPPER.convertValue(value, Any::class.java)
         }
-        return Pushed.Refused(code, error.get("message")?.asText().orEmpty(), details, response.statusCode(), bytes)
+        return Pushed.Refused(code, error.get("message")?.asText().orEmpty(), details, status, bytes)
     }
 
-    /**
-     * The push's one failure line: [cause] is the exception's simple class name, or — where the ending has no exception
-     * (#1168, #1169) — the reason word; [limitBytes] is the ceiling of an answer refused for its size.
-     */
     private fun pushFailed(
         outcome: Pushed,
         cause: String,
@@ -379,10 +486,16 @@ class PromotionTargetClient(
 
     /** The four things one push can be (§C): the dispatched arm of a step's [PromotionStepOutcome]. */
     sealed interface Pushed : PromotionStepOutcome {
-        /** A 2xx that passed the answer rule: the step is applied. */
+        /** A 2xx that passed [PromotionAnswerRule.acceptsReceipt]: the step is durably applied. */
         data class Applied(
-            val applied: PromotionWire.Applied,
-        ) : Pushed
+            val receipt: PromotionWire.StepReceipt,
+            val rawReceiptBytes: ByteArray = PromotionWireParser.writeCanonicalReceiptBytes(receipt),
+        ) : Pushed {
+            override fun equals(other: Any?): Boolean =
+                this === other || (other is Applied && receipt == other.receipt && rawReceiptBytes.contentEquals(other.rawReceiptBytes))
+
+            override fun hashCode(): Int = 31 * receipt.hashCode() + rawReceiptBytes.contentHashCode()
+        }
 
         /** The target's envelope with an error code, 4xx or 5xx: its own refusal, as it sent it. */
         data class Refused(
@@ -390,7 +503,6 @@ class PromotionTargetClient(
             val message: String,
             val details: Map<String, Any?>,
             val status: Int,
-            /** The bytes of the request body this server sent (a body-cap refusal reports them beside `limit_bytes`). */
             val bytesSent: Int,
         ) : Pushed
 
@@ -409,6 +521,39 @@ class PromotionTargetClient(
             const val NO_ANSWER = "no_answer"
             const val UNREADABLE_ANSWER = "unreadable_answer"
         }
+    }
+
+    /** Outcome of an A3 `reconcile_only` settlement request. */
+    sealed interface Reconciled {
+        data class Stopped(
+            val stopped: PromotionWire.ReconcileStopped,
+        ) : Reconciled
+
+        data class WinningReceipt(
+            val receipt: PromotionWire.StepReceipt,
+            val rawReceiptBytes: ByteArray,
+        ) : Reconciled {
+            override fun equals(other: Any?): Boolean =
+                this === other ||
+                    (other is WinningReceipt && receipt == other.receipt && rawReceiptBytes.contentEquals(other.rawReceiptBytes))
+
+            override fun hashCode(): Int = 31 * receipt.hashCode() + rawReceiptBytes.contentHashCode()
+        }
+
+        data class Refused(
+            val code: String,
+            val message: String,
+            val details: Map<String, Any?>,
+            val status: Int,
+        ) : Reconciled
+
+        data class Unreachable(
+            val reason: String,
+        ) : Reconciled
+
+        data class Unknown(
+            val reason: String,
+        ) : Reconciled
     }
 
     private fun authorized(builder: HttpRequest.Builder): HttpRequest.Builder =
@@ -590,6 +735,16 @@ class PromotionTargetClient(
             throw malformed(response, "the response 'data' does not match ${type.simpleName}")
         }
 
+    /** Strict envelope v1 decode (rejecting unknown members and preserving exact decimals). */
+    private fun <T> decodeStrict(
+        response: Answer,
+        data: JsonNode,
+        type: Class<T>,
+    ): T =
+        runCatching { PromotionWireParser.EXACT_STRICT_MAPPER.treeToValue(data, type) }.getOrElse {
+            throw malformed(response, "the response 'data' does not match ${type.simpleName}")
+        }
+
     /** #888 — the names of [node]'s members whose value is not JSON `null`; none when [node] is not an object. */
     private fun sentNames(node: JsonNode?): Set<String> =
         node
@@ -674,8 +829,8 @@ class PromotionTargetClient(
         internal const val CLIENT_CLOSED = "client_closed"
         private val REFUSED_ANSWER_REASONS = setOf(WORKSPACE_MISMATCH, ANSWER_TOO_LARGE, ANSWER_DEADLINE, CLIENT_CLOSED)
 
-        /** #888 — the inventory member whose own members are the release lists ([CachedInventory.Present.sentReleaseLists]). */
-        private const val STORED_RELEASES = "stored_releases"
+        private val VALID_VISIBILITIES = setOf(PromotionWire.VISIBILITY_ELIGIBLE, PromotionWire.VISIBILITY_STAGED)
+        private val VALID_POINTER_STATES = setOf(PromotionWire.POINTER_NONE, PromotionWire.POINTER_DRAFT, PromotionWire.POINTER_RELEASED)
         private val MAPPER = PipelineJson.objectMapper()
     }
 }

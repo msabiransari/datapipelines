@@ -118,79 +118,85 @@ class PromotionStepReceiveIntegrationTest {
         assertSoftly { rowsThreeToTwelve() }
     }
 
-    @Suppress("LongMethod") // one named edit per row of the table of answers, in the table's order; a split orphans a row
+    @Suppress("LongMethod") // one named edit per envelope v1 structural refusal, in table order
     private fun rowsThreeToTwelve() {
-        // Row 3 — the edit: `run_id` removed.
-        assertRow(edit { it.remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())
-        // Row 3 — the edit: `run_id` set to JSON null.
-        assertRow(edit { it.putNull("run_id") }, SENDER_OUTDATED, 409, emptyMap())
-        // Row 4 — the edit: `run_id` written in upper case (a UUID, but not its canonical text).
-        assertRow(edit { it.put("run_id", it["run_id"].asText().uppercase()) }, STEP_MALFORMED, 400, mapOf("reason" to "run_id_invalid"))
-        // Row 5 — the edit: the `pipelines` arm emptied.
-        assertRow(edit { it.putArray("pipelines") }, STEP_MALFORMED, 400, mapOf("reason" to "no_entry"))
-        // Row 6 — the edit: the template file's entry added to the `templates` arm.
+        // Legacy without envelope_version -> 409 sender_outdated.
+        assertRow(literal(PIPELINE_FILE), SENDER_OUTDATED, 409, emptyMap())
+        // envelope_version set to JSON null -> 409 sender_outdated (or invalid).
+        assertRow(editV1(resign = false) { it.remove("envelope_version") }, SENDER_OUTDATED, 409, emptyMap())
+        // operation_id in uppercase (UUID, not canonical lowercase text).
         assertRow(
-            edit { (it["templates"] as ArrayNode).add(templateEntry()) },
+            editV1(resign = false) { it.put("operation_id", it["operation_id"].asText().uppercase()) },
             STEP_MALFORMED,
             400,
-            mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines")),
+            mapOf("reason" to "operation_id_invalid", "path" to "operation_id"),
         )
-        // Row 7 — the edit: the `pipelines` arm emptied and one API entry put in `endpoints`. This server reports level 2,
-        // so the arm is read and the entry, which names no method, is row 8 of the API arm.
+        // entries array emptied -> no_entry.
         assertRow(
-            edit {
-                it.putArray("pipelines")
-                (it["endpoints"] as ArrayNode).add(apiEntry())
+            editV1 { it.putArray("entries") },
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "no_entry", "family" to "pipeline"),
+        )
+        // Undeclared pointer field on envelope -> closed-field unknown_key.
+        assertRow(
+            editV1(resign = false) { it.put("current_version", 2) },
+            INVALID_PARAM_TYPE,
+            400,
+            mapOf("reason" to "unknown_key", "path" to "current_version"),
+        )
+        // entries[1].identity emptied -> identity_missing.
+        assertRow(
+            editV1 { (it["entries"][1] as ObjectNode).putArray("identity") },
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "identity_missing", "family" to "pipeline", "path" to "entries[1].identity"),
+        )
+        // entries[1].version = 0 -> version_missing.
+        assertRow(
+            editV1 { (it["entries"][1] as ObjectNode).put("version", 0) },
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "version_missing", "family" to "pipeline", "path" to "entries[1].version"),
+        )
+        // entries[1].pins removed -> closed-field missing.
+        assertRow(
+            editV1(resign = false) { (it["entries"][1] as ObjectNode).remove("pins") },
+            INVALID_PARAM_TYPE,
+            400,
+            mapOf("reason" to "missing", "path" to "entries[1].pins"),
+        )
+        // entries[1].pins[0].version = 0 -> pins_invalid.
+        assertRow(
+            editV1 { ((it["entries"][1] as ObjectNode)["pins"][0] as ObjectNode).put("version", 0) },
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "pins_invalid", "family" to "pipeline", "path" to "entries[1].pins[0].version"),
+        )
+        // entries[1].identity replaced by another UUID (two untied objects).
+        assertRow(
+            editV1 { (it["entries"][1] as ObjectNode).putArray("identity").add(UUID.randomUUID().toString()) },
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "objects_not_tied", "family" to "pipeline"),
+        )
+        // Two entries swapped (version 2 before version 1 of the same identity) -> versions_not_ascending.
+        assertRow(
+            editV1 {
+                val entries = it["entries"] as ArrayNode
+                val first = entries.remove(0)
+                entries.add(first)
             },
             STEP_MALFORMED,
             400,
-            mapOf("reason" to "identity_missing", "arm" to "endpoints", "path" to "endpoints[0].method"),
+            mapOf("reason" to "versions_not_ascending", "family" to "pipeline"),
         )
-        // Row 8 — the edit: `pipelines[1].id` removed.
+        // Tampered payload_sha256 -> payload_sha256_mismatch.
         assertRow(
-            edit { entry(it, 1).remove("id") },
+            editV1(resign = false) { it.put("payload_sha256", "f".repeat(64)) },
             STEP_MALFORMED,
             400,
-            mapOf("reason" to "identity_missing", "arm" to "pipelines", "path" to "pipelines[1].id"),
-        )
-        // Row 9 — the edit: `pipelines[1].version` written as the string "2".
-        assertRow(
-            edit { entry(it, 1).put("version", "2") },
-            STEP_MALFORMED,
-            400,
-            mapOf("reason" to "version_missing", "arm" to "pipelines", "path" to "pipelines[1].version"),
-        )
-        // Row 10 — the edit: `pipelines[1].pins` removed.
-        assertRow(
-            edit { entry(it, 1).remove("pins") },
-            STEP_MALFORMED,
-            400,
-            mapOf("reason" to "pins_missing", "arm" to "pipelines", "path" to "pipelines[1].pins"),
-        )
-        // Row 10 — the edit: `pipelines[1].pins[0].version` set to 0.
-        assertRow(
-            edit { (entry(it, 1)["pins"][0] as ObjectNode).put("version", 0) },
-            STEP_MALFORMED,
-            400,
-            mapOf("reason" to "pins_invalid", "arm" to "pipelines", "path" to "pipelines[1].pins[0].version"),
-        )
-        // Row 11 — the edit: `pipelines[1].id` replaced by another UUID (two ids that no pin of the step ties).
-        assertRow(
-            edit { entry(it, 1).put("id", UUID.randomUUID().toString()) },
-            STEP_MALFORMED,
-            400,
-            mapOf("reason" to "objects_not_tied", "arm" to "pipelines"),
-        )
-        // Row 12 — the edit: the two entries swapped (version 2 before version 1 of the one id).
-        assertRow(
-            edit {
-                val pipelines = it["pipelines"] as ArrayNode
-                val first = pipelines.remove(0)
-                pipelines.add(first)
-            },
-            STEP_MALFORMED,
-            400,
-            mapOf("reason" to "versions_not_ascending", "arm" to "pipelines"),
+            mapOf("reason" to "payload_sha256_mismatch", "path" to "payload_sha256"),
         )
     }
 
@@ -199,7 +205,7 @@ class PromotionStepReceiveIntegrationTest {
     fun `A17 row 13 - an empty resolved namespace answers #791's own 400 with its path, nothing written`() {
         // The edit: one `lake_references` row whose `resolved.namespace` is `[]`.
         val body =
-            edit {
+            editV1 {
                 (it["lake_references"] as ArrayNode).add(
                     mapper.readTree(
                         """{"family": "pipeline", "name": "${pipelineName()}", "version": 1, "node_id": "read", "datasource": "$DATASOURCE",
@@ -220,11 +226,9 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(3)
-    fun `the old sender - a real old-style batch and a new-style body without run_id - answers sender_outdated, nothing written`() {
+    fun `the old sender - a real old-style batch and a legacy level-1 body without envelope_version - answers sender_outdated, nothing written`() {
         // Soft: each body's answer and its write-nothing check report; the first body failing hides neither the second nor the tables.
         assertSoftly {
-            // The real OLD-style batch: two pipelines and one unnumbered API, no `run_id`, entries without `pins`, and
-            // (after #1153) the API's `bindings` as an unknown member.
             val old =
                 literal(PIPELINE_FILE).apply {
                     remove("run_id")
@@ -238,38 +242,31 @@ class PromotionStepReceiveIntegrationTest {
                     putArray("endpoints").add(apiEntry().apply { putArray("bindings").add("a-key") })
                 }
             assertRow(old, SENDER_OUTDATED, 409, emptyMap())
-            // The NEW-style body without a `run_id`: both literal files' entries, each with its `pins`, in ONE body with
-            // their two arms — valid and absent on the target.
-            val newStyle =
+            val legacyLevel1 =
                 literal(PIPELINE_FILE).apply {
-                    remove("run_id")
                     (this["templates"] as ArrayNode).add(templateEntry())
                 }
-            assertRow(newStyle, SENDER_OUTDATED, 409, emptyMap())
+            assertRow(legacyLevel1, SENDER_OUTDATED, 409, emptyMap())
         }
     }
 
     @Test
     @Order(4)
-    fun `precedence on the pair (code, reason) - two arms without run_id is row 3, two arms naming an absent workspace is row 6`() {
-        // Soft: each body reports; a pair answered out of order hides neither the next body nor the control.
+    fun `precedence on the pair (code, reason) - legacy body without envelope_version is sender_outdated, unknown field before workspace lookup`() {
         assertSoftly {
-            // (ii) of PromotionReceiveStepShapeTest's combined fixtures: rows 3 and 6 both broken → row 3's pair.
-            val twoArmsNoRun =
-                edit {
-                    it.remove("run_id")
-                    (it["templates"] as ArrayNode).add(templateEntry())
+            val legacyNowhere =
+                literal(PIPELINE_FILE).apply {
+                    put("workspace", "nowhere_523")
+                    (this["templates"] as ArrayNode).add(templateEntry())
                 }
-            assertRow(twoArmsNoRun, SENDER_OUTDATED, 409, emptyMap())
-            // (iii): two arms naming a workspace this server does not have → row 6's pair, before the workspace is read.
-            val twoArmsNowhere =
-                edit {
+            assertRow(legacyNowhere, SENDER_OUTDATED, 409, emptyMap())
+            val unknownFieldNowhere =
+                editV1(resign = false) {
                     it.put("workspace", "nowhere_523")
-                    (it["templates"] as ArrayNode).add(templateEntry())
+                    it.put("extra_arm", "bad")
                 }
-            assertRow(twoArmsNowhere, STEP_MALFORMED, 400, mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines")))
-            // ... and its control: the valid step naming that workspace gets the workspace's own refusal.
-            val (status, answer) = push(edit { it.put("workspace", "nowhere_523") })
+            assertRow(unknownFieldNowhere, INVALID_PARAM_TYPE, 400, mapOf("reason" to "unknown_key", "path" to "extra_arm"))
+            val (status, answer) = push(editV1 { it.put("workspace", "nowhere_523") })
             withClue("the control reaches the workspace read: $answer") {
                 status shouldBe 404
                 answer["error"]?.get("code")?.asText() shouldBe "workspace.not_found"
@@ -279,47 +276,49 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(10)
-    fun `the literal step - the template file, then the pipeline file, each as it is - lands added with the files' hashes`() {
+    fun `the literal step - the template file, then the pipeline file as envelope v1 - lands added with the files' hashes`() {
         val auditBefore = acceptedRows()
-        val template = literal(TEMPLATE_FILE)
+        val template = PromotionEnvelopeV1Helper.fromLegacyStepFixture(TEMPLATE_FILE)
         val (templateStatus, templateAnswer) = push(template)
         withClue("the template step: $templateAnswer") { templateStatus shouldBe 200 }
         val templateRow = templateAnswer["data"]["objects"].single()
-        templateRow["family"].asText() shouldBe "template"
-        templateRow["id"].asText() shouldBe templateName()
+        templateAnswer["data"]["family"].asText() shouldBe "template"
+        templateRow["identity"][0].asText() shouldBe templateName()
         templateRow["object_created"].asBoolean() shouldBe true
-        templateRow["serving_version"].asInt() shouldBe 1
         outcomes(templateRow) shouldBe listOf(1 to "added")
         jdbc.scalar(
             "SELECT tv.body_hash FROM template_versions tv JOIN templates t ON t.id = tv.template_id " +
                 "WHERE t.name = '${templateName()}' AND tv.version = 1",
-        ) shouldBe template["templates"][0]["body_hash"].asText()
+        ) shouldBe template["entries"][0]["body_hash"].asText()
+        jdbc.scalar("SELECT current_version::text FROM templates WHERE name = '${templateName()}'") shouldBe "1"
 
-        val pipeline = literal(PIPELINE_FILE)
+        val pipeline = PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE)
+        lastLiteralPipelinePush = pipeline
         val (pipelineStatus, pipelineAnswer) = push(pipeline)
         withClue("the pipeline step: $pipelineAnswer") { pipelineStatus shouldBe 200 }
         val pipelineRow = pipelineAnswer["data"]["objects"].single()
-        pipelineRow["family"].asText() shouldBe "pipeline"
-        pipelineRow["id"].asText() shouldBe entry(pipeline, 0)["id"].asText()
+        pipelineAnswer["data"]["family"].asText() shouldBe "pipeline"
+        pipelineRow["identity"][0].asText() shouldBe pipeline["entries"][0]["identity"][0].asText()
         pipelineRow["object_created"].asBoolean() shouldBe true
-        pipelineRow["serving_version"].asInt() shouldBe 2
         outcomes(pipelineRow) shouldBe listOf(1 to "added", 2 to "added")
+        pointerOf(pipeline["entries"][0]["identity"][0].asText()) shouldBe "2"
         for (index in 0..1) {
-            val sent = entry(pipeline, index)
+            val sent = pipeline["entries"][index]
+            val payload = sent["payload"]
             val version = sent["version"].asInt()
-            val sentAt = Instant.parse(sent["released_at"].asText())
+            val sentAt = Instant.parse(payload["released_at"].asText())
             val stored =
                 jdbc.row(
                     "SELECT body_hash, (released_at = '$sentAt'::timestamptz)::text AS same_instant, " +
                         "(released_at IS NOT NULL AND caller_output_json IS NOT NULL)::text AS both_set, " +
                         "caller_output_json::text AS caller_output " +
-                        "FROM pipeline_versions WHERE pipeline_id = '${sent["id"].asText()}' AND version = $version",
+                        "FROM pipeline_versions WHERE pipeline_id = '${sent["identity"][0].asText()}' AND version = $version",
                 )
             withClue("pipeline release $version") {
                 stored.getValue("body_hash") shouldBe sent["body_hash"].asText()
                 stored.getValue("both_set") shouldBe "true"
                 stored.getValue("same_instant") shouldBe "true"
-                mapper.readTree(stored.getValue("caller_output")) shouldBe sent["caller_output"]
+                mapper.readTree(stored.getValue("caller_output")) shouldBe payload["caller_output"]
             }
         }
         withClue("one accepted audit row per step") { acceptedRows() shouldBe auditBefore + 2 }
@@ -327,16 +326,27 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(11)
-    fun `the step sent AGAIN - every release unchanged, one more accepted audit row, the version tables byte-equal`() {
+    fun `the step sent AGAIN - exact replay writes no second audit row and new operation answers unchanged with one audit`() {
         val before = versionTables()
         val auditBefore = acceptedRows()
-        val (status, answer) = push(literal(PIPELINE_FILE))
-        withClue("the second send: $answer") { status shouldBe 200 }
+        // Exact replay (same operation_id + step_id + bytes): replays durable receipt, 0 new audit rows.
+        val exactPush = checkNotNull(lastLiteralPipelinePush) { "Order 10 must run first" }
+        val (exactStatus, exactAnswer) = push(exactPush)
+        withClue("the exact replay: $exactAnswer") { exactStatus shouldBe 200 }
+        val exactRow = exactAnswer["data"]["objects"].single()
+        exactRow["object_created"].asBoolean() shouldBe true
+        outcomes(exactRow) shouldBe listOf(1 to "added", 2 to "added")
+        withClue("exact replay writes NO second accepted audit row") { acceptedRows() shouldBe auditBefore }
+        withClue("the version and object tables are byte-equal") { versionTables() shouldBe before }
+
+        // New operation carrying unchanged content: answers unchanged and writes 1 new accepted audit row.
+        val newOp = PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE)
+        val (status, answer) = push(newOp)
+        withClue("the new operation with unchanged content: $answer") { status shouldBe 200 }
         val row = answer["data"]["objects"].single()
         row["object_created"].asBoolean() shouldBe false
-        row["serving_version"].asInt() shouldBe 2
         outcomes(row) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
-        withClue("exactly ONE more accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
+        withClue("exactly ONE more accepted audit row for the new operation") { acceptedRows() shouldBe auditBefore + 1 }
         withClue("the version and object tables are byte-equal") { versionTables() shouldBe before }
     }
 
@@ -352,7 +362,6 @@ class PromotionStepReceiveIntegrationTest {
         withClue("the new object: $answer") { status shouldBe 200 }
         val row = answer["data"]["objects"].single()
         row["object_created"].asBoolean() shouldBe true
-        row["serving_version"].asInt() shouldBe 3
         outcomes(row) shouldBe listOf(1 to "added", 2 to "added", 3 to "added")
         pointerOf(id) shouldBe "3"
 
@@ -361,7 +370,6 @@ class PromotionStepReceiveIntegrationTest {
         withClue("release 4 of a served object: $served") { again shouldBe 200 }
         val servedRow = served["data"]["objects"].single()
         servedRow["object_created"].asBoolean() shouldBe false
-        servedRow["serving_version"].asInt() shouldBe 3
         outcomes(servedRow) shouldBe listOf(4 to "added")
         withClue("the pointer and the shown name are byte-equal before and after") { registryRow(id) shouldBe registryBefore }
         versionStatus(id, 4) shouldBe "RELEASED"
@@ -383,7 +391,6 @@ class PromotionStepReceiveIntegrationTest {
         withClue("the all-discarded object: $answer") { status shouldBe 200 }
         val row = answer["data"]["objects"].single()
         row["object_created"].asBoolean() shouldBe false
-        row["serving_version"].asInt() shouldBe 4
         outcomes(row) shouldBe listOf(3 to "added", 4 to "added")
         pointerOf(id) shouldBe "4"
     }
@@ -413,7 +420,6 @@ class PromotionStepReceiveIntegrationTest {
         withClue("the second step: $second") { secondStatus shouldBe 200 }
         val row = second["data"]["objects"].single()
         withClue("exactly one of the two answers says created") { row["object_created"].asBoolean() shouldBe false }
-        row["serving_version"].asInt() shouldBe 1
         outcomes(row) shouldBe listOf(1 to "unchanged", 2 to "unchanged", 3 to "added")
         withClue("the person's switch stands") { pointerOf(id) shouldBe "1" }
     }
@@ -435,21 +441,21 @@ class PromotionStepReceiveIntegrationTest {
             }
             val registryBefore = registryRow(id)
             val inventoryBefore = inventoryRow(id)
-            withClue("the inventory word for a draft pointer") { inventoryBefore["pointer"].asText() shouldBe "other" }
+            withClue("the inventory word for a draft pointer") {
+                inventoryBefore["pointer_state"].asText() shouldBe "draft"
+                inventoryBefore["current_version"].isNull shouldBe true
+            }
             val (status, answer) = push(step(rel(id, "test/r3a5_parked_new", 3)))
             withClue("a newer release under another name: $answer") { status shouldBe 200 }
             val row = answer["data"]["objects"].single()
             row["object_created"].asBoolean() shouldBe false
-            withClue("a pointer parked on a draft serves no release: no draft number on the wire") {
-                row["serving_version"].toString() shouldBe "null"
-            }
             outcomes(row) shouldBe listOf(3 to "added")
             versionStatus(id, 3) shouldBe "RELEASED"
             withClue("the stored pointer and the shown name are byte-equal") { registryRow(id) shouldBe registryBefore }
             withClue("the inventory row keeps its pointer word and name") {
                 val after = inventoryRow(id)
-                after["pointer"] shouldBe inventoryBefore["pointer"]
-                after["name"] shouldBe inventoryBefore["name"]
+                after["pointer_state"] shouldBe inventoryBefore["pointer_state"]
+                after["current_version"].isNull shouldBe true
             }
         } finally {
             // The held draft is retired so the class's later startup-check case reads only its own seed.
@@ -469,36 +475,43 @@ class PromotionStepReceiveIntegrationTest {
         withClue("the pointerless object: $answer") { status shouldBe 200 }
         val row = answer["data"]["objects"].single()
         row["object_created"].asBoolean() shouldBe false
-        row["serving_version"].asInt() shouldBe 2
         outcomes(row) shouldBe listOf(2 to "added")
         registryRow(id).getValue("name") shouldBe "test/r3a5_nopointer_new"
         pointerOf(id) shouldBe "2"
     }
 
     /**
-     * A5 — the pointer is never read from the step: a hand-made step for an object that serves 2 carries, beside its entry
-     * for 3, the member `"current_version": 3` (one of the members the pipeline read strips, so the entry's hash is
-     * unchanged). 3 lands; the pointer row is byte-equal and the answer still says 2.
+     * A5 / #1291 closed-field codec: an undeclared pointer field (`current_version`) on the envelope OR inside
+     * the release payload is rejected before persistence, leaving the pointer row byte-equal; then the clean release
+     * lands while keeping the pointer on 2.
      */
     @Test
     @Order(24)
-    fun `A5 - a hand-made step carrying current_version 3 for an object that serves 2 - 3 lands, the pointer row is byte-equal`() {
+    fun `A5 - a hand-made step carrying undeclared current_version 3 is refused closed-field, then clean 3 lands keeping pointer 2`() {
         ensureTemplate()
         val id = newId()
         val name = "test/r6a5_member"
         push(step(rel(id, name, 1), rel(id, name, 2))).first shouldBe 200
         withClue("the start: the object serves 2") { pointerOf(id) shouldBe "2" }
         val before = registryRow(id)
-        val three = rel(id, name, 3)
-        three.entry.put("current_version", 3)
 
-        val (status, answer) = push(step(three))
+        val onEnvelope = step(rel(id, name, 3)).put("current_version", 3)
+        assertRow(onEnvelope, INVALID_PARAM_TYPE, 400, mapOf("reason" to "unknown_key", "path" to "current_version"))
 
-        withClue("the step with the member: $answer") { status shouldBe 200 }
-        withClue("the pointer row is byte-equal: no member of a step moves a pointer") { registryRow(id) shouldBe before }
+        val threeWithPointer = rel(id, name, 3).also { it.entry.put("current_version", 3) }
+        assertRow(
+            step(threeWithPointer),
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "entry_invalid", "family" to "pipeline", "path" to "entries[0].payload"),
+        )
+        registryRow(id) shouldBe before
+
+        val (status, answer) = push(step(rel(id, name, 3)))
+        withClue("the clean step: $answer") { status shouldBe 200 }
+        withClue("the pointer row is byte-equal: no step moves an existing pointer") { registryRow(id) shouldBe before }
         val row = answer["data"]["objects"].single()
         outcomes(row) shouldBe listOf(3 to "added")
-        withClue("the answer still serves 2") { row["serving_version"].asInt() shouldBe 2 }
         versionStatus(id, 3) shouldBe "RELEASED"
     }
 
@@ -511,26 +524,26 @@ class PromotionStepReceiveIntegrationTest {
         val group = Group("test/r3g_save")
         val auditBefore = acceptedRows()
         lateinit var answer: JsonNode
+        val groupPush = step(group.b1, group.a1, group.b2)
         val events =
             capturingLogEvents(LoggerFactory.getLogger(RECEIVE_SERVICE) as Logger) {
-                val (status, body) = push(step(group.b1, group.a1, group.b2))
+                val (status, body) = push(groupPush)
                 answer = body
                 withClue("the group: $body") { status shouldBe 200 }
             }
         val rows = answer["data"]["objects"]
-        rows.map { it["id"].asText() } shouldBe listOf(group.b, group.a)
+        rows.map { it["identity"][0].asText() } shouldBe listOf(group.b, group.a)
         outcomes(rows[0]) shouldBe listOf(1 to "added", 2 to "added")
         outcomes(rows[1]) shouldBe listOf(1 to "added")
         rows.map { it["object_created"].asBoolean() } shouldBe listOf(true, true)
-        rows.map { it["serving_version"].asInt() } shouldBe listOf(2, 1)
         pointerOf(group.b) shouldBe "2"
         pointerOf(group.a) shouldBe "1"
         withClue("ONE accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
         val audited = jdbc.scalar("SELECT details_json::text FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1")
-        mapper.readTree(audited)["objects"].map { it["id"].asText() } shouldBe listOf(group.b, group.a)
+        mapper.readTree(audited)["objects"].map { it["identity"][0].asText() } shouldBe listOf(group.b, group.a)
         val lines = events.map { it.formattedMessage }.filter { it.startsWith("event=$ACCEPTED ") }
         withClue("ONE log line of the event: $lines") { lines.size shouldBe 1 }
-        lines.single() shouldContain " objects=${group.b},${group.a} "
+        lines.single() shouldContain " operation_id=${groupPush["operation_id"].asText()} "
     }
 
     @Test
@@ -558,7 +571,7 @@ class PromotionStepReceiveIntegrationTest {
             step(group.b2, group.a1, group.b1),
             STEP_MALFORMED,
             400,
-            mapOf("reason" to "versions_not_ascending", "arm" to "pipelines"),
+            mapOf("reason" to "versions_not_ascending", "family" to "pipeline"),
         )
         listOf(group.a, group.b).filter(::stored) shouldBe emptyList()
     }
@@ -567,8 +580,8 @@ class PromotionStepReceiveIntegrationTest {
     @Order(28)
     fun `A17 - two free pipelines, the tying pin out of A1's pins alone, then out of its body too - row 11 each`() {
         ensureTemplate()
-        val notTied = mapOf("reason" to "objects_not_tied", "arm" to "pipelines")
-        // Two pipelines that do not pin each other, in one arm.
+        val notTied = mapOf("reason" to "objects_not_tied", "family" to "pipeline")
+        // Two pipelines that do not pin each other, in one step.
         assertRow(step(rel(newId(), "test/r3g_free_x", 1), rel(newId(), "test/r3g_free_y", 1)), STEP_MALFORMED, 400, notTied)
         val group = Group("test/r3g_untied")
         // The row that ties A to B taken out of A1's `pins` ALONE: row 11 reads the `pins` as sent.
@@ -582,12 +595,12 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(29)
-    fun `A7 - a target that stores B1 - A1 and B2 in one arm is row 11, and as two steps, A then B, 200 twice`() {
+    fun `A7 - a target that stores B1 - A1 and B2 in one step is row 11, and as two steps, A then B, 200 twice`() {
         ensureTemplate()
         val group = Group("test/r3g_storesb1")
         push(step(group.b1)).first shouldBe 200
-        // A1's pin names B1, which this step does not carry: the tie of the arm is A to nothing.
-        assertRow(step(group.a1, group.b2), STEP_MALFORMED, 400, mapOf("reason" to "objects_not_tied", "arm" to "pipelines"))
+        // A1's pin names B1, which this step does not carry: the tie of the step is A to nothing.
+        assertRow(step(group.a1, group.b2), STEP_MALFORMED, 400, mapOf("reason" to "objects_not_tied", "family" to "pipeline"))
         val (first, a) = push(step(group.a1))
         withClue("A alone: $a") { first shouldBe 200 }
         val (second, b) = push(step(group.b2))
@@ -609,7 +622,7 @@ class PromotionStepReceiveIntegrationTest {
         val (status, answer) = push(step(group.b1, group.a1, group.b2))
         withClue("the second send: $answer") { status shouldBe 200 }
         val rows = answer["data"]["objects"]
-        rows.map { it["id"].asText() } shouldBe listOf(group.b, group.a)
+        rows.map { it["identity"][0].asText() } shouldBe listOf(group.b, group.a)
         outcomes(rows[0]) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
         outcomes(rows[1]) shouldBe listOf(1 to "unchanged")
         rows.map { it["object_created"].asBoolean() } shouldBe listOf(false, false)
@@ -793,7 +806,7 @@ class PromotionStepReceiveIntegrationTest {
         val id = newId()
         val body = step(rel(id, "test/r3a12_twice", 1))
         val auditBefore = acceptedRows()
-        val answers = withGuardHeld(listOf(body, body.deepCopy().put("run_id", newId()))) {}
+        val answers = withGuardHeld(listOf(body, resignWithNewOp(body))) {}
         answers.forEach { (status, answer) -> withClue("both answer 200: $answer") { status shouldBe 200 } }
         val rows = answers.map { it.second["data"]["objects"].single() }
         rows.flatMap { outcomes(it) }.map { it.second }.sorted() shouldBe listOf("added", "unchanged")
@@ -976,7 +989,6 @@ class PromotionStepReceiveIntegrationTest {
         withClue("the all-unchanged step: $answer") { status shouldBe 200 }
         val row = answer["data"]["objects"].single()
         outcomes(row) shouldBe listOf(1 to "unchanged")
-        row["serving_version"].toString() shouldBe "null"
         pointerOf(id) shouldBe ""
         acceptedRows() shouldBe auditBefore + 1
     }
@@ -1003,11 +1015,12 @@ class PromotionStepReceiveIntegrationTest {
                         putObject("written").putNull("catalog").putNull("schema").put("table", "t")
                         putObject("resolved").put("table", "t").putArray("namespace").add("main")
                     }
+                    PromotionEnvelopeV1Helper.signStep(this)
                 }
             val (status, answer) = push(body)
             withClue("the step of ${release.name}: $answer") { status shouldBe 200 }
             withClue("it reached the comparison") {
-                answer["data"]["lake_warnings"].toString() shouldBe """{"compared":true,"total":0,"rows":[]}"""
+                answer["data"]["lake_warnings"] shouldBe mapper.readTree("""{"compared":true,"total":0,"rows":[]}""")
             }
         }
         val audits =
@@ -1017,7 +1030,7 @@ class PromotionStepReceiveIntegrationTest {
         withClue("two accepted audit rows, one per landing step") { audits.size shouldBe 2 }
         audits.zip(listOf(child, parent)).forEach { (audit, release) ->
             withClue("the audit row of ${release.name}: $audit") {
-                audit["objects"].single()["id"].asText() shouldBe release.id
+                audit["objects"].single()["identity"][0].asText() shouldBe release.id
                 audit["lake_compared"].asBoolean() shouldBe true
                 audit["lake_warnings"].asInt() shouldBe 0
             }
@@ -1058,10 +1071,10 @@ class PromotionStepReceiveIntegrationTest {
             withClue("the same step's outcomes: $saved") {
                 saved["data"]?.get("objects")?.map(::outcomes) shouldBe listOf(listOf(1 to "unchanged", 2 to "added", 3 to "added"))
             }
-            withClue("exactly ONE accepted row, with this step's run_id") {
+            withClue("exactly ONE accepted row, with this step's operation_id") {
                 acceptedRows() shouldBe auditBefore + 1
-                jdbc.scalar("SELECT details_json->>'run_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
-                    body["run_id"].asText()
+                jdbc.scalar("SELECT details_json->>'operation_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
+                    body["operation_id"].asText()
             }
         }
     }
@@ -1085,10 +1098,10 @@ class PromotionStepReceiveIntegrationTest {
         seedDraftOnly(draftOnly, "test/r3a24_draft_only", draftHash)
         try {
             val document = inventoryDocument()
-            val rows = document["data"]["stored_releases"]["pipelines"]
+            val rows = document["data"]["families"]["pipeline"]["stored_releases"]
 
-            fun row(id: String) = rows.single { it["id"].asText() == id }
-            // Soft: the older list's clue and the stored-release clues each report.
+            fun row(id: String) = rows.filter { it["identity"][0].asText() == id }.maxBy { it["version"].asInt() }
+            // Soft: the envelope v1 stored-release clues each report.
             assertSoftly { inventoryStates(document, rows, ::row, served, parked, pointerless, draftOnly, draftHash) }
         } finally {
             retireDraft(parked, 2)
@@ -1097,7 +1110,7 @@ class PromotionStepReceiveIntegrationTest {
         withClue("with the drafts retired the check passes: the refusal was theirs") { runStartupCheck() }
     }
 
-    /** A24's clues over one inventory document: the older list, then `stored_releases`, then the startup check. */
+    /** A24's clues over one envelope v1 inventory document: `families.pipeline.stored_releases`, then the startup check. */
     @Suppress("LongParameterList") // the four objects of the case and the draft's hash, each read by its own clue
     private fun inventoryStates(
         document: JsonNode,
@@ -1109,19 +1122,20 @@ class PromotionStepReceiveIntegrationTest {
         draftOnly: String,
         draftHash: String,
     ) {
-        withClue("the older list: the served object alone, at its pointer number") {
-            document["data"]["pipelines"]
-                .filter { it["name"].asText().startsWith("test/r3a24_") }
-                .map { it["name"].asText() to it["current_version"].asInt() } shouldBe listOf("test/r3a24_served" to 2)
-        }
         withClue("a served release") {
-            listOf(row(served)["pointer"].asText(), row(served)["newest_version"].asInt()) shouldBe listOf("release", 2)
+            listOf(row(served)["pointer_state"].asText(), row(served)["current_version"].asInt(), row(served)["version"].asInt()) shouldBe
+                listOf("released", 2, 2)
         }
-        withClue("a draft pointer: T is the newest RELEASE, the word is other") {
-            listOf(row(parked)["pointer"].asText(), row(parked)["newest_version"].asInt()) shouldBe listOf("other", 1)
+        withClue("a draft pointer: newest RELEASE is 1, pointer_state is draft, current_version is null") {
+            row(parked)["pointer_state"].asText() shouldBe "draft"
+            row(parked)["current_version"].isNull shouldBe true
+            row(parked)["version"].asInt() shouldBe 1
         }
-        withClue("a stored object without a pointer") { row(pointerless)["pointer"].asText() shouldBe "none" }
-        withClue("an object with no release has no row") { rows.none { it["id"].asText() == draftOnly } shouldBe true }
+        withClue("a stored object without a pointer") {
+            row(pointerless)["pointer_state"].asText() shouldBe "none"
+            row(pointerless)["current_version"].isNull shouldBe true
+        }
+        withClue("an object with no release has no row") { rows.none { it["identity"][0].asText() == draftOnly } shouldBe true }
         withClue("no draft hash anywhere in the bytes") { document.toString().contains(draftHash) shouldBe false }
         withClue("the startup check refuses the held drafts, by itself") {
             val refusal = shouldThrow<IllegalStateException> { runStartupCheck() }
@@ -1361,12 +1375,12 @@ class PromotionStepReceiveIntegrationTest {
         fun refusals() {
             val noRow = reading.release(1)
             (noRow["pins"] as ArrayNode).apply { remove(indexOfFirst { it["key"].asText() == people }) }
-            assertRow(stepOf(Fam.DASHBOARD, noRow), STEP_MALFORMED, 400, mapOf("reason" to "pins_mismatch", "arm" to "dashboards"))
+            assertRow(stepOf(Fam.DASHBOARD, noRow), STEP_MALFORMED, 400, mapOf("reason" to "pins_mismatch", "family" to "dashboard"))
             assertRow(
                 edited { it.put("key", reading.library["id"].asText()).put("id", reading.library["id"].asText()) },
                 STEP_MALFORMED,
                 400,
-                mapOf("reason" to "pins_mismatch", "arm" to "dashboards"),
+                mapOf("reason" to "pins_mismatch", "family" to "dashboard"),
             )
             assertRefused(edited { it.put("body_hash", NO_SUCH_HASH) }, "template.version.conflict", 409)
         }
@@ -1393,7 +1407,7 @@ class PromotionStepReceiveIntegrationTest {
         versionTables() shouldBe before
 
         val auditBefore = acceptedRows()
-        val answers = withGuardHeld(listOf(step, step.deepCopy().put("run_id", newId()))) {}
+        val answers = withGuardHeld(listOf(step, resignWithNewOp(step))) {}
         answers.forEach { (status, answer) -> withClue("$answer") { status shouldBe 200 } }
         answers.flatMap { outcomes(it.second["data"]["objects"].single()) }.map { it.second }.sorted() shouldBe listOf("added", "unchanged")
         acceptedRows() shouldBe auditBefore + 2
@@ -1442,16 +1456,16 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(84)
-    fun `1234 - a dashboard's lookup in an old shape - no run_id, or a second arm - is refused before any of it is read`() {
+    fun `1234 - a dashboard's lookup in an old shape - no envelope_version, or an unknown field - is refused before any of it is read`() {
         val reading = Reading("test/r1234_shape")
         val step = stepOf(Fam.DASHBOARD, reading.release(1))
         untried {
-            assertRow(step.deepCopy().apply { remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())
+            assertRow(step.deepCopy().apply { remove("envelope_version") }, SENDER_OUTDATED, 409, emptyMap())
             assertRow(
-                step.deepCopy().apply { (this["templates"] as ArrayNode).add(reading.library.deepCopy()) },
-                STEP_MALFORMED,
+                step.deepCopy().apply { putArray("templates").add(reading.library.deepCopy()) },
+                INVALID_PARAM_TYPE,
                 400,
-                mapOf("reason" to "two_arms", "arms" to listOf("templates", "dashboards")),
+                mapOf("reason" to "unknown_key", "path" to "templates"),
             )
         }
     }
@@ -1529,13 +1543,11 @@ class PromotionStepReceiveIntegrationTest {
             imports.forEach {
                 val id = it["id"].asText()
                 val number = it["version"].asInt()
-                // `key` is in the stored import and so in the hash.
                 val imported = (this["imports"] as ArrayNode).addObject()
                 imported
                     .put("id", id)
                     .put("version", number)
                     .put("alias", "lib")
-                    .put("key", "$id@$number")
                 (this["pins"] as ArrayNode).add(templatePin(it))
             }
             put("body_hash", templateHash(this))
@@ -1602,35 +1614,63 @@ class PromotionStepReceiveIntegrationTest {
         }
     }
 
-    /** A level-1 family as this class reads it: its arm, its tables and its native conflict code (§0's table). */
+    /** A level-1 family as this class reads it: its wire key, its tables and its native conflict code. */
     private enum class Fam(
-        val arm: String,
+        val wire: String,
         val table: String,
         val versions: String,
         val fk: String,
         val conflict: String,
     ) {
-        TEMPLATE("templates", "templates", "template_versions", "template_id", "template.version.conflict"),
-        SET("parameter_sets", "parameter_sets", "parameter_set_versions", "parameter_set_id", "parameter.version.conflict"),
-        PIPELINE("pipelines", "pipelines", "pipeline_versions", "pipeline_id", PIPELINE_CONFLICT),
-        CHART("visualizations", "visualizations", "visualization_versions", "visualization_id", "visualization.version.conflict"),
-        DASHBOARD("dashboards", "dashboards", "dashboard_versions", "dashboard_id", "dashboard.version.conflict"),
+        TEMPLATE("template", "templates", "template_versions", "template_id", "template.version.conflict"),
+        SET("parameter_set", "parameter_sets", "parameter_set_versions", "parameter_set_id", "parameter.version.conflict"),
+        PIPELINE("pipeline", "pipelines", "pipeline_versions", "pipeline_id", PIPELINE_CONFLICT),
+        CHART("visualization", "visualizations", "visualization_versions", "visualization_id", "visualization.version.conflict"),
+        DASHBOARD("dashboard", "dashboards", "dashboard_versions", "dashboard_id", "dashboard.version.conflict"),
         ;
 
         /** The column an object's step id names: a template's id IS its name. */
         val key: String get() = if (this == TEMPLATE) "name" else "id"
     }
 
-    /** A step of ONE family's entries, in the order given, with a fresh `run_id`. */
+    /** An envelope v1 step of ONE family's entries, in the order given, with a fresh `operation_id` and signed digests. */
     private fun stepOf(
         fam: Fam,
         vararg entries: ObjectNode,
-    ): ObjectNode =
-        literal(TEMPLATE_FILE).apply {
-            put("run_id", UUID.randomUUID().toString())
-            putArray("templates")
-            putArray(fam.arm).apply { entries.forEach { add(it.deepCopy()) } }
-        }
+        operationId: String = newId(),
+    ): ObjectNode {
+        val wireEntries =
+            entries.map { raw ->
+                val payload = raw.deepCopy()
+                val rawPins = payload.remove("pins")
+                val wirePins =
+                    if (rawPins != null && rawPins.isArray) {
+                        rawPins.map { p ->
+                            PromotionEnvelopeV1Helper.buildPin(
+                                p["family"].asText(),
+                                listOf(p["id"].asText()),
+                                p["version"].asInt(),
+                                p["body_hash"].asText(),
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                PromotionEnvelopeV1Helper.buildEntry(
+                    identity = listOf(payload["id"].asText()),
+                    version = payload["version"].asInt(),
+                    bodyHash = payload["body_hash"].asText(),
+                    payload = payload,
+                    pins = wirePins,
+                )
+            }
+        return PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = fam.wire,
+            entries = wireEntries,
+            operationId = operationId,
+        )
+    }
 
     /**
      * One hand-made release of [fam], its hash recomputed by the family's own code. [id] is ignored for a template (its id
@@ -1754,12 +1794,22 @@ class PromotionStepReceiveIntegrationTest {
     private fun templateHash(entry: ObjectNode): String {
         val repository = bean("co.datapipelines.templates.TemplateRepository")
         val method = repository.javaClass.methods.single { it.name == "computeBodyHash" && it.parameterCount == TEMPLATE_HASH_ARITY }
+        val importsWithKey =
+            mapper.createArrayNode().apply {
+                entry["imports"].forEach { imp ->
+                    val obj = (imp as ObjectNode).deepCopy()
+                    if (!obj.has("key")) {
+                        obj.put("key", "${obj["id"].asText()}@${obj["version"].asInt()}")
+                    }
+                    add(obj)
+                }
+            }
         return method.invoke(
             repository,
             entry["engine"].asText(),
             entry["dialect"].asText(),
             entry["is_library"].asBoolean(),
-            mapper.writeValueAsString(entry["imports"]),
+            mapper.writeValueAsString(importsWithKey),
             entry["body"].asText(),
             null,
             null,
@@ -1902,7 +1952,7 @@ class PromotionStepReceiveIntegrationTest {
         val alpha = stepOf(fam, entryOf(fam, id, "${prefix}_alpha", 1, board = board))
         val beta = stepOf(fam, entryOf(fam, id, "${prefix}_beta", 1, board = board))
         withClue("the two entries carry the same hash") {
-            alpha[fam.arm][0]["body_hash"].asText() shouldBe beta[fam.arm][0]["body_hash"].asText()
+            alpha["entries"][0]["body_hash"].asText() shouldBe beta["entries"][0]["body_hash"].asText()
         }
         val auditBefore = acceptedRows()
         val answers = withGuardHeld(listOf(alpha, beta)) {}
@@ -1920,7 +1970,7 @@ class PromotionStepReceiveIntegrationTest {
             withClue("the pair's accepted audit rows") { acceptedRows() shouldBe auditBefore + 1 }
             val winnerName = listOf("${prefix}_alpha", "${prefix}_beta")[winner]
             jdbc.scalar("SELECT name FROM ${fam.table} WHERE id = '$id'") shouldBe winnerName
-            val (again, resent) = push(listOf(alpha, beta)[winner].deepCopy().put("run_id", newId()))
+            val (again, resent) = push(resignWithNewOp(listOf(alpha, beta)[winner]))
             withClue("the winner's step sent again: $resent") { again shouldBe 200 }
             outcomes(resent["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
         }
@@ -2089,7 +2139,7 @@ class PromotionStepReceiveIntegrationTest {
         val b2 = forgery.b2.copy().apply { if (pinsRowNamesP) pinRow(forgery.e.name).put("id", forgery.p.id) }
         val bBefore = objectRows(forgery.b)
         val eBefore = objectRows(forgery.e.id)
-        assertRow(step(forgery.b1, b2, forgery.p), STEP_MALFORMED, 400, mapOf("reason" to "objects_not_tied", "arm" to "pipelines"))
+        assertRow(step(forgery.b1, b2, forgery.p), STEP_MALFORMED, 400, mapOf("reason" to "objects_not_tied", "family" to "pipeline"))
         stored(forgery.p.id) shouldBe false
         withClue("B and E are byte-equal to before THIS send") {
             objectRows(forgery.b) shouldBe bBefore
@@ -2164,12 +2214,8 @@ class PromotionStepReceiveIntegrationTest {
         return Rel(entry)
     }
 
-    /** A step of hand-made releases in the order given, with a fresh `run_id`. */
-    private fun step(vararg releases: Rel): ObjectNode =
-        literal(PIPELINE_FILE).apply {
-            put("run_id", UUID.randomUUID().toString())
-            putArray("pipelines").apply { releases.forEach { add(it.entry.deepCopy()) } }
-        }
+    /** An envelope v1 step of hand-made pipeline releases in the order given, with a fresh `operation_id`. */
+    private fun step(vararg releases: Rel): ObjectNode = stepOf(Fam.PIPELINE, *releases.map { it.entry }.toTypedArray())
 
     /**
      * The hash of a hand-made entry, by the family's OWN code: the members `readStepEntry` strips removed, the body read by
@@ -2206,7 +2252,7 @@ class PromotionStepReceiveIntegrationTest {
     /** The literal template step, landed once: every hand-made release reads it at 1. */
     private fun ensureTemplate() {
         val stored = jdbc.scalar("SELECT count(*)::text FROM templates WHERE name = '${templateName()}'")
-        if (stored == "0") push(literal(TEMPLATE_FILE)).first shouldBe 200
+        if (stored == "0") push(PromotionEnvelopeV1Helper.fromLegacyStepFixture(TEMPLATE_FILE)).first shouldBe 200
     }
 
     private fun newId(): String = UUID.randomUUID().toString()
@@ -2312,9 +2358,11 @@ class PromotionStepReceiveIntegrationTest {
         return mapper.readTree(response.body())
     }
 
-    /** The pipeline's row of the inventory's `stored_releases`, read through the real route with the server key. */
+    /** The pipeline's newest row of the envelope v1 inventory's `families.pipeline.stored_releases`. */
     private fun inventoryRow(id: String): JsonNode =
-        inventoryDocument()["data"]["stored_releases"]["pipelines"].single { it["id"].asText() == id }
+        inventoryDocument()["data"]["families"]["pipeline"]["stored_releases"]
+            .filter { it["identity"][0].asText() == id }
+            .maxBy { it["version"].asInt() }
 
     private fun adminSession(): String = E2eSession.jwt(JWT_SECRET, ADMIN_ID, ADMIN_EMAIL, workspace = WORKSPACE)
 
@@ -2374,7 +2422,25 @@ class PromotionStepReceiveIntegrationTest {
         return response.statusCode() to mapper.readTree(response.body())
     }
 
-    private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["outcome"].asText() }
+    private fun outcomes(row: JsonNode): List<Pair<Int, String>> =
+        row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
+
+    /** The pipeline's literal file converted to envelope v1, with ONE edit applied (and re-signed when [resign]). */
+    private fun editV1(
+        resign: Boolean = true,
+        change: (ObjectNode) -> Unit,
+    ): ObjectNode =
+        PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE).also {
+            change(it)
+            if (resign) PromotionEnvelopeV1Helper.signStep(it)
+        }
+
+    /** Copies an envelope v1 push with a fresh `operation_id` and re-signs `plan_sha256` and `payload_sha256`. */
+    private fun resignWithNewOp(body: ObjectNode): ObjectNode =
+        body.deepCopy().apply {
+            put("operation_id", newId())
+            PromotionEnvelopeV1Helper.signStep(this)
+        }
 
     // ---- the literal files and their named edits ------------------------------------------------------------
 
@@ -2447,6 +2513,7 @@ class PromotionStepReceiveIntegrationTest {
 
         private const val SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
+        private const val INVALID_PARAM_TYPE = "pipeline.execution.invalid_parameter_type"
         private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
         private const val DEPENDENCY_NOT_RELEASED = "pipeline.release.dependency_not_released"
         private const val ACCEPTED = "auth.promotion.accepted"
@@ -2497,8 +2564,12 @@ class PromotionStepReceiveIntegrationTest {
                 "caller_output",
             )
 
-        /** The six members a row may name (§A); a row's answer carries exactly its own. */
-        private val ROW_MEMBERS = setOf("reason", "arm", "arms", "path", "required", "reported")
+        /** The envelope v1 row-detail members; a row's answer carries exactly its own. */
+        private val ROW_MEMBERS = setOf("reason", "family", "path", "required", "reported")
+
+        /** Stored literal pipeline push from Order 10, reused in Order 11 for exact-replay proof. */
+        @Volatile
+        private var lastLiteralPipelinePush: ObjectNode? = null
 
         /** Each level-1 family's object table and version table (A12, A26: every family's rows compared). */
         private val VERSION_TABLES =

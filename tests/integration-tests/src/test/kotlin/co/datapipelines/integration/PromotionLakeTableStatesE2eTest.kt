@@ -683,34 +683,36 @@ class PromotionLakeTableStatesE2eTest {
 
     private fun pipelineId(name: String): String = sourceJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
 
-    /** The step the runner would send for [name] (`LakeReferenceIndexE2eTest.pipelineStep`'s way): the export, one pin per template. */
+    /** The envelope v1 step the runner would send for [name]: the export, one pin per template. */
     private fun pipelineStep(name: String): ObjectNode {
         val (status, body) = rest("GET", "/api/v1/pipelines/${pipelineId(name)}/export")
         withClue("the export must answer: $body") { status shouldBe 200 }
         val exported = body.path("data")
-        val pins = mapper.createArrayNode()
-        exported.path("templates").forEach { template ->
-            pins
-                .addObject()
-                .put("family", "template")
-                .put("key", template.path("id").asText())
-                .put("version", template.path("version").asInt())
-                .put("id", template.path("id").asText())
-                .put("body_hash", template.path("body_hash").asText())
-        }
+        val wirePins =
+            exported.path("templates").map { template ->
+                PromotionEnvelopeV1Helper.buildPin(
+                    "template",
+                    listOf(template.path("id").asText()),
+                    template.path("version").asInt(),
+                    template.path("body_hash").asText(),
+                )
+            }
         val entry = exported.path("pipeline").deepCopy<ObjectNode>()
         listOf("status", "owner", "created_at", "updated_at", "current_version", "draft").forEach { entry.remove(it) }
-        entry.set<JsonNode>("pins", pins)
-        val step =
-            mapper
-                .createObjectNode()
-                .put("source_env", "lk-src")
-                .put("key_fingerprint", "e2e-fingerprint")
-                .put("workspace", WORKSPACE)
-                .put("run_id", UUID.randomUUID().toString())
-        STEP_ARMS.forEach { step.putArray(it) }
-        (step.get("pipelines") as ArrayNode).add(entry)
-        return step
+        val wireEntry =
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(entry.path("id").asText()),
+                version = entry.path("version").asInt(),
+                bodyHash = entry.path("body_hash").asText(),
+                payload = entry,
+                pins = wirePins,
+            )
+        return PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = "pipeline",
+            entries = listOf(wireEntry),
+            sourceEnv = "lk-src",
+        )
     }
 
     private fun pushStep(body: JsonNode): Pair<Int, JsonNode> {

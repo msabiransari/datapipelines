@@ -214,13 +214,12 @@ class PromotionFamilyCompletenessTest {
             .message shouldContain "not a registered family"
 
         val target =
-            TargetInventoryProjection(
+            PromotionIdentities.fromProjection(
                 deployment = "uat",
                 authoringEnabled = false,
                 workspace = "acme",
-                promotionSteps = PromotionWire.PROMOTION_STEPS,
                 datasources = emptyList(),
-                storedByFamily = emptyMap(),
+                byFamily = emptyMap(),
                 supportedFamilies = registry.portableKeys.toSet(),
             )
         val input =

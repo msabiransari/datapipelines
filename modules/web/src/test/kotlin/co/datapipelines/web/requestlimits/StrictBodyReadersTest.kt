@@ -193,109 +193,83 @@ class StrictBodyReadersTest {
         }
     }
 
-    /** The batch is a cross-version wire: an unknown key stays tolerated (`ignoreUnknown` on the class). */
+    /** Envelope v1 push is closed-field: an unknown top-level key is refused with 400 unknown_key. */
     @Test
-    fun `the promotion batch still tolerates an unknown key`() {
-        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
+    fun `the promotion push refuses an unknown top-level key`() {
+        val reply = refused(PUSH, """{$PUSH_HEAD,"from_the_future":1}""")
 
-        val result =
-            mvc
-                .perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content("""{$PUSH_HEAD,"from_the_future":1}"""))
-                .andReturn()
-
-        result.response.status shouldBe 200
-        verify(exactly = 1) { receiveService.apply(any(), any()) }
+        reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+        reply.at("/error/details/reason").asText() shouldBe "unknown_key"
+        reply.at("/error/details/path").asText() shouldBe "from_the_future"
     }
 
-    /**
-     * #1153 — an older sender's `bindings` and `grants` on an endpoint entry are never refused as a wrong type, whatever
-     * their content. level 2: the `endpoints` arm is read the way the five arms are (one JSON node per entry), so the
-     * members reach the receiver's step check, which reads only the level-2 members and stores nothing of the others.
-     */
+    /** Envelope v1 rejects legacy push bodies without envelope_version with 409 sender_outdated. */
     @Test
-    fun `an older sender's key members on an endpoint entry are dropped whatever they hold`() {
-        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
-
+    fun `a legacy push body without envelope_version is refused sender_outdated`() {
         val result =
             mvc
                 .perform(
                     post(PUSH)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""{$PUSH_HEAD,"endpoints":[{"path":"/a","pipeline":"p","bindings":[1,true,"k"],"grants":[7]}]}"""),
+                        .content("""{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID"}"""),
                 ).andReturn()
 
-        result.response.status shouldBe 200
-        verify(exactly = 1) {
-            receiveService.apply(
-                match {
-                    it.endpoints
-                        .single()
-                        .path("path")
-                        .asText() == "/a" && it.endpoints
-                        .single()
-                        .path("pipeline")
-                        .asText() == "p"
-                },
-                any(),
-            )
-        }
+        result.response.status shouldBe 409
+        JSON.readTree(result.response.contentAsString).at("/error/code").asText() shouldBe
+            PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED
     }
 
-    /**
-     * The coercion half still applies to the batch, an unknown key beside the bad value changing nothing. level 2: on a
-     * declared string of the batch itself, since an entry of any arm is a JSON node the step check reads.
-     */
+    /** Coercion still fails on declared strings of the envelope v1 push object. */
     @Test
-    fun `the promotion batch refuses a number where a string is declared even beside an unknown key`() {
+    fun `the promotion push refuses a number where a string is declared`() {
         val head = PUSH_HEAD.replace(""""workspace":"w"""", """"workspace":$SENTINEL""")
-        val reply = refused(PUSH, """{$head,"from_the_future":1,"endpoints":[{"path":"/a","pipeline":"p"}]}""")
+        val reply = refused(PUSH, """{$head}""")
 
         reply.at("/error/details/reason").asText() shouldBe "wrong_type"
         reply.at("/error/details/path").asText() shouldBe "workspace"
     }
 
-    /**
-     * #523 — `run_id` is declared a string: a number, a boolean, an array or an object there is refused at the binder with
-     * its path, never coerced to text and never handed to the receiver (whose own check, `run_id_invalid`, judges only a
-     * string's form).
-     */
+    /** `operation_id` is declared a string: non-string JSON types are refused at the binder with their path. */
     @Test
-    fun `the promotion step refuses a run_id of any JSON type but a string, with its path`() {
+    fun `the promotion step refuses an operation_id of any JSON type but a string, with its path`() {
         listOf(SENTINEL.toString(), "true", "[\"$RUN_ID\"]", "{\"id\":\"$RUN_ID\"}").forEach { value ->
-            withClue("run_id = $value") {
-                val reply = refused(PUSH, """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":$value}""")
+            withClue("operation_id = $value") {
+                val head = PUSH_HEAD.replace(""""operation_id":"$RUN_ID"""", """"operation_id":$value""")
+                val reply = refused(PUSH, """{$head}""")
 
                 reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
                 reply.at("/error/details/reason").asText() shouldBe "wrong_type"
-                reply.at("/error/details/path").asText() shouldBe "run_id"
+                reply.at("/error/details/path").asText() shouldBe "operation_id"
                 reply.at("/error/details/expected").asText() shouldBe "a string"
             }
         }
     }
 
-    /** #523 — the binder hands a string `run_id` through as it is; its form is the receiver's row 4. */
+    /** A valid envelope v1 push binds and hands `operation_id` to `receiveService.applyPush` unchanged. */
     @Test
-    fun `the promotion step binds a string run_id and hands it to the receiver unchanged`() {
-        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
+    fun `the promotion step binds a string operation_id and hands it to the receiver unchanged`() {
+        every { receiveService.applyPush(any(), any()) } returns JSON.createObjectNode()
 
         val result = mvc.perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content("""{$PUSH_HEAD}""")).andReturn()
 
         result.response.status shouldBe 200
-        verify(exactly = 1) { receiveService.apply(match { it.runId == RUN_ID }, any()) }
+        verify(exactly = 1) { receiveService.applyPush(match { it.operationId == RUN_ID }, any()) }
     }
 
     /** #791 — a `lake_references` row binds strictly for types: a string where the integer `version` is declared refuses. */
     @Test
-    fun `the promotion batch refuses a lake reference row whose version is a string`() {
-        val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":"3",""")}]}""")
+    fun `the promotion push refuses a lake reference row whose version is a string`() {
+        val head = PUSH_HEAD.replace(""""lake_references":[]""", """"lake_references":[${lakeRow(""""version":"3",""")}]""")
+        val reply = refused(PUSH, """{$head}""")
 
         reply.at("/error/details/reason").asText() shouldBe "wrong_type"
         reply.at("/error/details/path").asText() shouldBe "lake_references[0].version"
     }
 
     @Test
-    fun `the promotion batch refuses null entries in the lake reference array`() {
-        val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[null]}""")
+    fun `the promotion push refuses null entries in the lake reference array`() {
+        val head = PUSH_HEAD.replace(""""lake_references":[]""", """"lake_references":[null]""")
+        val reply = refused(PUSH, """{$head}""")
 
         reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
         reply.at("/error/details/reason").asText() shouldBe "missing"
@@ -303,25 +277,30 @@ class StrictBodyReadersTest {
     }
 
     @Test
-    fun `the promotion batch refuses absent and null lake reference versions`() {
+    fun `the promotion push refuses absent and null lake reference versions`() {
         listOf("", """"version":null,""").forEach { version ->
-            val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[${lakeRow(version)}]}""")
+            val head = PUSH_HEAD.replace(""""lake_references":[]""", """"lake_references":[${lakeRow(version)}]""")
+            val reply = refused(PUSH, """{$head}""")
 
             reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
             reply.at("/error/details/path").asText() shouldBe "lake_references[0].version"
         }
     }
 
-    /** #791 — the row type is a cross-version wire too: one unknown member inside a row is tolerated. */
+    /** #791 — a lake reference row tolerates an unknown member on `LakeReference`. */
     @Test
-    fun `the promotion batch tolerates an unknown member inside a lake reference row`() {
-        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
+    fun `the promotion push tolerates an unknown member inside a lake reference row`() {
+        every { receiveService.applyPush(any(), any()) } returns JSON.createObjectNode()
 
-        val body = """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":3,"from_the_future":1,""")}]}"""
-        val result = mvc.perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content(body)).andReturn()
+        val head =
+            PUSH_HEAD.replace(
+                """"lake_references":[]""",
+                """"lake_references":[${lakeRow(""""version":3,"from_the_future":1,""")}]""",
+            )
+        val result = mvc.perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content("""{$head}""")).andReturn()
 
         result.response.status shouldBe 200
-        verify(exactly = 1) { receiveService.apply(any(), any()) }
+        verify(exactly = 1) { receiveService.applyPush(any(), any()) }
     }
 
     /**
@@ -446,11 +425,15 @@ class StrictBodyReadersTest {
                 DASHBOARD_BINDINGS to ("""{"api_key_id":"dpk_1"}""" to "name_prefix"),
             )
 
-        /** A canonical run id: since #523 every step carries one, so the batch cases carry one too. */
+        /** A canonical operation id and zero digest for envelope v1 strict-binding checks. */
         const val RUN_ID = "0b6f8a52-3c1d-4e7a-9f20-5d4c3b2a1908"
+        const val ZERO_SHA = "0000000000000000000000000000000000000000000000000000000000000000"
 
-        /** The three required keys of a well-typed batch and the step's `run_id`, without the braces. */
-        const val PUSH_HEAD = """"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID""""
+        /** Complete envelope v1 push fields without braces. */
+        const val PUSH_HEAD =
+            """"envelope_version":1,"workspace":"w","source_env":"s","operation_id":"$RUN_ID","step_id":1,""" +
+                """"plan_sha256":"$ZERO_SHA","family":"pipeline","format_version":1,"entries":[],"lake_references":[],""" +
+                """"stage_required":false,"payload_sha256":"$ZERO_SHA""""
 
         val JSON = ObjectMapper()
 
@@ -472,12 +455,10 @@ class StrictBodyReadersTest {
                 StringCase(DASHBOARD_BINDINGS, "name_prefix", """{"name_prefix":%s,"api_key_id":"dpk_1"}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_name", """{"name_prefix":"a","api_key_name":%s}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_id", """{"name_prefix":"a","api_key_id":%s}"""),
-                StringCase(PUSH, "source_env", """{"source_env":%s,"key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID"}"""),
-                StringCase(PUSH, "key_fingerprint", """{"source_env":"s","key_fingerprint":%s,"workspace":"w","run_id":"$RUN_ID"}"""),
-                StringCase(PUSH, "workspace", """{"source_env":"s","key_fingerprint":"f","workspace":%s,"run_id":"$RUN_ID"}"""),
-                // Level 2: an `endpoints` entry is one JSON node, as an entry of the five arms is; a number at its `path`
-                // is the step check's row 8 (`PromotionReceiveStepShapeTest`), not the binder's.
-                StringCase(PUSH, "run_id", """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":%s}"""),
+                StringCase(PUSH, "source_env", """{${PUSH_HEAD.replace(""""source_env":"s"""", """"source_env":%s""")}}"""),
+                StringCase(PUSH, "workspace", """{${PUSH_HEAD.replace(""""workspace":"w"""", """"workspace":%s""")}}"""),
+                StringCase(PUSH, "operation_id", """{${PUSH_HEAD.replace(""""operation_id":"$RUN_ID"""", """"operation_id":%s""")}}"""),
+                StringCase(PUSH, "family", """{${PUSH_HEAD.replace(""""family":"pipeline"""", """"family":%s""")}}"""),
                 // #792 — the lake question: a cross-version wire (no unknown-key case), every declared string strict.
                 StringCase(LAKE_TABLE_STATES, "workspace", """{"workspace":%s,"rows":[]}"""),
                 StringCase(LAKE_TABLE_STATES, "rows[0].datasource", lakeRows(""""datasource":%s,"written":{"table":"t"}""")),

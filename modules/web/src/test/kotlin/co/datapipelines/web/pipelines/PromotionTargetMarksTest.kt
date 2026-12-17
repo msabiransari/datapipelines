@@ -238,60 +238,48 @@ class PromotionTargetMarksTest {
         requests.get() shouldBe 1
     }
 
-    // ---- D3: an older target ----
+    // ---- D3: an older or unsupported target ----
 
     @Test
-    fun `case 8a - D3 promotion_steps removed`() = assertOlderTarget { it.remove("promotion_steps") }
+    fun `case 8a - D3 envelope_version removed`() = assertOlderTarget { it.remove("envelope_version") }
 
     @Test
-    fun `case 8b - D3 promotion_steps null`() = assertOlderTarget { it.putNull("promotion_steps") }
+    fun `case 8b - D3 envelope_version null`() = assertOlderTarget { it.putNull("envelope_version") }
 
     @Test
-    fun `case 8c - D3 promotion_steps 0`() = assertOlderTarget { it.put("promotion_steps", 0) }
+    fun `case 8c - D3 envelope_version 0`() = assertOlderTarget { it.put("envelope_version", 0) }
 
     @Test
-    fun `case 8d - D3 promotion_steps -1`() = assertOlderTarget { it.put("promotion_steps", -1) }
+    fun `case 8d - D3 envelope_version -1`() = assertOlderTarget { it.put("envelope_version", -1) }
 
-    // ---- D4: steps 1 or more without its lists ----
-
-    @Test
-    fun `case 9a - D4 steps 1 with stored_releases removed`() =
-        assertAllUnknown(OK to envelope(level1().apply { remove("stored_releases") }))
+    // ---- D4: envelope v1 without its families ----
 
     @Test
-    fun `case 9b - D4 steps 1 with its pipelines list removed`() =
-        assertAllUnknown(OK to envelope(level1().apply { stored().remove("pipelines") }))
+    fun `case 9a - D4 envelope v1 with families removed`() =
+        assertAllUnknown(OK to envelope(document().apply { remove("families") }))
 
     @Test
-    fun `case 9c - D4 steps 1 with its templates list null`() =
-        assertAllUnknown(OK to envelope(level1().apply { stored().putNull("templates") }))
-
-    @Test
-    fun `case 9d - D4 steps 1, pipelines list removed and a top-level member NAMED stored_releases-dot-pipelines added`() =
-        assertAllUnknown(
-            OK to
-                envelope(
-                    level1().apply {
-                        stored().remove("pipelines")
-                        putArray("stored_releases.pipelines")
-                    },
-                ),
-        )
-
-    // ---- D5, D6, D6a ----
-
-    @Test
-    fun `case 10 - D5 steps 1 complete - the pipeline by its row, the API unknown, the datasources by the list`() {
-        respond = { _, _ -> OK to envelope(level1()) }
-        assertTriple(authorMarks(), TargetMark(TargetState.SAME, OWN), UNKNOWN, PRESENT, ABSENT)
+    fun `case 9b - D4 envelope v1 with pipeline family removed`() {
+        respond = { _, _ -> OK to envelope(document().apply { families().remove("pipeline") }) }
+        val marks = authorMarks()
+        marks.markOf(PIPELINE) shouldBe UNKNOWN
+        marks.markOf(API) shouldBe TargetMark(TargetState.SAME, OWN)
     }
 
     @Test
-    fun `case 11a - D6 steps 2 with endpoints removed - all unknown`() =
-        assertAllUnknown(OK to envelope(document().apply { stored().remove("endpoints") }))
+    fun `case 9c - D4 envelope v1 with template family null`() =
+        assertAllUnknown(OK to envelope(document().apply { families().putNull("template") }))
 
     @Test
-    fun `case 11b - D6a steps 2 complete - the API by its row`() {
+    fun `case 9d - D4 envelope v1 with api_endpoint omitted - pipeline by row, api unknown, datasources by list`() {
+        respond = { _, _ -> OK to envelope(document().apply { families().remove("api_endpoint") }) }
+        assertTriple(authorMarks(), TargetMark(TargetState.SAME, OWN), UNKNOWN, PRESENT, ABSENT)
+    }
+
+    // ---- D5, D6 ----
+
+    @Test
+    fun `case 11b - D6a envelope v1 complete - pipeline and API by their rows`() {
         assertTriple(authorMarks(), TargetMark(TargetState.SAME, OWN), TargetMark(TargetState.SAME, OWN), PRESENT, ABSENT)
     }
 
@@ -337,31 +325,35 @@ class PromotionTargetMarksTest {
         assertKeyUnknown(listOf(pipelineRow(), pipelineRow(), otherRow()))
 
     @Test
-    fun `case 13b - R-c one pipeline id in two rows with different numbers - that pipeline unknown, another keeps its mark`() =
-        assertKeyUnknown(listOf(pipelineRow(), pipelineRow(newest = OWN + 1), otherRow()))
-
-    @Test
-    fun `case 13c - R-d newest_version 0 - that pipeline unknown, the other keys by their rows (the base's decode admits it)`() =
-        assertKeyUnknown(listOf(pipelineRow(newest = 0), otherRow()))
-
-    @Test
-    fun `case 13d - R-d a blank newest_hash - that pipeline unknown, the other keys by their rows (decode admits it)`() =
-        assertKeyUnknown(listOf(pipelineRow(hash = ""), otherRow()))
-
-    @Test
-    fun `case 13e-1 - R-e pipelines holding a valid row and a JSON null - every pipeline unknown, nothing thrown`() {
-        respond =
-            { _, _ ->
-                OK to
-                    envelope(
-                        document(pipelines = listOf(pipelineRow(), otherRow())).apply { (stored()["pipelines"] as ArrayNode).addNull() },
-                    )
-            }
-        assertFamilyUnknown(authorMarks())
+    fun `case 13b - R-c one pipeline id in two rows with different versions - highest version wins`() {
+        respond = { _, _ -> OK to envelope(document(pipelines = listOf(pipelineRow(newest = OWN), pipelineRow(newest = OWN + 1), otherRow()))) }
+        val marks = authorMarks()
+        marks.markOf(PIPELINE) shouldBe TargetMark(TargetState.AHEAD, OWN + 1)
+        marks.markOf(OTHER_PIPELINE) shouldBe TargetMark(TargetState.SAME, OWN)
     }
 
     @Test
-    fun `case 13e-2 - R-e pipelines holding a valid row and a row whose id is blank - every pipeline unknown`() {
+    fun `case 13c - R-d version 0 - that pipeline unknown, the other keys by their rows`() =
+        assertKeyUnknown(listOf(pipelineRow(newest = 0), otherRow()))
+
+    @Test
+    fun `case 13d - R-d a blank body_hash - that pipeline unknown, the other keys by their rows`() =
+        assertKeyUnknown(listOf(pipelineRow(hash = ""), otherRow()))
+
+    @Test
+    fun `case 13e-1 - R-e pipelines holding a valid row and a JSON null - all unknown, nothing thrown`() {
+        assertAllUnknown(
+            OK to
+                envelope(
+                    document(pipelines = listOf(pipelineRow(), otherRow())).apply {
+                        (families()["pipeline"]["stored_releases"] as ArrayNode).addNull()
+                    },
+                ),
+        )
+    }
+
+    @Test
+    fun `case 13e-2 - R-e pipelines holding a valid row and a row whose identity is blank - every pipeline unknown`() {
         respond = { _, _ -> OK to envelope(document(pipelines = listOf(pipelineRow(), otherRow(), pipelineRow(id = "")))) }
         assertFamilyUnknown(authorMarks())
     }
@@ -420,37 +412,32 @@ class PromotionTargetMarksTest {
     // ---- the decision function alone: a Present the test builds (the witnesses of P21 and P22) ----
 
     @Test
-    fun `case 18a - D4 on a built value - an EMPTY pipelines list with no evidence that it was sent is unknown`() {
-        val present = built(pipelines = emptyList(), releaseLists = FIVE_LISTS - "pipelines")
+    fun `case 18a - D4 on a built value - an EMPTY pipeline list with no evidence that it was sent is unknown`() {
+        val present = built(pipelines = emptyList(), releaseLists = FAMILY_KEYS - "pipeline")
         targetMarksOf(present, WS).markOf(PIPELINE) shouldBe UNKNOWN
     }
 
     @Test
-    fun `case 18b - R-b on a built value - a SENT empty pipelines list is absent`() {
-        val present = built(pipelines = emptyList(), releaseLists = FIVE_LISTS)
+    fun `case 18b - R-b on a built value - a SENT empty pipeline list is absent`() {
+        val present = built(pipelines = emptyList(), releaseLists = FAMILY_KEYS)
         targetMarksOf(present, WS).markOf(PIPELINE) shouldBe ABSENT
     }
 
     @Test
     fun `case 19a - R-e on a built value - a second row whose id is blank makes the pipeline with the valid row unknown`() {
-        val present = built(pipelines = listOf(pipelineRow(), pipelineRow(id = "")), releaseLists = FIVE_LISTS)
+        val present = built(pipelines = listOf(pipelineRow(), pipelineRow(id = "")), releaseLists = FAMILY_KEYS)
         targetMarksOf(present, WS).markOf(PIPELINE) shouldBe UNKNOWN
     }
 
     @Test
     fun `case 19b - the control - without that row the pipeline is same`() {
-        val present = built(pipelines = listOf(pipelineRow()), releaseLists = FIVE_LISTS)
+        val present = built(pipelines = listOf(pipelineRow()), releaseLists = FAMILY_KEYS)
         targetMarksOf(present, WS).markOf(PIPELINE) shouldBe TargetMark(TargetState.SAME, OWN)
     }
 
-    /**
-     * #1167 — the mark source's OWN workspace test, with no client in front: after #1167 a real client never hands a
-     * crossed document on, so 6b passes through the client's refusal; this case hands [targetMarksOf] a `Present` for a
-     * FOREIGN workspace, both presence sets complete — 19b's value, renamed. Witness of plant P15 (#888's P13 replayed).
-     */
     @Test
     fun `case 6d - a Present for another workspace, with no client in front, marks every node unknown`() {
-        val own = built(pipelines = listOf(pipelineRow()), releaseLists = FIVE_LISTS)
+        val own = built(pipelines = listOf(pipelineRow()), releaseLists = FAMILY_KEYS)
         val foreign = own.copy(inventory = own.inventory.copy(workspace = OTHER_WS))
         val marks = targetMarksOf(foreign, WS)
 
@@ -483,7 +470,7 @@ class PromotionTargetMarksTest {
 
     private fun assertOlderTarget(edit: (ObjectNode) -> Unit) {
         respond = { _, _ -> OK to envelope(document().apply(edit)) }
-        assertTriple(authorMarks(), UNKNOWN, UNKNOWN, PRESENT, ABSENT)
+        assertTriple(authorMarks(), UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN)
     }
 
     private fun assertKeyUnknown(rows: List<PromotionWire.StoredRelease>) {
@@ -561,38 +548,35 @@ class PromotionTargetMarksTest {
         return "http://127.0.0.1:${started.address.port}"
     }
 
-    /** A VALID level-[level] inventory of [workspace]: the product's type through the product's mapper. */
+    /** A VALID envelope v1 inventory of [workspace]: the product's type through the product's mapper. */
     @Suppress("LongParameterList") // one parameter per list a case varies
     private fun document(
-        level: Int = PromotionWire.API_PROMOTION_STEPS,
         workspace: String = WS,
         pipelines: List<PromotionWire.StoredRelease> = listOf(pipelineRow(), otherRow()),
         templates: List<PromotionWire.StoredRelease> = emptyList(),
-        endpoints: List<PromotionWire.StoredEndpointRelease> = listOf(endpointRow("GET", newest = OWN)),
+        endpoints: List<PromotionWire.StoredRelease> = listOf(endpointRow("GET", newest = OWN)),
         datasources: List<String> = listOf(LISTED_NAME),
     ): ObjectNode =
         MAPPER.valueToTree(
             PromotionWire.Inventory(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                 deployment = "uat",
                 authoringEnabled = false,
                 workspace = workspace,
                 datasources = datasources,
-                promotionSteps = level,
-                storedReleases =
-                    PromotionWire.StoredReleases(
-                        templates = templates,
-                        parameterSets = emptyList(),
-                        pipelines = pipelines,
-                        visualizations = emptyList(),
-                        dashboards = emptyList(),
-                        endpoints = endpoints.takeIf { level >= PromotionWire.API_PROMOTION_STEPS },
+                families =
+                    linkedMapOf(
+                        "template" to PromotionWire.FamilyInventory(storedReleases = templates),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to PromotionWire.FamilyInventory(storedReleases = pipelines),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                        "api_endpoint" to PromotionWire.FamilyInventory(storedReleases = endpoints),
                     ),
             ),
         )
 
-    private fun level1() = document(level = 1)
-
-    private fun ObjectNode.stored(): ObjectNode = get("stored_releases") as ObjectNode
+    private fun ObjectNode.families(): ObjectNode = get("families") as ObjectNode
 
     private fun envelope(data: ObjectNode): String =
         MAPPER.writeValueAsString(
@@ -603,20 +587,28 @@ class PromotionTargetMarksTest {
                 .set<ObjectNode>("data", data),
         )
 
-    /** A `Present` the TEST builds: level 1, every list there, the [pipelines] list as given, `sentMembers` complete. */
+    /** A `Present` the TEST builds: envelope v1, every family there, the [pipelines] list as given, `sentMembers` complete. */
     private fun built(
         pipelines: List<PromotionWire.StoredRelease>,
         releaseLists: Set<String>,
     ) = PromotionTargetClient.CachedInventory.Present(
         PromotionWire.Inventory(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
             deployment = "uat",
             authoringEnabled = false,
             workspace = WS,
             datasources = listOf(LISTED_NAME),
-            promotionSteps = 1,
-            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), pipelines, emptyList(), emptyList()),
+            families =
+                linkedMapOf(
+                    "template" to PromotionWire.FamilyInventory(),
+                    "parameter_set" to PromotionWire.FamilyInventory(),
+                    "pipeline" to PromotionWire.FamilyInventory(storedReleases = pipelines),
+                    "visualization" to PromotionWire.FamilyInventory(),
+                    "dashboard" to PromotionWire.FamilyInventory(),
+                    "api_endpoint" to PromotionWire.FamilyInventory(),
+                ),
         ),
-        sentMembers = setOf("datasources", "promotion_steps", "stored_releases"),
+        sentMembers = setOf("envelope_version", "datasources", "families"),
         sentReleaseLists = releaseLists,
     )
 
@@ -656,7 +648,7 @@ class PromotionTargetMarksTest {
         const val TEMPLATE_NAME = "acme/q.sql"
         const val API_PATH = "/acme/orders/{region}"
         const val LISTED_NAME = "D"
-        val FIVE_LISTS = setOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
+        val FAMILY_KEYS = setOf("template", "parameter_set", "pipeline", "visualization", "dashboard", "api_endpoint")
         val MAPPER = PipelineJson.objectMapper()
 
         val UNKNOWN = TargetMark(TargetState.UNKNOWN, null)
@@ -676,17 +668,55 @@ class PromotionTargetMarksTest {
             name: String = "acme/orders",
             newest: Int = OWN,
             hash: String = HASH,
-        ) = PromotionWire.StoredRelease(id, name, newest, hash, "release", newest)
+        ) = PromotionWire.StoredRelease(
+            identity = listOf(id),
+            name = name,
+            version = newest,
+            bodyHash = hash,
+            formatVersion = 1,
+            visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+            currentVersion = newest,
+            pointerState = PromotionWire.POINTER_RELEASED,
+        )
 
-        fun otherRow() = PromotionWire.StoredRelease(OTHER_ID, "acme/other", OWN, HASH, "release", OWN)
+        fun otherRow() =
+            PromotionWire.StoredRelease(
+                identity = listOf(OTHER_ID),
+                name = "acme/other",
+                version = OWN,
+                bodyHash = HASH,
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = OWN,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
 
-        fun templateRow(id: String = TEMPLATE_NAME) = PromotionWire.StoredRelease(id, TEMPLATE_NAME, OWN, HASH, "release", OWN)
+        fun templateRow(id: String = TEMPLATE_NAME) =
+            PromotionWire.StoredRelease(
+                identity = listOf(id),
+                name = TEMPLATE_NAME,
+                version = OWN,
+                bodyHash = HASH,
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = OWN,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
 
         fun endpointRow(
             method: String,
             path: String = API_PATH,
             newest: Int,
-        ) = PromotionWire.StoredEndpointRelease(path, method, newest, HASH, "release", newest)
+        ) = PromotionWire.StoredRelease(
+            identity = listOf(path, method),
+            name = path,
+            version = newest,
+            bodyHash = HASH,
+            formatVersion = 1,
+            visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+            currentVersion = newest,
+            pointerState = PromotionWire.POINTER_RELEASED,
+        )
 
         fun apiNode(name: String): Node = releasedNode(FamilyKey.API_ENDPOINT, UUID.nameUUIDFromBytes(name.toByteArray()).toString(), name)
 

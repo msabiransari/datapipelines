@@ -48,20 +48,20 @@ class PromotionInventoryServiceTest {
     private val visualizations = mockk<co.datapipelines.visualization.VisualizationService>(relaxed = true)
     private val dashboards = mockk<co.datapipelines.visualization.DashboardService>(relaxed = true)
 
-    // #523 — the five grouped stored-release reads behind `stored_releases`.
     private val storedReleases =
-        mockk<PromotionStoredReleases> { every { projection(any()) } returns PromotionStoredReleases.Projection.EMPTY }
+        mockk<PromotionStoredReleases> {
+            every { registry } returns
+                co.datapipelines.application.promotion.BuiltInPromotableFamilies
+                    .readOnlyRegistry(pipelines, templates, parameterSets, mockk(), mockk(), mockk())
+            every { stagedVersions } returns null
+            PromotionFamilies.ALL.forEach { fam -> every { inventoryReleases(any(), fam) } returns emptyList() }
+        }
     private val service =
         PromotionInventoryService(
             workspaces = workspaces,
-            pipelines = pipelines,
-            templates = templates,
             datasources = datasources,
             deploymentName = "prod",
             authoringEnabled = false,
-            parameterSets = parameterSets,
-            visualizations = visualizations,
-            dashboards = dashboards,
             storedReleases = storedReleases,
         )
 
@@ -78,146 +78,102 @@ class PromotionInventoryServiceTest {
             createdAt = Instant.EPOCH,
         )
 
-    private fun pipelineRecord(name: String) =
-        PipelineRecord(
-            id = UUID.randomUUID(),
-            name = name,
-            displayName = name,
-            description = "",
-            ownerId = UUID.randomUUID(),
-            currentVersion = 3,
-            createdAt = Instant.EPOCH,
-            updatedAt = Instant.EPOCH,
-        )
-
-    private fun detail(hash: String) =
-        PipelineVersionDetail(
-            pipelineId = UUID.randomUUID(),
-            version = 3,
-            status = PipelineVersionStatus.RELEASED,
-            bodyHash = hash,
-            createdAt = Instant.EPOCH,
-            createdBy = UUID.randomUUID(),
-        )
-
-    private fun template(
-        name: String,
-        version: Int,
-        hash: String,
-    ) = Template(
-        id = name,
-        version = version,
-        dialect = Dialect.POSTGRES,
-        displayName = name,
-        description = "",
-        body = "",
-        bodyHash = hash,
-        createdAt = Instant.EPOCH,
-        createdBy = UUID.randomUUID(),
-    )
-
     @Test
-    fun `one read carries the delta input - triples, datasource names, posture`() {
+    fun `one read carries envelope v1 posture, sorted datasources, and all registered portable families`() {
         every { workspaces.findByName("acme") } returns workspace()
-        every { pipelines.findAll(workspaceId) } returns listOf(pipelineRecord("zeta"), pipelineRecord("alpha"))
-        every { pipelines.findCurrentVersionDetail(workspaceId, any()) } returns detail("hash-of-current")
-        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns
-            listOf(template("t_a", 2, "th1"))
-        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns
-            listOf(ds("pg2"), ds("pg1"))
+        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns listOf(ds("pg2"), ds("pg1"))
+        val p1 =
+            PromotionWire.StoredRelease(
+                identity = listOf("id-a"),
+                name = "alpha",
+                version = 3,
+                bodyHash = "hash-of-current",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = 3,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
+        every { storedReleases.inventoryReleases(workspaceId, co.datapipelines.dependencies.FamilyKey.PIPELINE) } returns listOf(p1)
 
         val inventory = service.inventoryOf("acme")
 
+        inventory.envelopeVersion shouldBe PromotionWire.ENVELOPE_VERSION
         inventory.deployment shouldBe "prod"
         inventory.authoringEnabled shouldBe false
         inventory.workspace shouldBe "acme"
-        // Sorted by name — the sender's diff must be stable across calls.
-        inventory.pipelines.map { it.name } shouldBe listOf("alpha", "zeta")
-        inventory.pipelines.first().currentVersion shouldBe 3
-        inventory.pipelines.first().bodyHash shouldBe "hash-of-current"
-        inventory.templates.map { it.name } shouldBe listOf("t_a")
         inventory.datasources shouldBe listOf("pg1", "pg2")
-    }
-
-    /**
-     * #792 §A.1 — the real service's output for the frozen fixture: its members are exactly the base's
-     * (`inventory-before-792.json`'s top-level keys) and `lake_table_states`, whose value is the JSON boolean `true`.
-     */
-    @Test
-    fun `the answer's members are the base's and lake_table_states, which is true`() {
-        val mapper =
-            co.datapipelines.pipeline.PipelineJson
-                .objectMapper()
-        val base =
-            mapper
-                .readTree(InventoryBefore792.frozenFile())
-                .fieldNames()
-                .asSequence()
-                .toSet()
-
-        val current = mapper.readTree(InventoryBefore792.bytes())
-
-        current.fieldNames().asSequence().toSet() shouldBe base + "lake_table_states"
-        current["lake_table_states"].isBoolean shouldBe true
-        current["lake_table_states"].booleanValue() shouldBe true
+        inventory.lakeTableStates shouldBe true
+        inventory.families.keys.toList() shouldBe
+            listOf("template", "parameter_set", "pipeline", "visualization", "dashboard", "api_endpoint")
+        inventory.families.getValue("pipeline").storedReleases shouldBe listOf(p1)
     }
 
     @Test
-    fun `the answer carries promotion_steps 2 and the six stored-release lists, each written when empty`() {
+    fun `the envelope v1 inventory advertises transfer_classification, format_versions, capabilities, and stored_releases`() {
         every { workspaces.findByName("acme") } returns workspace()
-        every { pipelines.findAll(workspaceId) } returns emptyList()
-        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
         every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns emptyList()
-        val served = StoredReleaseRow("7c1f", "acme/a", "A", 5, "h-a5", StoredReleaseRow.POINTER_RELEASE, 2)
-        val draft = StoredReleaseRow("9e42", "acme/b", "B", 3, "h-b3", StoredReleaseRow.POINTER_OTHER, null)
-        every { storedReleases.projection(workspaceId) } returns
-            PromotionStoredReleases.Projection.EMPTY.copy(pipelines = listOf(served, draft))
+        val served =
+            PromotionWire.StoredRelease(
+                identity = listOf("7c1f"),
+                name = "acme/a",
+                version = 5,
+                bodyHash = "h-a5",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = 2,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
+        val draft =
+            PromotionWire.StoredRelease(
+                identity = listOf("9e42"),
+                name = "acme/b",
+                version = 3,
+                bodyHash = "h-b3",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = null,
+                pointerState = PromotionWire.POINTER_DRAFT,
+            )
+        every { storedReleases.inventoryReleases(workspaceId, co.datapipelines.dependencies.FamilyKey.PIPELINE) } returns
+            listOf(served, draft)
 
         val json =
             co.datapipelines.pipeline.PipelineJson
                 .objectMapper()
                 .valueToTree<com.fasterxml.jackson.databind.JsonNode>(service.inventoryOf("acme"))
 
-        json["promotion_steps"].intValue() shouldBe 2
-        val stored = json["stored_releases"]
-        stored.fieldNames().asSequence().toList() shouldBe
-            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints")
-        stored["templates"].isArray shouldBe true
-        stored["templates"].size() shouldBe 0
-        stored["endpoints"].isArray shouldBe true
-        stored["endpoints"].size() shouldBe 0
-        stored["pipelines"][0].toString() shouldBe
-            """{"id":"7c1f","name":"acme/a","newest_version":5,"newest_hash":"h-a5","pointer":"release","current_version":2}"""
-        // A pointer that names no release writes current_version null — written, not omitted — and no display name travels.
-        stored["pipelines"][1].toString() shouldBe
-            """{"id":"9e42","name":"acme/b","newest_version":3,"newest_hash":"h-b3","pointer":"other","current_version":null}"""
+        json["envelope_version"].intValue() shouldBe 1
+        json["lake_table_states"].booleanValue() shouldBe true
+        json.has("receipt") shouldBe false
+        val families = json["families"]
+        families.fieldNames().asSequence().toList() shouldBe
+            listOf("template", "parameter_set", "pipeline", "visualization", "dashboard", "api_endpoint")
+        families["template"]["stored_releases"].isArray shouldBe true
+        families["template"]["stored_releases"].size() shouldBe 0
+        families["api_endpoint"]["capabilities"]["exact_pin"].booleanValue() shouldBe true
+        families["pipeline"]["stored_releases"][0]["current_version"].intValue() shouldBe 2
+        families["pipeline"]["stored_releases"][1]["current_version"].isNull shouldBe true
+        families["pipeline"]["stored_releases"][1]["pointer_state"].asText() shouldBe "draft"
     }
 
     /**
-     * The API arm at level 2, from the real grouped read, on DECODED documents: X with releases 1 and 2 and a draft 3,
+     * The API family's stored_releases from the real grouped read: X with releases 1 and 2 and a draft 3,
      * serving 1; Y with a draft only; a legacy route L (its stored path holds a space) with a RELEASED version; the pipeline
-     * X pins. The arm's order on FOUR rows is the stored path's UTF-8 bytes, then the method's.
+     * X pins. The rows' order is the stored path's UTF-8 bytes, then the method's.
      */
     @Test
-    fun `the endpoints arm - one six-member row per route with a release, a legacy row included, in path then method order`() {
+    fun `the api_endpoint family - one envelope v1 row per route with a release, in path then method order`() {
         val db = InventoryDatabase()
         try {
             db.seed()
             every { workspaces.findByName("acme") } returns workspace().copy(id = db.workspace)
-            every { pipelines.findAll(db.workspace) } returns emptyList()
-            every { templates.list(workspaceId = db.workspace, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
             every { datasources.listVisible(dialect = null, workspaceId = db.workspace) } returns emptyList()
             val real =
                 PromotionInventoryService(
                     workspaces = workspaces,
-                    pipelines = pipelines,
-                    templates = templates,
                     datasources = datasources,
                     deploymentName = "prod",
                     authoringEnabled = false,
-                    parameterSets = parameterSets,
-                    visualizations = visualizations,
-                    dashboards = dashboards,
                     storedReleases = db.storedReleases(),
                 )
 
@@ -230,77 +186,35 @@ class PromotionInventoryServiceTest {
                             .writeValueAsString(real.inventoryOf("acme")),
                     )
 
-            val rows = json.at("/stored_releases/endpoints").toList()
-            // Each assertion reports by itself: a plant that moves the route list leaves the row's own assertions readable.
+            val rows = json.at("/families/api_endpoint/stored_releases").toList()
             assertSoftly {
-                rows.map { it.path("path").asText() to it.path("method").asText() } shouldBe
-                    listOf("a b" to "GET", "x" to "DELETE", "x" to "GET", "y" to "GET").map { (last, method) ->
-                        "${db.root}/v1/$last" to method
-                    }
-                val x = rows[2]
-                x.fieldNames().asSequence().toList() shouldBe
-                    listOf("path", "method", "newest_version", "newest_hash", "pointer", "current_version")
-                x.path("newest_version").asInt() shouldBe 2
-                x.path("newest_hash").asText() shouldBe db.hashOf(db.xRelease2)
+                rows.map { Triple(it.path("identity")[0].asText(), it.path("identity")[1].asText(), it.path("version").asInt()) } shouldBe
+                    listOf(
+                        Triple("${db.root}/v1/a b", "GET", 1),
+                        Triple("${db.root}/v1/x", "DELETE", 1),
+                        Triple("${db.root}/v1/x", "GET", 1),
+                        Triple("${db.root}/v1/x", "GET", 2),
+                        Triple("${db.root}/v1/y", "GET", 1),
+                    )
+                val x = rows[3]
+                x.path("version").asInt() shouldBe 2
+                x.path("body_hash").asText() shouldBe db.hashOf(db.xRelease2)
                 x.path("current_version").asInt() shouldBe 1
-                x.path("pointer").asText() shouldBe "release"
-                withClue("Z holds a draft only: no row") { rows.none { it.path("path").asText() == "${db.root}/v1/z" } shouldBe true }
-                withClue("the legacy row's path is the stored string byte for byte, the space included") {
-                    rows[0].path("path").asText() shouldBe "${db.root}/v1/a b"
+                x.path("pointer_state").asText() shouldBe "released"
+                withClue("Z holds a draft only: no row") {
+                    rows.none { it.path("identity")[0].asText() == "${db.root}/v1/z" } shouldBe true
                 }
-                withClue("the pipelines arm still names X's pipeline: that arm's own row") {
-                    json.at("/stored_releases/pipelines").map { it.path("name").asText() } shouldBe listOf(InventoryDatabase.PIPELINE)
+                withClue("the legacy row's path is the stored string byte for byte, the space included") {
+                    rows[0].path("identity")[0].asText() shouldBe "${db.root}/v1/a b"
+                }
+                withClue("the pipeline family still names X's pipeline") {
+                    json.at("/families/pipeline/stored_releases").map { it.path("name").asText() } shouldBe
+                        listOf(InventoryDatabase.PIPELINE)
                 }
             }
         } finally {
             db.clean()
         }
-    }
-
-    @Test
-    fun `a pipeline whose version detail is gone is skipped, not crashed`() {
-        every { workspaces.findByName("acme") } returns workspace()
-        every { pipelines.findAll(workspaceId) } returns listOf(pipelineRecord("kept"), pipelineRecord("ghost"))
-        every { pipelines.findCurrentVersionDetail(workspaceId, any()) } returnsMany listOf(detail("h1"), null)
-        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
-        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns emptyList()
-
-        val inventory = service.inventoryOf("acme")
-
-        inventory.pipelines.map { it.name } shouldBe listOf("kept")
-    }
-
-    @ParameterizedTest
-    @EnumSource(PipelineVersionStatus::class, names = ["DRAFT", "DISCARDED"])
-    fun `a non-released pipeline pointer is omitted while a released sibling is carried`(status: PipelineVersionStatus) {
-        val released = pipelineRecord("released")
-        val hidden = pipelineRecord("hidden")
-        every { workspaces.findByName("acme") } returns workspace()
-        every { pipelines.findAll(workspaceId) } returns listOf(released, hidden)
-        every { pipelines.findCurrentVersionDetail(workspaceId, released.id) } returns detail("release-hash")
-        every { pipelines.findCurrentVersionDetail(workspaceId, hidden.id) } returns detail("hidden-hash").copy(status = status)
-        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
-        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns emptyList()
-
-        val inventory = service.inventoryOf("acme")
-
-        inventory.pipelines shouldBe listOf(PromotionWire.Entry("released", 3, "release-hash"))
-    }
-
-    @Test
-    fun `template paging walks past the first page`() {
-        every { workspaces.findByName("acme") } returns workspace()
-        every { pipelines.findAll(workspaceId) } returns emptyList()
-        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns
-            List(200) { template("t%03d".format(it), 1, "h") }
-        every { templates.list(workspaceId = workspaceId, offset = 200, limit = 200, releasedOnly = true) } returns
-            listOf(template("t_last", 2, "h2"))
-        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns emptyList()
-
-        val inventory = service.inventoryOf("acme")
-
-        inventory.templates.size shouldBe 201
-        inventory.templates.last().name shouldBe "t_last"
     }
 
     @Test
@@ -368,8 +282,8 @@ private class InventoryDatabase {
         )
         jdbc.update(
             "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at)" +
-                " VALUES (:id, 1, CAST('{}' AS jsonb), 'h-pipe', 'RELEASED', :owner, :owner, NOW())",
-            mapOf("id" to pipelineId, "owner" to actor),
+                " VALUES (:id, 1, CAST(:body AS jsonb), 'h-pipe', 'RELEASED', :owner, :owner, NOW())",
+            mapOf("id" to pipelineId, "body" to """{"name":"$PIPELINE"}""", "owner" to actor),
         )
         val body = { text: String ->
             co.datapipelines.application.endpoints

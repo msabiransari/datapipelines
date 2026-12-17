@@ -206,7 +206,7 @@ class DependencyTargetMarksE2eTest {
                     .port(portDev)
                     .asSession(adminSession)
                     .contentType(ContentType.URLENC)
-                    .formParam("name", name)
+                    .formParam("selection", "pipeline|$name")
                     .`when`()
                     .post("/promotion/promote")
                     .then()

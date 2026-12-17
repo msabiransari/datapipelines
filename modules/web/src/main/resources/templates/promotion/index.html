@@ -5,49 +5,38 @@
   <div class="app-page-h">
     <div>
       <h1 class="ds-headline">Promotion</h1>
-      <p class="app-page-sub">Send released templates, parameter sets, pipelines, visualizations and
-        dashboards to the next environment, one step at a time.</p>
+      <p class="app-page-sub">Send released objects across registered families to the next environment, one atomic step at a time.</p>
     </div>
     <div class="app-page-actions">
       <span th:if="${hasTarget}" class="app-chip app-chip-mono" th:text="${targetBaseUrl}">https://uat.example.com</span>
     </div>
   </div>
 
-  <!-- 079 §F — the `?ok=`/`?error=` result, as a TOAST (ui-screens.md §5.1 Shape A).
-
-       It used to be two `.ds-card` banners at the top of the page: a full-width block that
-       pushed the whole screen down and stayed there until the next navigation. The
-       workspaces screens already render their redirect flashes into a hidden bin that
-       toast.js drains into the persistent stack, and this is the same shape.
-
-       What is NOT shared is the VOCABULARY. Promotion's outcomes are its own ("the target
-       already serves that version", "the target has authoring enabled"), and folding them
-       into the layout's code→text map would put one screen's language in every screen's
-       shell. So this screen renders its OWN bin, marked [data-toast-flash]; toast.js drains
-       every marked bin, not only the layout's #toast-flash. -->
-  <!-- #523 §F — the controller sets pageOwnsFlash to silence the layout's bin. A taken result supplies the
-       outcome and toast. PromotionResultView uses the run state or full refusal code. Only nothing_selected
-       and session_required can show a toast from the query string alone. The partial renders text via th:text. -->
   <div data-toast-flash hidden>
     <th:block th:if="${result != null}">
       <div th:replace="~{partials/toast :: toast(${result.toast.variant}, ${result.toast.title}, ${result.toast.message})}"></div>
     </th:block>
     <th:block th:if="${result == null and param.error != null}" th:with="code=${param.error[0]}">
-      <th:block th:if="${code == 'nothing_selected'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Select at least one template, parameter set, pipeline, visualization or dashboard first.')}"></div></th:block>
+      <th:block th:if="${code == 'nothing_selected'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Select at least one object first.')}"></div></th:block>
       <th:block th:if="${code == 'session_required'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Promoting needs a signed-in session — an API key cannot drive a deployment-to-deployment push.')}"></div></th:block>
     </th:block>
   </div>
 
-  <!-- #523 §F (R6) — the result block, OUTSIDE the listing's wrappers and the plan-error branch: a taken result shows
-       on a page whose listing is empty or cannot be computed. -->
+  <!-- Result block, outside the listing wrappers so it renders even when the remaining delta is empty. -->
   <section th:if="${result != null}" class="ds-card app-reading u-mb-lg" data-promotion-result th:attr="data-state=${result.state}">
     <th:block th:if="${result.refusal == null}">
       <p class="u-text-sm">
         Planned: <span data-promotion-planned-steps th:text="${result.plannedSteps}">3</span> step(s),
         <span data-promotion-planned-releases th:text="${result.plannedReleases}">5</span> release(s).
+        <span th:if="${result.operationId != null}" class="u-secondary">
+          Operation <code data-promotion-operation-id th:text="${result.operationId}">op-id</code>
+        </span>
       </p>
-      <div th:each="step : ${result.applied}" data-promotion-step="applied">
-        <p class="u-text-sm"><strong>Applied</strong> — <span th:text="${step.family}">pipelines</span></p>
+      <div th:each="step : ${result.applied}" data-promotion-step="applied" th:attr="data-retained=${step.retained}">
+        <p class="u-text-sm">
+          <strong>Applied</strong> — <span th:text="${step.family}">pipeline</span>
+          <span th:if="${step.retained}" class="ds-badge" data-promotion-retained>retained</span>
+        </p>
         <ul>
           <li th:each="obj : ${step.objects}" data-promotion-object>
             <span th:if="${obj.route == null}" class="app-path" th:text="${obj.name}">acme/daily</span>
@@ -55,10 +44,10 @@
               <span class="app-path" data-promotion-api-path th:text="${obj.route.path}">/acme/v1/orders</span></th:block>
             <span th:if="${obj.created}" class="ds-badge">created</span>
             <span th:each="release : ${obj.releases}" class="u-secondary">v<span th:text="${release.version}">4</span>
-              <span th:text="${release.outcome}">added</span></span>
-            <span th:if="${obj.serving != null}" class="u-secondary" th:text="${obj.serving}">still serves version 3; switch on the target when ready</span>
-            <span th:if="${obj.keySentence != null}" class="u-secondary" data-promotion-api-keys
-                  th:attr="data-case=${obj.keySentence.case}" th:text="${obj.keySentence.text}">1 key there can call this API now</span>
+              <span th:text="${release.outcome}">added</span>
+              <span th:if="${release.visibility != null}" class="ds-badge"
+                    th:attr="data-promotion-visibility=${release.visibility}" th:text="${release.visibility}">eligible</span></span>
+            <span th:if="${obj.serving != null}" class="u-secondary" th:text="${obj.serving}">still serves version 1</span>
           </li>
         </ul>
         <th:block th:if="${!#lists.isEmpty(step.lakeRows)}">
@@ -69,7 +58,7 @@
         </th:block>
       </div>
       <div th:if="${result.stopped != null}" data-promotion-step="stopped" th:attr="data-kind=${result.stopped.kind}">
-        <p class="u-text-sm"><strong>Stopped</strong> — <span th:text="${result.stopped.step.family}">pipelines</span>
+        <p class="u-text-sm"><strong>Stopped</strong> — <span th:text="${result.stopped.step.family}">pipeline</span>
           <code th:if="${result.stopped.code != null}" th:text="${result.stopped.code}">pipeline.version.conflict</code></p>
         <ul>
           <li th:each="obj : ${result.stopped.step.objects}" data-promotion-object>
@@ -82,7 +71,7 @@
         <p th:each="line : ${result.stopped.lines}" class="u-text-sm" th:text="${line}">unknown</p>
       </div>
       <div th:each="step : ${result.notAttempted}" data-promotion-step="not-attempted">
-        <p class="u-text-sm"><strong>Not attempted</strong> — <span th:text="${step.family}">dashboards</span></p>
+        <p class="u-text-sm"><strong>Not attempted</strong> — <span th:text="${step.family}">dashboard</span></p>
         <ul>
           <li th:each="obj : ${step.objects}" data-promotion-object>
             <span th:if="${obj.route == null}" class="app-path" th:text="${obj.name}">acme/overview</span>
@@ -93,7 +82,7 @@
         </ul>
       </div>
       <p th:if="${result.state == 'paused'}" class="u-text-sm" data-promotion-paused>
-        <span th:text="${result.remainingSteps}">2</span> step(s) remain: press Promote again.
+        <span th:text="${result.remainingSteps}">2</span> step(s) remain: resume the operation below.
       </p>
     </th:block>
     <th:block th:if="${result.refusal != null}">
@@ -108,7 +97,30 @@
     </th:block>
   </section>
 
-  <!-- State 1: this deployment promotes nowhere. A config change, not a promotion. -->
+  <!-- Incomplete durable operations for this human (visible even when no delta rows remain). -->
+  <section th:if="${!#lists.isEmpty(incompleteOperations)}" class="ds-card app-reading u-mb-lg" data-promotion-incomplete>
+    <h2 class="ds-title">Incomplete operations</h2>
+    <p class="u-secondary u-text-sm">Resume an interrupted or unknown operation to reconcile its saved receipts with the target.</p>
+    <div th:each="op : ${incompleteOperations}" class="u-row-md u-mt-sm" data-promotion-incomplete-op
+         th:attr="data-operation-id=${op.operationId},data-status=${op.status}">
+      <div>
+        <code th:text="${op.operationId}">op-id</code>
+        <span class="ds-badge" th:text="${op.status}">unknown</span>
+        <span class="u-secondary u-text-sm">
+          <span th:text="${op.acknowledgedSteps}">1</span>/<span th:text="${op.plannedSteps}">2</span> step(s) acknowledged
+          <th:block th:if="${op.pendingStep != null}">
+            · pending step <span th:text="${op.pendingStep}">2</span> (<span th:text="${op.pendingIntent}">send</span>)
+          </th:block>
+        </span>
+      </div>
+      <form th:if="${canPromote == true}" th:action="@{/promotion/promote}" method="post" data-promotion-resume-form>
+        <input type="hidden" name="operation_id" th:value="${op.operationId}">
+        <button type="submit" data-promotion-resume class="ds-button ds-button-primary">Resume</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- State 1: no target configured. -->
   <div th:unless="${hasTarget}" class="ds-empty app-reading">
     <p class="ds-empty-title">No promotion target configured</p>
     <p class="ds-empty-description">
@@ -120,8 +132,6 @@
   </div>
 
   <th:block th:if="${hasTarget}">
-    <!-- State 3: the target refused or could not be reached. The CODE is shown, because the
-         operator's next step depends on which refusal it was. -->
     <div th:if="${planError}" class="ds-empty app-reading">
       <p class="ds-empty-title">Could not read the target</p>
       <p class="ds-empty-description">
@@ -135,14 +145,9 @@
         Promoting workspace <code th:text="${plan.workspace}">acme</code>
         to <strong th:text="${plan.targetDeployment}">uat</strong>
         at <code th:text="${plan.targetBaseUrl}">https://uat.example.com</code>.
-        Only objects whose current version is <strong>released</strong> and newer than the newest one the target stores are listed.
+        Only objects whose current version is <strong>released</strong> (or staged for onward transfer) and newer than the newest one the target stores are listed.
       </p>
-      <!-- #523 (R2a) — outside the three wrappers: shown whenever the plan was computed against a target below level 2,
-           read from the plan's level; at level 2 or more the APIs are rows of their own table instead. -->
-      <p th:if="${plan.targetPromotionSteps < 2}" class="app-reading u-secondary u-text-sm u-mb-lg" data-promotion-apis-note>APIs are not listed: this target does not accept API promotion yet</p>
 
-      <!-- versioning D7: dev is where drafts live. A target that authors is a misconfiguration
-           the operator must fix on the TARGET, so say so instead of offering a doomed button. -->
       <div th:if="${plan.targetAuthoringEnabled}" class="ds-empty app-reading u-mb-lg">
         <p class="ds-empty-title">That target has authoring enabled</p>
         <p class="ds-empty-description">
@@ -152,244 +157,57 @@
         </p>
       </div>
 
-      <!-- State 2: reachable, nothing to promote. Says "in sync", not "broken". -->
-      <div th:if="${#lists.isEmpty(plan.promotable) and #lists.isEmpty(plan.promotableParameterSets) and #lists.isEmpty(plan.promotableVisualizations) and #lists.isEmpty(plan.promotableDashboards) and #lists.isEmpty(plan.promotableTemplates) and #lists.isEmpty(plan.promotableEndpoints)}" class="ds-empty app-reading">
+      <div th:if="${!plan.hasAnyPromotable}" class="ds-empty app-reading">
         <p class="ds-empty-title">Nothing to promote</p>
         <p class="ds-empty-description">Nothing in this workspace is newer than what the target stores.</p>
       </div>
 
-      <!-- 114 §B — `canPromote` in the SOURCE workspace. PromotionUiController reads
-           `principal.requireWorkspace()` (the ACTIVE workspace) and the interceptor judges
-           `PROMOTE_VERSION` against that same context; the target is only a base URL and no
-           target-side role is consulted here. The PLAN stays readable for every role the page
-           admits (`PROMOTION_READ`: author, promoter, admins — owner rule 13) — hiding it would
-           leave the author who released unable to see what is waiting — but the button that
-           SENDS it is the promoter's and the admin's alone (D5, D8). -->
-      <!-- 143 (T315): the form — Send column, selection boxes, Promote — exists for a PROMOTER
-           only. A reader gets the same plan as a plain table below: no form, no input, no
-           control the server would refuse, and the note naming who can send it. -->
-      <form th:if="${canPromote == true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards) or !#lists.isEmpty(plan.promotableTemplates) or !#lists.isEmpty(plan.promotableEndpoints))}"
-            th:action="@{/promotion/promote}" method="post">
-        <!-- 282 (#282): PAGE-FLOW data-table frames (ui-screens §3.7). -->
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotable)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>Pipeline</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotable}">
-              <td>
-                <input type="checkbox" name="name" th:value="${candidate.name}"
-                       th:id="'promote-' + ${candidate.name}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-' + ${candidate.name}">
-                  <span class="app-name" th:text="${candidate.displayName}">Daily revenue</span>
-                  <!-- §3.3/§4.17: the pipeline PATH is mono, under the display name — the
-                       same `.app-path` treatment the execution lists use, rather than a
-                       one-off muted span in the body face. -->
-                  <span class="app-path"
-                        th:text="${candidate.name}">daily_revenue</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <!-- Promoter/Admin single form over all registered portable families. -->
+      <form th:if="${canPromote == true and plan.hasAnyPromotable}"
+            th:action="@{/promotion/promote}" method="post" data-promotion-form>
+        <input type="hidden" name="submission_id" th:value="${submissionId}">
+        <th:block th:each="section : ${plan.familySections}" th:if="${!#lists.isEmpty(section.candidates)}">
+          <h2 class="ds-title" th:text="${section.pluralLabel}">Pipelines</h2>
+          <div class="dt-frame">
+            <div class="dt-viewport" tabindex="-1">
+              <table class="ds-table" th:attr="data-promotion-family=${section.familyKey}" data-promotion-mode="send">
+                <thead>
+                  <tr>
+                    <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
+                    <th th:text="${section.label}">Pipeline</th>
+                    <th class="num">Here</th>
+                    <th class="num">On target</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr th:each="candidate, row : ${section.candidates}">
+                    <td>
+                      <input type="checkbox" name="selection" th:value="${candidate.selectionToken}"
+                             th:id="'promote-' + ${section.familyKey} + '-' + ${row.index}" checked>
+                    </td>
+                    <td>
+                      <label th:for="'promote-' + ${section.familyKey} + '-' + ${row.index}">
+                        <th:block th:if="${candidate.route != null}">
+                          <code data-promotion-api-method th:text="${candidate.route.method}">GET</code>
+                          <span class="app-path" data-promotion-api-path th:text="${candidate.route.path}">/acme/v1/orders</span>
+                        </th:block>
+                        <th:block th:if="${candidate.route == null}">
+                          <span class="app-name" th:text="${candidate.displayName}">Daily revenue</span>
+                          <span class="app-path" th:text="${candidate.name}">daily_revenue</span>
+                        </th:block>
+                      </label>
+                    </td>
+                    <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
+                    <td class="num">
+                      <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
+                      <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-
-        <!-- #313 — the parameter-set rows (the record's §8.3): released sets newer than the
-             target's, pushed AFTER the templates and BEFORE the pipelines (the sender's order).
-             The same frame, the same Send column and the same role guard as the pipelines
-             table; the field name is `parameter_set`, the action's second input. -->
-        <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableParameterSets)}">Parameter sets</h2>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableParameterSets)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-sets="send">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>Parameter set</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableParameterSets}">
-              <td>
-                <input type="checkbox" name="parameter_set" th:value="${candidate.name}"
-                       th:id="'promote-set-' + ${candidate.name}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-set-' + ${candidate.name}">
-                  <span class="app-name" th:text="${candidate.displayName}">Region filters</span>
-                  <span class="app-path" th:text="${candidate.name}">acme/sales/region_filters</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <!-- #10 L1c — the visualization and dashboard rows (the spec's §12, D61); since #523 each
-             family by its own R2a rows. A ticked dashboard's pins travel as steps of their own,
-             sent before it. The same frame, the same Send column and the
-             same role guard as the pipelines table; the field names are `visualization` and
-             `dashboard`, the action's third and fourth inputs. -->
-        <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableVisualizations)}">Visualizations</h2>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableVisualizations)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-visualizations="send">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>Visualization</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableVisualizations}">
-              <td>
-                <input type="checkbox" name="visualization" th:value="${candidate.name}"
-                       th:id="'promote-viz-' + ${candidate.name}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-viz-' + ${candidate.name}">
-                  <span class="app-name" th:text="${candidate.displayName}">Monthly revenue</span>
-                  <span class="app-path" th:text="${candidate.name}">finance/visualizations/monthly_revenue</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">1</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">1</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableDashboards)}">Dashboards</h2>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableDashboards)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-dashboards="send">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>Dashboard</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableDashboards}">
-              <td>
-                <input type="checkbox" name="dashboard" th:value="${candidate.name}"
-                       th:id="'promote-dash-' + ${candidate.name}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-dash-' + ${candidate.name}">
-                  <span class="app-name" th:text="${candidate.displayName}">Revenue overview</span>
-                  <span class="app-path" th:text="${candidate.name}">finance/dashboards/revenue_overview</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">1</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">1</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">Templates</h2>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-templates="send">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>Template</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableTemplates}">
-              <td>
-                <input type="checkbox" name="template" th:value="${candidate.name}"
-                       th:id="'promote-template-' + ${candidate.name}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-template-' + ${candidate.name}">
-                  <span class="app-name" th:text="${candidate.displayName}">Daily rollup</span>
-                  <span class="app-path" th:text="${candidate.name}">acme/sql/daily_rollup</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <!-- level 2 (promotion-tree-walk R2a) — the APIs, only against a target that reports level 2 or more: the
-             method and the path as the source stores them; the checkbox's value is the route key. -->
-        <h2 class="ds-title" th:if="${plan.targetPromotionSteps >= 2 and !#lists.isEmpty(plan.promotableEndpoints)}">APIs</h2>
-        <div class="dt-frame" th:if="${plan.targetPromotionSteps >= 2 and !#lists.isEmpty(plan.promotableEndpoints)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-endpoints="send">
-          <thead>
-            <tr>
-              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
-              <th>API</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate, row : ${plan.promotableEndpoints}">
-              <td>
-                <input type="checkbox" name="endpoint" th:value="${candidate.name}"
-                       th:id="'promote-endpoint-' + ${row.index}" checked>
-              </td>
-              <td>
-                <label th:for="'promote-endpoint-' + ${row.index}">
-                  <code data-promotion-api-method th:text="${candidate.route.method}">GET</code>
-                  <span class="app-path" data-promotion-api-path th:text="${candidate.route.path}">/acme/v1/orders</span>
-                </label>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
+        </th:block>
         <div class="u-row-md u-mt-lg">
           <button type="submit" data-verb="promote" class="ds-button ds-button-primary"
                   th:disabled="${plan.targetAuthoringEnabled}">Promote</button>
@@ -397,167 +215,43 @@
         </div>
       </form>
 
-      <!-- The reader's plan (143): the same rows, read-only — 114 §B's "the PLAN stays readable
-           for everyone" kept, without the submission controls it used to carry. -->
-      <th:block th:if="${canPromote != true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards) or !#lists.isEmpty(plan.promotableTemplates) or !#lists.isEmpty(plan.promotableEndpoints))}">
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotable)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan="read-only">
-          <thead>
-            <tr>
-              <th>Pipeline</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotable}">
-              <td>
-                <span class="app-name" th:text="${candidate.displayName}">Daily revenue</span>
-                <span class="app-path" th:text="${candidate.name}">daily_revenue</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <!-- Reader's read-only view over all registered portable families. -->
+      <th:block th:if="${canPromote != true and plan.hasAnyPromotable}">
+        <th:block th:each="section : ${plan.familySections}" th:if="${!#lists.isEmpty(section.candidates)}">
+          <h2 class="ds-title" th:text="${section.pluralLabel}">Pipelines</h2>
+          <div class="dt-frame">
+            <div class="dt-viewport" tabindex="-1">
+              <table class="ds-table" data-promotion-plan="read-only" th:attr="data-promotion-family=${section.familyKey}">
+                <thead>
+                  <tr>
+                    <th th:text="${section.label}">Pipeline</th>
+                    <th class="num">Here</th>
+                    <th class="num">On target</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr th:each="candidate : ${section.candidates}">
+                    <td>
+                      <th:block th:if="${candidate.route != null}">
+                        <code data-promotion-api-method th:text="${candidate.route.method}">GET</code>
+                        <span class="app-path" data-promotion-api-path th:text="${candidate.route.path}">/acme/v1/orders</span>
+                      </th:block>
+                      <th:block th:if="${candidate.route == null}">
+                        <span class="app-name" th:text="${candidate.displayName}">Daily revenue</span>
+                        <span class="app-path" th:text="${candidate.name}">daily_revenue</span>
+                      </th:block>
+                    </td>
+                    <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
+                    <td class="num">
+                      <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
+                      <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableParameterSets)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan-sets="read-only">
-          <thead>
-            <tr>
-              <th>Parameter set</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableParameterSets}">
-              <td>
-                <span class="app-name" th:text="${candidate.displayName}">Region filters</span>
-                <span class="app-path" th:text="${candidate.name}">acme/sales/region_filters</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <!-- #10 L1c — the transfer families' rows, read-only (the 313 pattern: the plan stays
-             readable for everyone, without the controls the server would refuse). -->
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableVisualizations)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan-visualizations="read-only">
-          <thead>
-            <tr>
-              <th>Visualization</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableVisualizations}">
-              <td>
-                <span class="app-name" th:text="${candidate.displayName}">Monthly revenue</span>
-                <span class="app-path" th:text="${candidate.name}">finance/visualizations/monthly_revenue</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">1</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">1</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableDashboards)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan-dashboards="read-only">
-          <thead>
-            <tr>
-              <th>Dashboard</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableDashboards}">
-              <td>
-                <span class="app-name" th:text="${candidate.displayName}">Revenue overview</span>
-                <span class="app-path" th:text="${candidate.name}">finance/dashboards/revenue_overview</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">1</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">1</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan-templates="read-only">
-          <thead>
-            <tr>
-              <th>Template</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableTemplates}">
-              <td>
-                <span class="app-name" th:text="${candidate.displayName}">Daily rollup</span>
-                <span class="app-path" th:text="${candidate.name}">acme/sql/daily_rollup</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
-        <div class="dt-frame" th:if="${plan.targetPromotionSteps >= 2 and !#lists.isEmpty(plan.promotableEndpoints)}">
-          <div class="dt-viewport" tabindex="-1">
-        <table class="ds-table" data-promotion-plan-endpoints="read-only">
-          <thead>
-            <tr>
-              <th>API</th>
-              <th class="num">Here</th>
-              <th class="num">On target</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr th:each="candidate : ${plan.promotableEndpoints}">
-              <td>
-                <code data-promotion-api-method th:text="${candidate.route.method}">GET</code>
-                <span class="app-path" data-promotion-api-path th:text="${candidate.route.path}">/acme/v1/orders</span>
-              </td>
-              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
-              <td class="num">
-                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
-                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-          </div>
-        </div>
+        </th:block>
         <div class="u-row-md u-mt-lg">
           <div class="app-note" data-role-note="promote">
             <svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#info"></use></svg>

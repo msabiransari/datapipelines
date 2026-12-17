@@ -59,10 +59,10 @@ class PromotionPlannerTest {
 
         shouldThrow<ApiException> { planner.checkPosture(inventory(authoring = true)) }.code shouldBe
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING
-        listOf(null, 0).forEach { reported ->
-            val refusal = shouldThrow<ApiException> { planner.checkPosture(inventory(steps = reported)) }
+        listOf(0, 2).forEach { reported ->
+            val refusal = shouldThrow<ApiException> { planner.checkPosture(inventory(envelopeVersion = reported)) }
             refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-            refusal.details shouldBe mapOf("required" to 1, "reported" to reported)
+            refusal.details shouldBe mapOf("required" to 1, "reported" to reported.takeIf { it > 0 })
         }
     }
 
@@ -777,9 +777,7 @@ class PromotionPlannerTest {
         pipelines: List<String>,
         endpoints: List<String> = emptyList(),
     ): PromotionPlanner.Input {
-        // Level 2 whenever the case holds an API (its rows exist only against a level-2 target); level 1 otherwise.
-        val steps = if (world.objects.any { it.family == FamilyKey.API_ENDPOINT } || endpoints.isNotEmpty()) 2 else 1
-        val inventory = inventory(steps = steps, stored = world.targetRows(), datasources = world.datasources)
+        val inventory = inventory(families = world.targetFamilies(), datasources = world.datasources)
         val projection = world.projection()
         val view = PromotableView.of(projection, inventory)
         world.reads = 0
@@ -801,17 +799,25 @@ class PromotionPlannerTest {
 
     private fun inventory(
         authoring: Boolean = false,
-        steps: Int? = 1,
-        stored: PromotionWire.StoredReleases =
-            PromotionWire.StoredReleases(
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
+        envelopeVersion: Int = PromotionWire.ENVELOPE_VERSION,
+        families: Map<String, PromotionWire.FamilyInventory> =
+            linkedMapOf(
+                "template" to PromotionWire.FamilyInventory(),
+                "parameter_set" to PromotionWire.FamilyInventory(),
+                "pipeline" to PromotionWire.FamilyInventory(),
+                "visualization" to PromotionWire.FamilyInventory(),
+                "dashboard" to PromotionWire.FamilyInventory(),
+                "api_endpoint" to PromotionWire.FamilyInventory(),
             ),
         datasources: List<String> = emptyList(),
-    ) = PromotionWire.Inventory("uat", authoring, "acme", datasources = datasources, promotionSteps = steps, storedReleases = stored)
+    ) = PromotionWire.Inventory(
+        envelopeVersion = envelopeVersion,
+        deployment = "uat",
+        authoringEnabled = authoring,
+        workspace = "acme",
+        datasources = datasources,
+        families = families,
+    )
 
     @Suppress("UNCHECKED_CAST")
     private fun offenders(refusal: ApiException): List<Map<String, Any?>> = refusal.details["offenders"] as List<Map<String, Any?>>
@@ -850,7 +856,6 @@ class PromotionPlannerTest {
 
         val objects = ArrayList<Obj>()
         private val target = HashMap<FamilyKey, MutableList<PromotionWire.StoredRelease>>()
-        private val endpointTarget = ArrayList<PromotionWire.StoredEndpointRelease>()
         private val hooks = HashMap<String, () -> Unit>()
         private val diagnostics = HashMap<String, (Node) -> Diagnostic>()
         val datasources = ArrayList<String>()
@@ -925,19 +930,30 @@ class PromotionPlannerTest {
             val obj = objects.single { it.family == family && it.name == name }
             if (family == FamilyKey.API_ENDPOINT) {
                 val route = checkNotNull(EndpointRouteKey.parse(name)) { "an API's name is its route key" }
-                endpointTarget +=
-                    PromotionWire.StoredEndpointRelease(
-                        route.path,
-                        route.method.name,
-                        newest,
-                        hash ?: obj.hash(newest),
-                        PromotionWire.Pointer.RELEASE,
-                        newest,
+                target.getOrPut(family) { ArrayList() } +=
+                    PromotionWire.StoredRelease(
+                        identity = listOf(route.path, route.method.name),
+                        name = route.path,
+                        version = newest,
+                        bodyHash = hash ?: obj.hash(newest),
+                        formatVersion = 1,
+                        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                        currentVersion = newest,
+                        pointerState = PromotionWire.POINTER_RELEASED,
                     )
                 return
             }
             target.getOrPut(family) { ArrayList() } +=
-                PromotionWire.StoredRelease(obj.id, name, newest, hash ?: obj.hash(newest), PromotionWire.Pointer.RELEASE, newest)
+                PromotionWire.StoredRelease(
+                    identity = listOf(obj.id),
+                    name = name,
+                    version = newest,
+                    bodyHash = hash ?: obj.hash(newest),
+                    formatVersion = 1,
+                    visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                    currentVersion = newest,
+                    pointerState = PromotionWire.POINTER_RELEASED,
+                )
         }
 
         fun storedOther(
@@ -945,7 +961,17 @@ class PromotionPlannerTest {
             name: String,
             id: String,
         ) {
-            target.getOrPut(family) { ArrayList() } += PromotionWire.StoredRelease(id, name, 1, "h-other", PromotionWire.Pointer.RELEASE, 1)
+            target.getOrPut(family) { ArrayList() } +=
+                PromotionWire.StoredRelease(
+                    identity = listOf(id),
+                    name = name,
+                    version = 1,
+                    bodyHash = "h-other",
+                    formatVersion = 1,
+                    visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                    currentVersion = 1,
+                    pointerState = PromotionWire.POINTER_RELEASED,
+                )
         }
 
         fun onSnapshot(
@@ -964,14 +990,14 @@ class PromotionPlannerTest {
                 { root -> Diagnostic(DiagnosticKind.CYCLE, root.nodeId, null, "cycle", trail = listOf(root.nodeId, root.nodeId)) }
         }
 
-        fun targetRows(): PromotionWire.StoredReleases =
-            PromotionWire.StoredReleases(
-                target[FamilyKey.TEMPLATE].orEmpty(),
-                target[FamilyKey.PARAMETER_SET].orEmpty(),
-                target[FamilyKey.PIPELINE].orEmpty(),
-                target[FamilyKey.VISUALIZATION].orEmpty(),
-                target[FamilyKey.DASHBOARD].orEmpty(),
-                endpoints = endpointTarget.toList(),
+        fun targetFamilies(): Map<String, PromotionWire.FamilyInventory> =
+            linkedMapOf(
+                "template" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.TEMPLATE].orEmpty()),
+                "parameter_set" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.PARAMETER_SET].orEmpty()),
+                "pipeline" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.PIPELINE].orEmpty()),
+                "visualization" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.VISUALIZATION].orEmpty()),
+                "dashboard" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.DASHBOARD].orEmpty()),
+                "api_endpoint" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.API_ENDPOINT].orEmpty()),
             )
 
         fun projection(): PromotionStoredReleases.Projection {

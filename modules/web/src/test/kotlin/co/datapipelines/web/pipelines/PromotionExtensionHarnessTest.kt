@@ -138,10 +138,6 @@ class PromotionExtensionHarnessTest {
                         .last()
                         .bodyHash,
                 )
-
-            val preflight = shouldThrow<ApiException> { PromotionWireBridge.requireWireRepresentable(plan) }
-            preflight.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-            preflight.message shouldContain scene.family.wire
         }
     }
 
@@ -155,12 +151,13 @@ class PromotionExtensionHarnessTest {
 
             // The family's releases one step each: a first install serves what it installs, a later release moves nothing.
             val sent = steps.flatMap { if (it.family == scene.family) singles(it) else listOf(it) }
-            val objects = sent.flatMap { receiver.applyGenericStep(it, scene.rig.peer).objects.orEmpty() }
-            withClue("$objects") {
-                objects.filter { it.family == scene.family.wire }.groupBy({ it.id }, { it.objectCreated to it.servingVersion }) shouldBe
+            val receipts = sent.map { receiver.applyGenericStep(it, scene.rig.peer) }
+            val extObjects = receipts.filter { it.family == scene.family.wire }.flatMap { it.objects }
+            withClue("$extObjects") {
+                extObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, { it.objectCreated to it.outcomes.map { o -> o.result } }) shouldBe
                     mapOf(
-                        scene.key.encode() to listOf(true to FIRST, false to FIRST),
-                        scene.other.encode() to listOf(true to FIRST),
+                        scene.key.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED), false to listOf(PromotionWire.RESULT_ADDED)),
+                        scene.other.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED)),
                     )
             }
             listOf(FIRST, SECOND).map { scene.stored(scene.key, it)?.released } shouldBe listOf(true, true)
@@ -176,11 +173,9 @@ class PromotionExtensionHarnessTest {
                 receiver
                     .applyGenericStep(replayed, scene.rig.peer)
                     .objects
-                    .orEmpty()
                     .single()
             again.objectCreated shouldBe false
-            again.servingVersion shouldBe FIRST
-            again.outcomes.map { it.outcome }.toSet() shouldBe setOf(PromotionWire.AppliedOutcome.UNCHANGED)
+            again.outcomes.map { it.result }.toSet() shouldBe setOf(PromotionWire.RESULT_UNCHANGED)
             withClue("an identical replay asks the family for neither a precheck nor an insert") {
                 (
                     scene.rig.bridge.inserts
@@ -288,7 +283,7 @@ class PromotionExtensionHarnessTest {
     ): Int =
         checkNotNull(
             rig.jdbc.queryForObject(
-                "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ->> 'run_id' = :run",
+                "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ->> 'operation_id' = :run",
                 mapOf("run" to runId),
                 Int::class.java,
             ),

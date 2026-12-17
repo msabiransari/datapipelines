@@ -47,7 +47,7 @@ import java.util.UUID
  */
 class PromotionControllerTest {
     private val inventoryService = mockk<PromotionInventoryService>()
-    private val receiveService = mockk<PromotionReceiveService>()
+    private val receiveService = mockk<PromotionReceiveService>(relaxUnitFun = true)
     private val registryReads = mutableListOf<String>()
     private val lookups = mutableListOf<String>()
     private val lakeTableStatesService =
@@ -244,12 +244,30 @@ class PromotionControllerTest {
     fun `inventory returns the service's answer`() {
         val inventory =
             PromotionWire.Inventory(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                 deployment = "prod",
                 authoringEnabled = false,
                 workspace = "acme",
-                pipelines = listOf(PromotionWire.Entry("p", 1, "h")),
-                templates = emptyList(),
                 datasources = listOf("pg"),
+                families =
+                    linkedMapOf(
+                        "pipeline" to
+                            PromotionWire.FamilyInventory(
+                                storedReleases =
+                                    listOf(
+                                        PromotionWire.StoredRelease(
+                                            identity = listOf("p-id"),
+                                            name = "p",
+                                            version = 1,
+                                            bodyHash = "h",
+                                            formatVersion = 1,
+                                            visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                                            currentVersion = 1,
+                                            pointerState = PromotionWire.POINTER_RELEASED,
+                                        ),
+                                    ),
+                            ),
+                    ),
             )
         every { inventoryService.inventoryOf("acme") } returns inventory
 
@@ -260,177 +278,151 @@ class PromotionControllerTest {
     }
 
     @Test
-    fun `push applies the batch through the receive service`() {
-        val batch =
-            PromotionWire.Batch(
+    fun `inventory with operation_id and step_id delegates to peer-bound inventoryWithReceipt`() {
+        val opUuid = UUID.fromString(RUN_ID)
+        val lookup =
+            PromotionWire.InventoryLookup(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = "prod",
                 workspace = "acme",
-                sourceEnv = "staging",
-                keyFingerprint = "sha256:abc",
-                runId = RUN_ID,
+                authoringEnabled = false,
+                receipt = null,
             )
-        val applied =
-            PromotionWire.Applied(
-                workspace = "acme",
-                sourceEnv = "staging",
-                templates = 0,
-                pipelines = 0,
-            )
-        every { receiveService.apply(batch, peer) } returns applied
+        every { inventoryService.inventoryWithReceipt("acme", opUuid, 2, peer) } returns lookup
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
 
-        val response = controller.push(StrictRequestBodies.MAPPER.valueToTree(batch))
+        val response = controller.inventory(workspace = " acme ", operationId = RUN_ID, stepId = 2)
 
-        response.data shouldBe applied
-        // #215 C4: the batch is applied AS the authenticated peer — its identity is what the
-        // received rows are attributed to.
-        verify(exactly = 1) { receiveService.apply(batch, peer) }
+        response.data shouldBe lookup
+        verify(exactly = 1) { inventoryService.inventoryWithReceipt("acme", opUuid, 2, peer) }
     }
 
     @Test
-    fun `push hands the receiver a level-2 API step as decoded, its method and pins included`() {
-        // level 2: an API entry is a JSON node read the way the five arms are; the route hands the receive service the
-        // decoded step, `method` and the one `pins` row as sent, and the step check (PromotionReceiveStepShapeTest)
-        // judges it there. The `"bindings": []` in the text is an older sender's member: the step check reads none of it.
-        val tree =
-            StrictRequestBodies.MAPPER.readTree(
-                """
-                {"workspace": "acme", "source_env": "staging", "key_fingerprint": "sha256:abc", "run_id": "$RUN_ID",
-                 "endpoints": [{"path": "/finance/v1/payments", "method": "POST", "version": 1, "body_hash": "h1",
-                   "pipeline": "payments", "pipeline_version": 3, "timeout_seconds": 30, "description": "",
-                   "pins": [{"family": "pipeline", "key": "payments", "version": 3, "id": "p-id", "body_hash": "ph"}],
-                   "bindings": []}]}
-                """.trimIndent(),
-            )
-        every { receiveService.apply(any(), peer) } returns
-            PromotionWire.Applied(workspace = "acme", sourceEnv = "staging", templates = 0, pipelines = 0)
-        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
-
-        controller.push(tree)
-
-        verify(exactly = 1) {
-            receiveService.apply(
-                match {
-                    val entry = it.endpoints.single()
-                    entry.path("method").asText() == "POST" &&
-                        entry.path("path").asText() == "/finance/v1/payments" &&
-                        entry
-                            .path("pins")
-                            .single()
-                            .path("key")
-                            .asText() == "payments"
-                },
-                peer,
-            )
-        }
-    }
-
-    /**
-     * #523 — the answer's shape, as the route writes it: `data` holds the workspace, the source, the six counts and the
-     * `objects` array — one row per object in the order of its first entry, each `family`, `id`, `object_created`,
-     * `serving_version` (JSON `null` WRITTEN when the object serves none) and its `outcomes` in the step's order. The
-     * sender's answer rule reads exactly these members (PromotionRunnerTest); a member renamed or dropped here is red.
-     */
-    @Test
-    fun `push answers the step's report - the six counts and one objects row per object, serving_version null written`() {
-        every { receiveService.apply(any(), peer) } returns twoObjectReport()
-        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
+    fun `push applies the envelope v1 data step through receiveService applyPush`() {
         val step =
-            StrictRequestBodies.MAPPER.readTree(
-                """{"workspace":"acme","source_env":"staging","key_fingerprint":"sha256:abc","run_id":"$RUN_ID"}""",
+            PromotionWire.PushStep(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                workspace = "acme",
+                sourceEnv = "staging",
+                operationId = RUN_ID,
+                stepId = 1,
+                planSha256 = ZERO_SHA,
+                family = "pipeline",
+                formatVersion = 1,
+                entries = emptyList(),
+                lakeReferences = emptyList(),
+                stageRequired = false,
+                payloadSha256 = ZERO_SHA,
             )
+        val receipt = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(twoObjectReceipt())
+        every { receiveService.applyPush(step, peer) } returns receipt
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
 
-        val data = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(controller.push(step)).path("data")
+        val response = controller.push(PromotionWireParser.writePushBytes(step))
+
+        response.data shouldBe receipt
+        verify(exactly = 1) { receiveService.applyPush(step, peer) }
+    }
+
+    @Test
+    fun `push with reconcile_only delegates to receiveService reconcileOnly`() {
+        val req =
+            PromotionWire.ReconcileRequest(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                reconcileOnly = true,
+                workspace = "acme",
+                sourceEnv = "staging",
+                operationId = RUN_ID,
+                stepId = 2,
+                planSha256 = ZERO_SHA,
+                payloadSha256 = ZERO_SHA,
+            )
+        val stopped = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(PromotionReceiveHelpers.buildReconcileStopped(req))
+        every { receiveService.reconcileOnly(req, peer) } returns stopped
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
+
+        val response = controller.push(PromotionWireParser.writeReconcileBytes(req))
+
+        response.data shouldBe stopped
+        verify(exactly = 1) { receiveService.reconcileOnly(req, peer) }
+    }
+
+    @Test
+    fun `push answers the envelope v1 StepReceipt with exact fields and counts`() {
+        val receiptNode = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(twoObjectReceipt())
+        every { receiveService.applyPush(any(), peer) } returns receiptNode
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
+        val raw =
+            """{"envelope_version":1,"workspace":"acme","source_env":"staging","operation_id":"$RUN_ID","step_id":1,""" +
+                """"plan_sha256":"$ZERO_SHA","family":"pipeline","format_version":1,"entries":[],"lake_references":[],""" +
+                """"stage_required":false,"payload_sha256":"$ZERO_SHA"}"""
+
+        val data = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(controller.push(raw.toByteArray())).path("data")
 
         data.fieldNames().asSequence().toList() shouldContainExactly
             listOf(
+                "envelope_version",
+                "operation_id",
+                "step_id",
+                "plan_sha256",
+                "payload_sha256",
                 "workspace",
-                "source_env",
-                "templates",
-                "pipelines",
-                "endpoints",
-                "parameter_sets",
-                "visualizations",
-                "dashboards",
+                "family",
+                "format_version",
                 "objects",
+                "counts",
+                "lake_warnings",
             )
-        listOf("templates", "pipelines", "endpoints", "parameter_sets", "visualizations", "dashboards")
-            .map { data.path(it).asInt() } shouldBe listOf(0, 3, 0, 0, 0, 0)
-        data.path("objects").map { it.path("id").asText() } shouldBe listOf(B_ID, A_ID)
-        data.path("objects").forEach { row ->
-            row.fieldNames().asSequence().toList() shouldContainExactly
-                listOf("family", "id", "object_created", "serving_version", "outcomes")
-        }
-        data.at("/objects/0/serving_version").asInt() shouldBe 2
-        data.at("/objects/1/serving_version").isNull shouldBe true
-        data.at("/objects/0/object_created").booleanValue() shouldBe true
-        data.at("/objects/1/object_created").booleanValue() shouldBe false
-        data.at("/objects/0/outcomes").map { it.path("version").asInt() to it.path("outcome").asText() } shouldBe
-            listOf(1 to "added", 2 to "added")
-        data.at("/objects/1/outcomes").map { it.path("version").asInt() to it.path("outcome").asText() } shouldBe
-            listOf(1 to "unchanged")
-        verify(exactly = 1) { receiveService.apply(match { it.runId == RUN_ID }, peer) }
+        data.at("/counts/objects").asInt() shouldBe 2
+        data.at("/counts/added").asInt() shouldBe 2
+        data.at("/counts/unchanged").asInt() shouldBe 1
+        data.at("/counts/staged").asInt() shouldBe 0
+        data.path("objects").map { it.path("identity")[0].asText() } shouldBe listOf(B_ID, A_ID)
+        verify(exactly = 1) { receiveService.applyPush(match { it.operationId == RUN_ID }, peer) }
     }
 
-    /**
-     * level 2 — REVERSED on purpose from #1153's "a GET entry is written without a method member": an API entry only ever
-     * goes to a level-2 receiver (R4.1), and there `method` is written for a GET too (§A).
-     */
-    @Test
-    fun `a GET entry is written WITH its method member at level 2`() {
-        val entry =
-            PromotionWire.EndpointEntry(
-                path = "/finance/v1/revenue",
-                method = "GET",
-                version = 1,
-                bodyHash = "h1",
-                pipeline = "revenue",
-                pipelineVersion = 2,
-                timeoutSeconds = 30,
-                description = "",
-            )
-
-        val written = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(entry)
-
-        written.path("method").asText() shouldBe "GET"
-        written.fieldNames().asSequence().toList() shouldBe
-            listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
-    }
-
-    /** A step of two pipelines: B created and serving 2 with two releases added, then A stored without a pointer. */
-    private fun twoObjectReport() =
-        PromotionWire.Applied(
+    private fun twoObjectReceipt() =
+        PromotionWire.StepReceipt(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            operationId = RUN_ID,
+            stepId = 1,
+            planSha256 = ZERO_SHA,
+            payloadSha256 = ZERO_SHA,
             workspace = "acme",
-            sourceEnv = "staging",
-            templates = 0,
-            pipelines = 3,
+            family = "pipeline",
+            formatVersion = 1,
             objects =
                 listOf(
-                    PromotionWire.AppliedObject(
-                        family = "pipeline",
-                        id = B_ID,
+                    PromotionWire.ReceiptObject(
+                        identity = listOf(B_ID),
                         objectCreated = true,
-                        servingVersion = 2,
-                        outcomes = listOf(outcome(1, "added"), outcome(2, "added")),
+                        outcomes =
+                            listOf(
+                                outcome(1, "h1", PromotionWire.RESULT_ADDED),
+                                outcome(2, "h2", PromotionWire.RESULT_ADDED),
+                            ),
                     ),
-                    PromotionWire.AppliedObject(
-                        family = "pipeline",
-                        id = A_ID,
+                    PromotionWire.ReceiptObject(
+                        identity = listOf(A_ID),
                         objectCreated = false,
-                        servingVersion = null,
-                        outcomes = listOf(outcome(1, "unchanged")),
+                        outcomes = listOf(outcome(1, "ha1", PromotionWire.RESULT_UNCHANGED)),
                     ),
                 ),
+            counts = PromotionWire.ReceiptCounts(objects = 2, added = 2, unchanged = 1, staged = 0),
+            lakeWarnings = PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList()),
         )
 
     private fun outcome(
         version: Int,
-        outcome: String,
-    ) = PromotionWire.AppliedOutcome(version = version, outcome = outcome)
+        hash: String,
+        result: String,
+    ) = PromotionWire.ReceiptOutcome(version = version, bodyHash = hash, result = result, visibility = PromotionWire.VISIBILITY_ELIGIBLE)
 
     private companion object {
         /** One valid row of a LAKE datasource the fixture's workspace sees. */
         const val ROW = """{"datasource":"lake_main","written":{"catalog":null,"schema":"north","table":"events"}}"""
         const val RUN_ID = "5e0c9d1a-7b42-4c3e-8a6f-0d1e2f3a4b5c"
+        const val ZERO_SHA = "0000000000000000000000000000000000000000000000000000000000000000"
 
         /** #792 B2 — the length of each long name. */
         const val NAME_LENGTH = 64

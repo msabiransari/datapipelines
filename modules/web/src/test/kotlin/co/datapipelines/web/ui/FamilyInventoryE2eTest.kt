@@ -249,11 +249,19 @@ class FamilyInventoryE2eTest {
             PromotableView.of(
                 projection,
                 PromotionWire.Inventory(
-                    "e2e-stub",
+                    envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                    deployment = "e2e-stub",
                     authoringEnabled = false,
                     workspace = "inventory",
-                    promotionSteps = 1,
-                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                    families =
+                        linkedMapOf(
+                            "template" to PromotionWire.FamilyInventory(),
+                            "parameter_set" to PromotionWire.FamilyInventory(),
+                            "pipeline" to PromotionWire.FamilyInventory(),
+                            "visualization" to PromotionWire.FamilyInventory(),
+                            "dashboard" to PromotionWire.FamilyInventory(),
+                            "api_endpoint" to PromotionWire.FamilyInventory(),
+                        ),
                 ),
             )
         return LensedView(

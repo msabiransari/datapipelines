@@ -215,45 +215,58 @@ class DependenciesGoldenTest {
             )
 
         /** Every member the built inventory stands for as sent. */
-        val SENT_MEMBERS = setOf("deployment", "authoring_enabled", "workspace", "datasources", "promotion_steps", "stored_releases")
+        val SENT_MEMBERS = setOf("envelope_version", "deployment", "authoring_enabled", "workspace", "datasources", "families")
 
         /** The target's rows: ids from the stub's [entityIdOf], hashes the stub's own (`hash-<name>-<version>`). */
         private fun row(
             name: String,
             version: Int,
             hash: String = "hash-$name-$version",
-        ) = PromotionWire.StoredRelease(entityIdOf(name), name, version, hash, "release", version)
+        ) = PromotionWire.StoredRelease(
+            identity = listOf(entityIdOf(name)),
+            name = name,
+            version = version,
+            bodyHash = hash,
+            formatVersion = 1,
+            visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+            currentVersion = version,
+            pointerState = PromotionWire.POINTER_RELEASED,
+        )
 
-        /** A complete level-2 inventory of `acme`, both presence sets complete, read by the production [targetMarksOf]. */
+        /** A complete envelope v1 inventory of `acme`, both presence sets complete, read by the production [targetMarksOf]. */
         val TARGET_SOURCE =
             TargetMarkSource { principal ->
-                val inventory =
-                    PromotionWire.Inventory(
-                        deployment = "uat",
-                        authoringEnabled = false,
-                        workspace = "acme",
-                        promotionSteps = PromotionWire.API_PROMOTION_STEPS,
-                        storedReleases =
-                            PromotionWire.StoredReleases(
-                                templates = emptyList(),
-                                parameterSets = emptyList(),
-                                pipelines =
+                val families =
+                    linkedMapOf(
+                        "template" to PromotionWire.FamilyInventory(),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to
+                            PromotionWire.FamilyInventory(
+                                storedReleases =
                                     listOf(
                                         row(ROOT, 1),
                                         row("acme/behind", 1),
                                         row("acme/ahead", 3),
                                         row("acme/differs", 1, hash = "another-hash"),
                                     ),
-                                visualizations = emptyList(),
-                                dashboards = emptyList(),
-                                endpoints = emptyList(),
                             ),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                        "api_endpoint" to PromotionWire.FamilyInventory(),
+                    )
+                val inventory =
+                    PromotionWire.Inventory(
+                        envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                        deployment = "uat",
+                        authoringEnabled = false,
+                        workspace = "acme",
+                        families = families,
                     )
                 val present =
                     PromotionTargetClient.CachedInventory.Present(
                         inventory,
                         sentMembers = SENT_MEMBERS,
-                        sentReleaseLists = PromotionFamilies.ALL.map(PromotionFamilies::arm).toSet(),
+                        sentReleaseLists = families.keys,
                     )
                 targetMarksOf(present, principal.requireWorkspace().name)
             }

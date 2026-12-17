@@ -6,7 +6,11 @@ import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.application.promotion.PipelinePromotableFamily
+import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.executor.ResultConfig
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.RetentionBinding
@@ -243,50 +247,87 @@ class ResultPolicyAdmissionTest {
                 templates = stubTemplates(),
                 resultRetentionPolicy = ResultRetentionPolicy(ResultConfig()),
             )
+        val pipelinePort = PipelineStepPort(imports, pipelines, mockk())
+        val baseRegistry =
+            BuiltInPromotableFamilies.readOnlyRegistry(pipelines, mockk(), mockk(), mockk(), mockk(), mockk())
+        val registry =
+            PromotableFamilyRegistry.assemble(
+                BuiltInPromotableFamilies.ALL,
+                baseRegistry.all.map { fam ->
+                    if (fam.descriptor.key == FamilyKey.PIPELINE) {
+                        StepPortSaveHooks.family<PipelineReleasedDef>({ pipelinePort }) {
+                            PipelinePromotableFamily(pipelines, mockk(), it)
+                        }
+                    } else {
+                        fam
+                    }
+                },
+            )
         val families =
             listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT)
         val ports = families.map { key -> mockk<PromotionStepPort> { every { family } returns key } }
         val transactions = mockk<TransactionTemplate>()
-        val inventory = mockk<PromotionInventoryService> { every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme") }
+        val inventory = mockk<PromotionInventoryService> {
+            every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme")
+            every { datasourceNames(workspaceId) } returns listOf("warehouse")
+        }
         val receiver =
             PromotionReceiveService(
                 inventory,
-                PromotionStepFamilies(listOf(PipelineStepPort(imports, pipelines, mockk())) + ports),
+                PromotionStepFamilies(listOf(pipelinePort) + ports, registry.portableKeys.toSet(), registry),
                 audit,
                 transactions,
                 authoringEnabled = false,
             )
 
-        val refused = shouldThrow<DatapipelinesException> { receiver.apply(longStep(), promotionPeer()) }
+        val refused = shouldThrow<DatapipelinesException> { receiver.applyPush(longStep(), promotionPeer()) }
 
         refused.code shouldBe PipelineErrorCodes.Import.RESULT_POLICY_CONFLICT
         ApiErrorCatalog.statusFor(refused.code) shouldBe HttpStatus.CONFLICT
-        // The step never opened its transaction, and nothing but the two reads above reached the repository.
+        // The step never opened its transaction, and nothing but the reads above reached the repository.
         confirmVerified(audit, transactions)
         verify { pipelines.computeBodyHash(any()) }
         verify { pipelines.findVersionDetail(workspaceId, pipelineId, 3) }
         confirmVerified(pipelines)
     }
 
-    private fun longStep(): PromotionWire.Batch {
+    private fun longStep(): PromotionWire.PushStep {
         val mapper = PipelineJson.objectMapper()
-        val entry = mapper.readTree(longPipelineJson()) as ObjectNode
-        entry.put("id", pipelineId.toString()).put("version", 3).put("body_hash", STEP_HASH)
-        entry.putArray("pins").addObject().apply {
-            put("family", "template")
-                .put("key", "t/q.sql")
-                .put("version", 1)
-                .put("id", "t/q.sql")
-                .put("body_hash", "ht")
-        }
-        val batch = mapper.createObjectNode()
-        batch
-            .put("source_env", "dev")
-            .put("key_fingerprint", "fp")
-            .put("workspace", "acme")
-            .put("run_id", UUID.randomUUID().toString())
-        batch.putArray("pipelines").add(entry)
-        return StrictRequestBodies.bind(batch, PromotionWire.Batch::class.java)
+        val payload = mapper.readTree(longPipelineJson()) as ObjectNode
+        payload.put("id", pipelineId.toString()).put("version", 3).put("body_hash", STEP_HASH)
+        val entry =
+            PromotionWire.StepEntry(
+                identity = listOf(pipelineId.toString()),
+                version = 3,
+                bodyHash = STEP_HASH,
+                payload = payload,
+                pins =
+                    listOf(
+                        PromotionWire.StepPin(
+                            family = "template",
+                            identity = listOf("t/q.sql"),
+                            version = 1,
+                            bodyHash = "a".repeat(64),
+                        ),
+                    ),
+            )
+        val draft =
+            PromotionWire.PushStep(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                workspace = "acme",
+                sourceEnv = "dev",
+                operationId = UUID.randomUUID().toString(),
+                stepId = 1,
+                planSha256 = "0".repeat(64),
+                family = "pipeline",
+                formatVersion = 1,
+                entries = listOf(entry),
+                lakeReferences = emptyList(),
+                stageRequired = false,
+                payloadSha256 = "0".repeat(64),
+            )
+        val withPlan = draft.copy(planSha256 = PromotionWireParser.planSha256(listOf(draft)))
+        return withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
     }
 
     private fun promotionPeer() =
@@ -327,6 +368,6 @@ class ResultPolicyAdmissionTest {
         }
 
     private companion object {
-        const val STEP_HASH = "sha256:step"
+        val STEP_HASH = "c".repeat(64)
     }
 }

@@ -6,10 +6,12 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.pipelines.ParsedPushBody
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionLakeTableStatesService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionWire
+import co.datapipelines.web.pipelines.PromotionWireParser
 import co.datapipelines.web.requestlimits.StrictRequestBodies
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
@@ -18,6 +20,8 @@ import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -55,11 +59,15 @@ internal class ParityTarget(
             keyRole = KeyRole.PROMOTION_RECEIVER,
         )
 
-    /** Applies one pushed step as the push route does: from the tree the application's own reader makes of its bytes. */
-    fun apply(step: JsonNode): PromotionWire.Applied {
-        val body = MAPPER.readTree(MAPPER.writeValueAsBytes(step))
-        val batch = StrictRequestBodies.bind(body, PromotionWire.Batch::class.java)
-        return parityDeployment().bean<PromotionReceiveService>().apply(batch, peer)
+    /** Applies one pushed step as the push route does: from exact UTF-8 bytes through [PromotionWireParser]. */
+    fun apply(step: JsonNode): JsonNode = applyBytes(PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(step))
+
+    private fun applyBytes(bytes: ByteArray): JsonNode {
+        val receive = parityDeployment().bean<PromotionReceiveService>()
+        return when (val parsed = PromotionWireParser.parsePushBody(bytes)) {
+            is ParsedPushBody.DataStep -> receive.applyPush(parsed.step, peer)
+            is ParsedPushBody.Reconcile -> receive.reconcileOnly(parsed.request, peer)
+        }
     }
 
     private fun answer(exchange: HttpExchange) {
@@ -70,7 +78,7 @@ internal class ParityTarget(
             } catch (e: DatapipelinesException) {
                 REFUSED to MAPPER.createObjectNode().set<JsonNode>("error", refusal(e))
             }
-        val bytes = MAPPER.writeValueAsBytes(body)
+        val bytes = PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(body)
         exchange.responseHeaders.add("Content-Type", "application/json")
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.write(bytes)
@@ -79,21 +87,44 @@ internal class ParityTarget(
     private fun route(exchange: HttpExchange): Any {
         val path = exchange.requestURI.path.substringAfterLast('/')
         if (path == "inventory") {
-            val workspace = exchange.requestURI.query.substringAfter("workspace=")
-            val answer = parityDeployment().bean<PromotionInventoryService>().inventoryOf(workspace)
+            val params = parseQuery(exchange.requestURI.rawQuery.orEmpty())
+            val workspace = params.getValue("workspace")
+            val opId = params["operation_id"]
+            val stepId = params["step_id"]?.toIntOrNull()
+            val invService = parityDeployment().bean<PromotionInventoryService>()
+            val answer =
+                if (opId != null && stepId != null) {
+                    invService.inventoryWithReceipt(workspace, java.util.UUID.fromString(opId), stepId, peer)
+                } else {
+                    invService.inventoryOf(workspace)
+                }
             inventories.add(MAPPER.valueToTree<JsonNode>(answer))
             return answer
         }
         val bytes = exchange.requestBody.readAllBytes()
-        val request = MAPPER.readTree(bytes)
         if (path == "lake-table-states") {
+            val request = MAPPER.readTree(bytes)
             val asked = StrictRequestBodies.bind(request, PromotionWire.LakeTableStatesRequest::class.java)
             return parityDeployment().bean<PromotionLakeTableStatesService>().answer(asked.workspace, asked.rows.map { checkNotNull(it) })
         }
         steps.add(EXACT.readTree(bytes))
         if (refusePushes) throw DatapipelinesException("parity.refused", "this target takes no step")
-        return apply(request)
+        return applyBytes(bytes)
     }
+
+    private fun parseQuery(rawQuery: String): Map<String, String> =
+        rawQuery
+            .split('&')
+            .filter { it.isNotEmpty() }
+            .associate { pair ->
+                val idx = pair.indexOf('=')
+                if (idx < 0) {
+                    URLDecoder.decode(pair, StandardCharsets.UTF_8) to ""
+                } else {
+                    URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8) to
+                        URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8)
+                }
+            }
 
     override fun close() = server.stop(0)
 

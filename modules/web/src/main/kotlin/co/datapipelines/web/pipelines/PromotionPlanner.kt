@@ -41,6 +41,7 @@ data class PlannedObject(
     val id: String,
     val name: String,
     val keyComponents: List<String> = listOf(id),
+    val targetServing: Int? = null,
 )
 
 /** One planned release of the object [id]: its number, its stored hash, the name it bears, and what it pins. */
@@ -259,7 +260,7 @@ class PromotionPlanner(
     private val observer: PromotionPlanDeadline.Observer = PromotionPlanDeadline.Observer.NONE,
     private val registry: PromotableFamilyRegistry? = null,
 ) {
-    /** Family-keyed planning input (§B, P01a A3). */
+    /** Family-keyed planning input (§B, P01a A3, #1291 A1). */
     data class Input(
         val workspaceId: UUID,
         val lensed: Boolean,
@@ -270,7 +271,7 @@ class PromotionPlanner(
         val source: PromotionSource,
         val deadline: Deadline,
     ) {
-        /** Compatibility constructor accepting legacy [PromotionWire.Inventory] through [PromotionWireBridge]. */
+        /** Envelope v1 convenience constructor accepting [PromotionWire.Inventory]. */
         constructor(
             workspaceId: UUID,
             lensed: Boolean,
@@ -286,37 +287,36 @@ class PromotionPlanner(
             selection = selection,
             rows = rows,
             projection = projection,
-            target = PromotionWireBridge.fromWire(inventory),
+            target = PromotionIdentities.fromWire(inventory),
             source = source,
             deadline = deadline,
         )
     }
 
-    /** R4.1 — the target's posture, from target projection alone. */
+    /** R4.1 — the target's posture and envelope v1 support, from [target]. */
     fun checkPosture(
         target: TargetInventoryProjection,
         selection: Map<FamilyKey, List<String>> = emptyMap(),
-    ) = checkPosture(target.authoringEnabled, target.promotionSteps, selection)
-
-    /** The same refusals from the target's two posture values alone: no inventory row is read or converted for them. */
-    @Suppress("ThrowsCount") // one refusal per posture rule, in R4.1's order
-    fun checkPosture(
-        authoringEnabled: Boolean,
-        steps: Int?,
-        selection: Map<FamilyKey, List<String>>,
     ) {
-        if (authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
-        if (steps == null || steps < 1) throw PromotionRefusals.stepsUnsupported(required = 1, reported = steps)
-        if (selection[FamilyKey.API_ENDPOINT].orEmpty().isNotEmpty() && steps < PromotionWire.API_PROMOTION_STEPS) {
-            throw PromotionRefusals.stepsUnsupported(required = PromotionWire.API_PROMOTION_STEPS, reported = steps)
+        if (target.authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
+        if (target.envelopeVersion != PromotionWire.ENVELOPE_VERSION) {
+            throw PromotionRefusals.stepsUnsupported(
+                required = PromotionWire.ENVELOPE_VERSION,
+                reported = target.envelopeVersion.takeIf { it > 0 },
+            )
+        }
+        selection.forEach { (family, names) ->
+            if (names.isNotEmpty() && family !in target.supportedFamilies) {
+                throw PromotionRefusals.familyUnsupported(family.wire)
+            }
         }
     }
 
-    /** Compatibility overload checking legacy [PromotionWire.Inventory]. */
+    /** Checks posture directly against an envelope v1 [PromotionWire.Inventory]. */
     fun checkPosture(
         inventory: PromotionWire.Inventory,
         selection: Map<FamilyKey, List<String>> = emptyMap(),
-    ) = checkPosture(inventory.authoringEnabled, inventory.promotionSteps, selection)
+    ) = checkPosture(PromotionIdentities.fromWire(inventory), selection)
 
     fun deadlineOf(deadline: Deadline): PromotionPlanDeadline = PromotionPlanDeadline(deadline, planDeadlineSeconds, observer)
 
@@ -432,39 +432,6 @@ class PromotionPlanner(
         ): Int =
             (target.findByKey(family, key, clock, phase) ?: target.findByLegacyId(family, legacyId, clock, phase))
                 ?.newestVersion ?: 0
-
-        /** Compatibility overload over legacy [PromotionWire.Inventory]. */
-        fun targetVersion(
-            inventory: PromotionWire.Inventory,
-            family: FamilyKey,
-            id: String,
-            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-            phase: Phase = Phase.ROWS,
-            route: ApiRoute? = null,
-        ): Int {
-            if (family == FamilyKey.API_ENDPOINT) {
-                val apiRoute = requireNotNull(route) { "an API's T is found by its route" }
-                return targetEndpoint(inventory, apiRoute, clock, phase)?.newestVersion ?: 0
-            }
-            return PromotionStoredReleases
-                .targetRows(inventory, family)
-                .orEmpty()
-                .firstOrNull {
-                    clock.tick(phase)
-                    it.id == id
-                }?.newestVersion ?: 0
-        }
-
-        fun targetEndpoint(
-            inventory: PromotionWire.Inventory,
-            route: ApiRoute,
-            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
-            phase: Phase = Phase.ROWS,
-        ): PromotionWire.StoredEndpointRelease? =
-            PromotionStoredReleases.targetEndpointRows(inventory).orEmpty().firstOrNull {
-                clock.tick(phase)
-                it.path == route.path && it.method == route.method
-            }
 
         internal fun submittedRoute(
             family: FamilyKey,

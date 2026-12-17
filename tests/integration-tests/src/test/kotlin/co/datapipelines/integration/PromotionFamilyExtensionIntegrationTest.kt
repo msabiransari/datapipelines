@@ -17,7 +17,6 @@ import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.pipelines.GenericPromotionStep
 import co.datapipelines.web.pipelines.PromotionWire
-import co.datapipelines.web.pipelines.PromotionWireBridge
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -120,9 +119,6 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
             listOf(pin.family, pin.id, pin.version, pin.bodyHash) shouldBe
                 listOf(FamilyKey.PIPELINE, scene.pipeline.toString(), scene.pinned, pipeline.last().bodyHash)
         }
-        val preflight = shouldThrow<ApiException> { PromotionWireBridge.requireWireRepresentable(plan) }
-        preflight.code shouldBe "pipeline.promotion.steps_unsupported"
-        preflight.message shouldContain scene.family.wire
     }
 
     /** The family's releases one step each: a first install serves what it installs, a later release moves no pointer. */
@@ -140,19 +136,17 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
                     listOf(step)
                 }
             }
-        val objects =
-            sent.flatMap {
-                scene.engine.receiver
-                    .applyGenericStep(it, scene.peer)
-                    .objects
-                    .orEmpty()
-            }
+        val receipts = sent.map { scene.engine.receiver.applyGenericStep(it, scene.peer) }
 
-        withClue("$objects") {
-            objects.filter { it.family == scene.family.wire }.groupBy({ it.id }, { it.objectCreated to it.servingVersion }) shouldBe
+        val extensionObjects =
+            receipts
+                .filter { it.family == scene.family.wire }
+                .flatMap { it.objects }
+        withClue("$extensionObjects") {
+            extensionObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, { it.objectCreated to it.outcomes.map { o -> o.result } }) shouldBe
                 mapOf(
-                    scene.key.encode() to listOf(true to FIRST, false to FIRST),
-                    scene.other.encode() to listOf(true to FIRST),
+                    scene.key.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED), false to listOf(PromotionWire.RESULT_ADDED)),
+                    scene.other.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED)),
                 )
         }
         scene.storedRows().size shouldBe scene.spec.sampleRecords.size
@@ -171,11 +165,10 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
             scene.engine.receiver
                 .applyGenericStep(step, scene.peer)
                 .objects
-                .orEmpty()
                 .single()
 
-        (again.objectCreated to again.servingVersion) shouldBe (false to FIRST)
-        again.outcomes.map { it.outcome }.toSet() shouldBe setOf(PromotionWire.AppliedOutcome.UNCHANGED)
+        again.objectCreated shouldBe false
+        again.outcomes.map { it.result }.toSet() shouldBe setOf(PromotionWire.RESULT_UNCHANGED)
         (scene.bridge.inserts.get() to scene.bridge.prechecks.get()) shouldBe (0 to 0)
         scene.storedRows() shouldBe before
     }
@@ -452,7 +445,7 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
         runId: String,
         expected: Int,
     ) {
-        val sql = "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ->> 'run_id' = ?"
+        val sql = "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ->> 'operation_id' = ?"
         val end = Instant.now().plus(AUDIT_WAIT)
         var counted = 0
         while (counted < expected && Instant.now().isBefore(end)) {

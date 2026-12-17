@@ -244,7 +244,7 @@ class LakeReferenceIndexE2eTest {
         val name = "lk$RUN/lake/events_read_writer_bind"
         val id = pipelineId(name)
         sourceJdbc.execute("DELETE FROM lake_reference_scans WHERE entity_id = '$id'")
-        val payload = pipelinePayload(name)
+        val payload = PromotionEnvelopeV1Helper.stripExportMeta("pipeline", pipelinePayload(name))
         // GET /export uses PipelineResponses.full, which merges DerivedInputs into parameters (#1261); strip derived
         // entries so the portable body matches the stored version's body_hash on re-import.
         (payload.get("parameters") as? ObjectNode)?.remove("run_fiscal_quarter")
@@ -488,15 +488,12 @@ class LakeReferenceIndexE2eTest {
         audits.zip(listOf(childId, parentId)).forEach { (audit, id) ->
             withClue("the receiver's audit row: $audit") {
                 audit.path("objects").size() shouldBe 1
+                audit.path("family").asText() shouldBe "pipeline"
                 audit
                     .path("objects")
                     .path(0)
-                    .path("family")
-                    .asText() shouldBe "pipeline"
-                audit
-                    .path("objects")
+                    .path("identity")
                     .path(0)
-                    .path("id")
                     .asText() shouldBe id
                 audit.path("lake_compared").asBoolean() shouldBe true
                 audit.path("lake_warnings").asInt() shouldBe 1
@@ -520,6 +517,7 @@ class LakeReferenceIndexE2eTest {
         assertOutdated(batch(pipeline).also { it.putArray("lake_references").add(emptyNamespace.deepCopy()) })
         val step = pipelineStep(pipeline)
         step.putArray("lake_references").add(emptyNamespace)
+        PromotionEnvelopeV1Helper.signStep(step)
 
         val (status, body) = pushStep(step)
 
@@ -551,10 +549,10 @@ class LakeReferenceIndexE2eTest {
 
         registerEventsTableOn(receiverPort, datasource, "north", "events")
         assertOutdated(batch(pipeline))
-        val (landed, applied) = pushStep(pipelineStep(pipeline))
+        val (landed, applied) = pushStep(pipelineStep(pipeline, includeLakeReferences = false))
 
         withClue("the receiver must accept the step now: $applied") { landed shouldBe 200 }
-        applied.path("data").path("lake_warnings").toString() shouldBe """{"compared":false,"total":0,"rows":[]}"""
+        applied.path("data").path("lake_warnings") shouldBe mapper.readTree("""{"compared":false,"total":0,"rows":[]}""")
 
         // The handback's count: no fixture of this class writes an unresolved CATALOG-AND-SCHEMA name (kind (a)).
         val kindA =
@@ -1084,29 +1082,58 @@ class LakeReferenceIndexE2eTest {
             }
 
     /**
-     * The measured request (#523 §H): a pipeline-ONLY step — `templates` `[]`, the pipeline's entry with one `pins` row
-     * per template it pins (`key` and `id` its name, its version, its hash, written from the export), a `run_id`.
+     * The measured request (envelope v1): a pipeline-ONLY step carrying one `pins` row per template it pins.
      */
-    private fun pipelineStep(name: String = PIPELINE): ObjectNode {
-        val pins = mapper.createArrayNode()
-        export(name).path("templates").forEach { template ->
-            pins
-                .addObject()
-                .put("family", "template")
-                .put("key", template.path("id").asText())
-                .put("version", template.path("version").asInt())
-                .put("id", template.path("id").asText())
-                .put("body_hash", template.path("body_hash").asText())
-        }
-        val entry = pipelinePayload(name).also { it.set<JsonNode>("pins", pins) }
-        return envelope(UUID.randomUUID().toString()).also { (it.get("pipelines") as ArrayNode).add(entry) }
+    private fun pipelineStep(
+        name: String = PIPELINE,
+        includeLakeReferences: Boolean = true,
+    ): ObjectNode {
+        val wirePins =
+            export(name).path("templates").map { template ->
+                PromotionEnvelopeV1Helper.buildPin(
+                    "template",
+                    listOf(template.path("id").asText()),
+                    template.path("version").asInt(),
+                    template.path("body_hash").asText(),
+                )
+            }
+        val payload = PromotionEnvelopeV1Helper.stripExportMeta("pipeline", pipelinePayload(name))
+        val entry =
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(payload.path("id").asText()),
+                version = payload.path("version").asInt(),
+                bodyHash = payload.path("body_hash").asText(),
+                payload = payload,
+                pins = wirePins,
+            )
+        return PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = "pipeline",
+            entries = listOf(entry),
+            sourceEnv = "lk-src",
+            lakeReferences = if (includeLakeReferences) mapper.createArrayNode() else null,
+        )
     }
 
-    /** Each template [name] pins, landed on the receiver as a valid step of its OWN (two templates are not tied). */
+    /** Each template [name] pins, landed on the receiver as a valid envelope v1 step of its OWN. */
     private fun landPinnedTemplates(name: String) {
         export(name).path("templates").forEach { template ->
-            val entry = (template.deepCopy<ObjectNode>()).also { it.putArray("pins") }
-            val step = envelope(UUID.randomUUID().toString()).also { (it.get("templates") as ArrayNode).add(entry) }
+            val payload = PromotionEnvelopeV1Helper.stripExportMeta("template", template.deepCopy<ObjectNode>())
+            val entry =
+                PromotionEnvelopeV1Helper.buildEntry(
+                    identity = listOf(payload.path("id").asText()),
+                    version = payload.path("version").asInt(),
+                    bodyHash = payload.path("body_hash").asText(),
+                    payload = payload,
+                    pins = emptyList(),
+                )
+            val step =
+                PromotionEnvelopeV1Helper.buildStep(
+                    workspace = WORKSPACE,
+                    family = "template",
+                    entries = listOf(entry),
+                    sourceEnv = "lk-src",
+                )
             val (status, body) = pushStep(step)
             withClue("template ${template.path("id").asText()} must land as its own step: $body") { status shouldBe 200 }
         }

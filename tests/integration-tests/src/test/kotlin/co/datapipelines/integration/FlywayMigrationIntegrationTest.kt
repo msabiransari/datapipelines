@@ -243,6 +243,9 @@ class FlywayMigrationIntegrationTest {
                 // result_restore_state, result_fill_heads, result_fill_attempts, result_waiters, result_purge_targets
                 // and result_purge_markers.
                 "75|result fill recovery|true",
+                // #1291 (V76) — durable promotion transport, receipts and inert staged versions:
+                // promotion_send, promotion_receive, promotion_receipt, promotion_staged_version.
+                "76|promotion transport|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2736,6 +2739,11 @@ class FlywayMigrationIntegrationTest {
                 "pipeline_executions",
                 "pipeline_versions",
                 "pipelines",
+                // #1291 (V76) — durable promotion transport, receipts and inert staged versions (metadata-db §4.81–§4.84).
+                "promotion_receipt",
+                "promotion_receive",
+                "promotion_send",
+                "promotion_staged_version",
                 // #786 (V58) — one row per API version, the exact pipeline pin (metadata-db §4.13a).
                 "published_endpoint_versions",
                 "published_endpoints",
@@ -2961,6 +2969,16 @@ class FlywayMigrationIntegrationTest {
                 "pipelines.idx_pipelines_owner",
                 "pipelines.pipelines_pkey",
                 "pipelines.uq_pipelines_workspace_name",
+                // #1291 (V76) — durable promotion transport, receipts and staged version lookups (metadata-db §5).
+                "promotion_receipt.promotion_receipt_pkey",
+                "promotion_receive.promotion_receive_pkey",
+                "promotion_send.idx_promotion_send_actor_status",
+                "promotion_send.promotion_send_pkey",
+                "promotion_send.uq_promotion_send_submission",
+                "promotion_staged_version.idx_promotion_staged_lookup",
+                "promotion_staged_version.idx_promotion_staged_name",
+                "promotion_staged_version.idx_promotion_staged_operation",
+                "promotion_staged_version.promotion_staged_version_pkey",
                 // #786 (V58) — the PK, the one-draft partial index and the "who pins this pipeline version?" lookup.
                 "published_endpoint_versions.idx_published_endpoint_versions_pin",
                 "published_endpoint_versions.published_endpoint_versions_pkey",
@@ -3298,6 +3316,33 @@ class FlywayMigrationIntegrationTest {
                 // 102 (V20): the write-surface stamps — 'session' | 'api_key' | 'mcp', both
                 // columns, the ruling's CHECK so a key id can never drift back in as a value.
                 "chk_pipeline_versions_via",
+                // #1291 (V76) — promotion transport digests, pairs, closed statuses and JSONB shapes (metadata-db §4.81–§4.84).
+                "chk_promotion_receipt_bytes",
+                "chk_promotion_receipt_family",
+                "chk_promotion_receipt_format_version",
+                "chk_promotion_receipt_payload_sha256",
+                "chk_promotion_receipt_step_id",
+                "chk_promotion_receive_deployment",
+                "chk_promotion_receive_next_step",
+                "chk_promotion_receive_peer_key",
+                "chk_promotion_receive_plan_sha256",
+                "chk_promotion_receive_stopped_pair",
+                "chk_promotion_send_json_types",
+                "chk_promotion_send_next_step",
+                "chk_promotion_send_pending_pair",
+                "chk_promotion_send_plan_sha256",
+                "chk_promotion_send_revision",
+                "chk_promotion_send_status",
+                "chk_promotion_send_target_nonblank",
+                "chk_promotion_staged_body_hash",
+                "chk_promotion_staged_bytes",
+                "chk_promotion_staged_family",
+                "chk_promotion_staged_format_version",
+                "chk_promotion_staged_identity",
+                "chk_promotion_staged_json_types",
+                "chk_promotion_staged_name",
+                "chk_promotion_staged_step_id",
+                "chk_promotion_staged_version",
                 // #786 (V58) — the API version's stamps, exact pin floor, status and version floor, and the
                 // entity pointer's floor (its row link is the deferrable composite FK, not a CHECK).
                 "chk_published_endpoint_versions_discard_stamps",
@@ -3853,6 +3898,99 @@ class FlywayMigrationIntegrationTest {
             shouldThrow<SQLException> { insertPipeline("retired_name", DEFAULT_WORKSPACE_UUID) }
                 .message shouldContain "uq_pipelines_workspace_name"
         }
+    }
+
+    @Test
+    fun `V76 creates promotion_send, promotion_receive, promotion_receipt and promotion_staged_version with deferred FK and strict checks`() {
+        val tables = listOf("promotion_send", "promotion_receive", "promotion_receipt", "promotion_staged_version")
+        val triggers =
+            query(
+                "SELECT tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid " +
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace " +
+                    "WHERE n.nspname = 'public' AND NOT t.tgisinternal AND c.relname IN " +
+                    "('promotion_send','promotion_receive','promotion_receipt','promotion_staged_version')",
+            ) { it.getString(1) }
+        triggers shouldBe emptyList()
+
+        // No DRAFT/RELEASED lifecycle status check on promotion_staged_version (#1291 A4).
+        val stagedChecks =
+            query(
+                "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid " +
+                    "WHERE t.relname = 'promotion_staged_version' AND c.contype = 'c'",
+            ) { it.getString(1) }
+        stagedChecks.none { "DRAFT" in it || "RELEASED" in it } shouldBe true
+
+        // Deferred FK from promotion_staged_version to promotion_receipt.
+        val deferred =
+            query(
+                "SELECT condeferrable, condeferred FROM pg_constraint WHERE conname = 'fk_promotion_staged_version_receipt'",
+            ) { it.getBoolean(1) to it.getBoolean(2) }.single()
+        deferred shouldBe (true to true)
+
+        // Probe CHECK constraints inside a rolled-back transaction so no probe row persists.
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            try {
+                val userId = UUID.randomUUID()
+                val opId = UUID.randomUUID()
+                val subId = UUID.randomUUID()
+                val digest = "a".repeat(64)
+                conn.createStatement().use { st ->
+                    st.executeUpdate(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)",
+                    )
+                    // Valid deferred insert: stage first, then receive + receipt inside same tx.
+                    st.executeUpdate(
+                        "INSERT INTO promotion_staged_version (" +
+                            "workspace_id, family, canonical_identity, logical_name, display_name, version, " +
+                            "portable_bytes, body_hash, format_version, pins_json, local_requirements_json, impact_facts_json, " +
+                            "source_operation_id, source_step_id) VALUES (" +
+                            "'$DEFAULT_WORKSPACE_UUID', 'pipeline', 'id1', 'n1', 'N1', 1, " +
+                            "'\\x7b7d', '$digest', 1, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, '$opId', 1)",
+                    )
+                    st.executeUpdate(
+                        "INSERT INTO promotion_receive (" +
+                            "workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, " +
+                            "plan_sha256, next_expected_step) VALUES (" +
+                            "'$DEFAULT_WORKSPACE_UUID', '$opId', '$userId', 'system_promotion_peer', 'uat', '$digest', 2)",
+                    )
+                    st.executeUpdate(
+                        "INSERT INTO promotion_receipt (" +
+                            "workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes) VALUES (" +
+                            "'$DEFAULT_WORKSPACE_UUID', '$opId', 1, 'pipeline', 1, '$digest', '\\x7b7d')",
+                    )
+                    st.executeUpdate("SET CONSTRAINTS fk_promotion_staged_version_receipt IMMEDIATE")
+
+                    // Reject bad stopped_step != next_expected_step.
+                    val sp1 = conn.setSavepoint("sp1")
+                    shouldThrow<SQLException> {
+                        st.executeUpdate(
+                            "UPDATE promotion_receive SET stopped_step = 1, stopped_payload_sha256 = '$digest' " +
+                                "WHERE workspace_id = '$DEFAULT_WORKSPACE_UUID' AND operation_id = '$opId'",
+                        )
+                    }.message shouldContain "chk_promotion_receive_stopped"
+                    conn.rollback(sp1)
+
+                    // Reject unpaired pending_step/pending_intent on promotion_send.
+                    val sp2 = conn.setSavepoint("sp2")
+                    shouldThrow<SQLException> {
+                        st.executeUpdate(
+                            "INSERT INTO promotion_send (" +
+                                "workspace_id, operation_id, submission_id, actor_id, target_identity, " +
+                                "selected_roots_json, plan_sha256, step_pushes_json, receipts_json, plan_summary_json, " +
+                                "next_step, pending_step, pending_intent, status) VALUES (" +
+                                "'$DEFAULT_WORKSPACE_UUID', '$opId', '$subId', '$userId', 'http://uat.test', " +
+                                "'{}'::jsonb, '$digest', '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, 1, 1, NULL, 'running')",
+                        )
+                    }.message shouldContain "chk_promotion_send_pending"
+                    conn.rollback(sp2)
+                }
+            } finally {
+                conn.rollback()
+            }
+        }
+        tables.forEach { t -> columnsOf(t).isNotEmpty() shouldBe true }
     }
 
     private fun <T> query(

@@ -1,27 +1,25 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.Deadline
-import co.datapipelines.dependencies.FamilyKey
 import org.slf4j.LoggerFactory
 
-/**
- * #523 r9 (§C, D2, R5–R6) — what ONE step of a run came to. A [PromotionTargetClient.Pushed] is a step whose request was
- * dispatched, with §C's four meanings (applied, refused, unreachable, unknown); [SourceFailed] is a step whose body could
- * not be built on THIS server — a planned release the source no longer holds as RELEASED — so NO request was sent for it
- * and its delivery state is known: nothing reached the target.
- */
+/** What ONE step of a promotion operation came to. */
 sealed interface PromotionStepOutcome {
-    /** The step's body failed to build on the source with the catalogued [code] and its public [message]; nothing was sent. */
+    /** The step's body could not be built on the source before sending; nothing reached the target. */
     data class SourceFailed(
         val code: String,
         val message: String,
     ) : PromotionStepOutcome
+
+    /** A3 settlement definitively stopped an uncertain step on the target without saving it. */
+    data class SettledStopped(
+        val reason: String,
+    ) : PromotionStepOutcome
 }
 
 /**
- * One press, after planning (promotion-tree-walk R5, R6, O4; #523 §C): what was applied, the step that stopped the loop
- * and why, and what was never started. [asTree] is the ONE tree of JDK types the page holds, the template renders and
- * the reflective tests read; every key is always present.
+ * Durable outcome of one human promotion press or resume (#1291 A1–A3): every applied step carries its
+ * verified [PromotionWire.StepReceipt] and whether it was [AppliedStep.retained] from an earlier press.
  */
 class PromotionRun(
     val state: String,
@@ -30,18 +28,22 @@ class PromotionRun(
     val applied: List<AppliedStep>,
     val stopped: StoppedStep?,
     val notAttempted: List<PlannedStep>,
+    val planSha256: String = "",
 ) {
-    /** An applied step: the plan's step and the target's answer to it. */
+    /** The canonical operation UUID (identical to [runId]). */
+    val operationId: String get() = runId
+
+    /** An applied step: its 1-based step id, planned metadata, verified envelope v1 receipt, and retained flag. */
     data class AppliedStep(
+        val stepId: Int,
         val step: PlannedStep,
-        val answer: PromotionWire.Applied,
+        val receipt: PromotionWire.StepReceipt,
+        val retained: Boolean = false,
     )
 
-    /**
-     * The step that stopped the loop, and what one push was (§C's table) — or, #523 r9, that it was never sent
-     * ([PromotionStepOutcome.SourceFailed]).
-     */
+    /** The step that halted the operation and its outcome. */
     data class StoppedStep(
+        val stepId: Int,
         val step: PlannedStep,
         val outcome: PromotionStepOutcome,
     )
@@ -50,47 +52,68 @@ class PromotionRun(
         linkedMapOf(
             "state" to state,
             "run_id" to runId,
+            "operation_id" to runId,
+            "plan_sha256" to planSha256,
             "planned_steps" to plan.steps.size,
             "planned_releases" to plan.plannedReleases,
             "applied" to applied.map(::appliedTree),
             "stopped" to stopped?.let(::stoppedTree),
             "not_attempted" to notAttempted.map { linkedMapOf("family" to it.family.wire, "objects" to planObjects(it)) },
-            "remaining_steps" to plan.steps.size - applied.size,
+            "remaining_steps" to (plan.steps.size - applied.size).coerceAtLeast(0),
         )
 
-    /**
-     * An applied step in the ANSWER's order (each object's first entry): `name` and `versions` from the plan,
-     * `object_created`, `serving_version` and `outcomes` from the answer, paired BY (`family`, `id`), never by index. A
-     * CREATED API's row also holds `callable_keys` and `bound_nodes`, the answer's two numbers (an existing route's row
-     * has the six members and nothing more).
-     */
     private fun appliedTree(applied: AppliedStep): Map<String, Any?> {
         val planned = planObjectsById(applied.step)
+        val servingById = applied.step.objects.associate { it.id to it.targetServing }
         val objects =
-            applied.answer.objects.orEmpty().map { row ->
-                val plan = planned.getValue(row.id)
-                linkedMapOf<String, Any?>(
-                    "id" to row.id,
-                    "name" to plan.first,
-                    "versions" to plan.second,
-                    "object_created" to row.objectCreated,
-                    "serving_version" to row.servingVersion,
-                    "outcomes" to row.outcomes.map { linkedMapOf("version" to it.version, "outcome" to it.outcome) },
-                ).apply {
-                    // Level 2: a created API's two numbers stand in its ONE object row, read from the answer's top level.
-                    if (row.objectCreated && applied.step.family == FamilyKey.API_ENDPOINT) {
-                        put("callable_keys", applied.answer.callableKeys)
-                        put("bound_nodes", applied.answer.boundNodes)
-                    }
-                }
+            applied.receipt.objects.map { row ->
+                val legacyId = PromotionIdentities.legacyIdOf(applied.step.family, co.datapipelines.dependencies.LogicalObjectKey(row.identity))
+                val planInfo = planned[legacyId] ?: (legacyId to row.outcomes.map { it.version })
+                val obj =
+                    linkedMapOf<String, Any?>(
+                        "identity" to row.identity,
+                        "id" to legacyId,
+                        "name" to planInfo.first,
+                        "versions" to planInfo.second,
+                        "object_created" to row.objectCreated,
+                        "outcomes" to
+                            row.outcomes.map { out ->
+                                linkedMapOf(
+                                    "version" to out.version,
+                                    "body_hash" to out.bodyHash,
+                                    "result" to out.result,
+                                    "outcome" to out.result,
+                                    "visibility" to out.visibility,
+                                )
+                            },
+                        "metadata" to row.metadata,
+                    )
+                servingById[legacyId]?.let { obj["target_serving"] = it }
+                obj
             }
-        return linkedMapOf<String, Any?>("family" to applied.step.family.wire, "objects" to objects).apply {
-            applied.answer.lakeWarnings?.let { put("lake_warnings", lakeTree(it)) }
-        }
+        return linkedMapOf<String, Any?>(
+            "step_id" to applied.stepId,
+            "retained" to applied.retained,
+            "family" to applied.step.family.wire,
+            "counts" to
+                linkedMapOf(
+                    "objects" to applied.receipt.counts.objects,
+                    "added" to applied.receipt.counts.added,
+                    "unchanged" to applied.receipt.counts.unchanged,
+                    "staged" to applied.receipt.counts.staged,
+                ),
+            "objects" to objects,
+            "lake_warnings" to lakeTree(applied.receipt.lakeWarnings),
+        )
     }
 
     private fun stoppedTree(stopped: StoppedStep): Map<String, Any?> {
-        val tree = linkedMapOf<String, Any?>("family" to stopped.step.family.wire, "objects" to planObjects(stopped.step))
+        val tree =
+            linkedMapOf<String, Any?>(
+                "step_id" to stopped.stepId,
+                "family" to stopped.step.family.wire,
+                "objects" to planObjects(stopped.step),
+            )
         when (val outcome = stopped.outcome) {
             is PromotionTargetClient.Pushed.Refused -> {
                 tree["kind"] = KIND_REFUSED
@@ -116,6 +139,11 @@ class PromotionRun(
                 tree["source_error"] = linkedMapOf("code" to outcome.code, "message" to outcome.message)
             }
 
+            is PromotionStepOutcome.SettledStopped -> {
+                tree["kind"] = KIND_SETTLED_STOPPED
+                tree["reason"] = outcome.reason
+            }
+
             is PromotionTargetClient.Pushed.Applied -> {
                 error("an applied step never stops the loop")
             }
@@ -127,20 +155,18 @@ class PromotionRun(
         const val STATE_COMPLETED = "completed"
         const val STATE_STOPPED = "stopped"
         const val STATE_PAUSED = "paused"
+        const val STATE_UNKNOWN = "unknown"
         const val KIND_REFUSED = "refused"
         const val KIND_UNREACHABLE = "unreachable"
         const val KIND_UNKNOWN = "unknown"
-
-        /** #523 r9 — the step's body could not be built on the source; no request was sent for it. */
         const val KIND_SOURCE_FAILED = "source_failed"
-
-        /** The receiver's body cap (request-limits): its refusal also reports the bytes sent beside `limit_bytes`. */
+        const val KIND_SETTLED_STOPPED = "settled_stopped"
         const val BODY_TOO_LARGE = "request.body_too_large"
 
-        /** A step's objects in the PLAN's order (object-key order): `id`, `name`, `versions`. */
         fun planObjects(step: PlannedStep): List<Map<String, Any?>> =
             step.objects.map { obj ->
                 linkedMapOf(
+                    "identity" to obj.keyComponents,
                     "id" to obj.id,
                     "name" to obj.name,
                     "versions" to step.releases.filter { it.id == obj.id }.map { it.version },
@@ -174,40 +200,55 @@ class PromotionRun(
 }
 
 /**
- * The loop of one press (R5, O4; #523 §C): the budget is read before each step, the first included — spent means
- * `paused`, and a step in flight is never cut; ONE push per step; the first step that is not applied ends the loop.
- * Pure of HTTP: [push] sends one step and says what it was — or, without sending, that its body could not be built on
- * the source (#523 r9): that step stops the run like any other, the earlier applied steps kept, the later ones
- * `not_attempted`.
+ * Pure step execution loop for one press or resume: checks [budget] before each step (never cuts an in-flight step),
+ * sends one step at a time from [startStepIndex], and halts at the first non-applied outcome.
  */
 class PromotionRunner {
     private val log = LoggerFactory.getLogger(PromotionRunner::class.java)
 
+    @Suppress("LongParameterList")
     fun run(
         plan: PromotionPlan,
         runId: String,
         budget: Deadline,
-        push: (PlannedStep) -> PromotionStepOutcome,
+        planSha256: String = "",
+        alreadyApplied: List<PromotionRun.AppliedStep> = emptyList(),
+        startStepIndex: Int = 0,
+        push: (Int, PlannedStep) -> PromotionStepOutcome,
     ): PromotionRun {
-        val applied = ArrayList<PromotionRun.AppliedStep>()
-        plan.steps.forEachIndexed { index, step ->
+        val applied = ArrayList(alreadyApplied)
+        for (index in startStepIndex until plan.steps.size) {
+            val step = plan.steps[index]
+            val stepId = index + 1
             if (budget.expired()) {
-                return finish(PromotionRun(PromotionRun.STATE_PAUSED, runId, plan, applied, null, plan.steps.drop(index)))
+                return finish(
+                    PromotionRun(PromotionRun.STATE_PAUSED, runId, plan, applied, null, plan.steps.drop(index), planSha256),
+                )
             }
-            when (val outcome = push(step)) {
+            when (val outcome = push(stepId, step)) {
                 is PromotionTargetClient.Pushed.Applied -> {
-                    logStep(runId, step, OUTCOME_APPLIED)
-                    applied += PromotionRun.AppliedStep(step, outcome.applied)
+                    logStep(runId, stepId, step, OUTCOME_APPLIED)
+                    applied += PromotionRun.AppliedStep(stepId, step, outcome.receipt, retained = false)
+                }
+
+                is PromotionTargetClient.Pushed.Unknown -> {
+                    logStep(runId, stepId, step, PromotionRun.KIND_UNKNOWN)
+                    val stopped = PromotionRun.StoppedStep(stepId, step, outcome)
+                    return finish(
+                        PromotionRun(PromotionRun.STATE_UNKNOWN, runId, plan, applied, stopped, plan.steps.drop(index + 1), planSha256),
+                    )
                 }
 
                 else -> {
-                    logStep(runId, step, kindOf(outcome))
-                    val stopped = PromotionRun.StoppedStep(step, outcome)
-                    return finish(PromotionRun(PromotionRun.STATE_STOPPED, runId, plan, applied, stopped, plan.steps.drop(index + 1)))
+                    logStep(runId, stepId, step, kindOf(outcome))
+                    val stopped = PromotionRun.StoppedStep(stepId, step, outcome)
+                    return finish(
+                        PromotionRun(PromotionRun.STATE_STOPPED, runId, plan, applied, stopped, plan.steps.drop(index + 1), planSha256),
+                    )
                 }
             }
         }
-        return finish(PromotionRun(PromotionRun.STATE_COMPLETED, runId, plan, applied, null, emptyList()))
+        return finish(PromotionRun(PromotionRun.STATE_COMPLETED, runId, plan, applied, null, emptyList(), planSha256))
     }
 
     private fun kindOf(outcome: PromotionStepOutcome): String =
@@ -217,23 +258,25 @@ class PromotionRunner {
             is PromotionTargetClient.Pushed.Unreachable -> PromotionRun.KIND_UNREACHABLE
             is PromotionTargetClient.Pushed.Unknown -> PromotionRun.KIND_UNKNOWN
             is PromotionStepOutcome.SourceFailed -> PromotionRun.KIND_SOURCE_FAILED
+            is PromotionStepOutcome.SettledStopped -> PromotionRun.KIND_SETTLED_STOPPED
         }
 
-    /** One event per step: the run, the family, EVERY object's id in the plan's order, and what the push was. */
     private fun logStep(
         runId: String,
+        stepId: Int,
         step: PlannedStep,
         outcome: String,
     ) = log.info(
-        "event=pipeline.promotion.step run_id={} family={} objects={} outcome={}",
+        "event=pipeline.promotion.step operation_id={} step_id={} family={} objects={} outcome={}",
         runId,
+        stepId,
         step.family.wire,
         step.objects.joinToString(",") { it.id },
         outcome,
     )
 
     private fun finish(run: PromotionRun): PromotionRun {
-        log.info("event=pipeline.promotion.run_ended run_id={} state={}", run.runId, run.state)
+        log.info("event=pipeline.promotion.run_ended operation_id={} state={}", run.runId, run.state)
         return run
     }
 

@@ -3015,6 +3015,115 @@ CREATE TABLE public.result_purge_markers (
 CREATE INDEX idx_result_purge_markers_retain ON public.result_purge_markers (retain_until);
 ```
 
+### 4.81 `promotion_send`
+
+**Sender-side durable promotion operation state** (V76; #1291, P01b). Persisted before first transmission so an interrupted press survives sender restarts and human retries resume the original operation by revision without losing acknowledged receipts or sending a fresh operation over an unsettled step. Environment-local under V70's DML grants; no triggers; no secrets or session tokens.
+
+```sql
+CREATE TABLE public.promotion_send (
+    workspace_id        UUID        NOT NULL REFERENCES public.workspaces (id) ON DELETE CASCADE,
+    operation_id        UUID        NOT NULL,
+    submission_id       UUID        NOT NULL,
+    actor_id            UUID        NOT NULL REFERENCES public.users (id) ON DELETE RESTRICT,
+    target_identity     TEXT        NOT NULL,
+    selected_roots_json JSONB       NOT NULL,
+    plan_sha256         TEXT        NOT NULL,
+    step_pushes_json    JSONB       NOT NULL,
+    receipts_json       JSONB       NOT NULL,
+    plan_summary_json   JSONB       NOT NULL,
+    next_step           INTEGER     NOT NULL,
+    pending_step        INTEGER     NULL,
+    pending_intent      TEXT        NULL,
+    status              TEXT        NOT NULL,
+    revision            BIGINT      NOT NULL DEFAULT 1,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, operation_id),
+    CONSTRAINT uq_promotion_send_submission UNIQUE (workspace_id, submission_id)
+    -- chk_promotion_send_target_nonblank, _plan_sha256, _next_step, _pending_pair, _status, _revision, _json_types (V76)
+);
+
+CREATE INDEX idx_promotion_send_actor_status
+    ON public.promotion_send (workspace_id, actor_id, status, updated_at DESC);
+```
+
+### 4.82 `promotion_receive`
+
+**Receiver-side promotion operation binding** (V76; #1291, P01b). Binds one `(workspace_id, operation_id)` to the exact authenticated sending peer (`peer_actor_id`, `peer_key_id`), `target_deployment`, `plan_sha256`, `next_expected_step`, and nullable terminal settlement marker (`stopped_step`, `stopped_payload_sha256`).
+
+```sql
+CREATE TABLE public.promotion_receive (
+    workspace_id           UUID        NOT NULL REFERENCES public.workspaces (id) ON DELETE CASCADE,
+    operation_id           UUID        NOT NULL,
+    peer_actor_id          UUID        NOT NULL REFERENCES public.users (id) ON DELETE RESTRICT,
+    peer_key_id            TEXT        NOT NULL,
+    target_deployment      TEXT        NOT NULL,
+    plan_sha256            TEXT        NOT NULL,
+    next_expected_step     INTEGER     NOT NULL DEFAULT 1,
+    stopped_step           INTEGER     NULL,
+    stopped_payload_sha256 TEXT        NULL,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, operation_id)
+    -- chk_promotion_receive_peer_key, _deployment, _plan_sha256, _next_step, _stopped_pair (V76)
+);
+```
+
+### 4.83 `promotion_receipt`
+
+**Receiver-side immutable per-step receipt** (V76; #1291, P01b). Stores the canonical `receipt_bytes` committed atomically with each step so exact retries and uncached peer-bound receipt lookups replay the original answer without re-running customer checks, writes or accepted audits.
+
+```sql
+CREATE TABLE public.promotion_receipt (
+    workspace_id   UUID        NOT NULL,
+    operation_id   UUID        NOT NULL,
+    step_id        INTEGER     NOT NULL,
+    family         TEXT        NOT NULL,
+    format_version INTEGER     NOT NULL,
+    payload_sha256 TEXT        NOT NULL,
+    receipt_bytes  BYTEA       NOT NULL,
+    committed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, operation_id, step_id),
+    FOREIGN KEY (workspace_id, operation_id)
+        REFERENCES public.promotion_receive (workspace_id, operation_id) ON DELETE RESTRICT
+    -- chk_promotion_receipt_step_id, _family, _format_version, _payload_sha256, _bytes (V76)
+);
+```
+
+### 4.84 `promotion_staged_version`
+
+**Receiver-side inert staged portable definitions** (V76; #1291, P01b). Stores protected and uncertain promoted releases outside ordinary runtime version tables (no new lifecycle status and no runtime row, route, pointer or cache entry). Readable only by promotion inventory, onward transfer and promotion-only pin/semantic verification until P02 approval/activation.
+
+```sql
+CREATE TABLE public.promotion_staged_version (
+    workspace_id            UUID        NOT NULL REFERENCES public.workspaces (id) ON DELETE CASCADE,
+    family                  TEXT        NOT NULL,
+    canonical_identity      TEXT        NOT NULL,
+    logical_name            TEXT        NOT NULL,
+    display_name            TEXT        NOT NULL,
+    version                 INTEGER     NOT NULL,
+    portable_bytes          BYTEA       NOT NULL,
+    body_hash               TEXT        NOT NULL,
+    format_version          INTEGER     NOT NULL,
+    pins_json               JSONB       NOT NULL,
+    local_requirements_json JSONB       NOT NULL,
+    impact_facts_json       JSONB       NOT NULL,
+    source_operation_id     UUID        NOT NULL,
+    source_step_id          INTEGER     NOT NULL,
+    staged_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, family, canonical_identity, version),
+    FOREIGN KEY (workspace_id, source_operation_id, source_step_id)
+        REFERENCES public.promotion_receipt (workspace_id, operation_id, step_id)
+        ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+    -- chk_promotion_staged_family, _identity, _name, _version, _bytes, _body_hash, _format_version, _step_id, _json_types (V76)
+);
+
+CREATE INDEX idx_promotion_staged_lookup
+    ON public.promotion_staged_version (workspace_id, family, canonical_identity);
+CREATE INDEX idx_promotion_staged_name
+    ON public.promotion_staged_version (workspace_id, family, logical_name);
+CREATE INDEX idx_promotion_staged_operation
+    ON public.promotion_staged_version (workspace_id, source_operation_id, source_step_id);
+```
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3238,6 +3347,15 @@ CREATE INDEX idx_result_purge_markers_retain ON public.result_purge_markers (ret
 | `result_purge_targets` | `idx_result_purge_targets_retain` | explicit | V75 (#1289): the retention step |
 | `result_purge_markers` | `result_purge_markers_pkey` | via PK | V75 (#1289): "was this fill removed", asked on every read ([§4.80](#480-result_purge_markers)) |
 | `result_purge_markers` | `idx_result_purge_markers_retain` | explicit | V75 (#1289): the retention step |
+| `promotion_send` | `promotion_send_pkey` | via PK | V76 (#1291): sender operation identity ([§4.81](#481-promotion_send)) |
+| `promotion_send` | `uq_promotion_send_submission` | via UNIQUE | V76 (#1291): single-use form submission deduplication per workspace |
+| `promotion_send` | `idx_promotion_send_actor_status` | explicit | V76 (#1291): incomplete operations shown to the initiating human on `/promotion` |
+| `promotion_receive` | `promotion_receive_pkey` | via PK | V76 (#1291): receiver operation binding ([§4.82](#482-promotion_receive)) |
+| `promotion_receipt` | `promotion_receipt_pkey` | via PK | V76 (#1291): immutable per-step receipt replay key ([§4.83](#483-promotion_receipt)) |
+| `promotion_staged_version` | `promotion_staged_version_pkey` | via PK | V76 (#1291): unique staged release per workspace, family, canonical identity and version ([§4.84](#484-promotion_staged_version)) |
+| `promotion_staged_version` | `idx_promotion_staged_lookup` | explicit | V76 (#1291): staged lookup by workspace, family and canonical identity |
+| `promotion_staged_version` | `idx_promotion_staged_name` | explicit | V76 (#1291): cross-store name/route reservation and pin identity lookup |
+| `promotion_staged_version` | `idx_promotion_staged_operation` | explicit | V76 (#1291): reverse lookup from receipt/operation to staged releases for P02 |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3297,6 +3415,10 @@ table and the test's expected-table list in the same commit.
 | `result_waiters` | environment-local | ResultFill | — | — | Follows `pipeline_executions` and `result_fill_attempts` (§4.78) |
 | `result_purge_targets` | environment-local | ResultFill | — | — | Names fills of THIS deployment's Redis by the hash of what they came from (§4.79) |
 | `result_purge_markers` | environment-local | ResultFill | — | — | What THIS deployment removed and must never serve again (§4.80) |
+| `promotion_send` | environment-local | PromotionTransport | — | — | Sender-side durable operation state, submission binding, saved canonical pushes and acknowledged receipts on THIS deployment (§4.81); never exported |
+| `promotion_receive` | environment-local | PromotionTransport | — | — | Receiver-side operation binding to the authenticated peer, plan digest, next expected step and terminal stop marker on THIS deployment (§4.82); never exported |
+| `promotion_receipt` | environment-local | PromotionTransport | — | — | Receiver-side immutable per-step receipt bytes for exact replay and peer-bound receipt lookup on THIS deployment (§4.83); never exported |
+| `promotion_staged_version` | environment-local | PromotionTransport | — | — | Inert staged portable definitions awaiting target-local approval/activation on THIS deployment (§4.84); never exported as another family or exposed to ordinary runtime reads |
 | `endpoint_key_bindings` | environment-local | EndpointKeyBinding | — | — | Who may call an API is decided on each server by its own administrator (#1153, promotion-tree-walk D5): a binding names a key of [`api_keys`](#42-api_keys), which is environment-local, so it never travels. A promotion neither adds, removes nor alters a row here; `allow_namespace_writes` (V69) is this deployment's own state like the rest of the row |
 | `dashboard_key_bindings` | environment-local | DashboardKeyBinding | — | — | The `endpoint_key_bindings` twin, by the same reasoning (#1153): a folder binding names an environment-local key and is decided on each server. It has no promotion carrier and gets none |
 | `learned_facts` | environment-local | LearnedFact | — | — | A fact is about an environment-local [`datasources`](#410-datasources) row and was validated against THAT database's live schema (§4.18); the target environment's data may have a different shape, and a fact that has not been checked against it is exactly what the store refuses to start with. Round 2 may export facts as OSI; nothing promotes them |
@@ -3752,6 +3874,23 @@ DELETE FROM public.flyway_schema_history WHERE version = '75';
 
 **Going forward again** creates a new restore epoch and namespace on first use, so nothing that an older binary cached is ever trusted. V74's bindings are untouched in either direction.
 
+### 7.14 Rolling back V76 (durable promotion transport and staging, #1291)
+
+No down migration is shipped. Never expose staged rows through an older binary or resurrect revoked authority. In order:
+
+1. **Close promotion and affected reads** on both sender and receiver deployments so no new press or step push starts.
+2. **Reconcile in-flight operations** from `promotion_send`, `promotion_receive` and `promotion_receipt` so every pending step reaches a verified receipt or terminal `stopped` marker.
+3. **Preserve earlier active versions** — ordinary runtime tables and serving pointers remain untouched by staged rows in `promotion_staged_version`.
+4. **Restore a verified compatible application binary and metadata checkpoint together** (or, if removing V76 from an isolated rehearsal copy with zero staged dependencies, drop children first):
+
+```sql
+DROP TABLE public.promotion_staged_version;
+DROP TABLE public.promotion_receipt;
+DROP TABLE public.promotion_receive;
+DROP TABLE public.promotion_send;
+DELETE FROM public.flyway_schema_history WHERE version = '76';
+```
+
 ---
 
 ## 8. Operational Jobs
@@ -3939,6 +4078,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-17 | v1.88 | V76 (#1291, P01b promotion transport) | **V76.** New **§4.81 `promotion_send`**, **§4.82 `promotion_receive`**, **§4.83 `promotion_receipt`** and **§4.84 `promotion_staged_version`** in `public` under V70's DML grants (no triggers; no lifecycle status CHECK on `promotion_staged_version`): durable sender operation/submission state, peer-bound receiver operation and terminal settlement markers, immutable per-step receipt bytes, and inert staged portable versions separate from ordinary runtime tables. §5 nine index rows, §5A (`environment-local` for all four) and **§7.14** rollback added. |
 | 2026-12-16 | v1.87 | V75 (#1289, R02b result recovery) | **V75.** New **§4.75 `result_restore_state`**, **§4.76 `result_fill_heads`**, **§4.77 `result_fill_attempts`**, **§4.78 `result_waiters`**, **§4.79 `result_purge_targets`** and **§4.80 `result_purge_markers`** in `public` under V70's DML grants (no triggers): the restore epoch shared results are trusted under, one active computation per result with its lease, fixed deadline and single retry, an execution's assignment, and removals that outlive the bytes. Waiter assignments include `min_eviction_generation BIGINT NOT NULL` with `chk_result_waiters_generation` to enforce the generation floor in binding and recovery. Partial unique index on the active attempt; `ON DELETE RESTRICT` to attempts, `CASCADE` from the execution. §3 ERD, §5 nineteen index rows, §5A (`environment-local` for all six), §8.1 retention and recovery steps and **§7.13** rollback added. |
 | 2026-12-15 | v1.86 | V74 (#1288, R02a result references) | **V74.** New **§4.74 `execution_result_references`** in `public` under V70's DML grants (no triggers): the stored content an execution's caller result is, its access and route pins and its fixed expiry; locator-grammar, kind, audience, version, non-blank and object-shape CHECKs; `ON DELETE CASCADE` from the execution. §4.6 gains **`result_reference_required`** (default `FALSE` for every existing row). §3 ERD, §5 two index rows, §5A (`environment-local`), §8.1's binding step and **§7.12** rollback added. |
 | 2026-12-15 | v1.85 | V73 (#1286, F02b write recovery) | **V73.** New **§4.68 `write_transitions`**, **§4.69 `write_transition_fences`**, **§4.70 `write_transition_decisions`**, **§4.71 `write_recovery_work`**, **§4.72 `write_restore_holds`** (with `hold_epoch`), and **§4.73 `write_hold_permits`** (non-expiring decision-linked commit-window permits) in `public` under V70's DML grants (no triggers; `customer_auth` stays empty, `business_auth` is #1292's). Keyed 32-byte digests, identity, proof-kind, revision, terminal-time, exchange, provisioned-fence, closed-authority (constraining `authority_kind` and `'shared'`/`'upstream'` rules), pins, restore-hold, and hold-permit CHECKs, partial `idx_write_transitions_pending`, `idx_write_hold_permits_datasource`, `ON DELETE RESTRICT` foreign keys; existing admitted rows seeded into the work queue. §3 ERD, §5 thirteen index rows, §5A (`environment-local` for all six) and **§7.11** rollback added. |

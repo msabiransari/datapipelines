@@ -99,7 +99,7 @@ internal class PromotionPlanWalk(
             objects.getOrPut(ref) {
                 val sourceRow = sourceRow(ref)
                 val resolvedComponents = sourceRow?.keyComponents ?: keyComponents
-                val resolvedRoute = route ?: PromotionWireBridge.routeFromComponents(ref.family, resolvedComponents)
+                val resolvedRoute = route ?: PromotionIdentities.routeFromComponents(ref.family, resolvedComponents)
                 ObjState(
                     ref = ref,
                     name = sourceRow?.name ?: name,
@@ -335,13 +335,34 @@ internal class PromotionPlanWalk(
         objects.values.forEach { state ->
             clock.tick(Phase.OFFENDERS)
             if (state.planned.isEmpty()) return@forEach
-            val row = targetRow(state) ?: return@forEach
-            val source =
-                state.releases.firstOrNull {
-                    clock.tick(Phase.OFFENDERS)
-                    it.version == row.newestVersion
-                } ?: return@forEach
-            if (source.bodyHash != row.newestHash) add(PromotionOffender.contentDiffers(state.key, row.newestVersion, registry))
+            val key = LogicalObjectKey(state.keyComponents)
+            val targetVersions =
+                input.target
+                    .versionsFor(state.ref.family)
+                    .filter {
+                        clock.tick(Phase.OFFENDERS)
+                        it.key == key
+                    }
+            if (targetVersions.isNotEmpty()) {
+                targetVersions.forEach { tv ->
+                    val source =
+                        state.releases.firstOrNull {
+                            clock.tick(Phase.OFFENDERS)
+                            it.version == tv.version
+                        } ?: return@forEach
+                    if (source.bodyHash != tv.bodyHash) {
+                        add(PromotionOffender.contentDiffers(state.key, tv.version, registry))
+                    }
+                }
+            } else {
+                val row = targetRow(state) ?: return@forEach
+                val source =
+                    state.releases.firstOrNull {
+                        clock.tick(Phase.OFFENDERS)
+                        it.version == row.newestVersion
+                    } ?: return@forEach
+                if (source.bodyHash != row.newestHash) add(PromotionOffender.contentDiffers(state.key, row.newestVersion, registry))
+            }
         }
     }
 

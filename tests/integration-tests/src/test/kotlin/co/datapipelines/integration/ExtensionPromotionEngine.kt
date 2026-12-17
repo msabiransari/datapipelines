@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.web.pipelines.GenericPromotionStep
 import co.datapipelines.web.pipelines.PromotableView
+import co.datapipelines.web.pipelines.PromotionIdentities
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionPlan
 import co.datapipelines.web.pipelines.PromotionPlanner
@@ -26,7 +27,6 @@ import co.datapipelines.web.pipelines.PromotionStepFamilies
 import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
-import co.datapipelines.web.pipelines.PromotionWireBridge
 import co.datapipelines.web.pipelines.TargetInventoryProjection
 import org.springframework.context.ApplicationContext
 import org.springframework.transaction.PlatformTransactionManager
@@ -121,7 +121,7 @@ internal class ExtensionPromotionEngine(
     }
 
     private fun stored(): TargetInventoryProjection =
-        PromotionWireBridge.fromProjection(
+        PromotionIdentities.fromProjection(
             deployment = "uat",
             authoringEnabled = false,
             workspace = target.second,

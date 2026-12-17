@@ -119,12 +119,7 @@ class PromotionTargetClientPushRefusalTest {
 
         refused.code shouldBe "request.body_too_large"
         refused.details["limit_bytes"] shouldBe 1024
-        refused.bytesSent shouldBe
-            co.datapipelines.pipeline.PipelineJson
-                .objectMapper()
-                .writeValueAsString(step)
-                .toByteArray()
-                .size
+        refused.bytesSent shouldBe PromotionWireParser.writePushBytes(step).size
         PromotionMessages.bodyTooLarge(refused.bytesSent.toLong(), 1024) shouldContain "raise datapipelines.web.max-request-bytes"
         PromotionMessages.bodyTooLarge(PromotionMessages.BODY_CAP_CEILING_BYTES + 1, 1024) shouldContain "cannot be delivered"
     }
@@ -141,20 +136,33 @@ class PromotionTargetClientPushRefusalTest {
         requestTimeout = requestTimeout,
     ).also { clients += it }
 
-    private fun step() =
-        PromotionWire.Batch(
-            sourceEnv = "dev",
-            keyFingerprint = "fp",
-            workspace = "acme",
-            pipelines =
-                listOf(
-                    JsonNodeFactory.instance
-                        .objectNode()
-                        .put("id", "p")
-                        .put("version", 1),
-                ),
-            runId = "run-1",
-        )
+    private fun step(): PromotionWire.PushStep {
+        val entry =
+            PromotionWire.StepEntry(
+                identity = listOf("p"),
+                version = 1,
+                bodyHash = "a".repeat(64),
+                payload = JsonNodeFactory.instance.objectNode().put("id", "p").put("version", 1),
+                pins = emptyList(),
+            )
+        val draft =
+            PromotionWire.PushStep(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                workspace = "acme",
+                sourceEnv = "dev",
+                operationId = "00000000-0000-4000-8000-000000000001",
+                stepId = 1,
+                planSha256 = "a".repeat(64),
+                family = "pipeline",
+                formatVersion = 1,
+                entries = listOf(entry),
+                lakeReferences = emptyList(),
+                stageRequired = false,
+                payloadSha256 = "a".repeat(64),
+            )
+        val withPlan = draft.copy(planSha256 = PromotionWireParser.planSha256(listOf(draft)))
+        return withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
+    }
 
     private fun serving(handler: (HttpExchange) -> Unit): String {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

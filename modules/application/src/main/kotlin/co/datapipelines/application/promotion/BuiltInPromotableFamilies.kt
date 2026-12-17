@@ -1,5 +1,7 @@
 package co.datapipelines.application.promotion
 
+import co.datapipelines.application.endpoints.EndpointBodyContract
+import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.Capabilities
 import co.datapipelines.dependencies.FamilyKey
@@ -40,7 +42,7 @@ object BuiltInPromotableFamilies {
             errorPrefix = "template",
             supportedPinTargets = setOf(FamilyKey.TEMPLATE),
             groupingPolicy = GroupingPolicy.SAME_FAMILY_TIED,
-            sidecarFields = setOf("implements"),
+            sidecarFields = emptySet(),
             conflictErrorCode = PipelineErrorCodes.Template.VERSION_CONFLICT,
             notFoundErrorCode = PipelineErrorCodes.Template.NOT_FOUND,
         )
@@ -135,6 +137,12 @@ object BuiltInPromotableFamilies {
             groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
             conflictErrorCode = PipelineErrorCodes.Endpoint.VERSION_CONFLICT,
             notFoundErrorCode = PipelineErrorCodes.Endpoint.NOT_FOUND,
+            transportCapabilities =
+                linkedMapOf(
+                    "methods" to EndpointMethod.ALL.map { it.name },
+                    "exact_pin" to true,
+                    "request_body_modes" to EndpointBodyContract.Mode.entries.map { it.wire },
+                ),
         )
 
     val SCHEDULE =

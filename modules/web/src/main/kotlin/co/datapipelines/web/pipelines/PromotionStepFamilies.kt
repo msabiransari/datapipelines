@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.CheckRunVerdict
 import co.datapipelines.pipeline.CheckRunVia
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.release.PipelineDependencySource
 import co.datapipelines.pipeline.release.ReleaseFamily
@@ -87,10 +88,19 @@ interface PromotionStepPort {
     ): StepItem
 
     /** R7.2 and R7.4 (i) — the one-name rule of a set, a chart and a dashboard over [items] of ONE object. */
+    /** R7.4 — checks names across live rows; immutable-name families refuse rename. */
     fun checkNames(
         workspaceId: UUID,
         id: String,
         items: List<StepItem>,
+    ) = Unit
+
+    /** A4 — checks immutable-name rename against an already-staged logical name for the same identity. */
+    fun checkStagedRename(
+        workspaceId: UUID,
+        id: String,
+        existingStagedName: String,
+        incomingName: String,
     ) = Unit
 
     /** The version row of [id] at [version], any status; null when no row holds that number. */
@@ -133,6 +143,13 @@ interface PromotionStepPort {
         item: StepItem,
         actor: UUID,
     )
+
+    /** A4 staging validation before inserting into `promotion_staged_version`; no runtime table writes or cache invalidation. */
+    fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver? = null,
+    ) = Unit
 
     /** The family's own conflict answer for [item] against the row stored at its number. */
     fun conflict(
@@ -218,8 +235,6 @@ class PromotionStepFamilies(
             val adapted = adapters.mapTo(LinkedHashSet()) { it.family }
             val stray = adapted.filterNot(registry::isPortable)
             require(stray.isEmpty()) { "web adapter for an unregistered portable family: ${stray.joinToString { it.wire }}" }
-            val missing = PromotionWireBridge.LEGACY_WIRE_FAMILIES.filter { registry.isPortable(it) && it !in adapted }
-            require(missing.isEmpty()) { "legacy-wire family missing its web adapter: ${missing.joinToString { it.wire }}" }
             val generic = registry.portable.filter { it.descriptor.key !in adapted }.map { portFor(it) }
             return PromotionStepFamilies(adapters.map { it.port } + generic, registry.portableKeys.toSet(), registry)
         }
@@ -471,6 +486,19 @@ class ParameterSetStepPort(
         items: List<StepItem>,
     ) = sets.checkStepName(workspaceId, items.first().bound().id, items.map { it.name })
 
+    override fun checkStagedRename(
+        workspaceId: UUID,
+        id: String,
+        existingStagedName: String,
+        incomingName: String,
+    ) {
+        if (existingStagedName != incomingName) {
+            PromotionStepFamilies.uuidOf(id)?.let { uuid ->
+                sets.checkStepName(workspaceId, uuid, listOf(existingStagedName, incomingName))
+            }
+        }
+    }
+
     override fun storedVersion(
         workspaceId: UUID,
         id: String,
@@ -598,6 +626,19 @@ abstract class ArtifactStepPort<B : Any>(
         id: String,
         items: List<StepItem>,
     ) = step.checkStepName(workspaceId, items.first().export().id, items.map { it.name })
+
+    override fun checkStagedRename(
+        workspaceId: UUID,
+        id: String,
+        existingStagedName: String,
+        incomingName: String,
+    ) {
+        if (existingStagedName != incomingName) {
+            PromotionStepFamilies.uuidOf(id)?.let { uuid ->
+                step.checkStepName(workspaceId, uuid, listOf(existingStagedName, incomingName))
+            }
+        }
+    }
 
     override fun storedVersion(
         workspaceId: UUID,

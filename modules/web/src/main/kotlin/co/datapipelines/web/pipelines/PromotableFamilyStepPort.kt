@@ -6,11 +6,13 @@ import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LocalRequirement
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.SaveContext
 import co.datapipelines.dependencies.SaveOutcome
 import co.datapipelines.dependencies.ScopedObjectKey
+import co.datapipelines.dependencies.WirePin
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.StepObject
@@ -62,7 +64,11 @@ class PromotableFamilyStepPort<T : Any>(
         val scope = OwnerScope.Workspace(workspaceId)
         if (promotable.identity(scope, definition).key != entry.key) throw identityInvalid("key")
         val body = PromotionPayloadJson.read(entry.payloadBytes)
-        val shaped = PromotionStepShape.Entry(index, entry.legacyId, entry.version, entry.pins, body)
+        val wirePins =
+            entry.pins.map { pin ->
+                WirePin(pin.family, PromotionIdentities.logicalKeyOf(pin.family, pin.id), pin.version, pin.bodyHash)
+            }
+        val shaped = PromotionStepShape.Entry(index, entry.key, entry.legacyId, entry.version, entry.bodyHash, wirePins, body)
         return itemOf(workspaceId, shaped, definition, recomputed)
     }
 
@@ -96,7 +102,7 @@ class PromotableFamilyStepPort<T : Any>(
     override fun identityOf(
         workspaceId: UUID,
         key: String,
-    ): String? = storage.resolvePinTarget(OwnerScope.Workspace(workspaceId), key)?.let { PromotionWireBridge.legacyIdOf(family, it.key) }
+    ): String? = storage.resolvePinTarget(OwnerScope.Workspace(workspaceId), key)?.let { PromotionIdentities.legacyIdOf(family, it.key) }
 
     override fun precheck(
         workspaceId: UUID,
@@ -182,7 +188,7 @@ class PromotableFamilyStepPort<T : Any>(
         version: Int,
     ) {
         val key = promotable.identity(OwnerScope.Workspace(workspaceId), definition).key
-        if (PromotionWireBridge.legacyIdOf(family, key) != id) throw identityInvalid("id")
+        if (PromotionIdentities.legacyIdOf(family, key) != id) throw identityInvalid("id")
         if (promotable.version(definition) != version) throw identityInvalid("version")
     }
 
@@ -209,12 +215,12 @@ class PromotableFamilyStepPort<T : Any>(
     )
 
     private fun identityInvalid(member: String): ApiException =
-        PromotionStepShape.malformed(PromotionStepShape.REASON_ENTRY_INVALID, "arm" to family.wire, "path" to member)
+        PromotionStepShape.malformed(PromotionStepShape.REASON_ENTRY_INVALID, "family" to family.wire, "path" to member)
 
     private fun scopedKey(
         scope: OwnerScope,
         id: String,
-    ): ScopedObjectKey = ScopedObjectKey(scope, PromotionWireBridge.logicalKeyOf(id))
+    ): ScopedObjectKey = ScopedObjectKey(scope, PromotionIdentities.logicalKeyOf(family, id))
 
     private companion object {
         val MAPPER = PipelineJson.objectMapper()

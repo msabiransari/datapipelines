@@ -145,7 +145,6 @@ class TemplatePromotableFamily(
         stored.contract?.let { node.set<JsonNode>("contract", scriptTree(it)) }
         stored.invariants?.let { node.set<JsonNode>("invariants", scriptTree(it)) }
         stored.tests?.let { node.set<JsonNode>("tests", scriptTree(it)) }
-        stored.implements?.let { ids -> node.putArray("implements").apply { ids.forEach { add(it) } } }
         node.put("version", stored.version)
         node.put("body_hash", stored.bodyHash)
         val imports = node.putArray("imports")
@@ -178,7 +177,6 @@ class TemplatePromotableFamily(
                     ?: throw IllegalArgumentException("unknown template dialect '${node.asText()}'")
             }
         val imports = parseImports(obj.get("imports"))
-        val implements = parseImplementsSidecar(obj.get("implements"))
         val contract = scriptBlock(obj, "contract", ScriptContract::class.java)
         val invariants = scriptBlocks(obj, "invariants", ScriptInvariant::class.java)
         val tests = scriptBlocks(obj, "tests", ScriptTestCase::class.java)
@@ -202,7 +200,7 @@ class TemplatePromotableFamily(
                 contract = contract,
                 invariants = invariants,
                 tests = tests,
-                implements = implements,
+                implements = null,
             )
         return TemplateReleasedDef(template)
     }
@@ -270,6 +268,14 @@ class TemplatePromotableFamily(
         definition: TemplateReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
+    override fun isPresentationOnlyChange(
+        previous: TemplateReleasedDef,
+        incoming: TemplateReleasedDef,
+    ): Boolean =
+        previous.template.id == incoming.template.id &&
+            previous.template.type == incoming.template.type &&
+            digest(previous, 1) == digest(incoming, 1)
+
     private fun parseImports(node: JsonNode?): List<TemplateImport> {
         if (node == null || node.isNull) return emptyList()
         require(node.isArray) { "template imports must be an array" }
@@ -307,15 +313,6 @@ class TemplatePromotableFamily(
         return node.map { item -> PromotionCodecSupport.binding(descriptor.key) { ScriptBlocks.mapper.treeToValue(item, type) } }
     }
 
-    private fun parseImplementsSidecar(node: JsonNode?): List<String>? {
-        if (node == null || node.isNull) return null
-        require(node.isArray) { "implements sidecar must be an array of strings" }
-        return node.map { elem ->
-            require(elem.isTextual && elem.asText().isNotBlank()) { "implements sidecar entries must be non-blank strings" }
-            elem.asText()
-        }
-    }
-
     private companion object {
         val IMPORT_FIELDS = setOf("id", "version", "alias")
         val ALLOWED_FIELDS =
@@ -332,7 +329,6 @@ class TemplatePromotableFamily(
                 "contract",
                 "invariants",
                 "tests",
-                "implements",
                 "version",
                 "body_hash",
                 "imports",
@@ -514,6 +510,14 @@ class ParameterSetPromotableFamily(
         scope: OwnerScope,
         definition: ParameterSetReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    override fun isPresentationOnlyChange(
+        previous: ParameterSetReleasedDef,
+        incoming: ParameterSetReleasedDef,
+    ): Boolean =
+        previous.id == incoming.id &&
+            previous.name == incoming.name &&
+            previous.body.copy(displayName = "", description = null) == incoming.body.copy(displayName = "", description = null)
 
     private companion object {
         val ALLOWED_FIELDS = ENVELOPE_FIELDS + setOf("display_name", "description", "parameters")
@@ -736,6 +740,17 @@ class PipelinePromotableFamily(
         definition: PipelineReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
+    override fun isPresentationOnlyChange(
+        previous: PipelineReleasedDef,
+        incoming: PipelineReleasedDef,
+    ): Boolean {
+        if (previous.id != incoming.id || previous.name != incoming.name) return false
+        if (previous.callerOutputJson != incoming.callerOutputJson) return false
+        val prevPipe = deserializer.readOrThrow(previous.bodyJson).copy(displayName = "", description = "")
+        val nextPipe = deserializer.readOrThrow(incoming.bodyJson).copy(displayName = "", description = "")
+        return prevPipe == nextPipe
+    }
+
     private companion object {
         val ALLOWED_FIELDS =
             ENVELOPE_FIELDS +
@@ -926,6 +941,14 @@ class VisualizationPromotableFamily(
         definition: VisualizationReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
+    override fun isPresentationOnlyChange(
+        previous: VisualizationReleasedDef,
+        incoming: VisualizationReleasedDef,
+    ): Boolean =
+        previous.id == incoming.id &&
+            previous.name == incoming.name &&
+            previous.body.copy(displayName = "", description = null) == incoming.body.copy(displayName = "", description = null)
+
     private companion object {
         val ALLOWED_FIELDS = ENVELOPE_FIELDS + VisualizationReader.DOCUMENT_KEYS
     }
@@ -1108,6 +1131,14 @@ class DashboardPromotableFamily(
         scope: OwnerScope,
         definition: DashboardReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+    override fun isPresentationOnlyChange(
+        previous: DashboardReleasedDef,
+        incoming: DashboardReleasedDef,
+    ): Boolean =
+        previous.id == incoming.id &&
+            previous.name == incoming.name &&
+            previous.body.copy(displayName = "", description = null) == incoming.body.copy(displayName = "", description = null)
 
     private fun resolveDashboardPinTarget(
         ws: UUID,
@@ -1383,6 +1414,14 @@ class EndpointPromotableFamily(
             firstInstallSelectsHighest = false,
             notes = listOf("new_or_changed_route_requires_target_review"),
         )
+
+    override fun isPresentationOnlyChange(
+        previous: EndpointReleasedDef,
+        incoming: EndpointReleasedDef,
+    ): Boolean =
+        previous.method == incoming.method &&
+            previous.path == incoming.path &&
+            previous.body.copy(description = "") == incoming.body.copy(description = "")
 
     private fun routeOf(key: ScopedObjectKey): Pair<String, EndpointMethod>? {
         val components = key.key.components

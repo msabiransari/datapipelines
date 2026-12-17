@@ -134,6 +134,8 @@ data class PromotableFamilyDescriptor(
     val notFoundErrorCode: String? = null,
     val checksNameHeld: Boolean = false,
     val checksPinNames: Boolean = false,
+    /** Registered transport capability constraints advertised in envelope v1 inventory (e.g. endpoint methods/body modes). */
+    val transportCapabilities: Map<String, Any> = emptyMap(),
 ) {
     init {
         require(rank >= 1) { "family $key rank must be positive, got $rank" }
@@ -279,6 +281,16 @@ interface PromotableFamily<T : Any> {
         scope: OwnerScope,
         definition: T,
     ): ActivationConstraints
+
+    /**
+     * Returns `true` only when [incoming] differs from [previous] solely in descriptor-allowed presentation fields
+     * (display label/description) with identical executable content, pins, scope, outputs, bindings and cache policy
+     * (#1291 A4 rule 2). Conservative default is `false`.
+     */
+    fun isPresentationOnlyChange(
+        previous: T,
+        incoming: T,
+    ): Boolean = false
 }
 
 /**

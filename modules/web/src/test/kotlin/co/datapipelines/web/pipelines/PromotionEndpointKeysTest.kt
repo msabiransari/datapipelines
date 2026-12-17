@@ -35,10 +35,11 @@ import java.util.UUID
  */
 class PromotionEndpointKeysTest {
     private val versions = mockk<PublishedEndpointVersionRepository>()
+    private val pipelines = mockk<co.datapipelines.pipeline.PipelineRepository>(relaxed = true)
     private val importer = mockk<EndpointPromotionImport>(relaxed = true)
     private val payloads =
         PromotionStepPayloads(
-            BuiltInPromotableFamilies.readOnlyRegistry(mockk(), mockk(), mockk(), mockk(), mockk(), versions),
+            BuiltInPromotableFamilies.readOnlyRegistry(pipelines, mockk(), mockk(), mockk(), mockk(), versions),
         )
 
     @Test
@@ -47,28 +48,28 @@ class PromotionEndpointKeysTest {
         stored("/lending/v1/applications", EndpointMethod.POST, 1, "hash-post")
 
         every { versions.hashOf(any()) } returns "recomputed"
-        val get = payloads.entryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("/lending/v1/home", 2, "hash-get"))
-        val post = payloads.entryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("POST /lending/v1/applications", 1, "hash-post"))
+        val get = payloads.stepEntryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("/lending/v1/home", 2, "hash-get"), 1)
+        val post = payloads.stepEntryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("POST /lending/v1/applications", 1, "hash-post"), 1)
         val written =
             listOf(get, post).map { PipelineJson.objectMapper().readTree(PipelineJson.objectMapper().writeValueAsString(it)) }
 
         // FIRST the floor: both routes travel, each with what identifies it on the wire.
         withClue("the GET entry as written: ${written[0]}") {
-            written[0].path("path").asText() shouldBe "/lending/v1/home"
-            written[0].path("method").asText() shouldBe "GET"
+            written[0].path("identity").map { it.asText() } shouldBe listOf("/lending/v1/home", "GET")
+            written[0].path("payload").path("path").asText() shouldBe "/lending/v1/home"
+            written[0].path("payload").path("method").asText() shouldBe "GET"
             written[0].path("version").asInt() shouldBe 2
             written[0].path("body_hash").asText() shouldBe "hash-get"
         }
         withClue("the POST entry as written: ${written[1]}") {
-            written[1].path("method").asText() shouldBe "POST"
-            written[1].path("pipeline").asText() shouldBe "lending_home"
-            written[1].path("pipeline_version").asInt() shouldBe 1
+            written[1].path("identity").map { it.asText() } shouldBe listOf("/lending/v1/applications", "POST")
+            written[1].path("payload").path("method").asText() shouldBe "POST"
+            written[1].path("payload").path("pipeline").asText() shouldBe "lending_home"
+            written[1].path("payload").path("pipeline_version").asInt() shouldBe 1
         }
-        // THEN the property: no entry carries a member that names a key.
+        // THEN the property: no entry or payload carries a member that names a key.
         written.map { entry ->
-            entry
-                .fieldNames()
-                .asSequence()
+            (entry.fieldNames().asSequence() + entry.path("payload").fieldNames().asSequence())
                 .filter { it in KEY_MEMBERS }
                 .toList()
         } shouldBe
@@ -87,7 +88,16 @@ class PromotionEndpointKeysTest {
             ) as ObjectNode
         every { importer.parse("/lending/v1/home") } returns EndpointPath.parse("/lending/v1/home").getOrThrow()
         val port = EndpointStepPort(importer, mockk<EndpointKeyCount>())
-        val entry = PromotionStepShape.Entry(0, "/lending/v1/home", 1, emptyList(), body)
+        val entry =
+            PromotionStepShape.Entry(
+                index = 0,
+                key = co.datapipelines.dependencies.LogicalObjectKey(listOf("/lending/v1/home", "GET")),
+                id = "/lending/v1/home",
+                version = 1,
+                bodyHash = "h1",
+                wirePins = emptyList(),
+                body = body,
+            )
 
         val item = port.read(WORKSPACE_ID, entry)
         port.land(WORKSPACE_ID, item, ACTOR)

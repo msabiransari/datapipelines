@@ -190,11 +190,13 @@ class PromotableViewDashboardLensTest {
     }
 
     @Test
-    fun `an older target - no promotion_steps - admits nothing, with the reason steps_unsupported, and reads no row`() {
+    fun `an older target - unsupported envelope_version - admits nothing, with the reason steps_unsupported, and reads no row`() {
         val client = mockk<PromotionTargetClient>()
         val stored = mockk<PromotionStoredReleases>()
         every { client.cachedInventory("ops") } returns
-            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
+            PromotionTargetClient.CachedInventory.Present(
+                PromotionWire.Inventory(envelopeVersion = 0, deployment = "uat", authoringEnabled = false, workspace = "ops"),
+            )
         every { client.targetBaseUrl } returns "https://uat.example.test"
 
         val view = PromotableViews(stored, client, mockk(), mockk(relaxed = true)).viewFor(promoter(UUID.randomUUID()))
@@ -221,6 +223,16 @@ class PromotableViewDashboardLensTest {
 
     // ---- fixtures -------------------------------------------------------------------------------------
 
+    private fun emptyFamilies(dashboards: List<PromotionWire.StoredRelease> = emptyList()) =
+        linkedMapOf(
+            "template" to PromotionWire.FamilyInventory(),
+            "parameter_set" to PromotionWire.FamilyInventory(),
+            "pipeline" to PromotionWire.FamilyInventory(),
+            "visualization" to PromotionWire.FamilyInventory(),
+            "dashboard" to PromotionWire.FamilyInventory(storedReleases = dashboards),
+            "api_endpoint" to PromotionWire.FamilyInventory(),
+        )
+
     private fun view(
         pipelines: List<StoredReleaseRow>,
         visualizations: List<StoredReleaseRow>,
@@ -230,11 +242,11 @@ class PromotableViewDashboardLensTest {
         PromotableView.of(
             PromotionStoredReleases.Projection(emptyList(), emptyList(), pipelines, visualizations, dashboards),
             PromotionWire.Inventory(
-                "uat",
-                false,
-                "ops",
-                promotionSteps = 1,
-                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), dashboardsOnTarget),
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = "ops",
+                families = emptyFamilies(dashboardsOnTarget),
             ),
         )
 
@@ -245,11 +257,11 @@ class PromotableViewDashboardLensTest {
         every { client.cachedInventory("ops") } returns
             PromotionTargetClient.CachedInventory.Present(
                 PromotionWire.Inventory(
-                    "uat",
-                    false,
-                    "ops",
-                    promotionSteps = 1,
-                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                    envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                    deployment = "uat",
+                    authoringEnabled = false,
+                    workspace = "ops",
+                    families = emptyFamilies(),
                 ),
             )
         every { stored.rowsOf(workspace, FamilyKey.TEMPLATE) } returns emptyList()
@@ -257,14 +269,14 @@ class PromotableViewDashboardLensTest {
         every { stored.rowsOf(workspace, FamilyKey.PIPELINE) } returns listOf(row("ops/pipelines/a", "p1", 1))
         every { stored.rowsOf(workspace, FamilyKey.VISUALIZATION) } returns listOf(row("ops/visualizations/shown", "v1", 1))
         every { stored.rowsOf(workspace, FamilyKey.DASHBOARD) } returns listOf(row("ops/dashboards/shown", "d1", 1))
-        every { stored.endpointRows(workspace) } returns emptyList()
+        every { stored.rowsOf(workspace, FamilyKey.API_ENDPOINT) } returns emptyList()
         // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
         return PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()) to stored
     }
 
     /**
      * #1167 — [views]'s projection with a REAL client over a loopback target that answers the inventory GET with [views]'s
-     * document — level 1, all five stored-release lists — for [answeredWorkspace]. The client is closed and the server
+     * document — envelope v1, all six families — for [answeredWorkspace]. The client is closed and the server
      * stopped in a `finally`.
      */
     private fun realViews(
@@ -279,11 +291,11 @@ class PromotableViewDashboardLensTest {
                     "correlation_id" to "c",
                     "data" to
                         PromotionWire.Inventory(
-                            "uat",
-                            false,
-                            answeredWorkspace,
-                            promotionSteps = 1,
-                            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                            deployment = "uat",
+                            authoringEnabled = false,
+                            workspace = answeredWorkspace,
+                            families = emptyFamilies(),
                         ),
                 ),
             )
@@ -326,7 +338,16 @@ class PromotableViewDashboardLensTest {
         id: String,
         name: String,
         newest: Int,
-    ) = PromotionWire.StoredRelease(id, name, newest, "h-$id-$newest", PromotionWire.Pointer.RELEASE, newest)
+    ) = PromotionWire.StoredRelease(
+        identity = listOf(id),
+        name = name,
+        version = newest,
+        bodyHash = "h-$id-$newest",
+        formatVersion = 1,
+        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+        currentVersion = newest,
+        pointerState = PromotionWire.POINTER_RELEASED,
+    )
 
     private fun promoter(workspace: UUID) =
         AuthenticatedPrincipal(

@@ -685,7 +685,7 @@ class PromotionTargetClientBoundsTest {
         return result to TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
     }
 
-    /** A valid level-1 inventory envelope for [workspace]: the product's type through the product's mapper. */
+    /** A valid envelope v1 inventory envelope for [workspace]: the product's type through the product's mapper. */
     private fun inventoryEnvelope(workspace: String): String =
         MAPPER.writeValueAsString(
             mapOf(
@@ -693,12 +693,20 @@ class PromotionTargetClientBoundsTest {
                 "correlation_id" to "c",
                 "data" to
                     PromotionWire.Inventory(
+                        envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                         deployment = "uat",
                         authoringEnabled = false,
                         workspace = workspace,
-                        promotionSteps = 1,
-                        storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
                         lakeTableStates = true,
+                        families =
+                            linkedMapOf(
+                                "template" to PromotionWire.FamilyInventory(),
+                                "parameter_set" to PromotionWire.FamilyInventory(),
+                                "pipeline" to PromotionWire.FamilyInventory(),
+                                "visualization" to PromotionWire.FamilyInventory(),
+                                "dashboard" to PromotionWire.FamilyInventory(),
+                                "api_endpoint" to PromotionWire.FamilyInventory(),
+                            ),
                     ),
             ),
         )
@@ -713,26 +721,73 @@ class PromotionTargetClientBoundsTest {
         return body + " ".repeat(size - length)
     }
 
-    private fun step() =
-        PromotionWire.Batch(
-            sourceEnv = "dev",
-            keyFingerprint = "fp",
-            workspace = WS,
-            pipelines =
-                listOf(
-                    JsonNodeFactory.instance
-                        .objectNode()
-                        .put("id", PIPELINE_ID)
-                        .put("version", 1),
-                ),
-            runId = "run-1",
-        )
+    private val sampleStep: PromotionWire.PushStep by lazy {
+        val entry =
+            PromotionWire.StepEntry(
+                identity = listOf(PIPELINE_ID),
+                version = 1,
+                bodyHash = HASH,
+                payload = JsonNodeFactory.instance.objectNode().put("id", PIPELINE_ID).put("version", 1),
+                pins = emptyList(),
+            )
+        val draft =
+            PromotionWire.PushStep(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                workspace = WS,
+                sourceEnv = "dev",
+                operationId = OP_ID,
+                stepId = 1,
+                planSha256 = HASH,
+                family = "pipeline",
+                formatVersion = 1,
+                entries = listOf(entry),
+                lakeReferences = emptyList(),
+                stageRequired = false,
+                payloadSha256 = HASH,
+            )
+        val withPlan = draft.copy(planSha256 = PromotionWireParser.planSha256(listOf(draft)))
+        withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
+    }
 
-    /** The success answer for [step]: the six counts of a pipeline step and its one `objects` row. */
+    private fun step() = sampleStep
+
+    /** The valid envelope v1 receipt for [sampleStep]. */
     private fun pushAnswer(): String =
-        """{"schema_version":1,"correlation_id":"c","data":{"workspace":"$WS","source_env":"dev","templates":0,""" +
-            """"pipelines":1,"endpoints":0,"parameter_sets":0,"visualizations":0,"dashboards":0,"objects":[{"family":"pipeline",""" +
-            """"id":"$PIPELINE_ID","object_created":true,"serving_version":null,"outcomes":[{"version":1,"outcome":"added"}]}]}}"""
+        MAPPER.writeValueAsString(
+            mapOf(
+                "schema_version" to 1,
+                "correlation_id" to "c",
+                "data" to
+                    PromotionWire.StepReceipt(
+                        envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                        operationId = sampleStep.operationId,
+                        stepId = sampleStep.stepId,
+                        planSha256 = sampleStep.planSha256,
+                        payloadSha256 = sampleStep.payloadSha256,
+                        workspace = WS,
+                        family = "pipeline",
+                        formatVersion = 1,
+                        objects =
+                            listOf(
+                                PromotionWire.ReceiptObject(
+                                    identity = listOf(PIPELINE_ID),
+                                    objectCreated = true,
+                                    outcomes =
+                                        listOf(
+                                            PromotionWire.ReceiptOutcome(
+                                                version = 1,
+                                                bodyHash = HASH,
+                                                result = PromotionWire.RESULT_ADDED,
+                                                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                                            ),
+                                        ),
+                                ),
+                            ),
+                        counts = PromotionWire.ReceiptCounts(1, 1, 0, 0),
+                        lakeWarnings = PromotionWire.LakeWarnings(compared = true),
+                    ),
+            ),
+        )
 
     /** A stream of [total] bytes that hands out as many as each read asks for, counting them. */
     private class CountingStream(
@@ -794,6 +849,8 @@ class PromotionTargetClientBoundsTest {
     private companion object {
         const val WS = "acme"
         const val FOREIGN = "other"
+        const val OP_ID = "00000000-0000-4000-8000-000000001167"
+        val HASH = "a".repeat(64)
         const val CEILING = 4_096
         const val ONE_MIB = 1_048_576
         const val REQUEST_TIMEOUT_MS = 400L

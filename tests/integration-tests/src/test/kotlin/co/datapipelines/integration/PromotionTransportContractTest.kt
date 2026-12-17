@@ -1,0 +1,902 @@
+package co.datapipelines.integration
+
+import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.web.pipelines.PromotionRun
+import co.datapipelines.web.pipelines.PromotionService
+import co.datapipelines.web.pipelines.PromotionWire
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestMethodOrder
+import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.context.ConfigurableApplicationContext
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.junit.jupiter.Container
+import org.testcontainers.junit.jupiter.Testcontainers
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.security.SecureRandom
+import java.sql.DriverManager
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * #1291 P01b — Transport durability, receipt replay, human retry, settlement and staging isolation contract test.
+ *
+ * Piece 2 starts with the first failing case (`prompts/1291-promotion-transport.md:132`): drop the HTTP reply after
+ * the real target transaction commits, restart the sender against the same metadata database, and require the human's
+ * retry to recover the original receipt (`object_created = true`, `added`, original counts and warnings) with a single
+ * stored effect and a single `auth.promotion.accepted` audit row.
+ */
+@Testcontainers
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+class PromotionTransportContractTest {
+    private val mapper = ObjectMapper()
+
+    @Test
+    @Order(1)
+    fun `dropped reply after real target commit recovers original receipt after sender restart and human retry with single stored effect`() {
+        registerDatasourceOn(portDev, DATASOURCE)
+        registerDatasourceOn(portUat, DATASOURCE)
+        createAndReleaseTemplateOn(portDev, TEMPLATE_ID, "SELECT 1 AS n")
+        createAndReleasePipelineOn(portDev, PIPELINE_NAME, TEMPLATE_ID)
+
+        // Drop the reply of the 2nd push (the pipeline step) AFTER uat commits its real PostgreSQL transaction.
+        relay.dropReplyOnPushNumber.set(2)
+
+        val devWsId = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+        val firstRun =
+            devPromotionService().promoteSelection(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                lensed = false,
+                selection = mapOf(FamilyKey.PIPELINE to listOf(PIPELINE_NAME)),
+            )
+
+        // Step 1 (template) succeeded; step 2 (pipeline) committed on uat, then its HTTP reply was dropped.
+        firstRun.state shouldBe PromotionRun.STATE_UNKNOWN
+        firstRun.applied.size shouldBe 1
+        val stopped = checkNotNull(firstRun.stopped)
+        stopped.step.family shouldBe FamilyKey.PIPELINE
+        withClue("uat really committed the pipeline before the relay dropped the HTTP reply") {
+            uatJdbc.scalar("SELECT COUNT(*) FROM pipelines WHERE name = '$PIPELINE_NAME'").toInt() shouldBe 1
+            uatJdbc.scalar("SELECT COUNT(*) FROM pipeline_versions").toInt() shouldBe 1
+        }
+        val acceptedAuditsBeforeRetry =
+            uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()
+        acceptedAuditsBeforeRetry shouldBe 2
+
+        // Restart the sender against the SAME Postgres and Redis, then clear the fault and have the human resume.
+        relay.dropReplyOnPushNumber.set(0)
+        restartDev()
+
+        val incomplete = devPromotionService().incompleteOperations(devWsId, ADMIN_USER_ID)
+        incomplete.size shouldBe 1
+        incomplete.single().operationId shouldBe firstRun.runId
+
+        val resumedRun =
+            devPromotionService().resumeOperation(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                operationId = UUID.fromString(firstRun.runId),
+            )
+
+        resumedRun.state shouldBe PromotionRun.STATE_COMPLETED
+        resumedRun.applied.size shouldBe 2
+        val pipelineStep = resumedRun.applied.last()
+        val pipelineObj = pipelineStep.receipt.objects.single()
+        pipelineObj.objectCreated shouldBe true
+        pipelineObj.outcomes.single().result shouldBe PromotionWire.RESULT_ADDED
+        pipelineObj.outcomes.single().visibility shouldBe PromotionWire.VISIBILITY_ELIGIBLE
+        pipelineStep.receipt.counts.added shouldBe 1
+        pipelineStep.receipt.counts.unchanged shouldBe 0
+        devPromotionService().incompleteOperations(devWsId, ADMIN_USER_ID) shouldBe emptyList()
+
+        // Single stored effect and single accepted audit per step on uat, and step_pushes_json compacted on complete.
+        uatJdbc.scalar("SELECT COUNT(*) FROM pipelines WHERE name = '$PIPELINE_NAME'").toInt() shouldBe 1
+        uatJdbc.scalar("SELECT COUNT(*) FROM pipeline_versions").toInt() shouldBe 1
+        uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 2
+        devJdbc.scalar("SELECT step_pushes_json::text FROM promotion_send WHERE operation_id = '${firstRun.runId}'") shouldBe "[]"
+    }
+
+    @Test
+    @Order(2)
+    fun `identical concurrent pushes under same operation_id and step_id commit once, audit once, and return byte-identical receipts`() {
+        val tplId = "test/tx_concurrent.sql"
+        val step = templatePushStep(tplId, "SELECT 42 AS n")
+        val auditBefore = uatAcceptedCount()
+
+        val start = CountDownLatch(1)
+        val futures =
+            (1..2).map {
+                CompletableFuture.supplyAsync {
+                    start.await(10, TimeUnit.SECONDS)
+                    pushRawToUat(step)
+                }
+            }
+        start.countDown()
+        val answers = futures.map { it.get(30, TimeUnit.SECONDS) }
+
+        assertSoftly {
+            answers.forEach { (status, body) -> withClue("concurrent push: $body") { status shouldBe 200 } }
+            answers[0].second["data"] shouldBe answers[1].second["data"]
+            answers[0].second["data"]["objects"].single()["object_created"].asBoolean() shouldBe true
+            uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplId'").toInt() shouldBe 1
+            uatAcceptedCount() shouldBe auditBefore + 1
+        }
+    }
+
+    @Test
+    @Order(3)
+    fun `changed bytes under same operation_id and step_id refuse receipt_conflict, and changed actor refuses resume`() {
+        val tplId = "test/tx_conflict_bytes.sql"
+        val opId = UUID.randomUUID().toString()
+        val step1 = templatePushStep(tplId, "SELECT 1 AS a", operationId = opId)
+        val (okStatus, okBody) = pushRawToUat(step1)
+        withClue("initial commit: $okBody") { okStatus shouldBe 200 }
+        val auditAfter = uatAcceptedCount()
+
+        // Same operation_id + step_id with different body content and freshly signed payload_sha256 -> receipt_conflict.
+        val altered = templatePushStep(tplId, "SELECT 2 AS a", operationId = opId)
+        val (conflictStatus, conflictBody) = pushRawToUat(altered)
+        assertSoftly {
+            withClue("changed bytes same IDs: $conflictBody") {
+                conflictStatus shouldBe 409
+                conflictBody["error"]["code"].asText() shouldBe "pipeline.promotion.receipt_conflict"
+            }
+            uatAcceptedCount() shouldBe auditAfter
+        }
+
+        // Changed actor attempting to resume another user's operation is refused.
+        val devWsId = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+        val otherActor = UUID.randomUUID()
+        val existingOp =
+            UUID.fromString(devJdbc.scalar("SELECT operation_id::text FROM promotion_send ORDER BY updated_at DESC LIMIT 1"))
+        val actorRefusal =
+            shouldThrow<co.datapipelines.typesystem.DatapipelinesException> {
+                devPromotionService().resumeOperation(devWsId, WORKSPACE, otherActor, existingOp)
+            }
+        actorRefusal.code shouldBe "auth.promotion.key_invalid"
+    }
+
+    @Test
+    @Order(4)
+    fun `changed-datasource replay returns stored receipt and unchanged new-operation without repeating customer checks`() {
+        val checkTpl = "test/tx_check_tpl.sql"
+        createAndReleaseTemplateOn(portDev, checkTpl, "SELECT 1 AS n")
+        val checkPipe = "test/tx_checked_pipe"
+        // Seed H2 check table on uat with 1 row so initial push passes its release check.
+        setUatCheckRows(1)
+        // First land template on uat via direct push.
+        val tplStep = templatePushStep(checkTpl, "SELECT 1 AS n")
+        pushRawToUat(tplStep).first shouldBe 200
+        val pipeStep = checkedPipelinePushStep(checkPipe, checkTpl)
+
+        val (firstStatus, firstBody) = pushRawToUat(pipeStep)
+        withClue("checked pipeline lands while check table has 1 row: $firstBody") { firstStatus shouldBe 200 }
+        val auditAfterFirst = uatAcceptedCount()
+
+        // Break the customer check table on uat (0 rows -> check would fail on any absent release).
+        setUatCheckRows(0)
+        // Control: a brand new checked pipeline fails with pipeline.check.failed.
+        val controlStep = checkedPipelinePushStep("test/tx_checked_control", checkTpl)
+        val (ctrlStatus, ctrlBody) = pushRawToUat(controlStep)
+        withClue("control fails check: $ctrlBody") {
+            ctrlStatus shouldBe 409
+            ctrlBody["error"]["code"].asText() shouldBe "pipeline.check.failed"
+        }
+
+        // Exact replay of committed step succeeds with 0 new audits and no customer check failure.
+        val (replayStatus, replayBody) = pushRawToUat(pipeStep)
+        assertSoftly {
+            withClue("exact replay: $replayBody") { replayStatus shouldBe 200 }
+            replayBody["data"] shouldBe firstBody["data"]
+            uatAcceptedCount() shouldBe auditAfterFirst
+        }
+
+        // New operation carrying the same already-stored version answers unchanged with no customer check failure.
+        val newOpStep =
+            pipeStep.deepCopy().apply {
+                put("operation_id", UUID.randomUUID().toString())
+                PromotionEnvelopeV1Helper.signStep(this)
+            }
+        val (unchangedStatus, unchangedBody) = pushRawToUat(newOpStep)
+        assertSoftly {
+            withClue("new operation unchanged: $unchangedBody") { unchangedStatus shouldBe 200 }
+            unchangedBody["data"]["objects"].single()["outcomes"].single()["result"].asText() shouldBe "unchanged"
+            uatAcceptedCount() shouldBe auditAfterFirst + 1
+        }
+    }
+
+    @Test
+    @Order(5)
+    fun `A3 reconcile_only settlement proves both lock orders - settle wins blocks late data push, and data wins returns winning receipt`() {
+        // --- Lock order A: settle wins before delayed data push arrives ---
+        val opA = UUID.randomUUID().toString()
+        val tplA = "test/tx_settle_wins.sql"
+        val dataA = templatePushStep(tplA, "SELECT 10 AS n", operationId = opA)
+        val settleA =
+            PromotionEnvelopeV1Helper.reconcileRequest(
+                workspace = WORKSPACE,
+                sourceEnv = "dev",
+                operationId = opA,
+                stepId = 1,
+                planSha256 = dataA["plan_sha256"].asText(),
+            ).put("payload_sha256", dataA["payload_sha256"].asText())
+
+        // Inventory lookup before settlement returns receipt = null.
+        val lookupBefore = inventoryLookupOnUat(opA, 1)
+        lookupBefore["data"]["receipt"].isNull shouldBe true
+
+        // Settlement commits stopped atomically.
+        val (settleStatus, settleBody) = pushRawToUat(settleA)
+        withClue("settle wins: $settleBody") {
+            settleStatus shouldBe 200
+            settleBody["data"]["reconcile_only"].asBoolean() shouldBe true
+            settleBody["data"]["result"].asText() shouldBe "stopped"
+        }
+
+        // Lost settlement reply retry returns the exact same terminal stopped answer.
+        val (retrySettleStatus, retrySettleBody) = pushRawToUat(settleA)
+        retrySettleStatus shouldBe 200
+        retrySettleBody["data"] shouldBe settleBody["data"]
+
+        // Delayed matching data push is refused 409 target_changed with ZERO late effect.
+        val (lateMatchStatus, lateMatchBody) = pushRawToUat(dataA)
+        assertSoftly {
+            withClue("late matching data push: $lateMatchBody") {
+                lateMatchStatus shouldBe 409
+                lateMatchBody["error"]["code"].asText() shouldBe "pipeline.promotion.target_changed"
+            }
+            uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplA'").toInt() shouldBe 0
+        }
+
+        // Delayed changed-digest data push under same stopped step is refused 409 receipt_conflict.
+        val changedDigestA =
+            templatePushStep(tplA, "SELECT 99 AS n", operationId = opA).apply {
+                put("plan_sha256", dataA["plan_sha256"].asText())
+                put("payload_sha256", PromotionEnvelopeV1Helper.signStep(this.deepCopy())["payload_sha256"].asText())
+            }
+        val (lateConflictStatus, lateConflictBody) = pushRawToUat(changedDigestA)
+        withClue("late changed-digest push: $lateConflictBody") {
+            lateConflictStatus shouldBe 409
+            lateConflictBody["error"]["code"].asText() shouldBe "pipeline.promotion.receipt_conflict"
+        }
+
+        // Fresh operation with a NEW operation_id succeeds cleanly after terminal stopped.
+        val freshA = templatePushStep(tplA, "SELECT 10 AS n")
+        val (freshStatus, freshBody) = pushRawToUat(freshA)
+        withClue("fresh operation after stop: $freshBody") { freshStatus shouldBe 200 }
+        uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplA'").toInt() shouldBe 1
+
+        // --- Lock order B: data push wins before reconcile_only arrives ---
+        val opB = UUID.randomUUID().toString()
+        val tplB = "test/tx_data_wins.sql"
+        val dataB = templatePushStep(tplB, "SELECT 20 AS n", operationId = opB)
+        val settleB =
+            PromotionEnvelopeV1Helper.reconcileRequest(
+                workspace = WORKSPACE,
+                sourceEnv = "dev",
+                operationId = opB,
+                stepId = 1,
+                planSha256 = dataB["plan_sha256"].asText(),
+            ).put("payload_sha256", dataB["payload_sha256"].asText())
+
+        val auditBeforeB = uatAcceptedCount()
+        val (dataBStatus, dataBBody) = pushRawToUat(dataB)
+        withClue("data push wins: $dataBBody") { dataBStatus shouldBe 200 }
+
+        // reconcile_only arriving after data push returns the WINNING StepReceipt (not stopped), 0 extra audits.
+        val (settleBStatus, settleBBody) = pushRawToUat(settleB)
+        assertSoftly {
+            withClue("reconcile_only returns winning receipt: $settleBBody") { settleBStatus shouldBe 200 }
+            settleBBody["data"] shouldBe dataBBody["data"]
+            settleBBody["data"].has("reconcile_only") shouldBe false
+            uatAcceptedCount() shouldBe auditBeforeB + 1
+            uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplB'").toInt() shouldBe 1
+        }
+    }
+
+    @Test
+    @Order(6)
+    fun `submission_id deduplicates double-click with same selection and refuses changed selection`() {
+        val tplSub = "test/tx_submission_id.sql"
+        createAndReleaseTemplateOn(portDev, tplSub, "SELECT 77 AS n")
+        val devWsId = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+        val submissionId = UUID.randomUUID()
+        val selection = mapOf(FamilyKey.TEMPLATE to listOf(tplSub))
+
+        val first =
+            devPromotionService().promoteSelection(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                lensed = false,
+                selection = selection,
+                submissionId = submissionId,
+            )
+        first.state shouldBe PromotionRun.STATE_COMPLETED
+        val auditAfterFirst = uatAcceptedCount()
+
+        // Same submission_id + same selection -> returns same operation_id without a new push or audit.
+        val second =
+            devPromotionService().promoteSelection(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                lensed = false,
+                selection = selection,
+                submissionId = submissionId,
+            )
+        assertSoftly {
+            second.runId shouldBe first.runId
+            second.state shouldBe PromotionRun.STATE_COMPLETED
+            uatAcceptedCount() shouldBe auditAfterFirst
+        }
+
+        // Same submission_id + DIFFERENT selection -> refused 409 target_changed.
+        val refused =
+            shouldThrow<co.datapipelines.typesystem.DatapipelinesException> {
+                devPromotionService().promoteSelection(
+                    workspaceId = devWsId,
+                    workspaceName = WORKSPACE,
+                    actor = ADMIN_USER_ID,
+                    lensed = false,
+                    selection = mapOf(FamilyKey.TEMPLATE to listOf("test/tx_other_selection.sql")),
+                    submissionId = submissionId,
+                )
+            }
+        refused.code shouldBe "pipeline.promotion.target_changed"
+    }
+
+    @Test
+    @Order(7)
+    fun `interrupted middle step survives BOTH target restart and sender restart, retaining earlier receipt and completing cleanly`() {
+        val tplMid = "test/tx_mid_leaf.sql"
+        val pipeMid = "test/tx_mid_pipe"
+        createAndReleaseTemplateOn(portDev, tplMid, "SELECT 88 AS n")
+        createAndReleasePipelineOn(portDev, pipeMid, tplMid)
+
+        relay.reset()
+        relay.dropReplyOnPushNumber.set(2)
+        val devWsId = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+        val initial =
+            devPromotionService().promoteSelection(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                lensed = false,
+                selection = mapOf(FamilyKey.PIPELINE to listOf(pipeMid)),
+            )
+        initial.state shouldBe PromotionRun.STATE_UNKNOWN
+        initial.applied.size shouldBe 1
+        val auditBeforeRestart = uatAcceptedCount()
+
+        // Restart BOTH target and sender over the same Postgres/Redis instances.
+        relay.reset()
+        restartUat()
+        restartDev()
+
+        val resumed =
+            devPromotionService().resumeOperation(
+                workspaceId = devWsId,
+                workspaceName = WORKSPACE,
+                actor = ADMIN_USER_ID,
+                operationId = UUID.fromString(initial.runId),
+            )
+        assertSoftly {
+            resumed.state shouldBe PromotionRun.STATE_COMPLETED
+            resumed.applied.size shouldBe 2
+            resumed.applied[0].retained shouldBe true
+            resumed.applied[1].receipt.objects.single().objectCreated shouldBe true
+            resumed.applied[1].receipt.objects.single().outcomes.single().result shouldBe PromotionWire.RESULT_ADDED
+            uatAcceptedCount() shouldBe auditBeforeRestart
+            devJdbc.scalar("SELECT step_pushes_json::text FROM promotion_send WHERE operation_id = '${initial.runId}'") shouldBe "[]"
+        }
+    }
+
+    @Test
+    @Order(8)
+    fun `size bound rejects oversized payload before partial work or audit`() {
+        val auditBefore = uatAcceptedCount()
+        val hugeBody = "SELECT '${"a".repeat(2_200_000)}' AS big"
+        val oversized = templatePushStep("test/tx_oversized.sql", hugeBody)
+        val (status, body) = pushRawToUat(oversized)
+        assertSoftly {
+            withClue("oversized payload rejected: $body") { (status in 400..413) shouldBe true }
+            uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = 'test/tx_oversized.sql'").toInt() shouldBe 0
+            uatAcceptedCount() shouldBe auditBefore
+        }
+    }
+
+    private fun uatAcceptedCount(): Int = uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()
+
+    private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> {
+        val req =
+            HttpRequest
+                .newBuilder(URI.create("http://127.0.0.1:$portUat/api/v1/promotion/push"))
+                .header("Content-Type", "application/json")
+                .header("DP-Promotion-Key", SERVER_KEY)
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                .build()
+        val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
+        return resp.statusCode() to mapper.readTree(resp.body())
+    }
+
+    private fun inventoryLookupOnUat(
+        operationId: String,
+        stepId: Int,
+    ): JsonNode {
+        val uri =
+            URI.create(
+                "http://127.0.0.1:$portUat/api/v1/promotion/inventory?workspace=$WORKSPACE&operation_id=$operationId&step_id=$stepId",
+            )
+        val req = HttpRequest.newBuilder(uri).header("DP-Promotion-Key", SERVER_KEY).GET().build()
+        val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
+        resp.statusCode() shouldBe 200
+        return mapper.readTree(resp.body())
+    }
+
+    private fun templatePushStep(
+        id: String,
+        sqlBody: String,
+        operationId: String = UUID.randomUUID().toString(),
+    ): ObjectNode {
+        val base = PromotionEnvelopeV1Helper.fromLegacyStepFixture("/promotion-step/template-step.json", operationId = operationId)
+        val entry = base["entries"][0] as ObjectNode
+        val payload = entry["payload"] as ObjectNode
+        payload.put("id", id)
+        payload.put("display_name", id)
+        payload.put("body", sqlBody)
+        val repo = checkNotNull(uat).getBean(Class.forName("co.datapipelines.templates.TemplateRepository"))
+        val hashMethod = repo.javaClass.methods.single { it.name == "computeBodyHash" && it.parameterCount == 8 }
+        val hash =
+            hashMethod.invoke(
+                repo,
+                payload["engine"].asText(),
+                payload["dialect"].asText(),
+                payload["is_library"].asBoolean(),
+                mapper.writeValueAsString(payload["imports"]),
+                sqlBody,
+                null,
+                null,
+                null,
+            ) as String
+        payload.put("body_hash", hash)
+        entry.putArray("identity").add(id)
+        entry.put("body_hash", hash)
+        return PromotionEnvelopeV1Helper.signStep(base)
+    }
+
+    private fun checkedPipelinePushStep(
+        name: String,
+        templateId: String,
+    ): ObjectNode {
+        val base = PromotionEnvelopeV1Helper.fromLegacyStepFixture("/promotion-step/pipeline-step.json")
+        val entry = base["entries"][0] as ObjectNode
+        val payload = entry["payload"] as ObjectNode
+        val pipeId = UUID.randomUUID().toString()
+        payload.put("id", pipeId)
+        payload.put("name", name)
+        payload.put("display_name", name)
+        payload.remove("caller_output")
+        val node = payload["nodes"][0] as ObjectNode
+        node.put("source", DATASOURCE)
+        (node["template"] as ObjectNode).apply {
+            put("id", templateId)
+            put("version", 1)
+            remove("key")
+        }
+        payload.putArray("checks").addObject().apply {
+            put("id", "one_row")
+            put("name", "One row expected")
+            put("datasource", DATASOURCE)
+            put("sql", "SELECT n FROM tx_check_rows")
+            putObject("expected").put("kind", "rows").put("rows", 1)
+        }
+        val bodyOnly = payload.deepCopy()
+        listOf("id", "version", "body_hash", "released_at", "caller_output").forEach { bodyOnly.remove(it) }
+        val deserializer = Class.forName("co.datapipelines.pipeline.PipelineDeserializer").getConstructor().newInstance()
+        val pipeline = deserializer.javaClass.getMethod("readOrThrow", String::class.java).invoke(deserializer, mapper.writeValueAsString(bodyOnly))
+        val serializer = Class.forName("co.datapipelines.pipeline.PipelineSerializer").getConstructor().newInstance()
+        val canonical =
+            serializer.javaClass.getMethod("write", Class.forName("co.datapipelines.pipeline.Pipeline")).invoke(serializer, pipeline) as String
+        val pipeRepo = checkNotNull(uat).getBean(Class.forName("co.datapipelines.pipeline.PipelineRepository"))
+        val hash = pipeRepo.javaClass.getMethod("computeBodyHash", String::class.java).invoke(pipeRepo, canonical) as String
+        payload.put("body_hash", hash)
+        entry.putArray("identity").add(pipeId)
+        entry.put("body_hash", hash)
+        val tplHash =
+            uatJdbc.scalar(
+                "SELECT tv.body_hash FROM template_versions tv JOIN templates t ON t.id = tv.template_id " +
+                    "WHERE t.name = '$templateId' AND tv.version = 1",
+            )
+        val pins = entry.putArray("pins")
+        pins.add(PromotionEnvelopeV1Helper.buildPin("template", listOf(templateId), 1, tplHash))
+        (base["entries"] as com.fasterxml.jackson.databind.node.ArrayNode).remove(1)
+        return PromotionEnvelopeV1Helper.signStep(base)
+    }
+
+    private fun setUatCheckRows(count: Int) {
+        val url = "jdbc:h2:mem:promo_tx_${portUat}_$DATASOURCE;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+        DriverManager.getConnection(url, "sa", "sa").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE IF NOT EXISTS tx_check_rows (n INTEGER)")
+                st.execute("DELETE FROM tx_check_rows")
+                repeat(count) { st.execute("INSERT INTO tx_check_rows VALUES (1)") }
+            }
+        }
+    }
+
+    private fun devPromotionService(): PromotionService = checkNotNull(dev).getBean(PromotionService::class.java)
+
+    private fun adminSession(): String =
+        E2eSession.jwt(SECRET, ADMIN_USER_ID.toString(), "transport-contract@datapipelines.test", WORKSPACE)
+
+    private fun registerDatasourceOn(
+        port: Int,
+        name: String,
+    ) {
+        val existing =
+            given()
+                .port(port)
+                .asSession(adminSession())
+                .`when`()
+                .get("/api/v1/datasources/$name")
+        if (existing.statusCode == 200) return
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body(
+                """
+                {"name": "$name", "display_name": "Transport Contract", "dialect": "H2",
+                 "jdbc_url": "jdbc:h2:mem:promo_tx_${port}_$name;DB_CLOSE_DELAY=-1;MODE=PostgreSQL",
+                 "username": "sa", "password": "sa"}
+                """.trimIndent(),
+            ).`when`()
+            .post("/api/v1/datasources")
+            .then()
+            .statusCode(201)
+    }
+
+    private fun createAndReleaseTemplateOn(
+        port: Int,
+        id: String,
+        body: String,
+    ) {
+        val created =
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .body(
+                    """
+                    {"id": "$id", "dialect": "H2", "display_name": "Transport $id",
+                     "description": "Transport test", "is_library": false,
+                     "imports": [], "body": ${mapper.writeValueAsString(body)}}
+                    """.trimIndent(),
+                ).`when`()
+                .post("/api/v1/templates")
+                .then()
+                .statusCode(201)
+                .extract()
+        val hash = created.jsonPath().getString("data.body_hash")
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .header("If-Match", hash)
+            .body("""{"name": "$id"}""")
+            .`when`()
+            .post("/api/v1/templates/release")
+            .then()
+            .statusCode(200)
+    }
+
+    private fun createAndReleasePipelineOn(
+        port: Int,
+        name: String,
+        templateId: String,
+    ) {
+        val body =
+            mapper.writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "name" to name,
+                    "display_name" to name,
+                    "description" to "Transport test",
+                    "nodes" to
+                        listOf(
+                            mapOf(
+                                "id" to "n1",
+                                "description" to "transport contract read",
+                                "type" to "DQL",
+                                "source" to DATASOURCE,
+                                "template" to mapOf("id" to templateId, "version" to 1),
+                                "output" to mapOf("target" to "caller"),
+                                "depends_on" to emptyList<String>(),
+                            ),
+                        ),
+                ),
+            )
+        val created =
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .body(body)
+                .`when`()
+                .post("/api/v1/pipelines")
+                .then()
+                .statusCode(201)
+                .extract()
+        val id = created.jsonPath().getString("data.id")
+        val hash = created.jsonPath().getString("data.body_hash")
+        given()
+            .port(port)
+            .asSession(adminSession())
+            .header("If-Match", hash)
+            .`when`()
+            .post("/api/v1/pipelines/$id/release")
+            .then()
+            .statusCode(200)
+    }
+
+    private class FaultRelay(
+        @Volatile var targetPort: Int,
+    ) : AutoCloseable {
+        val dropReplyOnPushNumber = AtomicInteger(0)
+        val pushCount = AtomicInteger(0)
+
+        fun reset() {
+            dropReplyOnPushNumber.set(0)
+            pushCount.set(0)
+        }
+        private val client =
+            HttpClient
+                .newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build()
+        private val server =
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                executor = Executors.newCachedThreadPool()
+                createContext("/") { exchange -> forward(exchange) }
+                start()
+            }
+        val port: Int get() = server.address.port
+
+        private fun forward(exchange: HttpExchange) {
+            val reqBytes = exchange.requestBody.readAllBytes()
+            val query = exchange.requestURI.rawQuery?.let { "?$it" }.orEmpty()
+            val targetUri = URI.create("http://127.0.0.1:$targetPort${exchange.requestURI.rawPath}$query")
+            val builder = HttpRequest.newBuilder(targetUri)
+            val skipHeaders = setOf("host", "content-length", "connection", "upgrade", "http2-settings", "transfer-encoding")
+            exchange.requestHeaders.forEach { (k, values) ->
+                if (k.lowercase() !in skipHeaders) {
+                    values.forEach { v -> builder.header(k, v) }
+                }
+            }
+            val method = exchange.requestMethod
+            val bodyPublisher =
+                if (method == "POST" || method == "PUT") {
+                    HttpRequest.BodyPublishers.ofByteArray(reqBytes)
+                } else {
+                    HttpRequest.BodyPublishers.noBody()
+                }
+            val upstream = client.send(builder.method(method, bodyPublisher).build(), HttpResponse.BodyHandlers.ofByteArray())
+            val isPush = method == "POST" && exchange.requestURI.rawPath == "/api/v1/promotion/push"
+            if (isPush && pushCount.incrementAndGet() == dropReplyOnPushNumber.get()) {
+                // Upstream already committed and answered; drop reply abruptly without sending HTTP response headers/body.
+                exchange.close()
+                return
+            }
+            upstream.headers().map().forEach { (k, values) ->
+                if (!k.equals("Transfer-Encoding", true) && !k.equals("Content-Length", true) && !k.startsWith(":")) {
+                    values.forEach { v -> exchange.responseHeaders.add(k, v) }
+                }
+            }
+            val respBytes = upstream.body()
+            exchange.sendResponseHeaders(upstream.statusCode(), if (respBytes.isEmpty()) -1L else respBytes.size.toLong())
+            if (respBytes.isNotEmpty()) exchange.responseBody.use { it.write(respBytes) } else exchange.close()
+        }
+
+        override fun close() {
+            server.stop(0)
+        }
+    }
+
+    private class Jdbc(
+        private val url: String,
+        private val user: String,
+        private val password: String,
+    ) {
+        fun scalar(sql: String): String =
+            DriverManager.getConnection(url, user, password).use { conn ->
+                conn.createStatement().use { st ->
+                    st.executeQuery(sql).use { rs ->
+                        check(rs.next()) { "no row for: $sql" }
+                        rs.getString(1) ?: ""
+                    }
+                }
+            }
+
+        fun execute(sql: String) {
+            DriverManager.getConnection(url, user, password).use { conn ->
+                conn.createStatement().use { it.execute(sql) }
+            }
+        }
+
+        fun seedAdmin() {
+            execute(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                VALUES ('$ADMIN_USER_ID', 'transport-contract@datapipelines.test', 'Transport Admin', 'test', 'tx-contract-sub', TRUE, TRUE)
+                ON CONFLICT (id) DO NOTHING
+                """.trimIndent(),
+            )
+        }
+    }
+
+    companion object {
+        private const val REDIS_PORT = 6379
+        private const val WORKSPACE = "default"
+        private const val DATASOURCE = "tx_contract_h2"
+        private const val TEMPLATE_ID = "test/tx_contract_leaf.sql"
+        private const val PIPELINE_NAME = "test/tx_contract_pipe"
+        private const val SERVER_KEY = "promotion-transport-test-key-not-a-real-secret"
+        private val ADMIN_USER_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000911")
+        private val SECRET: String =
+            Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+
+        @Container
+        @JvmStatic
+        val postgresDev: PostgreSQLContainer<*> =
+            PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_tx_dev").withUsername("dp").withPassword("dp")
+
+        @Container
+        @JvmStatic
+        val postgresUat: PostgreSQLContainer<*> =
+            PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_tx_uat").withUsername("dp").withPassword("dp")
+
+        @Container
+        @JvmStatic
+        val redisDev: GenericContainer<*> = GenericContainer("redis:7-alpine").withExposedPorts(REDIS_PORT)
+
+        @Container
+        @JvmStatic
+        val redisUat: GenericContainer<*> = GenericContainer("redis:7-alpine").withExposedPorts(REDIS_PORT)
+
+        private var dev: ConfigurableApplicationContext? = null
+        private var uat: ConfigurableApplicationContext? = null
+        private var portDev: Int = 0
+        private var portUat: Int = 0
+        private lateinit var relay: FaultRelay
+        private lateinit var devJdbc: Jdbc
+        private lateinit var uatJdbc: Jdbc
+
+        @BeforeAll
+        @JvmStatic
+        fun bootPair() {
+            uat =
+                boot(
+                    postgres = postgresUat,
+                    redis = redisUat,
+                    name = "uat",
+                    authoring = false,
+                    extra = arrayOf("--datapipelines.deployment.promotion.server-key=$SERVER_KEY"),
+                )
+            portUat = portOf(uat)
+            relay = FaultRelay(portUat)
+            startDev()
+            devJdbc = Jdbc(postgresDev.jdbcUrl, postgresDev.username, postgresDev.password)
+            uatJdbc = Jdbc(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password)
+            devJdbc.seedAdmin()
+            uatJdbc.seedAdmin()
+        }
+
+        private fun startDev() {
+            dev =
+                boot(
+                    postgres = postgresDev,
+                    redis = redisDev,
+                    name = "dev",
+                    authoring = true,
+                    extra =
+                        arrayOf(
+                            "--datapipelines.deployment.promotion.target.base-url=http://127.0.0.1:${relay.port}",
+                            "--datapipelines.deployment.promotion.target.server-key=$SERVER_KEY",
+                            "--datapipelines.deployment.promotion.inventory-cache-ttl-seconds=0",
+                        ),
+                )
+            portDev = portOf(dev)
+        }
+
+        private fun restartDev() {
+            dev?.close()
+            startDev()
+        }
+
+        private fun restartUat() {
+            uat?.close()
+            uat =
+                boot(
+                    postgres = postgresUat,
+                    redis = redisUat,
+                    name = "uat",
+                    authoring = false,
+                    extra = arrayOf("--datapipelines.deployment.promotion.server-key=$SERVER_KEY"),
+                )
+            portUat = portOf(uat)
+            relay.targetPort = portUat
+        }
+
+        @AfterAll
+        @JvmStatic
+        fun stopPair() {
+            dev?.close()
+            if (::relay.isInitialized) relay.close()
+            uat?.close()
+        }
+
+        private fun boot(
+            postgres: PostgreSQLContainer<*>,
+            redis: GenericContainer<*>,
+            name: String,
+            authoring: Boolean,
+            extra: Array<String>,
+        ): ConfigurableApplicationContext =
+            SpringApplicationBuilder(DatapipelinesApplication::class.java)
+                .run(
+                    *
+                        arrayOf(
+                            "--server.port=0",
+                            "--management.server.port=0",
+                            "--spring.datasource.url=${postgres.jdbcUrl}",
+                            "--spring.datasource.username=${postgres.username}",
+                            "--spring.datasource.password=${postgres.password}",
+                            "--datapipelines.redis.password=",
+                            "--datapipelines.redis.host=${redis.host}",
+                            "--datapipelines.redis.port=${redis.getMappedPort(REDIS_PORT)}",
+                            "--datapipelines.jwt.secret=$SECRET",
+                            "--datapipelines.db.encryption-key=$SECRET",
+                            "--datapipelines.auth.local.enabled=true",
+                            "--datapipelines.auth.base-url=http://localhost:8080",
+                            "--datapipelines.env=$name",
+                            "--datapipelines.posture=development",
+                            "--datapipelines.deployment.authoring-enabled=$authoring",
+                        ) + extra,
+                )
+
+        private fun portOf(ctx: ConfigurableApplicationContext?): Int =
+            Integer.parseInt(checkNotNull(ctx?.environment?.getProperty("local.server.port")))
+    }
+}

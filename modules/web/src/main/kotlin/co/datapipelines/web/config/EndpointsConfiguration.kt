@@ -193,8 +193,14 @@ class EndpointsConfiguration {
      * family's API arm (#877 §C), the registry read at the first question (no bean cycle).
      */
     @Bean
-    fun endpointVersionConsumers(dependencyFamilyRegistry: ObjectProvider<FamilyRegistry>): EndpointVersionConsumers =
-        EndpointVersionPipelineConsumers(RegistryIncomingRows(dependencyFamilyRegistry::getObject))
+    fun endpointVersionConsumers(
+        dependencyFamilyRegistry: ObjectProvider<FamilyRegistry>,
+        stagedVersions: ObjectProvider<co.datapipelines.application.promotion.PromotionStagedVersionRepository>,
+    ): EndpointVersionConsumers =
+        EndpointVersionPipelineConsumers(
+            RegistryIncomingRows(dependencyFamilyRegistry::getObject),
+            stagedVersions.ifAvailable,
+        )
 
     /**
      * #786 — the native checks of an API version's exact pipeline pin, shared by creation, a draft save, the current

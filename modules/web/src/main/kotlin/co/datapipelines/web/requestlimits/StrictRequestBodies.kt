@@ -33,7 +33,7 @@ import com.fasterxml.jackson.databind.type.LogicalType.Boolean as JacksonBoolean
  * [MAPPER] is `RequestLimits.requestMapper` over the lines `ParameterSetJson` and `ArtifactJson`
  * carry - `ALLOW_COERCION_OF_SCALARS` and `ACCEPT_FLOAT_AS_INT` off, `Textual` failing the
  * Integer/Float/Boolean shapes, `Boolean` failing Integer - with `FAIL_ON_UNKNOWN_PROPERTIES` on.
- * A DTO that is a cross-version wire (`PromotionWire.Batch`) says so itself with
+ * A DTO that is a cross-version wire (`PromotionWire.LakeTableStatesRequest`) says so itself with
  * `@JsonIgnoreProperties(ignoreUnknown = true)`, which beats the mapper feature: only the coercion
  * half applies to it.
  *

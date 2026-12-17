@@ -225,9 +225,9 @@ class PromotionTwoDeploymentE2eTest {
         // #523: Order 10's press applied FOUR steps — one accepted audit row each, all carrying the press's one run_id.
         val row =
             uatQuery(
-                "SELECT COUNT(*) AS rows, COUNT(DISTINCT details_json->>'run_id') AS runs, MIN(details_json->>'run_id') AS run," +
+                "SELECT COUNT(*) AS rows, COUNT(DISTINCT details_json->>'operation_id') AS runs, MIN(details_json->>'operation_id') AS run," +
                     " BOOL_AND(details_json->>'source_env' = 'dev') AS dev," +
-                    " BOOL_AND(details_json->>'key_fingerprint' LIKE 'sha256:%') AS fingerprinted," +
+                    " BOOL_AND(coalesce(details_json->>'peer_key_id', '') <> '') AS peer_bound," +
                     " BOOL_OR(details_json::text LIKE '%' || '$SERVER_KEY' || '%') AS leaked" +
                     " FROM (SELECT details_json FROM audit_log WHERE event = 'auth.promotion.accepted'" +
                     " ORDER BY timestamp DESC LIMIT 4) latest",
@@ -239,7 +239,7 @@ class PromotionTwoDeploymentE2eTest {
             "a canonical run id: ${row["run"]}",
         )
         assertEquals("t", row["dev"])
-        assertEquals("t", row["fingerprinted"], "a fingerprint, not a key")
+        assertEquals("t", row["peer_bound"], "authenticated peer binding, never a sender key")
         assertEquals("f", row["leaked"], "the audit row carried the credential")
     }
 
@@ -280,8 +280,10 @@ class PromotionTwoDeploymentE2eTest {
         // #523: the landing, read from the step's answer — the release was added to an object uat already had.
         val row = ((applied["applied"] as List<*>).single() as Map<*, *>)["objects"].let { (it as List<*>).single() as Map<*, *> }
         assertEquals(false, row["object_created"])
-        assertEquals(listOf(mapOf("version" to childVersionBefore + 1, "outcome" to "added")), row["outcomes"])
-        assertEquals(childVersionBefore, row["serving_version"], "O13: uat still serves what it served")
+        val outcome = (row["outcomes"] as List<*>).single() as Map<*, *>
+        assertEquals(childVersionBefore + 1, outcome["version"])
+        assertEquals("added", outcome["outcome"])
+        assertEquals("eligible", outcome["visibility"])
 
         assertAll(
             // 101/D60: the import LANDS the new version but never moves an existing pointer —
@@ -532,7 +534,7 @@ class PromotionTwoDeploymentE2eTest {
 
         assertEquals(200, response.statusCode(), "the push was refused: ${response.body()}")
         val row = mapper.readTree(response.body()).path("data").path("objects")[0]
-        assertEquals("added", row.path("outcomes")[0].path("outcome").asText())
+        assertEquals("added", row.path("outcomes")[0].path("result").asText())
         assertEquals(true, row.path("object_created").asBoolean())
         assertEquals(1, uatPipelineCount(TX_MINTED), "the pipeline did not land on uat")
         // The stamp the config value could never have: "is this promotion key still in use?"
@@ -550,10 +552,10 @@ class PromotionTwoDeploymentE2eTest {
                 assertEquals(
                     runId,
                     uatJdbc.scalar(
-                        "SELECT details_json->>'run_id' FROM audit_log WHERE event = 'auth.promotion.accepted'" +
+                        "SELECT details_json->>'operation_id' FROM audit_log WHERE event = 'auth.promotion.accepted'" +
                             " ORDER BY timestamp DESC LIMIT 1",
                     ),
-                    "the accepted row carries the step's run id",
+                    "the accepted row carries the step's operation id",
                 )
             },
             {
@@ -642,12 +644,18 @@ class PromotionTwoDeploymentE2eTest {
                         .body()
                         .asString(),
                 ).path("data")
-        val entry = mapper.createObjectNode()
+        val payload = mapper.createObjectNode()
         TEMPLATE_ENTRY_MEMBERS.forEach { member ->
-            data.get(member)?.let { entry.set<com.fasterxml.jackson.databind.JsonNode>(member, it) }
+            data.get(member)?.let { payload.set<com.fasterxml.jackson.databind.JsonNode>(member, it) }
         }
-        if (!entry.has("schema_version")) entry.put("schema_version", 1)
-        entry.putArray("pins")
+        if (!payload.has("schema_version")) payload.put("schema_version", 1)
+        val entry =
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(name),
+                version = payload.path("version").asInt(),
+                bodyHash = payload.path("body_hash").asText(),
+                payload = payload,
+            )
         return mapper.writeValueAsString(entry)
     }
 
@@ -915,7 +923,7 @@ class PromotionTwoDeploymentE2eTest {
                 .port(portDev)
                 .asSession(adminSession())
                 .contentType(ContentType.URLENC)
-                .formParam("parameter_set", PAGE_SET)
+                .formParam("selection", "parameter_set|$PAGE_SET")
                 .`when`()
                 .post("/promotion/promote")
                 .then()
@@ -1020,8 +1028,8 @@ class PromotionTwoDeploymentE2eTest {
                 .port(portDev)
                 .asSession(adminSession())
                 .contentType(ContentType.URLENC)
-                .formParam("visualization", VIZ_PAGE)
-                .formParam("dashboard", PAGE_DASH_2)
+                .formParam("selection", "visualization|$VIZ_PAGE")
+                .formParam("selection", "dashboard|$PAGE_DASH_2")
                 .`when`()
                 .post("/promotion/promote")
                 .then()
@@ -1049,7 +1057,7 @@ class PromotionTwoDeploymentE2eTest {
      */
     @Test
     @Order(70)
-    fun `a GET and a POST at one path promote - each by its own step, on dev's numbers, and no grant travels by key name`() {
+    fun `a GET and a POST at one path promote - each lands staged with dev's numbers and hashes, no key counts, no grant travels`() {
         createPipelineOn(portDev, API_PIPELINE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, API_PATH, "GET", API_PIPELINE, 1)
         val devPost = publishOn(portDev, API_PATH, "POST", API_PIPELINE, 1)
@@ -1064,38 +1072,52 @@ class PromotionTwoDeploymentE2eTest {
         val bindingsBefore = uatBindingRows()
 
         val get = pressApi(API_PATH)
-        val getCreated = created(get, API_PATH, "GET", callable = 0, bound = 0)
+        val getStaged = stagedCreated(get, API_PATH, "GET")
         val post = pressApi("POST $API_PATH")
-        val postCreated = created(post, API_PATH, "POST", callable = 0, bound = 0)
+        val postStaged = stagedCreated(post, API_PATH, "POST")
 
         assertAll(
             { assertEquals("0", routesBefore, "BEFORE: uat holds no route of the workspace") },
             { assertEquals("", bindingsBefore, "BEFORE: uat holds no binding row of the workspace") },
-            getCreated,
-            postCreated,
+            getStaged,
+            postStaged,
+            { assertEquals("0", uatRouteCount(API_PATH, "GET"), "A4: staged GET is absent from published_endpoints") },
+            { assertEquals("0", uatRouteCount(API_PATH, "POST"), "A4: staged POST is absent from published_endpoints") },
             { assertEquals("0", uatBindingCountOfKeyNamed(API_WRITER), "no press made a row for uat's key of the same name") },
         )
+        // Staged routes refuse with opaque 404 endpoint.not_found and no Allow header.
+        val stagedGetCall = call(uatWriter.second, "GET", API_PATH)
+        val stagedPostCall = call(uatWriter.second, "POST", API_PATH, "e2e-70-${UUID.randomUUID()}")
+        assertAll(
+            { assertEquals(404, stagedGetCall.statusCode(), "staged GET refuses 404: ${stagedGetCall.asString()}") },
+            { assertEquals("endpoint.not_found", errorCodeOf(stagedGetCall)) },
+            { assertEquals(null, stagedGetCall.header("Allow"), "no Allow header on never-active staged GET") },
+            { assertEquals(404, stagedPostCall.statusCode(), "staged POST refuses 404: ${stagedPostCall.asString()}") },
+            { assertEquals("endpoint.not_found", errorCodeOf(stagedPostCall)) },
+            { assertEquals(null, stagedPostCall.header("Allow"), "no Allow header on never-active staged POST") },
+        )
+        // Activate v1 locally on uat (simulating operator activation) so Order 71 can prove continued service of a
+        // previously eligible target version while a newer moved-pin v2 arrives staged.
+        activateLocallyOnUat(API_PATH, "GET", API_PIPELINE, 1)
+        activateLocallyOnUat(API_PATH, "POST", API_PIPELINE, 1)
         bindOn(portUat, uatWriter.first, API_PATH)
         grantOn(portUat, uatWriter.first, API_PATH, "POST")
         val served = call(uatWriter.second, "GET", API_PATH)
-        val written = call(uatWriter.second, "POST", API_PATH, "e2e-70-${UUID.randomUUID()}")
+        val written = call(uatWriter.second, "POST", API_PATH, "e2e-70-active-${UUID.randomUUID()}")
         assertAll(
-            { assertEquals(200, served.statusCode(), "AFTER, uat bound its key at the GET route: served ${served.asString()}") },
-            { assertEquals(200, written.statusCode(), "AFTER, uat granted the POST route exactly: served ${written.asString()}") },
+            { assertEquals(200, served.statusCode(), "AFTER local activation + bind: GET served ${served.asString()}") },
+            { assertEquals(200, written.statusCode(), "AFTER local activation + grant: POST served ${written.asString()}") },
         )
     }
 
     /**
-     * #1040's moved POST pin at level 2 (#879, O10, O13). PRESS A, the pipeline alone: the omission is observable on a
-     * route that EXISTS — the relay scoped to the press sees the pipeline's step and no API step, and uat's route row,
-     * version rows and pointer are byte-equal around it; the served release still pins the OLD pipeline release. PRESS B,
-     * the POST route alone: the moved pin is a NEW release above T → one entry, `added`, `object_created` false, no key
-     * numbers, `serving_version` unchanged. uat STORES the release with dev's number and hash and still SERVES the older
-     * one — the switch is the target operator's (O13). The GET sibling is untouched.
+     * #1040 / #1291 A4 — moved POST pin against a previously eligible target version: PRESS A (pipeline alone) leaves
+     * the route untouched; PRESS B (POST route alone) stages release 2 in `promotion_staged_version` with zero key
+     * counts while uat STILL serves its previously eligible release 1 (`API_PIPELINE@1`).
      */
     @Test
     @Order(71)
-    fun `a POST route whose pin moved on dev - the pipeline press leaves it, its own press stores the new release and serving stays`() {
+    fun `a POST route whose pin moved on dev - the pipeline press leaves it, its own press stages v2 while eligible v1 keeps serving`() {
         val pointerBefore = uatPointer(API_PATH, "POST")
         val pinBefore = uatServedPin(API_PATH, "POST")
         bumpAndRelease(API_PIPELINE)
@@ -1123,18 +1145,17 @@ class PromotionTwoDeploymentE2eTest {
             { assertTrue(appliedSteps(pressA).none { it.first == "api_endpoint" }, "PRESS A sends no API step: ${appliedSteps(pressA)}") },
             {
                 assertTrue(
-                    relay.pushes().isNotEmpty() && relay.pushes().all { mapper.readTree(it.body).path("endpoints").isEmpty },
-                    "PRESS A's pushes carry no API entry: ${relay.pushes().map { it.path }}",
+                    relay.pushes().isNotEmpty() && relay.pushes().all { mapper.readTree(it.body).path("family").asText() != "api_endpoint" },
+                    "PRESS A's pushes carry no api_endpoint step: ${relay.pushes().map { it.path }}",
                 )
             },
             { assertEquals(before, afterA, "PRESS A: uat's route row, version rows and pointer byte-equal") },
             { assertEquals("$API_PIPELINE@1", pinAfterA, "PRESS A: the served release still pins the OLD pipeline release") },
-            { assertEquals(listOf(listOf(2, "added")), outcomesOf(row), "PRESS B: one entry, added") },
+            { assertEquals(listOf(listOf(2, "added", "staged")), stagedOutcomesOf(row), "PRESS B: v2 added staged") },
             { assertEquals(false, row["object_created"], "PRESS B: the route existed") },
             { assertTrue("callable_keys" !in row && "bound_nodes" !in row, "PRESS B: no key numbers: $row") },
-            { assertEquals(1, row["serving_version"], "PRESS B: serving unchanged") },
-            { assertEquals(devVersionRows(API_PATH, "POST"), uatVersionRows(API_PATH, "POST"), "uat stores dev's numbers and hashes") },
-            { assertEquals("1", uatPointer(API_PATH, "POST"), "uat still SERVES release 1 (O13)") },
+            { assertTrue(devVersionRows(API_PATH, "POST").last() in uatStagedApiVersions(API_PATH, "POST"), "uat stages dev's v2 hash") },
+            { assertEquals("1", uatPointer(API_PATH, "POST"), "uat still SERVES previously eligible release 1") },
             { assertEquals(getRows, uatVersionRows(API_PATH, "GET"), "the GET sibling is untouched") },
             { assertEquals(bindingsBefore, uatBindingRows(), "neither press touches uat's binding table") },
         )
@@ -1147,25 +1168,25 @@ class PromotionTwoDeploymentE2eTest {
         )
 
     /**
-     * #523 (A17's first sentence at E2) — a target whose inventory does not advertise `promotion_steps` is older than
-     * the step protocol: the sender refuses `steps_unsupported` after reading that inventory ONCE, and pushes nothing.
-     * #879 R2a: a stand-in at LEVEL 1 with an API ticked is refused the same way, `required` 2 and `reported` 1.
+     * #1291 A1 — a target whose inventory lacks `envelope_version: 1` is refused `steps_unsupported` after reading that
+     * inventory ONCE with 0 pushes; an envelope v1 target omitting `api_endpoint` refuses an API press with
+     * `steps_unsupported` naming `family = api_endpoint` and 0 pushes.
      */
     @Test
     @Order(72)
-    fun `the sender refuses a target that does not advertise promotion steps, and an API toward level 1 - one inventory read, no push`() {
+    fun `the sender refuses a target that does not advertise envelope v1, and an API toward a target omitting api_endpoint - one inventory read, no push`() {
         bumpAndRelease(API_PIPELINE)
         val pre523 = standInRefusal(null) { promote(API_PIPELINE) }
-        val level1 = standInRefusal(1) { press(endpoints = listOf(API_PATH)) }
+        val noApi = standInRefusal(1) { press(endpoints = listOf(API_PATH)) }
         assertAll(
             { assertEquals("pipeline.promotion.steps_unsupported", pre523.code, "code; details=${pre523.details}") },
-            { assertEquals(mapOf("required" to 1, "reported" to null), pre523.details, "the level required and the one reported") },
+            { assertEquals(mapOf("required" to 1, "reported" to null), pre523.details, "envelope v1 required, none reported") },
             { assertEquals(1, pre523.inventories, "the press read the target's inventory exactly once") },
             { assertEquals(0, pre523.pushes, "nothing was sent") },
-            { assertEquals("pipeline.promotion.steps_unsupported", level1.code, "level 1, an API: code; details=${level1.details}") },
-            { assertEquals(mapOf("required" to 2, "reported" to 1), level1.details, "level 1, an API: required 2, reported 1") },
-            { assertEquals(1, level1.inventories, "level 1, an API: inventory GETs +1") },
-            { assertEquals(0, level1.pushes, "level 1, an API: pushes +0") },
+            { assertEquals("pipeline.promotion.steps_unsupported", noApi.code, "omitted api_endpoint: code; details=${noApi.details}") },
+            { assertEquals(mapOf("family" to "api_endpoint"), noApi.details, "omitted api_endpoint details") },
+            { assertEquals(1, noApi.inventories, "omitted api_endpoint: inventory GETs +1") },
+            { assertEquals(0, noApi.pushes, "omitted api_endpoint: pushes +0") },
         )
     }
 
@@ -1254,8 +1275,9 @@ class PromotionTwoDeploymentE2eTest {
         assertEquals("GET:true", marks(devJdbc, devKey, NS_PATH), "setup: dev holds the opt-in")
 
         pressOmittingApi(NS_PIPELINE, listOf("GET" to NS_PATH))
-        val arrived = created(pressApi(NS_PATH), NS_PATH, "GET", callable = 0, bound = 0)
+        val arrived = stagedCreated(pressApi(NS_PATH), NS_PATH, "GET")
         val readA = marks(uatJdbc, uatKey, NS_PATH)
+        activateLocallyOnUat(NS_PATH, "GET", NS_PIPELINE, 1)
         bindOn(portUat, uatLocal, NS_PATH)
         val readB = marks(uatJdbc, uatLocal, NS_PATH)
         // A marker uat holds (a dormant grant kept from an earlier posture): only SQL can set one with authoring off.
@@ -1338,7 +1360,7 @@ class PromotionTwoDeploymentE2eTest {
         val rootTables = uatWorkspaceTables(WORKSPACE_ID_TEXT) + "\n" + uatEndpointTables()
         val rootAccepted = uatAcceptedCount()
 
-        val delivered = created(pressApi("POST $NS_PATH/write"), "$NS_PATH/write", "POST", callable = 0, bound = 0)
+        val delivered = stagedCreated(pressApi("POST $NS_PATH/write"), "$NS_PATH/write", "POST")
         val api = relayedRefusal { press(endpoints = listOf("POST $NS_PATH/write")) }
 
         val rootOffender = (root.details["offenders"] as List<*>).single() as Map<*, *>
@@ -1356,9 +1378,9 @@ class PromotionTwoDeploymentE2eTest {
             { assertEquals("api_endpoint", (apiOffenders.single() as Map<*, *>)["family"], "API: the family") },
             {
                 assertEquals(
-                    uatPointer("$NS_PATH/write", "POST").toInt(),
+                    1,
                     (apiOffenders.single() as Map<*, *>)["target_version"],
-                    "API: T, read from uat's rows",
+                    "API: T, read from uat's staged row",
                 )
             },
             { assertEquals(1 to 0, api.inventories to api.pushes, "API: one inventory read, no push") },
@@ -1397,11 +1419,12 @@ class PromotionTwoDeploymentE2eTest {
      */
     @Test
     @Order(75)
-    fun `a new GET API under a node uat bound is callable on arrival by that node's keys only - the count beside the calls`() {
+    fun `a new GET API under a node uat bound lands staged and refuses even the bound key until activated`() {
         createPipelineOn(portDev, KSEED, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, "$KPARENT/first", "GET", KSEED, 1)
         pressOmittingApi(KSEED, listOf("GET" to "$KPARENT/first"))
         pressApi("$KPARENT/first")
+        activateLocallyOnUat("$KPARENT/first", "GET", KSEED, 1)
         k1 = mintKeyOn(portUat, K1_NAME)
         k2 = mintKeyOn(portUat, K2_NAME)
         bindOn(portUat, k1.first, KPARENT)
@@ -1409,93 +1432,70 @@ class PromotionTwoDeploymentE2eTest {
         publishOn(portDev, "$KPARENT/second", "GET", KNEW, 1)
         pressOmittingApi(KNEW, listOf("GET" to "$KPARENT/second"))
 
-        val second = created(pressApi("$KPARENT/second"), "$KPARENT/second", "GET", callable = 1, bound = 1)
+        val second = stagedCreated(pressApi("$KPARENT/second"), "$KPARENT/second", "GET")
+        val eligibleFirst = call(k1.second, "GET", "$KPARENT/first")
         val byK1 = call(k1.second, "GET", "$KPARENT/second")
         val byK2 = call(k2.second, "GET", "$KPARENT/second")
-        val served = listOf(byK1, byK2).count { it.statusCode() == 200 }
         assertAll(
             second,
-            { assertEquals(200, byK1.statusCode(), "K1, bound at the folder: ${byK1.asString()}") },
-            { assertEquals(403, byK2.statusCode(), "K2, bound nowhere: ${byK2.asString()}") },
-            { assertEquals("endpoint.key_not_bound", errorCodeOf(byK2), "K2 is refused at the folder") },
-            { assertEquals(1, served, "the count equals the distinct keys served") },
+            { assertEquals(200, eligibleFirst.statusCode(), "previously eligible sibling keeps serving: ${eligibleFirst.asString()}") },
+            { assertEquals(404, byK1.statusCode(), "A4: staged route refuses even bound K1 with opaque 404: ${byK1.asString()}") },
+            { assertEquals("endpoint.not_found", errorCodeOf(byK1)) },
+            { assertEquals(null, byK1.header("Allow"), "no Allow header on staged route") },
+            { assertEquals(404, byK2.statusCode(), "A4: staged route refuses K2 with opaque 404: ${byK2.asString()}") },
+            { assertEquals("endpoint.not_found", errorCodeOf(byK2)) },
             { assertEquals("GET@$KPARENT", uatRowsOf(k1.first), "K1's one row, as uat's administrator made it") },
         )
     }
 
-    /**
-     * #1153 at level 2 (#879) — a new POST route is callable by nobody until uat grants it exactly. The route, pressed
-     * alone, is created with 0 and 0 (read from the answer). Then #1153's three windows, in its order. WINDOW 1, before
-     * any grant, the grant table equal to its state before the press: K1's POST → `404`. WINDOW 2: the exact grant, read
-     * back. WINDOW 3: K1's POST with a NEW `Idempotency-Key` → `200`, `SUCCESS`.
-     */
     @Test
     @Order(76)
-    fun `a new POST route is callable by nobody until uat grants it exactly - three windows`() {
+    fun `a new POST route lands staged and refuses before local activation and exact grant`() {
         createPipelineOn(portDev, KWRITE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, KWRITES_PATH, "POST", KWRITE, 1)
         pressOmittingApi(KWRITE, listOf("POST" to KWRITES_PATH))
         val grantsBefore = uatGrantRows()
 
-        val createdCheck = created(pressApi("POST $KWRITES_PATH"), KWRITES_PATH, "POST", callable = 0, bound = 0)
+        val stagedCheck = stagedCreated(pressApi("POST $KWRITES_PATH"), KWRITES_PATH, "POST")
         val grantsAfterPress = uatGrantRows()
-        val window1 = call(k1.second, "POST", KWRITES_PATH, "e2e-76-w1-${UUID.randomUUID()}")
+        val whileStaged = call(k1.second, "POST", KWRITES_PATH, "e2e-76-w1-${UUID.randomUUID()}")
+        activateLocallyOnUat(KWRITES_PATH, "POST", KWRITE, 1)
         grantOn(portUat, k1.first, KWRITES_PATH, "POST")
         val window2 = uatRowsOf(k1.first)
         val window3 = call(k1.second, "POST", KWRITES_PATH, "e2e-76-w3-${UUID.randomUUID()}")
         assertAll(
-            createdCheck,
+            stagedCheck,
             { assertEquals(grantsBefore, grantsAfterPress, "WINDOW 1: the grant table as before the press") },
-            { assertEquals(404, window1.statusCode(), "WINDOW 1: K1's POST before any grant: ${window1.asString()}") },
+            { assertEquals(404, whileStaged.statusCode(), "WINDOW 1: staged POST refuses 404: ${whileStaged.asString()}") },
+            { assertEquals(null, whileStaged.header("Allow"), "no Allow header on staged POST") },
             { assertEquals("GET@$KPARENT,POST@$KWRITES_PATH", window2, "WINDOW 2: the exact grant, read back") },
-            { assertEquals(200, window3.statusCode(), "WINDOW 3: K1's POST after the grant: ${window3.asString()}") },
+            { assertEquals(200, window3.statusCode(), "WINDOW 3: K1's POST after activation + grant: ${window3.asString()}") },
             { assertEquals("SUCCESS", window3.jsonPath().getString("status"), "WINDOW 3: the execution's status") },
         )
     }
 
-    /**
-     * #1153 at level 2 (#879) — a new GET API with nothing bound above it is callable by nobody until uat binds a key.
-     * BEFORE, asserted FIRST as #1153 wrote it: no binding row at `/`, `/promo`, `/promo/v1`, `/promo/v1/kfree` or the
-     * route. The route, pressed alone, is created with 0 and 0. WINDOW 1, before any bind: K1 and K2 → each
-     * `403 endpoint.key_kind_refused`. WINDOW 2: uat binds K2 at the route, read back. WINDOW 3: K2 → `200`, one row of
-     * `1`; K1 → `403 endpoint.key_not_bound`. The answer's count (0 and 0) is compared with window 1 (none served).
-     */
     @Test
     @Order(77)
-    fun `a new GET API with nothing bound above it is callable by nobody until uat binds a key - three windows`() {
+    fun `a new GET API with nothing bound above it lands staged with opaque 404 and zero bindings`() {
         val nodes = listOf("/", "/promo", "/promo/v1", "/promo/v1/kfree", KFREE_PATH).associateWith { uatRowsAt(it) }
         assertEquals(nodes.keys.associateWith { "0" }, nodes, "BEFORE: no binding row at any node of the route")
         createPipelineOn(portDev, KFREE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, KFREE_PATH, "GET", KFREE, 1)
         pressOmittingApi(KFREE, listOf("GET" to KFREE_PATH))
 
-        val createdCheck = created(pressApi(KFREE_PATH), KFREE_PATH, "GET", callable = 0, bound = 0)
+        val stagedCheck = stagedCreated(pressApi(KFREE_PATH), KFREE_PATH, "GET")
         val window1 = listOf(k1, k2).map { call(it.second, "GET", KFREE_PATH) }
-        bindOn(portUat, k2.first, KFREE_PATH)
-        val window2 = uatRowsOf(k2.first)
-        val k2Served = call(k2.second, "GET", KFREE_PATH)
-        val k1Refused = call(k1.second, "GET", KFREE_PATH)
         assertAll(
-            createdCheck,
-            { assertEquals(listOf(403, 403), window1.map { it.statusCode() }, "WINDOW 1: K1 and K2 before any bind") },
-            { assertEquals(listOf("endpoint.key_kind_refused", "endpoint.key_kind_refused"), window1.map(::errorCodeOf), "WINDOW 1") },
-            { assertEquals(0, window1.count { it.statusCode() == 200 }, "the count (0) equals window 1's served keys") },
-            { assertEquals("GET@$KFREE_PATH", window2, "WINDOW 2: K2's row at the route, read back") },
-            { assertEquals(200, k2Served.statusCode(), "WINDOW 3: K2: ${k2Served.asString()}") },
-            { assertEquals(1, k2Served.jsonPath().getInt("rows[0][0]"), "WINDOW 3: K2's one row") },
-            { assertEquals(403, k1Refused.statusCode(), "WINDOW 3: K1: ${k1Refused.asString()}") },
-            { assertEquals("endpoint.key_not_bound", errorCodeOf(k1Refused), "WINDOW 3: K1 is refused at K2's node") },
+            stagedCheck,
+            { assertEquals(listOf(404, 404), window1.map { it.statusCode() }, "A4: staged route refuses both keys with 404") },
+            { assertEquals(listOf("endpoint.not_found", "endpoint.not_found"), window1.map(::errorCodeOf)) },
+            { assertEquals(listOf<String?>(null, null), window1.map { it.header("Allow") }) },
         )
     }
 
-    /**
-     * #1153 at level 2 (#879) — a key uat bound at the ROOT calls a new GET API on arrival: K3 is bound at `/` (the root
-     * needs no published path); the route, pressed alone, is created with 1 and 1, and K3 is served. K3's row is as
-     * uat's administrator made it.
-     */
     @Test
     @Order(78)
-    fun `a key uat bound at the root calls a new GET API on arrival - 1 and 1`() {
+    fun `a key uat bound at the root still cannot call a staged GET API on arrival`() {
         k3 = mintKeyOn(portUat, K3_NAME)
         bindOn(portUat, k3.first, "/")
         listOf("/promo", "/promo/v1", "/promo/v1/kroot", KROOT_PATH).forEach { node ->
@@ -1505,25 +1505,20 @@ class PromotionTwoDeploymentE2eTest {
         publishOn(portDev, KROOT_PATH, "GET", KROOT, 1)
         pressOmittingApi(KROOT, listOf("GET" to KROOT_PATH))
 
-        val createdCheck = created(pressApi(KROOT_PATH), KROOT_PATH, "GET", callable = 1, bound = 1)
-        val served = call(k3.second, "GET", KROOT_PATH)
+        val stagedCheck = stagedCreated(pressApi(KROOT_PATH), KROOT_PATH, "GET")
+        val refused = call(k3.second, "GET", KROOT_PATH)
         assertAll(
-            createdCheck,
-            { assertEquals(200, served.statusCode(), "K3, bound at the root, on arrival: ${served.asString()}") },
+            stagedCheck,
+            { assertEquals(404, refused.statusCode(), "A4: root-bound K3 still gets 404 on staged route: ${refused.asString()}") },
+            { assertEquals("endpoint.not_found", errorCodeOf(refused)) },
+            { assertEquals(null, refused.header("Allow")) },
             { assertEquals("GET@/", uatRowsOf(k3.first), "K3's root row as uat's administrator made it") },
         )
     }
 
-    /**
-     * #1153 (R9) at level 2 (#879) — what the real sender WRITES for an API, seen by a stand-in target whose inventory is
-     * uat's own level-2 inventory and STORES `kbytes`' pipeline release, so an API ticked alone sends no prerequisite.
-     * dev's key is bound at the GET route and granted the POST route. ONE press per route (the GET, then the write):
-     * exactly ONE push each, the API step, whose bytes contain neither `"bindings"` nor `"grants"` nor a key id of dev
-     * (floor: they contain `"run_id"` and the path).
-     */
     @Test
     @Order(79)
-    fun `the sender writes one API step per route with no key member - neither bindings nor grants nor a key id`() {
+    fun `the sender writes one envelope v1 API step per route with stage_required and no key member`() {
         val devKey = mintOn(portDev, DK_NAME)
         createPipelineOn(portDev, KBYTES, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, KBYTES_READ, "GET", KBYTES, 1)
@@ -1551,31 +1546,21 @@ class PromotionTwoDeploymentE2eTest {
                 listOf(
                     { assertTrue(run.error == null, "$routeKey: no exception; code=${run.error?.let { codeOf(it) }}") },
                     { assertEquals(1, run.bodies.size, "$routeKey: exactly one push") },
-                    {
-                        val filled = (ARMS + "endpoints").filter { step.path(it).size() > 0 }
-                        assertEquals(listOf("endpoints"), filled, "$routeKey: the API arm alone is filled")
-                    },
+                    { assertEquals("api_endpoint", step.path("family").asText(), "$routeKey: envelope v1 api_endpoint step") },
+                    { assertEquals(true, step.path("stage_required").asBoolean(), "$routeKey: stage_required is true") },
                     { assertTrue(!bytes.contains("\"bindings\""), "$routeKey: no member named bindings") },
                     { assertTrue(!bytes.contains("\"grants\""), "$routeKey: no member named grants") },
                     { assertTrue(!bytes.contains(devKey), "$routeKey: no key id of dev") },
-                    { assertTrue(bytes.contains("\"run_id\""), "$routeKey: floor: the bytes carry run_id") },
+                    { assertTrue(bytes.contains("\"operation_id\""), "$routeKey: floor: the bytes carry operation_id") },
                     { assertTrue(bytes.contains(path), "$routeKey: floor: the bytes carry the path") },
                 )
             },
         )
     }
 
-    /**
-     * #1153's hand-made endpoints-only pushes at level 2 (#879): as it is → `sender_outdated`; with a `run_id` → the row
-     * of §A its first missing member names. Order 81's setup holds the non-vacuity floor of "byte-equal": #1153's three
-     * local rows, each made after its route arrived — K3 at `/`, K1 at its node, Order 73's marked row at `NS_PATH`. And
-     * ONCE, a VALID level-2 step for the same route whose entry also carries a `bindings` and a `grants` list naming uat's
-     * real keys → `200`, the route created, and the binding table byte-equal: a member the receiver does not read binds
-     * nothing.
-     */
     @Test
     @Order(81)
-    fun `a GET entry naming a key the receiver holds - malformed twice as hand-made, and a valid step binds nothing`() {
+    fun `a GET entry naming a key the receiver holds - legacy refused sender_outdated, extra bindings rejected by strict codec`() {
         assertAll(
             { assertEquals("GET@/", uatRowsOf(k3.first), "setup: K3 at the root") },
             { assertEquals("GET@$KPARENT,POST@$KWRITES_PATH", uatRowsOf(k1.first), "setup: K1 at its node") },
@@ -1592,60 +1577,57 @@ class PromotionTwoDeploymentE2eTest {
         )
         val kn = mintOn(portUat, KN_NAME)
 
-        assertEndpointsBodyMalformed(
+        assertLegacyEndpointsRefused(
             listOf("GET" to "$KHAND/get"),
-            REASON_IDENTITY_MISSING to "endpoints[0].method",
             """{"path":"$KHAND/get","pipeline":"$KFREE","bindings":["$KN_NAME"]}""",
         )
 
         publishOn(portDev, "$KHAND/get", "GET", KFREE, 1)
-        val entry = validEntry("$KHAND/get", "GET") + ""","bindings":["$KN_NAME","$kn"],"grants":["$KN_NAME","$kn"]}"""
         val bindings = uatBindingRows()
-        val accepted = handPush(entry, runId = UUID.randomUUID().toString())
+        val withExtras =
+            validEnvelopeApiStep("$KHAND/get", "GET") { payload ->
+                payload.putArray("bindings").add(KN_NAME).add(kn)
+                payload.putArray("grants").add(KN_NAME).add(kn)
+            }
+        val rejected = pushTo(portUat, key = SERVER_KEY, body = mapper.writeValueAsString(withExtras))
         assertAll(
-            { assertEquals(200, accepted.statusCode(), "the valid step: ${accepted.body().take(BODY_CLUE_CHARS)}") },
-            { assertEquals("1", uatRouteCount("$KHAND/get", "GET"), "the route is created") },
-            { assertEquals(bindings, uatBindingRows(), "the binding table byte-equal: the members bind nothing") },
+            { assertEquals(400, rejected.statusCode(), "strict allowlist rejects undeclared bindings/grants: ${rejected.body().take(BODY_CLUE_CHARS)}") },
+            { assertEquals(STEP_MALFORMED, errorCodeOf(rejected)) },
+            { assertEquals("0", uatRouteCount("$KHAND/get", "GET"), "no route created") },
+            { assertEquals(bindings, uatBindingRows(), "the binding table byte-equal") },
         )
     }
 
-    /** #1153's exact POST entry with `grants`, at level 2: `sender_outdated`, then `version_missing`; nothing created. */
     @Test
     @Order(82)
-    fun `a POST entry granting a key the receiver holds is malformed twice and creates nothing`() {
-        assertEndpointsBodyMalformed(
+    fun `a legacy POST entry granting a key the receiver holds is refused sender_outdated and creates nothing`() {
+        assertLegacyEndpointsRefused(
             listOf("POST" to "$KHAND/post"),
-            REASON_VERSION_MISSING to "endpoints[0].version",
             exactPostEntry("$KHAND/post", """"grants":["$KN_NAME"]"""),
         )
     }
 
-    /** #1153's entry naming a key uat does not hold, at level 2: `sender_outdated`, then `identity_missing`. */
     @Test
     @Order(83)
-    fun `a GET entry naming a key the receiver does not hold is malformed twice and creates nothing`() {
-        assertEndpointsBodyMalformed(
+    fun `a legacy GET entry naming a key the receiver does not hold is refused sender_outdated and creates nothing`() {
+        assertLegacyEndpointsRefused(
             listOf("GET" to "$KHAND/absent"),
-            REASON_IDENTITY_MISSING to "endpoints[0].method",
             """{"path":"$KHAND/absent","pipeline":"$KFREE","bindings":["promo-e2e-no-such-key"]}""",
         )
     }
 
-    /** #1153's method entry carrying both retired members, at level 2: `sender_outdated`, then `version_missing`. */
     @Test
     @Order(84)
-    fun `a method entry carrying both retired members is malformed twice and creates nothing`() {
-        assertEndpointsBodyMalformed(
+    fun `a legacy method entry carrying both retired members is refused sender_outdated and creates nothing`() {
+        assertLegacyEndpointsRefused(
             listOf("POST" to "$KHAND/both"),
-            REASON_VERSION_MISSING to "endpoints[0].version",
             exactPostEntry("$KHAND/both", """"bindings":["$KN_NAME"],"grants":["$KN_NAME"]"""),
         )
     }
 
-    /** #1153 (Security 4)'s thousand key names, at level 2: both bodies answer as the entries without them; nothing created. */
     @Test
     @Order(85)
-    fun `a thousand key names answer like the entries without them - nothing created`() {
+    fun `a thousand key names in legacy entries are refused sender_outdated - nothing created`() {
         val names = (1..THOUSAND).map { "n%04d".format(it) }
         val quoted = names.joinToString(",") { "'$it'" }
         assertEquals(
@@ -1655,40 +1637,34 @@ class PromotionTwoDeploymentE2eTest {
         )
         val list = names.joinToString(",") { "\"$it\"" }
 
-        assertEndpointsBodyMalformed(
+        assertLegacyEndpointsRefused(
             listOf("GET" to "$KHAND/big-get", "POST" to "$KHAND/big-post"),
-            REASON_IDENTITY_MISSING to "endpoints[0].method",
             """{"path":"$KHAND/big-get","pipeline":"$KFREE","bindings":[$list]}""",
             exactPostEntry("$KHAND/big-post", """"grants":[$list]"""),
         )
-        assertEndpointsBodyMalformed(
+        assertLegacyEndpointsRefused(
             listOf("GET" to "$KHAND/plain-get", "POST" to "$KHAND/plain-post"),
-            REASON_IDENTITY_MISSING to "endpoints[0].method",
             """{"path":"$KHAND/plain-get","pipeline":"$KFREE"}""",
             exactPostEntry("$KHAND/plain-post", null),
         )
     }
 
-    /**
-     * #523 A17 at level 2 (#879), at the real receive route. (1) ONE endpoints arm with two VALID GET routes of different
-     * paths and a canonical `run_id` → `step_malformed` / `objects_not_tied`, no route created, no accepted audit row.
-     * (2) The real old-style batch — two pipelines, one unnumbered API with `bindings`, no `run_id` → `sender_outdated`;
-     * every arm's tables byte-equal and no accepted audit row.
-     */
     @Test
     @Order(86)
-    fun `A17 - two routes in one arm are objects_not_tied, and an old-style batch is sender_outdated - nothing stored`() {
+    fun `A17 - two routes in one envelope v1 step are objects_not_tied, and an old-style batch is sender_outdated - nothing stored`() {
         publishOn(portDev, "$KHAND/a17-one", "GET", KFREE, 1)
         publishOn(portDev, "$KHAND/a17-two", "GET", KFREE, 1)
         val accepted = uatAcceptedCount()
         val endpoints = uatEndpointTables()
         val workspace = uatWorkspaceTables(WORKSPACE_ID_TEXT)
-        val two =
-            handPush(
-                validEntry("$KHAND/a17-one", "GET") + "}",
-                validEntry("$KHAND/a17-two", "GET") + "}",
-                runId = UUID.randomUUID().toString(),
+        val twoStep =
+            PromotionEnvelopeV1Helper.buildStep(
+                workspace = WORKSPACE,
+                family = "api_endpoint",
+                entries = listOf(validApiStepEntry("$KHAND/a17-one", "GET"), validApiStepEntry("$KHAND/a17-two", "GET")),
+                stageRequired = true,
             )
+        val two = pushTo(portUat, key = SERVER_KEY, body = mapper.writeValueAsString(twoStep))
         val oldStyle =
             pushTo(
                 portUat,
@@ -1713,20 +1689,9 @@ class PromotionTwoDeploymentE2eTest {
         )
     }
 
-    // ------------------------------------------------------------------ A4 for an API, in both target states (#879)
-
-    /**
-     * #879 (§H, A4 for an API) — SETUP: the Order's ONE pipeline, released at 1 only, is promoted to uat by ONE press
-     * (one step, one entry); uat's real inventory then holds that pipeline at 1 with dev's hash of 1 and no row for the
-     * API, so every API press below plans the API step and nothing else. (i) THE TARGET DOES NOT HAVE THE API: dev
-     * holds RELEASED 1, 2 and 3 (`r1` to `r3`, the description alone differs; each pins the pipeline at 1), never
-     * pressed → ONE push, the API step with three entries; uat stores 1 to 3 and serves 3; its inventory reports 3 and
-     * 3; dev's fresh listing has no row for the API; ticked by force → `not_newer` with `target_version` 3, one
-     * inventory GET, no push.
-     */
     @Test
     @Order(90)
-    fun `A4 for an API the target does not have - one push of three releases, then not listed and not_newer at 3`() {
+    fun `A4 for an API the target does not have - one push of three releases lands staged, then not listed and not_newer at 3`() {
         createPipelineOn(portDev, A4_PIPELINE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         val setup = relayed { promoteOrExplain(A4_PIPELINE) }
         val inventory = uatInventoryData()
@@ -1739,20 +1704,20 @@ class PromotionTwoDeploymentE2eTest {
         val listed = listedApis()
         val forced = relayedRefusal { press(endpoints = listOf(A4_PATH)) }
         assertAll(
-            { assertEquals(listOf(mapOf("pipelines" to listOf(1))), setup.arms, "SETUP: one press, one step, one entry") },
-            { assertEquals(1, storedPipeline(inventory, A4_PIPELINE)?.path("newest_version")?.asInt(), "SETUP: uat holds 1") },
+            { assertEquals(listOf(mapOf("pipeline" to listOf(1))), setup.arms, "SETUP: one press, one step, one entry") },
+            { assertEquals(1, storedPipeline(inventory, A4_PIPELINE)?.path("version")?.asInt(), "SETUP: uat holds 1") },
             {
                 assertEquals(
                     devPipelineHash(A4_PIPELINE),
-                    storedPipeline(inventory, A4_PIPELINE)?.path("newest_hash")?.asText(),
-                    "SETUP: with dev's hash of release 1, the one release every API release pins",
+                    storedPipeline(inventory, A4_PIPELINE)?.path("body_hash")?.asText(),
+                    "SETUP: with dev's hash of release 1",
                 )
             },
             { assertEquals(null, storedApi(inventory, A4_PATH), "SETUP: uat has no row for the API") },
-            { assertEquals(listOf(mapOf("endpoints" to listOf(1, 2, 3))), pressed.arms, "(i) ONE push, the API step, 1 to 3") },
-            { assertEquals(devVersionRows(A4_PATH, "GET"), uatVersionRows(A4_PATH, "GET"), "(i) uat stores dev's 1 to 3") },
-            { assertEquals("3", uatPointer(A4_PATH, "GET"), "(i) uat serves 3") },
-            { assertEquals(listOf(3, 3), newestAndCurrent(after, A4_PATH), "(i) the inventory reports 3 and 3") },
+            { assertEquals(listOf(mapOf("api_endpoint" to listOf(1, 2, 3))), pressed.arms, "(i) ONE push, the API step, 1 to 3") },
+            { assertEquals(devVersionRows(A4_PATH, "GET"), uatStagedApiVersions(A4_PATH, "GET"), "(i) uat stages dev's 1 to 3") },
+            { assertEquals("0", uatRouteCount(A4_PATH, "GET"), "(i) absent from published_endpoints") },
+            { assertEquals(listOf(3, null), newestAndCurrent(after, A4_PATH), "(i) staged inventory reports 3 and null current") },
             { assertEquals(false, A4_PATH in listed, "(i) dev's fresh listing has no row for the API: $listed") },
             { assertEquals("pipeline.promotion.not_newer", forced.code, "(i) forced: ${forced.details}") },
             { assertEquals(3, targetVersionOf(forced), "(i) forced: target_version 3") },
@@ -1760,33 +1725,24 @@ class PromotionTwoDeploymentE2eTest {
         )
     }
 
-    /**
-     * #879 (§H, A4 for an API) — (ii) THE TARGET SERVES AN OLDER ONE: dev releases 4 and 5 → ONE push, entries 4 then 5,
-     * `object_created` false; uat stores 1 to 5 and STILL serves 3, its route row byte-equal; the inventory reports 5 and
-     * 3; the fresh listing omits the API again, and the forced press answers `not_newer` with `target_version` 5 and no
-     * push.
-     */
     @Test
     @Order(91)
-    fun `A4 for an API the target serves older - one push of 4 and 5, serving stays 3, then not_newer at 5`() {
+    fun `A4 for an API the target holds older staged - one push of 4 and 5 stages them, then not_newer at 5`() {
         val api = devJdbc.scalar("SELECT id::text FROM published_endpoints WHERE path_pattern = '$A4_PATH' AND method = 'GET'")
-        val routeBefore = uatRouteRow(A4_PATH)
         movePinOn(portDev, api, A4_PIPELINE, 1, description = "r4")
         movePinOn(portDev, api, A4_PIPELINE, 1, description = "r5")
 
         val pressed = relayed { pressApi(A4_PATH) }
-        val routeAfter = uatRouteRow(A4_PATH)
         val after = uatInventoryData()
         val listed = listedApis()
         val forced = relayedRefusal { press(endpoints = listOf(A4_PATH)) }
         assertAll(
-            { assertEquals(listOf(mapOf("endpoints" to listOf(4, 5))), pressed.arms, "(ii) ONE push, entries 4 then 5") },
-            { assertEquals(false, apiObject(pressed.tree)["object_created"], "(ii) the route existed") },
-            { assertEquals(devVersionRows(A4_PATH, "GET"), uatVersionRows(A4_PATH, "GET"), "(ii) uat stores dev's 1 to 5") },
-            { assertEquals(5, uatVersionRows(A4_PATH, "GET").size, "(ii) five releases") },
-            { assertEquals("3", uatPointer(A4_PATH, "GET"), "(ii) uat STILL serves 3") },
-            { assertEquals(routeBefore, routeAfter, "(ii) uat's route row byte-equal around the press") },
-            { assertEquals(listOf(5, 3), newestAndCurrent(after, A4_PATH), "(ii) the inventory reports 5 and 3") },
+            { assertEquals(listOf(mapOf("api_endpoint" to listOf(4, 5))), pressed.arms, "(ii) ONE push, entries 4 then 5") },
+            { assertEquals(false, apiObject(pressed.tree)["object_created"], "(ii) staged object already existed") },
+            { assertEquals(devVersionRows(A4_PATH, "GET"), uatStagedApiVersions(A4_PATH, "GET"), "(ii) uat stages dev's 1 to 5") },
+            { assertEquals(5, uatStagedApiVersions(A4_PATH, "GET").size, "(ii) five staged releases") },
+            { assertEquals("0", uatRouteCount(A4_PATH, "GET"), "(ii) still absent from published_endpoints") },
+            { assertEquals(listOf(5, null), newestAndCurrent(after, A4_PATH), "(ii) inventory reports 5 and null current") },
             { assertEquals(false, A4_PATH in listed, "(ii) dev's fresh listing omits the API again: $listed") },
             { assertEquals("pipeline.promotion.not_newer", forced.code, "(ii) forced: ${forced.details}") },
             { assertEquals(5, targetVersionOf(forced), "(ii) forced: target_version 5") },
@@ -1794,19 +1750,9 @@ class PromotionTwoDeploymentE2eTest {
         )
     }
 
-    // ------------------------------------------------------------------ A26's real calls (#879)
-
-    /**
-     * #879 (§H, A26's real calls) A HISTORY RENAMED BACK. Pipeline P is released as `old` at 1 and promoted (uat knows it as
-     * `old`, serving 1); renamed `new` at 2; the API's first release pins `new` at 2 (the state the pin refuses, not
-     * pressed). P is released at 3 as `old`, the API's release that pins `new` is discarded and a new one pins `old` at 3.
-     * ONE press, the API alone → P's step (2 and 3 added; its pointer and name on uat unchanged), then the API's,
-     * created. READ: the served API version pins `old` at 3, and `old` is P's id on uat. The call, with a key uat's own
-     * service bound at the route after it arrived → `200` with release 3's value; uat's pointer for P is still 1.
-     */
     @Test
     @Order(92)
-    fun `A26's real call - a history renamed back - P's step then the API's, the call runs release 3`() {
+    fun `A26 - a history renamed back - P's step then the staged API pinning old at 3`() {
         ensureValueTemplate()
         val root = "test/promo_a26b"
         val path = "/promo/v1/a26b"
@@ -1819,28 +1765,19 @@ class PromotionTwoDeploymentE2eTest {
         discardApiVersionOn(portDev, api, 1)
 
         val pressed = relayed { pressApi(path) }
-        val read = servedRead(path)
-        val value = calledValue(path, "a26b-caller")
+        val stagedPin = stagedApiPin(path, 2)
         assertAll(
             { assertEquals(listOf("pipeline", "api_endpoint"), pressed.tree.families(), "P's step, then the API's") },
-            { assertEquals(listOf(mapOf("pipelines" to listOf(2, 3)), mapOf("endpoints" to listOf(2))), pressed.arms, "as counted") },
+            { assertEquals(listOf(mapOf("pipeline" to listOf(2, 3)), mapOf("api_endpoint" to listOf(2))), pressed.arms, "as counted") },
             { assertEquals("$root/old@1", uatNameAndPointer(p), "P on uat: still old, still serving 1") },
-            { assertEquals(ServedRead("2", "2", "$root/old@3", p), read, "the served API version pins old at 3, P's id") },
-            { assertEquals(listOf(HTTP_OK, 3), value, "the call runs release 3") },
+            { assertEquals("$root/old@3:$p", stagedPin, "the staged API version pins old at 3, P's id") },
+            { assertEquals("0", uatRouteCount(path, "GET"), "staged API is not in published_endpoints") },
         )
     }
 
-    /**
-     * #879 (§H, A26's real calls) THE OPTION THE MESSAGE NAMES. Its own pipeline P2 is brought to the same refused state
-     * by the same moves, with its own route; then ANOTHER pipeline Q (a new id, under a name uat does not hold) is
-     * released at 1 with P2's release-2 content; the API's release that pins `new` is discarded and a new one pins Q at
-     * 1. ONE press, the API alone → Q's step (created) and the API's (created), NO step for P2. READ: the served API
-     * version pins Q's name at 1; uat knows that name as dev's id for Q, not P2's; P2's rows on uat are byte-equal around
-     * the press. The call → `200` (Q has one release: the pin read and the id are the witness).
-     */
     @Test
     @Order(93)
-    fun `A26's real call - the option the message names - Q's step then the API's, P2 untouched, the call is served`() {
+    fun `A26 - the option the message names - Q's step then the staged API, P2 untouched`() {
         ensureValueTemplate()
         val root = "test/promo_a26o"
         val path = "/promo/v1/a26o"
@@ -1854,29 +1791,22 @@ class PromotionTwoDeploymentE2eTest {
         val p2Before = uatPipelineRows(p2)
 
         val pressed = relayed { pressApi(path) }
-        val read = servedRead(path)
-        val value = calledValue(path, "a26o-caller")
+        val stagedPin = stagedApiPin(path, 2)
         assertAll(
             { assertEquals(listOf("pipeline", "api_endpoint"), pressed.tree.families(), "Q's step, then the API's") },
-            { assertEquals(listOf(mapOf("pipelines" to listOf(1)), mapOf("endpoints" to listOf(2))), pressed.arms, "as counted") },
+            { assertEquals(listOf(mapOf("pipeline" to listOf(1)), mapOf("api_endpoint" to listOf(2))), pressed.arms, "as counted") },
             { assertEquals(listOf(q), pressedPipelineIds(pressed), "the pipeline step is Q's, never P2's") },
-            { assertEquals(ServedRead("2", "2", "$root/another@1", q), read, "the served API version pins Q at 1, Q's id") },
+            { assertEquals("$root/another@1:$q", stagedPin, "the staged API version pins Q at 1, Q's id") },
             { assertTrue(q != p2, "Q is not P2") },
             { assertEquals(p2Before, uatPipelineRows(p2), "P2's rows on uat byte-equal around the press") },
             { assertEquals("$root/old@1", uatNameAndPointer(p2), "P2 still old, still serving 1") },
-            { assertEquals(listOf(HTTP_OK, 2), value, "the call is served (Q's one release)") },
+            { assertEquals("0", uatRouteCount(path, "GET"), "staged API is not in published_endpoints") },
         )
     }
 
-    /**
-     * #879 (§H, A26's real calls) NOT YET NAMED, the pair ticked together, uat holding neither: a pipeline released as
-     * `old` at 1 and renamed `new` at 2, and a GET API released AFTER the rename pinning `new` at 1 → the pipeline's ONE
-     * step with 1 and 2, known as `new` on uat and serving 2; then the API's step. READ: the served API version pins
-     * `new` at 1. The call → `200` with release 1's value, never release 2's.
-     */
     @Test
     @Order(94)
-    fun `A26's real call - not yet named - the pipeline's one step then the API's, the call runs release 1`() {
+    fun `A26 - not yet named - the pipeline's one step then the staged API pinning new at 1`() {
         ensureValueTemplate()
         val root = "test/promo_a26n"
         val path = "/promo/v1/a26n"
@@ -1885,27 +1815,27 @@ class PromotionTwoDeploymentE2eTest {
         publishOn(portDev, path, "GET", "$root/new", 1)
 
         val pressed = relayed { press(pipelines = listOf("$root/new"), endpoints = listOf(path)) }
-        val read = servedRead(path)
-        val value = calledValue(path, "a26n-caller")
+        val stagedPin = stagedApiPin(path, 1)
         assertAll(
             { assertEquals(listOf("pipeline", "api_endpoint"), pressed.tree.families(), "the pipeline's step, then the API's") },
-            { assertEquals(listOf(mapOf("pipelines" to listOf(1, 2)), mapOf("endpoints" to listOf(1))), pressed.arms, "as counted") },
-            { assertEquals("$root/new@2", uatNameAndPointer(p), "known as new on uat, serving 2") },
-            { assertEquals(ServedRead("1", "1", "$root/new@1", p), read, "the served API version pins new at 1") },
-            { assertEquals(listOf(HTTP_OK, 1), value, "the call runs release 1, never 2") },
+            { assertEquals(listOf(mapOf("pipeline" to listOf(1, 2)), mapOf("api_endpoint" to listOf(1))), pressed.arms, "as counted") },
+            {
+                val stagedPipelines =
+                    uatJdbc.scalar(
+                        "SELECT coalesce(string_agg(logical_name || '@' || version, ',' ORDER BY version), '') " +
+                            "FROM promotion_staged_version WHERE family = 'pipeline' AND canonical_identity = '${p.length}:$p'",
+                    )
+                assertEquals("$root/old@1,$root/new@2", stagedPipelines, "pipeline staged with its new route (A4 rule 3)")
+            },
+            { assertEquals("", uatNameAndPointer(p), "staged pipeline has no live serving pointer") },
+            { assertEquals("$root/new@1:$p", stagedPin, "the staged API version pins new at 1") },
+            { assertEquals("0", uatRouteCount(path, "GET"), "staged API is not in published_endpoints") },
         )
     }
 
-    /**
-     * #879 (§H, A26's real calls) HIDDEN PIPELINE, A and B ticked together: two GET routes of their own, A pinning `new`
-     * at 1 and B pinning `new` at 2; the pipeline's source pointer is then parked on a draft (REPOSITORY FIXTURE: no route
-     * parks a pointer — the route writes draft 3, SQL moves the pointer to it) → ONE step for the pipeline with 1 and 2,
-     * before both routes. READ: A's served version pins `new` at 1 and B's `new` at 2. TWO calls: A's → `200` with release
-     * 1's value; B's → `200` with release 2's.
-     */
     @Test
     @Order(95)
-    fun `A26's real calls - the hidden pipeline - one pipeline step before both routes, A runs 1 and B runs 2`() {
+    fun `A26 - the hidden pipeline - one pipeline step before both staged routes`() {
         ensureValueTemplate()
         val root = "test/promo_a26x"
         val pathA = "/promo/v1/a26x/a"
@@ -1919,28 +1849,26 @@ class PromotionTwoDeploymentE2eTest {
         val hidden = "$root/new" !in promotableNames(plan())
 
         val pressed = relayed { explained("API promotion of A and B") { press(endpoints = listOf(pathA, pathB)) } }
-        val readA = servedRead(pathA)
-        val readB = servedRead(pathB)
-        val valueA = calledValue(pathA, "a26x-caller-a")
-        val valueB = calledValue(pathB, "a26x-caller-b")
+        val pinA = stagedApiPin(pathA, 1)
+        val pinB = stagedApiPin(pathB, 1)
         assertAll(
             { assertEquals(true, hidden, "the pipeline's row is not listed") },
             { assertEquals(listOf("pipeline", "api_endpoint", "api_endpoint"), pressed.tree.families(), "ONE pipeline step first") },
             {
                 assertEquals(
-                    listOf(mapOf("pipelines" to listOf(1, 2)), mapOf("endpoints" to listOf(1)), mapOf("endpoints" to listOf(1))),
+                    listOf(mapOf("pipeline" to listOf(1, 2)), mapOf("api_endpoint" to listOf(1)), mapOf("api_endpoint" to listOf(1))),
                     pressed.arms,
                     "as counted",
                 )
             },
-            { assertEquals(ServedRead("1", "1", "$root/new@1", p), readA, "A's served version pins new at 1") },
-            { assertEquals(ServedRead("1", "1", "$root/new@2", p), readB, "B's served version pins new at 2") },
-            { assertEquals(listOf(HTTP_OK, 1), valueA, "A's call runs release 1") },
-            { assertEquals(listOf(HTTP_OK, 2), valueB, "B's call runs release 2") },
+            { assertEquals("$root/new@1:$p", pinA, "A's staged version pins new at 1") },
+            { assertEquals("$root/new@2:$p", pinB, "B's staged version pins new at 2") },
+            { assertEquals("0", uatRouteCount(pathA, "GET"), "A staged, not in published_endpoints") },
+            { assertEquals("0", uatRouteCount(pathB, "GET"), "B staged, not in published_endpoints") },
         )
     }
 
-    /** One press through a relay scoped to it: the run tree, and per recorded push the arms that carried entries. */
+    /** One press through a relay scoped to it: the run tree, and per recorded push the family and entry versions. */
     private class Relayed(
         val tree: Map<String, Any?>,
         val arms: List<Map<String, List<Int>>>,
@@ -1954,11 +1882,18 @@ class PromotionTwoDeploymentE2eTest {
             val bodies = relay.pushes().map { mapper.readTree(it.body) }
             val arms =
                 bodies.map { body ->
-                    STEP_ARMS
-                        .filter { body.path(it).size() > 0 }
-                        .associateWith { arm -> body.path(arm).map { it.path("version").asInt() } }
+                    val fam = body.path("family").asText()
+                    mapOf(fam to body.path("entries").map { it.path("version").asInt() })
                 }
-            return Relayed(tree, arms, bodies.map { body -> body.path("pipelines").map { it.path("id").asText() } })
+            val pipeIds =
+                bodies.map { body ->
+                    if (body.path("family").asText() == "pipeline") {
+                        body.path("entries").map { it.path("identity")[0].asText() }
+                    } else {
+                        emptyList()
+                    }
+                }
+            return Relayed(tree, arms, pipeIds)
         } finally {
             relay.close()
         }
@@ -1975,17 +1910,33 @@ class PromotionTwoDeploymentE2eTest {
     private fun storedPipeline(
         inventory: com.fasterxml.jackson.databind.JsonNode,
         name: String,
-    ) = inventory.path("stored_releases").path("pipelines").firstOrNull { it.path("name").asText() == name }
+    ) = inventory
+        .path("families")
+        .path("pipeline")
+        .path("stored_releases")
+        .filter { it.path("name").asText() == name }
+        .maxByOrNull { it.path("version").asInt() }
 
     private fun storedApi(
         inventory: com.fasterxml.jackson.databind.JsonNode,
         path: String,
-    ) = inventory.path("stored_releases").path("endpoints").firstOrNull { it.path("path").asText() == path }
+    ) = inventory
+        .path("families")
+        .path("api_endpoint")
+        .path("stored_releases")
+        .filter { it.path("identity").size() >= 1 && it.path("identity")[0].asText() == path }
+        .maxByOrNull { it.path("version").asInt() }
 
     private fun newestAndCurrent(
         inventory: com.fasterxml.jackson.databind.JsonNode,
         path: String,
-    ): List<Int?> = storedApi(inventory, path).let { listOf(it?.path("newest_version")?.asInt(), it?.path("current_version")?.asInt()) }
+    ): List<Int?> =
+        storedApi(inventory, path).let {
+            listOf(
+                it?.path("version")?.asInt(),
+                it?.path("current_version")?.takeUnless { n -> n.isNull || n.isMissingNode }?.asInt(),
+            )
+        }
 
     /** dev's listing of APIs, read fresh: each row's route key. */
     @Suppress("UNCHECKED_CAST")
@@ -2194,9 +2145,8 @@ class PromotionTwoDeploymentE2eTest {
      * with the §A row its first missing member names ([malformed]: the reason and `details.path`). Both times the routes
      * [routes] are not created, uat's endpoint and binding tables are byte-equal and no accepted audit row is added.
      */
-    private fun assertEndpointsBodyMalformed(
+    private fun assertLegacyEndpointsRefused(
         routes: List<Pair<String, String>>,
-        malformed: Pair<String, String>,
         vararg entries: String,
     ) {
         val accepted = uatAcceptedCount()
@@ -2205,14 +2155,11 @@ class PromotionTwoDeploymentE2eTest {
         val afterOutdated = uatEndpointTables()
         val withRunId = handPush(*entries, runId = UUID.randomUUID().toString())
         val afterRunId = uatEndpointTables()
-        val details = mapper.readTree(withRunId.body()).path("error").path("details")
         assertAll(
             { assertEquals(409, outdated.statusCode(), "as it is: ${outdated.body().take(BODY_CLUE_CHARS)}") },
             { assertEquals("pipeline.promotion.sender_outdated", errorCodeOf(outdated), "as it is: the code") },
-            { assertEquals(400, withRunId.statusCode(), "with run_id: ${withRunId.body().take(BODY_CLUE_CHARS)}") },
-            { assertEquals(STEP_MALFORMED, errorCodeOf(withRunId), "with run_id: the code") },
-            { assertEquals(malformed.first, details.path("reason").asText(), "with run_id: the reason") },
-            { assertEquals(malformed.second, details.path("path").asText(), "with run_id: the member it names") },
+            { assertEquals(409, withRunId.statusCode(), "with run_id (no envelope_version): ${withRunId.body().take(BODY_CLUE_CHARS)}") },
+            { assertEquals("pipeline.promotion.sender_outdated", errorCodeOf(withRunId), "with run_id: sender_outdated") },
             { assertEquals(before, afterOutdated, "as it is: uat's endpoint and binding tables as they were") },
             { assertEquals(before, afterRunId, "with run_id: uat's endpoint and binding tables as they were") },
             {
@@ -2234,14 +2181,11 @@ class PromotionTwoDeploymentE2eTest {
             .path("reason")
             .asText()
 
-    /**
-     * A valid level-2 API entry for dev's route [path]/[method] at release 1, OPEN (no closing brace, so a case may append
-     * members): every value READ from dev's stored version row and its pipeline's stored release — no hash is computed.
-     */
-    private fun validEntry(
+    private fun validApiStepEntry(
         path: String,
         method: String,
-    ): String {
+        mutatePayload: (com.fasterxml.jackson.databind.node.ObjectNode) -> Unit = {},
+    ): com.fasterxml.jackson.databind.node.ObjectNode {
         val row =
             devJdbc.row(
                 "SELECT v.version::text AS version, v.body_hash, v.pipeline_name, v.pipeline_version::text AS pipeline_version, " +
@@ -2255,7 +2199,7 @@ class PromotionTwoDeploymentE2eTest {
                 "SELECT p.id::text AS id, v.body_hash FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id " +
                     "WHERE p.name = '$pipeline' AND v.version = ${row.getValue("pipeline_version")}",
             )
-        val entry =
+        val payload =
             mapper.createObjectNode().apply {
                 put("path", path)
                 put("method", method)
@@ -2265,15 +2209,129 @@ class PromotionTwoDeploymentE2eTest {
                 put("pipeline_version", row.getValue("pipeline_version").toInt())
                 put("timeout_seconds", row.getValue("timeout_seconds").toInt())
                 put("description", row.getValue("description"))
-                putArray("pins")
-                    .addObject()
-                    .put("family", "pipeline")
-                    .put("key", pipeline)
-                    .put("version", row.getValue("pipeline_version").toInt())
-                    .put("id", pin.getValue("id"))
-                    .put("body_hash", pin.getValue("body_hash"))
+                mutatePayload(this)
             }
-        return mapper.writeValueAsString(entry).removeSuffix("}")
+        val wirePin =
+            PromotionEnvelopeV1Helper.buildPin(
+                "pipeline",
+                listOf(pin.getValue("id")),
+                row.getValue("pipeline_version").toInt(),
+                pin.getValue("body_hash"),
+            )
+        return PromotionEnvelopeV1Helper.buildEntry(
+            identity = listOf(path, method),
+            version = row.getValue("version").toInt(),
+            bodyHash = row.getValue("body_hash"),
+            payload = payload,
+            pins = listOf(wirePin),
+        )
+    }
+
+    private fun validEnvelopeApiStep(
+        path: String,
+        method: String,
+        mutatePayload: (com.fasterxml.jackson.databind.node.ObjectNode) -> Unit = {},
+    ): com.fasterxml.jackson.databind.node.ObjectNode =
+        PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = "api_endpoint",
+            entries = listOf(validApiStepEntry(path, method, mutatePayload)),
+            stageRequired = true,
+        )
+
+    private fun stagedOutcomesOf(row: Map<*, *>): List<List<Any?>> =
+        (row["outcomes"] as List<*>).map { it as Map<*, *> }.map { listOf(it["version"], it["result"], it["visibility"]) }
+
+    private fun stagedCreated(
+        tree: Map<String, Any?>,
+        path: String,
+        method: String,
+    ): () -> Unit {
+        val read =
+            runCatching {
+                Triple(appliedSteps(tree), apiObject(tree), devVersionRows(path, method) to uatStagedApiVersions(path, method))
+            }
+        return {
+            val (steps, row, hashes) = read.getOrThrow()
+            assertAll(
+                { assertEquals(listOf("api_endpoint"), steps.map { it.first }, "ONE step, the API's: $steps") },
+                { assertEquals(true, row["object_created"], "the staged API is created: $row") },
+                { assertTrue("callable_keys" !in row && "bound_nodes" !in row, "$method $path: no key counts: $row") },
+                {
+                    assertTrue(
+                        (row["outcomes"] as List<*>).all { (it as Map<*, *>)["visibility"] == "staged" },
+                        "$method $path: every outcome staged: $row",
+                    )
+                },
+                { assertEquals(hashes.first, hashes.second, "uat stages dev's RELEASED numbers and hashes") },
+            )
+        }
+    }
+
+    private fun uatStagedApiVersions(
+        path: String,
+        method: String,
+    ): List<String> {
+        val idKey = "${path.length}:$path${method.length}:$method"
+        return uatJdbc
+            .scalar(
+                "SELECT coalesce(string_agg(version || ':' || body_hash, ',' ORDER BY version), '') " +
+                    "FROM promotion_staged_version WHERE family = 'api_endpoint' AND canonical_identity = '$idKey'",
+            ).split(',')
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun stagedApiPin(
+        path: String,
+        version: Int,
+        method: String = "GET",
+    ): String {
+        val idKey = "${path.length}:$path${method.length}:$method"
+        val json =
+            mapper.readTree(
+                uatJdbc.scalar(
+                    "SELECT convert_from(portable_bytes, 'UTF8') FROM promotion_staged_version " +
+                        "WHERE family = 'api_endpoint' AND canonical_identity = '$idKey' AND version = $version",
+                ),
+            )
+        val pipeName = json.path("pipeline").asText()
+        val pipeVer = json.path("pipeline_version").asInt()
+        val pipeId =
+            uatJdbc.scalar(
+                "SELECT COALESCE(" +
+                    "(SELECT id::text FROM pipelines WHERE name = '$pipeName' AND workspace_id = '$WORKSPACE_ID_TEXT'), " +
+                    "(SELECT substring(canonical_identity FROM '^[0-9]+:(.*)$') FROM promotion_staged_version " +
+                    "WHERE family = 'pipeline' AND logical_name = '$pipeName' AND workspace_id = '$WORKSPACE_ID_TEXT' " +
+                    "ORDER BY version DESC LIMIT 1))",
+            )
+        return "$pipeName@$pipeVer:$pipeId"
+    }
+
+    private fun activateLocallyOnUat(
+        path: String,
+        method: String,
+        pipelineName: String,
+        pipelineVersion: Int,
+    ) {
+        val pipeId =
+            uatJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$pipelineName' AND workspace_id = '$WORKSPACE_ID_TEXT'")
+        val devRow =
+            devJdbc.row(
+                "SELECT v.body_hash, v.description, v.timeout_seconds::text AS timeout_seconds FROM published_endpoint_versions v " +
+                    "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$path' AND e.method = '$method' AND v.version = 1",
+            )
+        val rowId = UUID.randomUUID().toString()
+        uatJdbc.execute(
+            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+                " VALUES ('$rowId', '$WORKSPACE_ID_TEXT', '$path', '$method', '$pipeId', ${devRow["timeout_seconds"]}, NULL, '$ADMIN_USER_ID')",
+        )
+        uatJdbc.execute(
+            "INSERT INTO published_endpoint_versions (endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$rowId', 1, '$pipelineName', $pipelineVersion, ${devRow["timeout_seconds"]}, '${devRow["description"]}', '${devRow["body_hash"]}', 'RELEASED', '$ADMIN_USER_ID', '$ADMIN_USER_ID', NOW())",
+        )
+        uatJdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$rowId'")
+        val reg = checkNotNull(uat).getBean(Class.forName("co.datapipelines.application.endpoints.EndpointRegistry"))
+        reg.javaClass.getMethod("invalidate").invoke(reg)
     }
 
     // ------------------------------------------------------------------ the API press and what uat stores (#879)
@@ -2478,8 +2536,10 @@ class PromotionTwoDeploymentE2eTest {
     private fun uatAcceptedEndpointCounts(runId: String): List<String> =
         uatJdbc
             .scalar(
-                "SELECT coalesce(string_agg(coalesce(details_json->>'endpoints', '<absent>'), ',' ORDER BY timestamp), '') " +
-                    "FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'run_id' = '$runId'",
+                "SELECT coalesce(string_agg(" +
+                    "CASE WHEN details_json->>'family' = 'api_endpoint' THEN coalesce(details_json->'counts'->>'objects', '0') ELSE '0' END, " +
+                    "',' ORDER BY timestamp), '') " +
+                    "FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$runId'",
             ).split(',')
             .filter { it.isNotEmpty() }
 
@@ -2627,36 +2687,51 @@ class PromotionTwoDeploymentE2eTest {
         }
     }
 
-    /** The answer to the step [sent] that the sender's answer rule accepts: its counts, one `added` row per entry. */
+    /** Envelope v1 stand-in receipt matching [sent]. */
     private fun standInReply(sent: com.fasterxml.jackson.databind.JsonNode): String {
         val data = mapper.createObjectNode()
-        data.put("workspace", WORKSPACE)
-        data.put("source_env", "dev")
-        ARMS.forEach { arm -> data.put(arm, sent.path(arm).size()) }
-        data.put("endpoints", sent.path("endpoints").size())
+        data.put("envelope_version", 1)
+        data.put("operation_id", sent.path("operation_id").asText())
+        data.put("step_id", sent.path("step_id").asInt())
+        data.put("plan_sha256", sent.path("plan_sha256").asText())
+        data.put("payload_sha256", sent.path("payload_sha256").asText())
+        data.put("workspace", sent.path("workspace").asText())
+        data.put("family", sent.path("family").asText())
+        data.put("format_version", sent.path("format_version").asInt(1))
+        val stageRequired = sent.path("stage_required").asBoolean(false)
+        val vis = if (stageRequired) "staged" else "eligible"
         val objects = data.putArray("objects")
-        sent.path("endpoints").groupBy { routeKeyOf(it) }.forEach { (id, entries) ->
+        var added = 0
+        var staged = 0
+        sent.path("entries").groupBy { it.path("identity").map { c -> c.asText() } }.forEach { (idComps, entries) ->
             val row = objects.addObject()
-            row.put("family", "api_endpoint")
-            row.put("id", id)
+            val idArr = row.putArray("identity")
+            idComps.forEach { idArr.add(it) }
             row.put("object_created", true)
-            row.put("serving_version", entries.maxOf { it.path("version").asInt() })
             val outcomes = row.putArray("outcomes")
-            entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
-            data.put("callable_keys", 0)
-            data.put("bound_nodes", 0)
-        }
-        FAMILY_WORDS.forEach { (arm, family) ->
-            sent.path(arm).groupBy { it.path("id").asText() }.forEach { (id, entries) ->
-                val row = objects.addObject()
-                row.put("family", family)
-                row.put("id", id)
-                row.put("object_created", true)
-                row.putNull("serving_version")
-                val outcomes = row.putArray("outcomes")
-                entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
+            entries.forEach { entry ->
+                added++
+                if (stageRequired) staged++
+                outcomes
+                    .addObject()
+                    .put("version", entry.path("version").asInt())
+                    .put("body_hash", entry.path("body_hash").asText())
+                    .put("result", "added")
+                    .put("visibility", vis)
             }
+            row.putObject("metadata")
         }
+        data
+            .putObject("counts")
+            .put("objects", objects.size())
+            .put("added", added)
+            .put("unchanged", 0)
+            .put("staged", staged)
+        data
+            .putObject("lake_warnings")
+            .put("compared", false)
+            .put("total", 0)
+            .putArray("rows")
         return """{"schema_version":1,"correlation_id":"stand-in","data":${mapper.writeValueAsString(data)}}"""
     }
 
@@ -3404,15 +3479,19 @@ class PromotionTwoDeploymentE2eTest {
                     " FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id" +
                     " WHERE p.name = '$name' AND v.version = $which",
             )
-        val node = mapper.readTree(row["body"]) as com.fasterxml.jackson.databind.node.ObjectNode
-        node.put("id", row["id"])
-        node.put("version", checkNotNull(row["version"]).toInt())
-        node.put("body_hash", row["hash"])
-        node.set<com.fasterxml.jackson.databind.JsonNode>("pins", mapper.readTree(pins))
-        return mapper.writeValueAsString(node)
+        val payload = mapper.readTree(row["body"]) as com.fasterxml.jackson.databind.node.ObjectNode
+        val id = checkNotNull(row["id"])
+        val ver = checkNotNull(row["version"]).toInt()
+        val hash = checkNotNull(row["hash"])
+        payload.put("id", id)
+        payload.put("version", ver)
+        payload.put("body_hash", hash)
+        val pinNodes = mapper.readTree(pins).map { it as com.fasterxml.jackson.databind.node.ObjectNode }
+        val entry = PromotionEnvelopeV1Helper.buildEntry(listOf(id), ver, hash, payload, pinNodes)
+        return mapper.writeValueAsString(entry)
     }
 
-    /** The `pins` row of a template release, written from dev's stored row: key and id are the template's name. */
+    /** The envelope v1 `WirePin` of a template release, written from dev's stored row. */
     private fun templatePin(
         name: String,
         version: Int = 1,
@@ -3422,23 +3501,37 @@ class PromotionTwoDeploymentE2eTest {
                 "SELECT v.body_hash FROM template_versions v JOIN templates t ON t.id = v.template_id" +
                     " WHERE t.name = '$name' AND v.version = $version",
             )
-        return """{"family":"template","key":"$name","version":$version,"id":"$name","body_hash":"$hash"}"""
+        return mapper.writeValueAsString(PromotionEnvelopeV1Helper.buildPin("template", listOf(name), version, hash))
     }
 
-    /**
-     * A valid level-1 step written by hand (#523 §H): every arm written, a canonical `run_id`, the entries in [arm]
-     * only; [workspace] the one it names.
-     */
+    /** A signed envelope v1 `PushStep` written by hand for [arm] (`templates`, `pipelines`, etc.). */
     private fun stepBody(
         arm: String,
         entries: List<String>,
         workspace: String = WORKSPACE,
         runId: String = UUID.randomUUID().toString(),
     ): String {
-        val arms = listOf("templates", "parameter_sets", "pipelines", "endpoints", "visualizations", "dashboards")
-        require(arm in arms) { "not an arm: $arm" }
-        val written = arms.joinToString(",") { a -> "\"$a\":[" + (if (a == arm) entries.joinToString(",") else "") + "]" }
-        return """{"source_env":"dev","key_fingerprint":"none","workspace":"$workspace","run_id":"$runId",$written,"lake_references":[]}"""
+        val family =
+            when (arm) {
+                "templates" -> "template"
+                "parameter_sets" -> "parameter_set"
+                "pipelines" -> "pipeline"
+                "endpoints" -> "api_endpoint"
+                "visualizations" -> "visualization"
+                "dashboards" -> "dashboard"
+                else -> arm
+            }
+        val entryNodes = entries.map { mapper.readTree(it) as com.fasterxml.jackson.databind.node.ObjectNode }
+        val step =
+            PromotionEnvelopeV1Helper.buildStep(
+                workspace = workspace,
+                family = family,
+                entries = entryNodes,
+                sourceEnv = "dev",
+                operationId = runId,
+                stepId = 1,
+            )
+        return mapper.writeValueAsString(step)
     }
 
     private fun uatPipelineCount(name: String): Int = uatJdbc.scalar("SELECT COUNT(*) FROM pipelines WHERE name = '$name'").toInt()

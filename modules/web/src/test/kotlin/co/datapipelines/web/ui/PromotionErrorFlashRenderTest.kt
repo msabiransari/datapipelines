@@ -110,11 +110,11 @@ class PromotionErrorFlashRenderTest {
     }
 
     @Test
-    fun `the refusal sentence map contains nineteen catalogued codes`() {
+    fun `the refusal sentence map contains twenty catalogued codes`() {
         val keys = PromotionResultView.REFUSAL_SENTENCES.keys
         val catalog = cataloguedCodes()
         println("Refusal sentence keys: ${keys.size}, catalogued codes: ${catalog.size}")
-        keys.size shouldBe 19
+        keys.size shouldBe 20
         (catalog.size > keys.size) shouldBe true
         (keys - catalog) shouldBe emptySet()
     }
@@ -127,7 +127,7 @@ class PromotionErrorFlashRenderTest {
         val madeUp = suffixes.map { "zz.unlisted.$it" }
         println("Unmapped codes sharing a suffix: ${collisions.size} catalogued, ${madeUp.size} made up")
         (collisions.size >= 8) shouldBe true
-        madeUp.size shouldBe 13
+        madeUp.size shouldBe 14
         (collisions + madeUp).forEach { code ->
             withClue(code) {
                 val body = toastBody(renderResult(refusal(code)))
@@ -148,8 +148,7 @@ class PromotionErrorFlashRenderTest {
     @Test
     fun `the three run states each render their own toast`() {
         renderResult(run("completed")) shouldContain "Promoted"
-        renderResult(run("completed")) shouldContain
-            "1 pipeline(s), 0 template version(s) and 0 parameter set(s) were applied on the target"
+        renderResult(run("completed")) shouldContain "across 1 step(s)."
         renderResult(run("paused")) shouldContain "Promotion paused"
         renderResult(run("stopped")) shouldContain "Promotion stopped"
     }
@@ -185,7 +184,7 @@ class PromotionErrorFlashRenderTest {
 
     @Test
     fun `only nothing_selected and session_required render from the query string alone`() {
-        render(null, "error" to listOf("nothing_selected")) shouldContain "Select at least one template"
+        render(null, "error" to listOf("nothing_selected")) shouldContain "Select at least one object first."
         render(null, "error" to listOf("session_required")) shouldContain "Promoting needs a signed-in session"
 
         val crafted = render(null, "error" to listOf("body_invalid"))
@@ -232,7 +231,7 @@ class PromotionErrorFlashRenderTest {
             "endpoint.not_found" -> toastBody(owned) shouldBe OBJECT_SENTENCE
             "workspace.not_found" -> toastBody(owned) shouldBe WORKSPACE_SENTENCE
             "session_required" -> toastBody(owned) shouldBe SESSION_SENTENCE
-            "nothing_selected" -> toastBody(owned) shouldContain "Select at least one template"
+            "nothing_selected" -> toastBody(owned) shouldContain "Select at least one object first."
             "not_found" -> owned shouldNotContain "data-promotion-result"
         }
     }

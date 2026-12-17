@@ -568,8 +568,8 @@ internal class PromotionChainFixtures(
         val templates: List<Row> = emptyList(),
         /** Level 2: the API rows, each named by its route key. */
         val endpoints: List<Row> = emptyList(),
-        /** The target's `promotion_steps`, as the plan read it. */
-        val targetPromotionSteps: Int = 0,
+        /** The target's `envelope_version`, as the plan read it. */
+        val targetEnvelopeVersion: Int = 0,
     ) {
         val isEmpty: Boolean
             get() =
@@ -606,7 +606,7 @@ internal class PromotionChainFixtures(
                 dashboards = rows(plan, "getPromotableDashboards"),
                 templates = rows(plan, "getPromotableTemplates"),
                 endpoints = rows(plan, "getPromotableEndpoints"),
-                targetPromotionSteps = getter(plan, "getTargetPromotionSteps") as Int,
+                targetEnvelopeVersion = getter(plan, "getTargetEnvelopeVersion") as Int,
             )
         }
 

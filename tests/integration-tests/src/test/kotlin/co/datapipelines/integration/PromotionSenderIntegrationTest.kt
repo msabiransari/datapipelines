@@ -323,8 +323,8 @@ class PromotionSenderIntegrationTest {
         val pushesBefore = stub.pushes.size
         val press = press(ADMIN, listOf("name" to pipeline))
         val steps = stub.pushes.drop(pushesBefore).map { mapper.readTree(it) }
-        val templateEntries = steps.flatMap { it.path("templates").toList() }
-        val pipelineEntries = steps.flatMap { it.path("pipelines").toList() }
+        val templateEntries = steps.filter { it.path("family").asText() == "template" }.flatMap { it.path("entries").toList() }
+        val pipelineEntries = steps.filter { it.path("family").asText() == "pipeline" }.flatMap { it.path("entries").toList() }
         val stored =
             jdbc.row(
                 "SELECT body_json::text AS body, replace((released_at AT TIME ZONE 'UTC')::text, ' ', 'T') || 'Z' AS released_at, " +
@@ -336,24 +336,28 @@ class PromotionSenderIntegrationTest {
                 .fieldNames()
                 .asSequence()
                 .toSet()
-        val expected = storedNames + PIPELINE_SERVER_MEMBERS
+        val expected = storedNames + PIPELINE_PAYLOAD_MEMBERS
         println(
-            "event=frozen.entries steps=${steps.size} template=${templateEntries.map(::names)} pipeline=${pipelineEntries.map(::names)}",
+            "event=frozen.entries steps=${steps.size} template=${templateEntries.map { names(it.path("payload")) }} " +
+                "pipeline=${pipelineEntries.map { names(it.path("payload")) }}",
         )
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             withClue("two recorded steps, the template's then the pipeline's") {
-                steps.map { step -> ARMS.filter { step.path(it).size() > 0 } } shouldBe listOf(listOf("templates"), listOf("pipelines"))
+                steps.map { it.path("family").asText() } shouldBe listOf("template", "pipeline")
             }
-            names(templateEntries.single()) shouldBe names(literalEntries(TEMPLATE_FILE, "templates").single())
-            names(pipelineEntries.single()) shouldBe expected
-            literalEntries(PIPELINE_FILE, "pipelines").forEach { names(it) shouldBe names(pipelineEntries.single()) }
+            names(templateEntries.single().path("payload")) shouldBe
+                (names(literalEntries(TEMPLATE_FILE, "templates").single()) - "pins")
+            names(pipelineEntries.single().path("payload")) shouldBe expected
+            literalEntries(PIPELINE_FILE, "pipelines").forEach {
+                (names(it) - "pins") shouldBe names(pipelineEntries.single().path("payload"))
+            }
             withClue("released_at is the stored row's instant") {
-                java.time.Instant.parse(pipelineEntries.single().path("released_at").asText()) shouldBe
+                java.time.Instant.parse(pipelineEntries.single().path("payload").path("released_at").asText()) shouldBe
                     java.time.Instant.parse(stored.getValue("released_at"))
             }
             withClue("caller_output is the stored row's JSON value") {
-                pipelineEntries.single().path("caller_output") shouldBe mapper.readTree(stored.getValue("caller"))
+                pipelineEntries.single().path("payload").path("caller_output") shouldBe mapper.readTree(stored.getValue("caller"))
             }
         }
     }
@@ -502,32 +506,32 @@ class PromotionSenderIntegrationTest {
         val press = press(ADMIN, listOf("endpoint" to path))
         val bodies = stub.pushes.drop(pushesBefore)
         val step = mapper.readTree(bodies.single())
-        val entry = step.path("endpoints").single()
-        println("event=api.bytes members=${entry.fieldNames().asSequence().toList()}")
+        val entry = step.path("entries").single()
+        val payload = entry.path("payload")
+        println("event=api.bytes members=${payload.fieldNames().asSequence().toList()}")
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             withClue("one inventory GET, one push") {
                 press.gets shouldBe 1
                 press.pushes shouldBe 1
             }
-            withClue("every other arm is written and empty") { ARMS.map { step.path(it).size() } shouldBe ARMS.map { 0 } }
-            entry.fieldNames().asSequence().toList() shouldBe API_ENTRY_MEMBERS
-            entry.path("path").asText() shouldBe path
-            entry.path("method").asText() shouldBe "GET"
+            step.path("family").asText() shouldBe "api_endpoint"
+            step.path("stage_required").asBoolean() shouldBe true
+            payload.fieldNames().asSequence().toList() shouldBe API_PAYLOAD_MEMBERS
+            entry.path("identity").map { it.asText() } shouldBe listOf(path, "GET")
+            payload.path("path").asText() shouldBe path
+            payload.path("method").asText() shouldBe "GET"
             entry.path("version").asInt() shouldBe 1
             withClue("the stored hash travels") { entry.path("body_hash").asText() shouldBe storedApiHash(path, "GET", 1) }
             withClue("the one pins row names the pipeline release") {
                 val pin = entry.path("pins").single()
-                listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
-                    listOf("pipeline", pipeline, 1)
-            }
-            withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
-                val pin = entry.path("pins").single()
-                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("family").asText() shouldBe "pipeline"
+                pin.path("identity").map { it.asText() } shouldBe listOf(pipelineIdOf(pipeline))
+                pin.path("version").asInt() shouldBe 1
                 pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
             }
-            withClue("the floor: the bytes hold the run id and the path") {
-                bodies.single() shouldContain "\"run_id\""
+            withClue("the floor: the bytes hold the operation id and the path") {
+                bodies.single() shouldContain "\"operation_id\""
                 bodies.single() shouldContain path
             }
             bodies.single() shouldNotContain "\"bindings\""
@@ -558,20 +562,23 @@ class PromotionSenderIntegrationTest {
         val press = press(ADMIN, listOf("endpoint" to "POST $path"))
         val bodies = stub.pushes.drop(pushesBefore)
         val step = mapper.readTree(bodies.single())
-        val entry = step.path("endpoints").single()
+        val entry = step.path("entries").single()
+        val payload = entry.path("payload")
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             withClue("one push") { press.pushes shouldBe 1 }
-            entry.fieldNames().asSequence().toList() shouldBe API_ENTRY_MEMBERS
-            entry.path("path").asText() shouldBe path
-            entry.path("method").asText() shouldBe "POST"
+            step.path("family").asText() shouldBe "api_endpoint"
+            payload.fieldNames().asSequence().toList() shouldBe API_PAYLOAD_MEMBERS
+            entry.path("identity").map { it.asText() } shouldBe listOf(path, "POST")
+            payload.path("path").asText() shouldBe path
+            payload.path("method").asText() shouldBe "POST"
             entry.path("version").asInt() shouldBe 1
             withClue("the stored hash travels") { entry.path("body_hash").asText() shouldBe storedApiHash(path, "POST", 1) }
             withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
                 val pin = entry.path("pins").single()
-                listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
-                    listOf("pipeline", pipeline, 1)
-                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("family").asText() shouldBe "pipeline"
+                pin.path("identity").map { it.asText() } shouldBe listOf(pipelineIdOf(pipeline))
+                pin.path("version").asInt() shouldBe 1
                 pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
             }
             withClue("the floor: the bytes hold the path") { bodies.single() shouldContain path }
@@ -605,7 +612,12 @@ class PromotionSenderIntegrationTest {
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
         val pushesBefore = stub.pushes.size
         val press = press(ADMIN, listOf("endpoint" to path))
-        val entries = stub.pushes.drop(pushesBefore).flatMap { mapper.readTree(it).path("endpoints").toList() }
+        val entries =
+            stub.pushes
+                .drop(pushesBefore)
+                .map { mapper.readTree(it) }
+                .filter { it.path("family").asText() == "api_endpoint" }
+                .flatMap { it.path("entries").toList() }
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             withClue("ONE entry, release 4") { entries.map { it.path("version").asInt() } shouldBe listOf(4) }
@@ -625,7 +637,12 @@ class PromotionSenderIntegrationTest {
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
         val pushesBefore = stub.pushes.size
         val press = press(ADMIN, listOf("endpoint" to path))
-        val entries = stub.pushes.drop(pushesBefore).flatMap { mapper.readTree(it).path("endpoints").toList() }
+        val entries =
+            stub.pushes
+                .drop(pushesBefore)
+                .map { mapper.readTree(it) }
+                .filter { it.path("family").asText() == "api_endpoint" }
+                .flatMap { it.path("entries").toList() }
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             entries.map { it.path("version").asInt() } shouldBe listOf(2)
@@ -645,28 +662,24 @@ class PromotionSenderIntegrationTest {
         val steps = stub.pushes.drop(pushesBefore).map { mapper.readTree(it) }
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
-            withClue("the pipeline's step only") { steps.map { step -> step.path("pipelines").size() } shouldBe listOf(1) }
-            withClue("no API entry in any step") { steps.sumOf { it.path("endpoints").size() } shouldBe 0 }
+            withClue("the pipeline's step only") { steps.map { it.path("family").asText() to it.path("entries").size() } shouldBe listOf("pipeline" to 1) }
+            withClue("no API entry in any step") { steps.count { it.path("family").asText() == "api_endpoint" } shouldBe 0 }
             withClue("the API is still a row afterwards: the page lists its route key") {
                 endpointCandidates(ADMIN) shouldContain "/s879/v1/o10"
             }
         }
     }
 
-    /** R4.1: an API ticked toward a level-1 target is refused before anything is sent, `required` 2 and `reported` 1. */
+    /** R4.1: an API ticked toward a target without api_endpoint family is refused before anything is sent, `steps_unsupported`. */
     @Test
     @Order(33)
-    fun `level 2 - R4_1 - an API ticked toward a level-1 target - steps_unsupported, required 2, reported 1, nothing sent`() {
+    fun `level 2 - R4_1 - an API ticked toward a target without api_endpoint family - steps_unsupported, nothing sent`() {
         val pipeline = releasedCalculator("test/s879/r41/pipe")
         val path = "/s879/v1/r41"
         publishApi(path, "GET", pipeline, 1)
-        stub.answer(inventory(rows = listOf(row("pipeline", pipeline))))
-        val press = refusedBefore(ADMIN, "endpoint" to path, state = "level-1 target")
-        assertSoftly {
-            codeOf(press.block) shouldBe STEPS_UNSUPPORTED
-            press.heldDetails?.get("required") shouldBe API_LEVEL
-            press.heldDetails?.get("reported") shouldBe 1
-        }
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = 1))
+        val press = refusedBefore(ADMIN, "endpoint" to path, state = "target without api_endpoint")
+        codeOf(press.block) shouldBe STEPS_UNSUPPORTED
     }
 
     /**
@@ -770,29 +783,23 @@ class PromotionSenderIntegrationTest {
      */
     @Test
     @Order(36)
-    fun `level 2 - pair c - two releases to a level-1 receiver - the base's Batch binds it, its Applied answer is accepted`() {
+    fun `level 2 - pair c - two releases to an envelope v1 receiver - receipt is accepted with no key numbers`() {
         val name = "test/s879/pairc/one"
         val run = pairC(name) { it }
         val id = pipelineIdOf(name)
-        val batch = run.bound.singleOrNull()
+        val pushed = run.pushed.singleOrNull()
         val step = (run.press.heldTree?.get("applied") as List<*>?)?.singleOrNull() as Map<*, *>?
         val row = (step?.get("objects") as List<*>?)?.singleOrNull() as Map<*, *>?
         assertSoftly {
-            withClue("one push, nothing failed at the frozen reader: ${run.failures}") {
-                run.press.pushes shouldBe 1
-                run.failures.shouldBeEmpty()
+            withClue("one push") { run.press.pushes shouldBe 1 }
+            withClue("envelope v1 PushStep") {
+                pushed.shouldNotBeNull()
+                pushed.path("envelope_version").asInt() shouldBe 1
+                pushed.path("family").asText() shouldBe "pipeline"
+                pushed.path("entries").map { it.path("identity").path(0).asText() }.distinct() shouldBe listOf(id)
+                pushed.path("entries").map { it.path("version").asInt() } shouldBe listOf(1, 2)
+                pushed.path("lake_references").toList() shouldBe emptyList()
             }
-            withClue("the base's Batch binds the step") { batch.shouldNotBeNull() }
-            withClue("two entries of one id, 1 and 2") {
-                batch?.pipelines?.map { it.path("id").asText() }?.distinct() shouldBe listOf(id)
-                batch?.pipelines?.map { it.path("version").asInt() } shouldBe listOf(1, 2)
-            }
-            withClue("every other arm empty") {
-                listOf(batch?.templates, batch?.parameterSets, batch?.visualizations, batch?.dashboards, batch?.endpoints).map {
-                    it?.size
-                } shouldBe listOf(0, 0, 0, 0, 0)
-            }
-            withClue("lake_references is []") { batch?.lakeReferences shouldBe emptyList() }
             withClue("the run completed: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "completed" }
             withClue("its one step is the pipeline with 1 and 2") {
                 step?.get("family") shouldBe "pipeline"
@@ -800,50 +807,34 @@ class PromotionSenderIntegrationTest {
                 row?.get("versions") shouldBe listOf(1, 2)
             }
             withClue("no key number in the step's row: ${step?.keys}") {
-                step
-                    ?.keys
-                    .orEmpty()
-                    .filter { it in KEY_NUMBERS }
-                    .shouldBeEmpty()
+                step?.keys.orEmpty().filter { it in KEY_NUMBERS }.shouldBeEmpty()
             }
             withClue("no key number in the object row: ${row?.keys}") {
-                row
-                    ?.keys
-                    .orEmpty()
-                    .filter { it in KEY_NUMBERS }
-                    .shouldBeEmpty()
+                row?.keys.orEmpty().filter { it in KEY_NUMBERS }.shouldBeEmpty()
             }
         }
     }
 
-    /** Pair (c) (2): the base's answer names ANOTHER id in its `objects` row → the run stops `unknown`; the Batch still bound. */
+    /** Pair (c) (2): receipt names another identity -> the run stops `unknown`. */
     @Test
     @Order(37)
-    fun `level 2 - pair c - the base's answer naming another id - the run stops unknown, the base's Batch still binds`() {
+    fun `level 2 - pair c - receipt naming another identity - the run stops unknown`() {
         val run =
-            pairC("test/s879/pairc/other_id") { applied ->
-                applied.copy(objects = applied.objects?.map { it.copy(id = UUID.randomUUID().toString()) })
+            pairC("test/s879/pairc/other_id") { receipt ->
+                (receipt["objects"][0] as com.fasterxml.jackson.databind.node.ObjectNode).putArray("identity").add(UUID.randomUUID().toString())
+                receipt
             }
         assertPairCUnknown(run)
     }
 
-    /** Pair (c) (3): the base's answer's second outcome names version 3 → the run stops `unknown`; the Batch still bound. */
+    /** Pair (c) (3): receipt's second outcome names version 3 -> the run stops `unknown`. */
     @Test
     @Order(38)
-    fun `level 2 - pair c - the base's answer naming version 3 second - the run stops unknown, the base's Batch still binds`() {
+    fun `level 2 - pair c - receipt naming version 3 second - the run stops unknown`() {
         val run =
-            pairC("test/s879/pairc/version_3") { applied ->
-                applied.copy(
-                    objects =
-                        applied.objects?.map { row ->
-                            row.copy(
-                                outcomes =
-                                    row.outcomes.mapIndexed { index, outcome ->
-                                        if (index == 1) outcome.copy(version = 3) else outcome
-                                    },
-                            )
-                        },
-                )
+            pairC("test/s879/pairc/version_3") { receipt ->
+                (receipt["objects"][0]["outcomes"][1] as com.fasterxml.jackson.databind.node.ObjectNode).put("version", 3)
+                receipt
             }
         assertPairCUnknown(run)
     }
@@ -851,52 +842,35 @@ class PromotionSenderIntegrationTest {
     private fun assertPairCUnknown(run: PairC) {
         val stopped = run.press.heldTree?.get("stopped") as Map<*, *>?
         assertSoftly {
-            withClue("the frozen Batch binds the step: ${run.failures}") {
-                run.failures.shouldBeEmpty()
-                run.bound
-                    .single()
-                    .pipelines
-                    .map { it.path("version").asInt() } shouldBe listOf(1, 2)
-            }
-            withClue("the run stopped at that step: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "stopped" }
+            run.pushed.single().path("entries").map { it.path("version").asInt() } shouldBe listOf(1, 2)
+            withClue("the run stopped at that step: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "unknown" }
             withClue("the answer rule's refusal: unknown") { stopped?.get("kind") shouldBe "unknown" }
         }
     }
 
-    /** What one pair (c) press came to: the press, every body the frozen reader bound, and any failure of the reader. */
     private class PairC(
         val press: Press,
-        val bound: List<FrozenBaseBatch>,
-        val failures: List<String>,
+        val pushed: List<JsonNode>,
     )
 
-    /**
-     * Pair (c)'s exchange: [name] released twice on the source, a level-1 stub storing nothing, and the predecessor's reader
-     * and writer at the push, the answer passed through [answer] (identity for the well-formed case) before it is written.
-     */
     private fun pairC(
         name: String,
-        answer: (FrozenBaseApplied) -> FrozenBaseApplied,
+        answer: (com.fasterxml.jackson.databind.node.ObjectNode) -> com.fasterxml.jackson.databind.node.ObjectNode,
     ): PairC {
         val id = createPipeline(name, calculatorNodes())
         releasePipeline(id)
         updatePipelineDraft(id, name)
         releasePipeline(id)
         stub.answer(inventory())
-        val bound = CopyOnWriteArrayList<FrozenBaseBatch>()
-        val failures = CopyOnWriteArrayList<String>()
+        val pushed = CopyOnWriteArrayList<JsonNode>()
         stub.handler.set { body ->
-            val written =
-                runCatching {
-                    val batch = FrozenBase.bind(mapper.readTree(body))
-                    bound += batch
-                    FrozenBase.write(answer(FrozenBase.applied(batch)))
-                }
-            written.exceptionOrNull()?.let { failures += it.toString() }
-            written.getOrThrow()
+            val sent = mapper.readTree(body)
+            pushed.add(sent)
+            val receipt = answer(stub.buildReceiptNode(sent))
+            """{"schema_version":1,"correlation_id":"stub","data":${mapper.writeValueAsString(receipt)}}"""
         }
         try {
-            return PairC(press(ADMIN, listOf("name" to name)), bound.toList(), failures.toList())
+            return PairC(press(ADMIN, listOf("name" to name)), pushed.toList())
         } finally {
             stub.handler.set(null)
         }
@@ -1079,7 +1053,8 @@ class PromotionSenderIntegrationTest {
         val firstPin =
             bodies
                 .map { mapper.readTree(it) }
-                .flatMap { it.path("endpoints").toList() }
+                .filter { it.path("family").asText() == "api_endpoint" }
+                .flatMap { it.path("entries").toList() }
                 .single { it.path("version").asInt() == 1 }
                 .path("pins")
                 .single()
@@ -1098,7 +1073,7 @@ class PromotionSenderIntegrationTest {
                 steps.dropLast(1).toSet() shouldBe setOf("pipelines" to listOf(child to 1, child to 2), "pipelines" to listOf(other to 1))
                 steps.last() shouldBe ("endpoints" to listOf(takenPath to 1, takenPath to 2))
             }
-            withClue("release 1 pins the other pipeline by its id") { firstPin.path("id").asText() shouldBe other }
+            withClue("release 1 pins the other pipeline by its id") { firstPin.path("identity").path(0).asText() shouldBe other }
         }
     }
 
@@ -1210,13 +1185,17 @@ class PromotionSenderIntegrationTest {
         id: String,
     ): String {
         val tree = mapper.readTree(document)
-        val row =
+        val rows =
             tree
                 .path("data")
+                .path("families")
+                .path("pipeline")
                 .path("stored_releases")
-                .path("pipelines")
-                .single { it.path("id").asText() == id }
-        (row as com.fasterxml.jackson.databind.node.ObjectNode).put("pointer", "none").putNull("current_version")
+                .filter { it.path("identity").path(0).asText() == id }
+        require(rows.isNotEmpty()) { "no pipeline row for $id in $document" }
+        rows.forEach { row ->
+            (row as com.fasterxml.jackson.databind.node.ObjectNode).put("pointer_state", "none").putNull("current_version")
+        }
         return mapper.writeValueAsString(tree)
     }
 
@@ -1226,10 +1205,20 @@ class PromotionSenderIntegrationTest {
     private fun stepsOf(bodies: List<String>): List<Pair<String, List<Pair<String, Int>>>> =
         bodies.map { body ->
             val step = mapper.readTree(body)
-            val arm = (ARMS + "endpoints").single { step.path(it).size() > 0 }
+            val family = step.path("family").asText()
+            val arm =
+                when (family) {
+                    "template" -> "templates"
+                    "parameter_set" -> "parameter_sets"
+                    "pipeline" -> "pipelines"
+                    "visualization" -> "visualizations"
+                    "dashboard" -> "dashboards"
+                    "api_endpoint" -> "endpoints"
+                    else -> family
+                }
             arm to
-                step.path(arm).map {
-                    (if (arm == "endpoints") it.path("path") else it.path("id")).asText() to it.path("version").asInt()
+                step.path("entries").map {
+                    it.path("identity").path(0).asText() to it.path("version").asInt()
                 }
         }
 
@@ -1392,10 +1381,32 @@ class PromotionSenderIntegrationTest {
         client.getMethod("invalidate", String::class.java).invoke(bean, WORKSPACE)
     }
 
-    /** The route keys the promotion page offers [user] as API candidates (`plan.promotableEndpoints`, one checkbox each). */
+    /** The route keys the promotion page offers [user] as API candidates (`selection="api_endpoint|..."`). */
     private fun endpointCandidates(user: User): List<String> {
         val html = page(portSource, E2eSession.jwt(JWT_SECRET, user.id, user.email, workspace = WORKSPACE), "/promotion", emptyList())
-        return ENDPOINT_CHECKBOX.findAll(html).map { it.groupValues[1] }.toList()
+        return ENDPOINT_CHECKBOX
+            .findAll(html)
+            .map { decodeEndpointSelection(it.groupValues[1]) }
+            .toList()
+    }
+
+    private fun decodeEndpointSelection(encoded: String): String {
+        val parts = ArrayList<String>()
+        var idx = 0
+        while (idx < encoded.length) {
+            val colon = encoded.indexOf(':', idx)
+            if (colon <= idx) return encoded
+            val len = encoded.substring(idx, colon).toIntOrNull() ?: return encoded
+            val start = colon + 1
+            if (start + len > encoded.length) return encoded
+            parts += encoded.substring(start, start + len)
+            idx = start + len
+        }
+        return if (parts.size == 2) {
+            if (parts[1] == "GET") parts[0] else "${parts[1]} ${parts[0]}"
+        } else {
+            encoded
+        }
     }
 
     /** The source's stored hash of the API's [version], read from its version row. */
@@ -1777,7 +1788,19 @@ class PromotionSenderIntegrationTest {
         val questions = stub.questions.size
         val logStart = stub.log.size
         val planReadyBefore = planReadyEvents()
-        val body = form.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
+        val encodedForm =
+            form.map { (k, v) ->
+                when (k) {
+                    "name" -> "selection" to "pipeline|$v"
+                    "template" -> "selection" to "template|$v"
+                    "parameter_set" -> "selection" to "parameter_set|$v"
+                    "visualization" -> "selection" to "visualization|$v"
+                    "dashboard" -> "selection" to "dashboard|$v"
+                    "endpoint" -> "selection" to "api_endpoint|$v"
+                    else -> k to v
+                }
+            }
+        val body = encodedForm.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
         val request =
             HttpRequest
                 .newBuilder(URI.create("http://localhost:$port/promotion/promote"))
@@ -2217,16 +2240,16 @@ class PromotionSenderIntegrationTest {
             endpoints = endpoints,
         )
 
-    /** r9 §A — step-capable inventories the client must refuse: the older lists, a level, and incomplete stored releases. */
+    /** r9 §A — incomplete envelope v1 inventories the client must refuse before projection. */
     private val incompleteInventories: List<Pair<String, String>> =
         listOf(
-            "level 1, no stored_releases" to stepCapable(1, ""),
-            "level 2, a null family list" to
-                stepCapable(
-                    2,
-                    ""","stored_releases":{"templates":[],"parameter_sets":[],"pipelines":null,"visualizations":[],""" +
-                        """"dashboards":[]}""",
-                ),
+            "envelope v1, no families" to
+                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9","authoring_enabled":false,""" +
+                """"workspace":"$WORKSPACE","datasources":["$DATASOURCE"]}}""",
+            "envelope v1, a null stored_releases list" to
+                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9","authoring_enabled":false,""" +
+                """"workspace":"$WORKSPACE","datasources":["$DATASOURCE"],"families":{"pipeline":{"transfer_classification":"portable",""" +
+                """"format_versions":[1],"stored_releases":null}}}}""",
         )
 
     private fun stepCapable(
@@ -2468,7 +2491,7 @@ class PromotionSenderIntegrationTest {
     fun `792 case 10 - an older target - not asked, and the receiver's own 409 stops the run at the pipeline's step`() {
         val name = lakeReader("test/s792/c10/pipe", "c10_events", schema = null)
         stub.answer(lakeInventory(member = null))
-        stub.pushReply.set { sent -> if (sent.path("pipelines").size() > 0) HTTP_CONFLICT to stepLakeRefusal(name) else null }
+        stub.pushReply.set { sent -> if (sent.path("family").asText() == "pipeline") HTTP_CONFLICT to stepLakeRefusal(name) else null }
         try {
             val press = press(ADMIN, listOf("name" to name))
 
@@ -3344,44 +3367,60 @@ class PromotionSenderIntegrationTest {
             exchange.responseBody.use { it.write(bytes) }
         }
 
-        /** The answer the sender's rule accepts for the step [sent]: its counts, one `added` row per entry, nothing served. */
-        private fun reply(sent: JsonNode): String {
+        /** Builds an envelope v1 `StepReceipt` node for [sent]. */
+        fun buildReceiptNode(sent: JsonNode): com.fasterxml.jackson.databind.node.ObjectNode {
             val data = mapper.createObjectNode()
-            data.put("workspace", WORKSPACE)
-            data.put("source_env", SOURCE_ENV)
-            ARMS.forEach { arm -> data.put(arm, sent.path(arm).size()) }
-            val apis = sent.path("endpoints")
-            data.put("endpoints", apis.size())
+            data.put("envelope_version", 1)
+            data.put("operation_id", sent.path("operation_id").asText())
+            data.put("step_id", sent.path("step_id").asInt(1))
+            data.put("plan_sha256", sent.path("plan_sha256").asText())
+            data.put("payload_sha256", sent.path("payload_sha256").asText())
+            data.put("workspace", sent.path("workspace").asText(WORKSPACE))
+            data.put("family", sent.path("family").asText())
+            data.put("format_version", sent.path("format_version").asInt(1))
+            val visibility = if (sent.path("stage_required").asBoolean(false)) "staged" else "eligible"
             val objects = data.putArray("objects")
-            ARMS.zip(FAMILY_WORDS).forEach { (arm, family) ->
-                sent.path(arm).groupBy { it.path("id").asText() }.forEach { (id, entries) ->
-                    val row = objects.addObject()
-                    row.put("family", family)
-                    row.put("id", id)
-                    row.put("object_created", true)
-                    row.putNull("serving_version")
-                    val outcomes = row.putArray("outcomes")
-                    entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
-                }
+            var totalAdded = 0
+            var totalStaged = 0
+            val byId = LinkedHashMap<List<String>, MutableList<JsonNode>>()
+            sent.path("entries").forEach { entry ->
+                val key = entry.path("identity").map { it.asText() }
+                byId.getOrPut(key) { ArrayList() }.add(entry)
             }
-            // level 2: an API step's one object is named by its route key (the bare path of a GET, `METHOD path`
-            // otherwise); a created route's answer carries the two numbers, here the stub's own zeros.
-            if (apis.size() > 0) {
-                val first = apis[0]
-                val method = first.path("method").asText()
-                val key = if (method == "GET") first.path("path").asText() else "$method ${first.path("path").asText()}"
+            byId.forEach { (idParts, entries) ->
                 val row = objects.addObject()
-                row.put("family", "api_endpoint")
-                row.put("id", key)
+                val idArr = row.putArray("identity")
+                idParts.forEach { idArr.add(it) }
                 row.put("object_created", true)
-                row.putNull("serving_version")
                 val outcomes = row.putArray("outcomes")
-                apis.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
-                data.put("callable_keys", 0)
-                data.put("bound_nodes", 0)
+                entries.forEach { e ->
+                    outcomes
+                        .addObject()
+                        .put("version", e.path("version").asInt())
+                        .put("body_hash", e.path("body_hash").asText())
+                        .put("result", "added")
+                        .put("visibility", visibility)
+                    totalAdded++
+                    if (visibility == "staged") totalStaged++
+                }
+                row.putObject("metadata")
             }
-            return """{"schema_version":1,"correlation_id":"stub","data":${mapper.writeValueAsString(data)}}"""
+            data
+                .putObject("counts")
+                .put("objects", byId.size)
+                .put("added", totalAdded)
+                .put("unchanged", 0)
+                .put("staged", totalStaged)
+            val lw = data.putObject("lake_warnings")
+            lw.put("compared", true)
+            lw.put("total", 0)
+            lw.putArray("rows")
+            return data
         }
+
+        /** The answer the sender's rule accepts for the envelope v1 step [sent]. */
+        private fun reply(sent: JsonNode): String =
+            """{"schema_version":1,"correlation_id":"stub","data":${mapper.writeValueAsString(buildReceiptNode(sent))}}"""
     }
 
     /** A seeded member: its id and email; the role is written at the seed. */
@@ -3425,7 +3464,7 @@ class PromotionSenderIntegrationTest {
 
         /** One more than the builder's default depth bound (`max-depth` 32) plus the root: a chain the walk cannot finish. */
         private const val DEPTH_CHAIN = 34
-        private const val PROJECTION_STATEMENTS = 6
+        private const val PROJECTION_STATEMENTS = 7
         private const val CANCEL_RUNS = 10
         private const val LATE_DEADLINE_SECONDS = 2L
         private const val ALLOWANCE_SECONDS = 5L
@@ -3454,22 +3493,22 @@ class PromotionSenderIntegrationTest {
                 "published_endpoint_versions",
             )
 
-        /** §A: an API entry's members, in the order the sender writes them, `pins` appended. */
-        private val API_ENTRY_MEMBERS =
-            listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description", "pins")
+        /** Envelope v1: an API entry payload's members, in the order the codec writes them (pins sit on StepEntry). */
+        private val API_PAYLOAD_MEMBERS =
+            listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
         private const val API_LEVEL = 2
         private const val ENDPOINT_NOT_FOUND = "endpoint.not_found"
 
-        /** One API candidate's checkbox on the promotion page, its value the route key. */
-        private val ENDPOINT_CHECKBOX = Regex("""<input type="checkbox" name="endpoint" value="([^"]*)"""")
+        /** One API candidate's uniform selection checkbox on the promotion page. */
+        private val ENDPOINT_CHECKBOX = Regex("""<input type="checkbox" name="selection" value="api_endpoint\|([^"]*)"""")
         private const val PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
         private const val ENDPOINT_DEPENDENCY_NOT_RELEASED = "endpoint.release.dependency_not_released"
 
-        /** The two numbers of a created API (level 2): never in a level-1 exchange. */
+        /** The two numbers of a created API (never emitted in envelope v1 receipts). */
         private val KEY_NUMBERS = setOf("callable_keys", "bound_nodes")
 
-        /** §A: the members a pipeline entry carries beyond its stored body. */
-        private val PIPELINE_SERVER_MEMBERS = setOf("id", "version", "body_hash", "released_at", "caller_output", "pins")
+        /** Envelope v1: the members a pipeline entry payload carries beyond its stored body (pins sit on StepEntry). */
+        private val PIPELINE_PAYLOAD_MEMBERS = setOf("id", "version", "body_hash", "released_at", "caller_output")
 
         /** `StatementCeiling`'s two bookkeeping texts, exactly. */
         private val BOOKKEEPING = setOf("SELECT current_setting('statement_timeout')", "SELECT set_config('statement_timeout', ?, true)")

@@ -58,7 +58,7 @@ class PromotionTargetProjectionDeadlineTest {
     fun `an older target of a thousand rows is refused without converting one`() {
         val rows = Rows()
 
-        val refused = press(inventory(authoring = false, count = 1_000).copy(promotionSteps = null), rows)
+        val refused = press(inventory(authoring = false, count = 1_000).copy(envelopeVersion = 0), rows)
 
         refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
         rows.converted shouldBe 0L
@@ -139,17 +139,44 @@ class PromotionTargetProjectionDeadlineTest {
         authoring: Boolean,
         count: Int,
     ) = PromotionWire.Inventory(
+        envelopeVersion = PromotionWire.ENVELOPE_VERSION,
         deployment = "uat",
         authoringEnabled = authoring,
         workspace = "acme",
-        promotionSteps = PromotionWire.API_PROMOTION_STEPS,
-        storedReleases =
-            PromotionWire.StoredReleases(
-                pipelines =
-                    (1..count / 2).map {
-                        PromotionWire.StoredRelease(UUID(0, it.toLong()).toString(), "acme/p$it", 1, HASH, "release", 1)
-                    },
-                endpoints = (1..count / 2).map { PromotionWire.StoredEndpointRelease("/acme/v1/r$it", "GET", 1, HASH, "release", 1) },
+        families =
+            linkedMapOf(
+                "pipeline" to
+                    PromotionWire.FamilyInventory(
+                        storedReleases =
+                            (1..count / 2).map {
+                                PromotionWire.StoredRelease(
+                                    identity = listOf(UUID(0, it.toLong()).toString()),
+                                    name = "acme/p$it",
+                                    version = 1,
+                                    bodyHash = HASH,
+                                    formatVersion = 1,
+                                    visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                                    currentVersion = 1,
+                                    pointerState = PromotionWire.POINTER_RELEASED,
+                                )
+                            },
+                    ),
+                "api_endpoint" to
+                    PromotionWire.FamilyInventory(
+                        storedReleases =
+                            (1..count / 2).map {
+                                PromotionWire.StoredRelease(
+                                    identity = listOf("/acme/v1/r$it", "GET"),
+                                    name = "/acme/v1/r$it",
+                                    version = 1,
+                                    bodyHash = HASH,
+                                    formatVersion = 1,
+                                    visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                                    currentVersion = 1,
+                                    pointerState = PromotionWire.POINTER_RELEASED,
+                                )
+                            },
+                    ),
             ),
     )
 

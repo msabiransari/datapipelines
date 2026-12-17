@@ -1,141 +1,197 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.application.endpoints.EndpointMethod
-import co.datapipelines.application.endpoints.EndpointRouteKey
-import co.datapipelines.dependencies.FamilyKey
 import com.fasterxml.jackson.databind.JsonNode
 
 /**
- * #523 (§C, "A 2xx is an answer only when") — whether a 2xx's `data` is the answer to the step that was SENT. A
- * well-formed answer that belongs to another step is not this step's answer: the runner calls it `unknown`.
- *
- * The rule, all of it: `objects` an array with exactly one row per object sent, in the order of each object's first
- * entry, each row's `family` and `id` the sent ones; in every row `object_created` a JSON boolean, the member
- * `serving_version` PRESENT and an integer of 1 or more or JSON `null`, and `outcomes` an array with exactly one row per
- * entry sent for that object, in the same order, each `version` the entry's and each `outcome` `added` or `unchanged`;
- * the six counts integers, the step's arm equal to the number of entries sent and the other five 0.
- *
- * level 2 — an API step is the sixth arm: its `endpoints` count is the entries sent, its ONE `objects` row is matched by the
- * route key compared as a string, and `callable_keys` and `bound_nodes` stand beside `objects`, both present and integers
- * of 0 or more when that row's `object_created` is true, both absent when it is false. Every other step answers neither.
+ * Envelope v1 answer verification (#1291 A1, A3): verifies that a 2xx `data` node from `POST /api/v1/promotion/push`
+ * or `GET /api/v1/promotion/inventory?operation_id=...&step_id=...` matches the exact sent step or reconciliation
+ * request before the sender accepts it as a durable result. Any mismatch leaves the step `unknown`.
  */
 object PromotionAnswerRule {
-    private val OUTCOMES = setOf(PromotionWire.AppliedOutcome.ADDED, PromotionWire.AppliedOutcome.UNCHANGED)
-    private val NUMBERS = listOf("callable_keys", "bound_nodes")
+    private val RESULTS = setOf(PromotionWire.RESULT_ADDED, PromotionWire.RESULT_UNCHANGED)
+    private val VISIBILITIES = setOf(PromotionWire.VISIBILITY_ELIGIBLE, PromotionWire.VISIBILITY_STAGED)
 
-    fun accepts(
-        sent: PromotionWire.Batch,
-        data: JsonNode,
-    ): Boolean {
-        val arms = armsOf(sent)
-        val filled = arms.filter { it.second.isNotEmpty() }
-        if (filled.size != 1) return false
-        val (arm, entries) = filled.single()
-        val family = PromotionFamilies.ALL.single { PromotionFamilies.arm(it) == arm }
-        return countsMatch(data, arms) &&
-            objectsMatch(data.get("objects"), family.wire, entries) &&
-            numbersMatch(data, family == FamilyKey.API_ENDPOINT)
-    }
-
-    /**
-     * level 2 (R9) — the two numbers: for an API step both present, integers of 0 or more, exactly when its one row says
-     * `object_created` true; for every other step both absent.
-     */
-    private fun numbersMatch(
-        data: JsonNode,
-        api: Boolean,
-    ): Boolean {
-        val created =
-            api &&
-                data
-                    .path("objects")
-                    .path(0)
-                    .path("object_created")
-                    .booleanValue()
-        return NUMBERS.all { member ->
-            val value = data.get(member)
-            if (created) value != null && intAtLeast(value, 0) else value == null
-        }
-    }
-
-    private fun armsOf(sent: PromotionWire.Batch): List<Pair<String, List<JsonNode>>> =
-        listOf(
-            "templates" to sent.templates,
-            "parameter_sets" to sent.parameterSets,
-            "pipelines" to sent.pipelines,
-            "visualizations" to sent.visualizations,
-            "dashboards" to sent.dashboards,
-            "endpoints" to sent.endpoints,
+    private val RECEIPT_FIELDS =
+        setOf(
+            "envelope_version",
+            "operation_id",
+            "step_id",
+            "plan_sha256",
+            "payload_sha256",
+            "workspace",
+            "family",
+            "format_version",
+            "objects",
+            "counts",
+            "lake_warnings",
         )
 
-    private fun countsMatch(
-        data: JsonNode,
-        arms: List<Pair<String, List<JsonNode>>>,
-    ): Boolean =
-        arms.all { (arm, entries) ->
-            val count = data.get(arm)
-            count != null && count.isIntegralNumber && count.canConvertToInt() && count.intValue() == entries.size
-        }
+    private val OBJECT_FIELDS = setOf("identity", "object_created", "outcomes", "metadata")
+    private val OUTCOME_FIELDS = setOf("version", "body_hash", "result", "visibility")
+    private val COUNT_FIELDS = setOf("objects", "added", "unchanged", "staged")
 
-    private fun objectsMatch(
-        objects: JsonNode?,
-        family: String,
-        entries: List<JsonNode>,
+    private val RECONCILE_STOPPED_FIELDS =
+        setOf(
+            "envelope_version",
+            "reconcile_only",
+            "workspace",
+            "source_env",
+            "operation_id",
+            "step_id",
+            "plan_sha256",
+            "payload_sha256",
+            "result",
+        )
+
+    /** Verifies [data] is an exact, well-formed [PromotionWire.StepReceipt] matching [sent]. */
+    fun acceptsReceipt(
+        sent: PromotionWire.PushStep,
+        data: JsonNode?,
     ): Boolean {
-        if (objects == null || !objects.isArray) return false
-        val byObject = entries.groupBy(::idOf)
-        if (objects.size() != byObject.size) return false
-        return byObject.entries.withIndex().all { (index, sent) ->
-            rowMatches(objects.get(index), family, sent.key, sent.value.map { it.path("version").asInt() })
-        }
+        if (data == null || !data.isObject) return false
+        if (!exactKeys(data, RECEIPT_FIELDS)) return false
+        if (!headerMatches(sent, data)) return false
+        val byObject = sent.entries.groupBy { it.identity }
+        val objectsNode = data.get("objects")
+        if (!objectsMatch(objectsNode, byObject)) return false
+        if (!countsMatch(data.get("counts"), objectsNode, sent.entries.size)) return false
+        return lakeWarningsValid(data.get("lake_warnings"))
     }
 
-    /** An entry's object id: its `id`, or for an API entry (no `id` member) its route key. */
-    private fun idOf(entry: JsonNode): String {
-        if (entry.has("id")) return entry.path("id").asText()
-        val method = EndpointMethod.of(entry.path("method").asText()) ?: return ""
-        return EndpointRouteKey.of(method, entry.path("path").asText())
+    /** Verifies [data] is an exact, well-formed [PromotionWire.ReconcileStopped] matching [sent]. */
+    fun acceptsReconcileStopped(
+        sent: PromotionWire.ReconcileRequest,
+        data: JsonNode?,
+    ): Boolean {
+        if (data == null || !data.isObject) return false
+        if (!exactKeys(data, RECONCILE_STOPPED_FIELDS)) return false
+        return intEquals(data.get("envelope_version"), PromotionWire.ENVELOPE_VERSION) &&
+            data.get("reconcile_only")?.isBoolean == true &&
+            data.get("reconcile_only").booleanValue() &&
+            textEquals(data.get("workspace"), sent.workspace) &&
+            textEquals(data.get("source_env"), sent.sourceEnv) &&
+            textEquals(data.get("operation_id"), sent.operationId) &&
+            intEquals(data.get("step_id"), sent.stepId) &&
+            textEquals(data.get("plan_sha256"), sent.planSha256) &&
+            textEquals(data.get("payload_sha256"), sent.payloadSha256) &&
+            textEquals(data.get("result"), PromotionWire.RECONCILE_RESULT_STOPPED)
+    }
+
+    private fun headerMatches(
+        sent: PromotionWire.PushStep,
+        data: JsonNode,
+    ): Boolean =
+        intEquals(data.get("envelope_version"), PromotionWire.ENVELOPE_VERSION) &&
+            textEquals(data.get("operation_id"), sent.operationId) &&
+            intEquals(data.get("step_id"), sent.stepId) &&
+            textEquals(data.get("plan_sha256"), sent.planSha256) &&
+            textEquals(data.get("payload_sha256"), sent.payloadSha256) &&
+            textEquals(data.get("workspace"), sent.workspace) &&
+            textEquals(data.get("family"), sent.family) &&
+            intEquals(data.get("format_version"), sent.formatVersion)
+
+    private fun objectsMatch(
+        objectsNode: JsonNode?,
+        byObject: Map<List<String>, List<PromotionWire.StepEntry>>,
+    ): Boolean {
+        if (objectsNode == null || !objectsNode.isArray || objectsNode.size() != byObject.size) return false
+        return byObject.entries.withIndex().all { (idx, entry) ->
+            rowMatches(objectsNode.get(idx), entry.key, entry.value)
+        }
     }
 
     private fun rowMatches(
         row: JsonNode,
-        family: String,
-        id: String,
-        versions: List<Int>,
-    ): Boolean =
-        row.isObject &&
-            textIs(row.path("family"), family) &&
-            textIs(row.path("id"), id) &&
-            row.path("object_created").isBoolean &&
-            servingWellFormed(row.get("serving_version")) &&
-            outcomesMatch(row.get("outcomes"), versions)
+        expectedIdentity: List<String>,
+        expectedEntries: List<PromotionWire.StepEntry>,
+    ): Boolean {
+        if (!row.isObject || !exactKeys(row, OBJECT_FIELDS)) return false
+        val metadata = row.get("metadata")
+        if (metadata == null || !metadata.isObject || metadata.size() != 0) return false
+        return identityMatches(row.get("identity"), expectedIdentity) &&
+            row.get("object_created")?.isBoolean == true &&
+            outcomesMatch(row.get("outcomes"), expectedEntries)
+    }
 
-    private fun textIs(
-        node: JsonNode,
-        expected: String,
-    ): Boolean = node.isTextual && node.asText() == expected
-
-    /** The member PRESENT, and JSON `null` or an integer of 1 or more. */
-    private fun servingWellFormed(serving: JsonNode?): Boolean = serving != null && (serving.isNull || intAtLeast(serving, 1))
-
-    private fun intAtLeast(
-        node: JsonNode,
-        floor: Int,
-    ): Boolean = node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= floor
+    private fun identityMatches(
+        node: JsonNode?,
+        expected: List<String>,
+    ): Boolean {
+        if (node == null || !node.isArray || node.size() != expected.size) return false
+        return expected.indices.all { i -> textEquals(node.get(i), expected[i]) }
+    }
 
     private fun outcomesMatch(
-        outcomes: JsonNode?,
-        versions: List<Int>,
+        node: JsonNode?,
+        expected: List<PromotionWire.StepEntry>,
     ): Boolean {
-        if (outcomes == null || !outcomes.isArray || outcomes.size() != versions.size) return false
-        return versions.withIndex().all { (index, version) -> outcomeMatches(outcomes.get(index), version) }
+        if (node == null || !node.isArray || node.size() != expected.size) return false
+        return expected.indices.all { i -> outcomeMatches(node.get(i), expected[i]) }
     }
 
     private fun outcomeMatches(
-        outcome: JsonNode,
-        version: Int,
+        node: JsonNode,
+        entry: PromotionWire.StepEntry,
     ): Boolean =
-        outcome.isObject &&
-            outcome.path("version").let { it.isIntegralNumber && it.canConvertToInt() && it.intValue() == version } &&
-            outcome.path("outcome").let { it.isTextual && it.asText() in OUTCOMES }
+        node.isObject &&
+            exactKeys(node, OUTCOME_FIELDS) &&
+            intEquals(node.get("version"), entry.version) &&
+            textEquals(node.get("body_hash"), entry.bodyHash) &&
+            node.get("result")?.let { it.isTextual && it.asText() in RESULTS } == true &&
+            node.get("visibility")?.let { it.isTextual && it.asText() in VISIBILITIES } == true
+
+    private fun countsMatch(
+        countsNode: JsonNode?,
+        objectsNode: JsonNode,
+        totalEntries: Int,
+    ): Boolean {
+        if (countsNode == null || !countsNode.isObject || !exactKeys(countsNode, COUNT_FIELDS)) return false
+        var added = 0
+        var unchanged = 0
+        var staged = 0
+        objectsNode.forEach { obj ->
+            obj.get("outcomes").forEach { out ->
+                if (out.get("result").asText() == PromotionWire.RESULT_ADDED) added++ else unchanged++
+                if (out.get("visibility").asText() == PromotionWire.VISIBILITY_STAGED) staged++
+            }
+        }
+        return intEquals(countsNode.get("objects"), objectsNode.size()) &&
+            intEquals(countsNode.get("added"), added) &&
+            intEquals(countsNode.get("unchanged"), unchanged) &&
+            intEquals(countsNode.get("staged"), staged) &&
+            added + unchanged == totalEntries
+    }
+
+    private fun lakeWarningsValid(node: JsonNode?): Boolean {
+        if (node == null || !node.isObject) return false
+        val compared = node.get("compared") ?: return false
+        val total = node.get("total") ?: return false
+        val rows = node.get("rows") ?: return false
+        return compared.isBoolean && intAtLeast(total, 0) && rows.isArray && rows.size() <= MAX_LAKE_ROWS
+    }
+
+    private fun exactKeys(
+        node: JsonNode,
+        expected: Set<String>,
+    ): Boolean {
+        val actual = node.fieldNames().asSequence().toSet()
+        return actual == expected
+    }
+
+    private fun textEquals(
+        node: JsonNode?,
+        expected: String,
+    ): Boolean = node != null && node.isTextual && node.asText() == expected
+
+    private fun intEquals(
+        node: JsonNode?,
+        expected: Int,
+    ): Boolean = node != null && node.isIntegralNumber && node.canConvertToInt() && node.intValue() == expected
+
+    private fun intAtLeast(
+        node: JsonNode?,
+        floor: Int,
+    ): Boolean = node != null && node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= floor
+
+    private const val MAX_LAKE_ROWS = 50
 }

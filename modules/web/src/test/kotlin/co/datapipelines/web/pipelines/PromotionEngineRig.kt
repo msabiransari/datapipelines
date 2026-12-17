@@ -109,15 +109,10 @@ internal class PromotionEngineRig(
 
     private val inventory =
         PromotionInventoryService(
-            WorkspaceRepository(jdbc),
-            pipelines,
-            templates,
-            DefaultDatasourceRegistry(DatasourceRepository(jdbc), mockk()),
-            "uat",
+            workspaces = WorkspaceRepository(jdbc),
+            datasources = DefaultDatasourceRegistry(DatasourceRepository(jdbc), mockk()),
+            deploymentName = "uat",
             authoringEnabled = false,
-            parameterSets = parameterSets,
-            visualizations = mockk(),
-            dashboards = mockk(),
             storedReleases = storedReleases,
         )
 
@@ -293,7 +288,7 @@ internal class PromotionEngineRig(
         )
 
     private fun targetProjection(): TargetInventoryProjection =
-        PromotionWireBridge.fromProjection(
+        PromotionIdentities.fromProjection(
             deployment = "uat",
             authoringEnabled = false,
             workspace = targetName,

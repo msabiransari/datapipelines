@@ -46,15 +46,15 @@ class PromotionStepPayloadsTest {
         stubPipeline(recorded, 3, callerOutput = """[{"name":"month","type":"DATE","nullable":false}]""")
         stubPipeline(bare, 1, callerOutput = null)
 
-        val recordedEntry = payloads.entryOf(workspace, FamilyKey.PIPELINE, release(recorded, 3))
-        val bareEntry = payloads.entryOf(workspace, FamilyKey.PIPELINE, release(bare, 1))
+        val recordedEntry = payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, release(recorded, 3), 1)
+        val bareEntry = payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, release(bare, 1), 1)
 
-        recordedEntry["version"].asInt() shouldBe 3
-        recordedEntry["body_hash"].asText() shouldBe "hash-3"
-        recordedEntry["caller_output"][0]["name"].asText() shouldBe "month"
-        recordedEntry["caller_output"][0]["type"].asText() shouldBe "DATE"
-        bareEntry["version"].asInt() shouldBe 1
-        bareEntry.has("caller_output") shouldBe false
+        recordedEntry.version shouldBe 3
+        recordedEntry.bodyHash shouldBe "hash-3"
+        recordedEntry.payload["caller_output"][0]["name"].asText() shouldBe "month"
+        recordedEntry.payload["caller_output"][0]["type"].asText() shouldBe "DATE"
+        bareEntry.version shouldBe 1
+        bareEntry.payload.has("caller_output") shouldBe false
     }
 
     /**
@@ -90,11 +90,12 @@ class PromotionStepPayloadsTest {
         every { templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any()) } returns "hash-xform"
 
         val entry =
-            payloads.entryOf(
+            payloads.stepEntryOf(
                 workspace,
                 FamilyKey.TEMPLATE,
                 PlannedRelease("acme/xform.jsonata", 1, "hash-xform", "acme/xform.jsonata", emptyList()),
-            )
+                1,
+            ).payload
 
         entry["type"].asText() shouldBe "jsonata"
         entry["engine"].asText() shouldBe "none"
@@ -121,7 +122,7 @@ class PromotionStepPayloadsTest {
                 createdAt = EPOCH,
                 updatedAt = EPOCH,
             )
-        every { pipelines.computeBodyHash(any()) } returns "hash-$version"
+        every { pipelines.computeBodyHash(match { it.contains("p$version") }) } returns "hash-$version"
         every { pipelines.findVersionDetail(workspace, id, version) } returns
             PipelineVersionDetail(
                 pipelineId = id,

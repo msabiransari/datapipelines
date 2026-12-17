@@ -2,6 +2,7 @@ package co.datapipelines.application.endpoints
 
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
@@ -118,6 +119,23 @@ class EndpointPromotionImport(
     ) {
         val pipeline = pipelines.findByName(workspaceId, highest.body.pipelineName) ?: return
         writes.createRoute(workspaceId, parsed, highest.method, pipeline.id, highest.body, actor)
+    }
+
+    /**
+     * A4 staging validation: enforces timeout bounds, cross-workspace and same-workspace path-overlap conflicts,
+     * and native pin validation (path variables, method compatibility) without writing to `published_endpoints`
+     * or invalidating `EndpointRegistry`.
+     */
+    fun validateForStaging(
+        workspaceId: UUID,
+        parsed: EndpointPath.Parsed,
+        release: Release,
+        stagedPipelines: PipelineResolver? = null,
+    ) {
+        refuseTimeoutOutOfBounds(release)
+        writes.writeGuard.endpointRegistry(PipelineErrorCodes.Endpoint.WRITE_BUSY)
+        endpoints.checkPathConflictForStaging(workspaceId, parsed, release.method)
+        pins.checkForStaging(workspaceId, parsed, release.body, release.method, stagedPipelines)
     }
 
     /**

@@ -2,7 +2,6 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
-import co.datapipelines.integration.PromotionSenderIntegrationTest.FrozenBase
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
@@ -96,9 +95,11 @@ class PromotionApiStepReceiveIntegrationTest {
                     "FROM workspaces WHERE name = '$WORKSPACE' ON CONFLICT DO NOTHING",
             )
             registerDatasource()
-            withClue("the literal template step lands") { push(literal(TEMPLATE_FILE)).first shouldBe 200 }
+            withClue("the literal template step lands") {
+                push(PromotionEnvelopeV1Helper.fromLegacyStepFixture(TEMPLATE_FILE)).first shouldBe 200
+            }
             withClue("the literal pipeline step lands (the routes' pipeline at 1 and 2)") {
-                push(literal(PIPELINE_FILE)).first shouldBe 200
+                push(PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE)).first shouldBe 200
             }
         }
     }
@@ -107,13 +108,13 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(1)
-    fun `created GET - 200, both added, serving 2, rows under the sent numbers and hashes, and a WARM registry serves it at once`() {
+    fun `created GET - 200, both added staged, no key counts, rows in staging table, and WARM registry refuses new route with opaque 404`() {
         val older = "/rcv/v1/older"
         val route = "/rcv/v1/orders/east"
-        // The registry is made WARM first: an older route of the same folder arrives by its own step, a key is bound at
-        // the folder (a prefix below the root is bindable only under a published path), and a real GET of the older
-        // route is served — the matcher now holds a snapshot that nothing but the step can invalidate.
-        push(apiStep(api(older, "GET", 1))).first shouldBe 200
+        // The registry is made WARM first: an older eligible route is seeded, a key is bound at the folder,
+        // and a real GET of the older route is served — proving warm registry serves eligible routes while
+        // staged routes remain absent from matching (opaque 404, no Allow header).
+        seedEligibleRoute(older, "GET", 1)
         val (keyId, key) = mintKey("rcv-folder-key")
         bind(keyId, "/rcv/v1")
         withClue("the older route is served before the step") { call(key, "GET", older).statusCode shouldBe 200 }
@@ -124,137 +125,175 @@ class PromotionApiStepReceiveIntegrationTest {
         assertSoftly {
             withClue("the created step: $answer") { status shouldBe 200 }
             val row = answer["data"]["objects"].single()
-            row["family"].asText() shouldBe "api_endpoint"
-            withClue("the object row's id is the route key of the SENT path") { row["id"].asText() shouldBe route }
+            answer["data"]["family"].asText() shouldBe "api_endpoint"
+            row["identity"].map { it.asText() } shouldBe listOf(route, "GET")
             row["object_created"].asBoolean() shouldBe true
-            row["serving_version"].asInt() shouldBe 2
             outcomes(row) shouldBe listOf(1 to "added", 2 to "added")
-            withClue("the answer counts the entries sent") { answer["data"]["endpoints"].asInt() shouldBe 2 }
-            withClue("a CREATED route's answer carries both numbers, as integers") {
-                answer["data"]["callable_keys"]?.isInt shouldBe true
-                answer["data"]["bound_nodes"]?.isInt shouldBe true
+            visibilities(row) shouldBe listOf(1 to "staged", 2 to "staged")
+            withClue("the answer counts the entries added and staged") {
+                answer["data"]["counts"]["added"].asInt() shouldBe 2
+                answer["data"]["counts"]["staged"].asInt() shouldBe 2
             }
-            withClue("the receiver's own count: one live key bound at the one deciding node, the folder") {
-                answer["data"]["callable_keys"].asInt() shouldBe 1
-                answer["data"]["bound_nodes"].asInt() shouldBe 1
+            withClue("no key counts or callability members in receipt (#1291 A4)") {
+                answer["data"].has("callable_keys") shouldBe false
+                answer["data"].has("bound_nodes") shouldBe false
+                answer.toString() shouldNotContain "callable_keys"
+                answer.toString() shouldNotContain "bound_nodes"
             }
-            withClue("rows 1 and 2 stored RELEASED under the sent numbers with the sent hashes") {
-                storedVersions(route, "GET") shouldBe
+            withClue("no live published_endpoints row was created for the staged route") {
+                routeCount(route, "GET") shouldBe 0
+            }
+            withClue("rows 1 and 2 stored STAGED under the sent numbers with the sent hashes") {
+                stagedVersions(route, "GET") shouldBe
                     listOf(
-                        Triple(1, "RELEASED", sent["endpoints"][0]["body_hash"].asText()),
-                        Triple(2, "RELEASED", sent["endpoints"][1]["body_hash"].asText()),
+                        Triple(1, "STAGED", sent["entries"][0]["body_hash"].asText()),
+                        Triple(2, "STAGED", sent["entries"][1]["body_hash"].asText()),
                     )
             }
-            routeRow(route, "GET").getValue("is_enabled") shouldBe "true"
-            routeRow(route, "GET").getValue("current_version") shouldBe "2"
             withClue("one accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
-            withClue("the WARM registry serves the new route right after the answer") {
-                call(key, "GET", route).statusCode shouldBe 200
+            withClue("the WARM registry still serves the older eligible route") {
+                call(key, "GET", older).statusCode shouldBe 200
+            }
+            withClue("even after warm registry refresh, the never-active staged route answers opaque 404 with no Allow header") {
+                invalidateRegistry()
+                val stagedCall = call(key, "GET", route)
+                stagedCall.statusCode shouldBe 404
+                stagedCall.header("Allow") shouldBe null
             }
         }
     }
 
     @Test
     @Order(2)
-    fun `created POST - stored as the GET is, 0 and 0, and served only after its own grant`() {
+    fun `created POST - stored STAGED, no key counts, grants unchanged, and not served`() {
         val older = "/rcvw/v1/older"
         val route = "/rcvw/v1/writes"
-        push(apiStep(api(older, "GET", 1))).first shouldBe 200
+        seedEligibleRoute(older, "GET", 1)
         val (keyId, key) = mintKey("rcvw-folder-key")
         bind(keyId, "/rcvw/v1")
         withClue("the registry is warm: the older GET is served first") { call(key, "GET", older).statusCode shouldBe 200 }
 
+        val grantsBefore = bindingRowsOf(keyId)
         val auditBefore = acceptedRows()
         val sent = apiStep(api(route, "POST", 1), api(route, "POST", 2, pipelineVersion = 2))
         val (status, answer) = push(sent)
         assertSoftly {
             withClue("the created POST step: $answer") { status shouldBe 200 }
             val row = answer["data"]["objects"].single()
-            row["id"].asText() shouldBe "POST $route"
+            row["identity"].map { it.asText() } shouldBe listOf(route, "POST")
             row["object_created"].asBoolean() shouldBe true
-            row["serving_version"].asInt() shouldBe 2
             outcomes(row) shouldBe listOf(1 to "added", 2 to "added")
-            withClue("a mutation route's two numbers are 0 and 0 (R9)") {
-                answer["data"]["callable_keys"]?.asInt() shouldBe 0
-                answer["data"]["bound_nodes"]?.asInt() shouldBe 0
+            visibilities(row) shouldBe listOf(1 to "staged", 2 to "staged")
+            withClue("no key counts in receipt (#1291 A4)") {
+                answer["data"].has("callable_keys") shouldBe false
+                answer["data"].has("bound_nodes") shouldBe false
             }
-            storedVersions(route, "POST").map { it.first to it.third } shouldBe
-                listOf(1 to sent["endpoints"][0]["body_hash"].asText(), 2 to sent["endpoints"][1]["body_hash"].asText())
-            routeRow(route, "POST").getValue("is_enabled") shouldBe "true"
+            routeCount(route, "POST") shouldBe 0
+            stagedVersions(route, "POST").map { it.first to it.third } shouldBe
+                listOf(1 to sent["entries"][0]["body_hash"].asText(), 2 to sent["entries"][1]["body_hash"].asText())
             acceptedRows() shouldBe auditBefore + 1
-        }
-        val grantsBefore = bindingRowsOf(keyId)
-        withClue("window 1 - after the step, before any grant: the folder's GET binding does not serve a POST") {
-            bindingRowsOf(keyId) shouldBe grantsBefore
-            call(key, "POST", route, idempotency = UUID.randomUUID().toString()).statusCode shouldBe 404
-        }
-        grant(keyId, route, "POST")
-        withClue("window 2 - the grant is read back") { bindingRowsOf(keyId) shouldContain route }
-        withClue("window 3 - a POST with a new Idempotency-Key is served") {
+            withClue("bindings unchanged") { bindingRowsOf(keyId) shouldBe grantsBefore }
+            invalidateRegistry()
             val served = call(key, "POST", route, idempotency = UUID.randomUUID().toString())
-            withClue(served.body.asString()) { served.statusCode shouldBe 200 }
+            served.statusCode shouldBe 404
+            served.header("Allow") shouldBe null
         }
     }
 
     @Test
     @Order(3)
-    fun `sent again - every release unchanged, no key numbers, the content tables byte-equal, one more audit row`() {
+    fun `sent again - exact replay returns stored receipt with one audit and new operation answers unchanged staged`() {
         val route = "/rcva/v1/again"
         val sent = apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))
-        push(sent).first shouldBe 200
+        val (firstStatus, firstAnswer) = push(sent)
+        firstStatus shouldBe 200
         val before = contentTables()
-        val auditBefore = acceptedRows()
-        val (status, answer) = push(sent.deepCopy().put("run_id", newId()))
+        val auditAfterFirst = acceptedRows()
+
+        // Exact retry of the same operation_id + step_id: replays durable receipt without a second audit row.
+        val (replayStatus, replayAnswer) = push(sent)
         assertSoftly {
-            withClue("the second send: $answer") { status shouldBe 200 }
+            replayStatus shouldBe 200
+            replayAnswer["data"] shouldBe firstAnswer["data"]
+            contentTables() shouldBe before
+            acceptedRows() shouldBe auditAfterFirst
+        }
+
+        // New operation carrying identical releases: answers unchanged/staged with one new audit row.
+        val secondOp = apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))
+        val (status, answer) = push(secondOp)
+        assertSoftly {
+            withClue("the second operation: $answer") { status shouldBe 200 }
             val row = answer["data"]["objects"].single()
             row["object_created"].asBoolean() shouldBe false
             outcomes(row) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
-            withClue("an existing route's answer has neither number") {
+            visibilities(row) shouldBe listOf(1 to "staged", 2 to "staged")
+            withClue("no key numbers in receipt") {
                 answer["data"].has("callable_keys") shouldBe false
                 answer["data"].has("bound_nodes") shouldBe false
             }
-            withClue("the content tables are byte-equal") { contentTables() shouldBe before }
-            acceptedRows() shouldBe auditBefore + 1
+            withClue("the content and staging tables are byte-equal") { contentTables() shouldBe before }
+            acceptedRows() shouldBe auditAfterFirst + 1
         }
     }
 
     @Test
     @Order(4)
-    fun `an existing route - disabled, two bindings, serving 1 - receives 2, added, and keeps its switch, bindings and pointer`() {
+    fun `an existing route - disabled with bindings, and an active route serving 1 - receives changed-pin 2 in staging, keeps switch, bindings, pointer and prior service`() {
         val route = "/rcve/v1/existing"
-        push(apiStep(api(route, "GET", 1))).first shouldBe 200
+        seedEligibleRoute(route, "GET", 1, enabled = false)
         val (first, _) = mintKey("rcve-one")
         val (second, _) = mintKey("rcve-two")
         bind(first, route)
         bind(second, "/rcve/v1")
-        // REPOSITORY FIXTURE: the route switched off, as an administrator's disable leaves it.
-        jdbc.execute("UPDATE published_endpoints SET is_enabled = FALSE WHERE path_pattern = '$route' AND method = 'GET'")
         val routeBefore = routeRow(route, "GET")
         val bindingsBefore = tableDigest("endpoint_key_bindings")
         val (status, answer) = push(apiStep(api(route, "GET", 2, pipelineVersion = 2)))
         assertSoftly {
-            withClue("release 2 to an existing route: $answer") { status shouldBe 200 }
+            withClue("release 2 to an existing route with changed pin: $answer") { status shouldBe 200 }
             val row = answer["data"]["objects"].single()
             row["object_created"].asBoolean() shouldBe false
-            row["serving_version"].asInt() shouldBe 1
             outcomes(row) shouldBe listOf(2 to "added")
+            visibilities(row) shouldBe listOf(2 to "staged")
             withClue("the route row (its switch, its pointer) is byte-equal") { routeRow(route, "GET") shouldBe routeBefore }
             withClue("both binding rows are byte-equal") { tableDigest("endpoint_key_bindings") shouldBe bindingsBefore }
+            withClue("release 2 landed in promotion_staged_version, not published_endpoint_versions") {
+                storedVersions(route, "GET").map { it.first } shouldBe listOf(1)
+                stagedVersions(route, "GET").map { it.first to it.second } shouldBe listOf(2 to "STAGED")
+            }
+        }
+
+        // Prior service: an enabled eligible route serving v1 keeps serving v1 after v2 (changed pin) stages.
+        val active = "/rcve/v1/active"
+        seedEligibleRoute(active, "GET", 1, enabled = true)
+        val (activeKeyId, activeKey) = mintKey("rcve-active")
+        bind(activeKeyId, active)
+        call(activeKey, "GET", active).statusCode shouldBe 200
+        val (stagedStatus, stagedAnswer) = push(apiStep(api(active, "GET", 2, pipelineVersion = 2)))
+        assertSoftly {
+            withClue("active route v2 stages: $stagedAnswer") { stagedStatus shouldBe 200 }
+            visibilities(stagedAnswer["data"]["objects"].single()) shouldBe listOf(2 to "staged")
+            routeRow(active, "GET").getValue("current_version") shouldBe "1"
+            invalidateRegistry()
+            call(activeKey, "GET", active).statusCode shouldBe 200
         }
     }
 
     @Test
     @Order(5)
-    fun `an existing route WITHOUT a pointer receives 2 - the pointer is 2`() {
+    fun `an existing route WITHOUT a pointer receives 2 - staged in promotion_staged_version, pointer stays absent`() {
         val route = "/rcvn/v1/pointerless"
-        push(apiStep(api(route, "GET", 1))).first shouldBe 200
-        // REPOSITORY FIXTURE: a route stored without a pointer, a state no receiver route makes.
-        jdbc.execute("UPDATE published_endpoints SET current_version = NULL WHERE path_pattern = '$route' AND method = 'GET'")
+        seedEligibleRoute(route, "GET", 1, setPointer = false)
         val (status, answer) = push(apiStep(api(route, "GET", 2, pipelineVersion = 2)))
-        withClue("release 2 to a pointerless route: $answer") { status shouldBe 200 }
-        routeRow(route, "GET").getValue("current_version") shouldBe "2"
-        answer["data"]["objects"].single()["serving_version"].asInt() shouldBe 2
+        assertSoftly {
+            withClue("release 2 to a pointerless route: $answer") { status shouldBe 200 }
+            val row = answer["data"]["objects"].single()
+            row["object_created"].asBoolean() shouldBe false
+            outcomes(row) shouldBe listOf(2 to "added")
+            visibilities(row) shouldBe listOf(2 to "staged")
+            routeRow(route, "GET").getValue("current_version") shouldBe ""
+            stagedVersions(route, "GET").map { it.first to it.second } shouldBe listOf(2 to "STAGED")
+        }
     }
 
     // ---- R7.3 / O11, R8 (a), R8 (c) ----------------------------------------------------------------------------
@@ -263,7 +302,8 @@ class PromotionApiStepReceiveIntegrationTest {
     @Order(10)
     fun `R7_3 O11 - the number stored with another body, and held by a DISCARDED row - version_taken, the two ways on, never delete`() {
         val route = "/rcvc/v1/conflict"
-        push(apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))).first shouldBe 200
+        seedEligibleRoute(route, "GET", 1)
+        seedEligibleVersion(route, "GET", 2, pipelineVersion = 2)
         assertSoftly {
             val other = assertRefused(apiStep(api(route, "GET", 2, pipelineVersion = 2, description = "other content")), CONFLICT, 409)
             assertVersionTaken(other)
@@ -303,6 +343,7 @@ class PromotionApiStepReceiveIntegrationTest {
         val details = answer["error"]["details"]
         listOf(details["timeout_seconds"].asInt(), details["minimum"].asInt(), details["maximum"].asInt()) shouldBe listOf(301, 1, 300)
         routeCount(route, "GET") shouldBe 0
+        stagedCount(route, "GET") shouldBe 0
     }
 
     // ---- the path ------------------------------------------------------------------------------------------------
@@ -322,7 +363,7 @@ class PromotionApiStepReceiveIntegrationTest {
             }
             val alias = assertRefused(apiStep(api("/api/acme/v1/orders", "GET", 1)), STEP_MALFORMED, 400)
             alias["error"]["details"]["reason"].asText() shouldBe "entry_invalid"
-            alias["error"]["details"]["path"].asText() shouldBe "endpoints[0].path"
+            alias["error"]["details"]["path"].asText() shouldBe "entries[0].payload.path"
         }
     }
 
@@ -331,14 +372,15 @@ class PromotionApiStepReceiveIntegrationTest {
     fun `one spelling - against a target that holds the canonical route, the alias changes nothing, and two spellings are untied`() {
         val canonical = "/rcvs/v1/spelling"
         val (status, answer) = push(apiStep(api(canonical, "GET", 1)))
-        withClue("the floor: the canonical step lands, named by the SENT path: $answer") {
+        withClue("the floor: the canonical step stages, named by the SENT identity: $answer") {
             status shouldBe 200
-            answer["data"]["objects"].single()["id"].asText() shouldBe canonical
+            answer["data"]["objects"].single()["identity"].map { it.asText() } shouldBe listOf(canonical, "GET")
         }
         assertSoftly {
             val alias = assertRefused(apiStep(api("/api$canonical", "GET", 2, pipelineVersion = 2)), STEP_MALFORMED, 400)
             alias["error"]["details"]["reason"].asText() shouldBe "entry_invalid"
             routeCount("/api$canonical", "GET") shouldBe 0
+            stagedCount("/api$canonical", "GET") shouldBe 0
             val untied = assertRefused(apiStep(api(canonical, "GET", 2), api("/api$canonical", "GET", 3)), STEP_MALFORMED, 400)
             untied["error"]["details"]["reason"].asText() shouldBe "objects_not_tied"
         }
@@ -461,14 +503,18 @@ class PromotionApiStepReceiveIntegrationTest {
             val swapped = second.deepCopy().also { (it["pins"] as ArrayNode).removeAll().add(pinRow(first).deepCopy()) }
             assertRow(apiStep(first, swapped), STEP_MALFORMED, 400, "pins_mismatch")
             val bare = second.deepCopy().also { it.remove("pins") }
-            assertRow(apiStep(first, bare), STEP_MALFORMED, 400, "pins_missing")
+            assertRow(apiStep(first, bare), INVALID_PARAM_TYPE, 400, "missing")
             push(apiStep(first, second)).first shouldBe 200
             jdbc
                 .rows(
-                    "SELECT v.version::text AS v, v.pipeline_name AS p, v.pipeline_version::text AS pv " +
-                        "FROM published_endpoint_versions v " +
-                        "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$route' ORDER BY v.version",
-                ).map { listOf(it.getValue("v"), it.getValue("p"), it.getValue("pv")) } shouldBe
+                    "SELECT version::text AS v, convert_from(portable_bytes, 'UTF8') AS body " +
+                        "FROM promotion_staged_version " +
+                        "WHERE family = 'api_endpoint' AND canonical_identity = '${canonicalEndpointId(route, "GET")}' " +
+                        "ORDER BY version",
+                ).map { row ->
+                    val payload = mapper.readTree(row.getValue("body"))
+                    listOf(row.getValue("v"), payload["pipeline"].asText(), payload["pipeline_version"].asText())
+                } shouldBe
                 listOf(listOf("1", PIPELINE, "1"), listOf("2", PIPELINE, "2"))
         }
     }
@@ -544,7 +590,7 @@ class PromotionApiStepReceiveIntegrationTest {
                 val route = "/rcvn/v1/pin_$tag"
                 val step = apiStep(apiOver(route, method, 1, "test/rcvn_new_$tag", pipelineId, pipelineVersion = 2))
                 withClue("the step's pin carries the id of the pipeline the target names old") {
-                    step["endpoints"][0]["pins"][0]["id"].asText() shouldBe pipelineId
+                    step["entries"][0]["pins"][0]["identity"][0].asText() shouldBe pipelineId
                 }
                 for (pointer in listOf("2", "1")) {
                     if (pointer == "1") switchPointer(pipelineId, 1)
@@ -670,10 +716,11 @@ class PromotionApiStepReceiveIntegrationTest {
             val mixed = apiStep(api("/rcvx/v1/one", "GET", 1), api("/rcvx/v1/two", "GET", 2))
             assertRow(mixed, STEP_MALFORMED, 400, "objects_not_tied")
             routeCount("/rcvx/v1/one", "GET") shouldBe 0
+            stagedCount("/rcvx/v1/one", "GET") shouldBe 0
             val route = "/rcvx/v1/rows"
             assertRow(apiStep(api(route, "GET", 1).also { it.remove("method") }), STEP_MALFORMED, 400, "identity_missing")
             assertRow(apiStep(api(route, "GET", 1).also { it.remove("version") }), STEP_MALFORMED, 400, "version_missing")
-            assertRow(apiStep(api(route, "GET", 1).also { it.remove("pins") }), STEP_MALFORMED, 400, "pins_missing")
+            assertRow(apiStep(api(route, "GET", 1).also { it.remove("pins") }), INVALID_PARAM_TYPE, 400, "missing")
             assertRow(apiStep(api(route, "GET", 1).also { it.put("timeout_seconds", "30") }), STEP_MALFORMED, 400, "entry_invalid")
             assertRow(apiStep(api(route, "GET", 2), api(route, "GET", 1)), STEP_MALFORMED, 400, "versions_not_ascending")
         }
@@ -681,7 +728,7 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(41)
-    fun `the old sender - an old-shape endpoints body without run_id answers sender_outdated, nothing written`() {
+    fun `the old sender - an old-shape endpoints body without envelope_version answers sender_outdated, nothing written`() {
         val old =
             literal(PIPELINE_FILE).apply {
                 remove("run_id")
@@ -693,9 +740,14 @@ class PromotionApiStepReceiveIntegrationTest {
                     .put("timeout_seconds", TIMEOUT)
             }
         assertRefused(old, SENDER_OUTDATED, 409)
-        withClue("the new-style body without a run_id: a valid level-2 API step with that one member removed") {
-            val noRunId = apiStep(api("/rcvo/v1/new_shape", "GET", 1)).apply { remove("run_id") }
-            assertRefused(noRunId, SENDER_OUTDATED, 409)
+        withClue("the legacy level-2 body without envelope_version also answers sender_outdated") {
+            val legacyLevel2 =
+                literal(PIPELINE_FILE).apply {
+                    put("run_id", newId())
+                    putArray("pipelines")
+                    putArray("endpoints").add(api("/rcvo/v1/new_shape", "GET", 1))
+                }
+            assertRefused(legacyLevel2, SENDER_OUTDATED, 409)
         }
     }
 
@@ -703,7 +755,7 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(50)
-    fun `the audit insert fails for an API step - no route, no version row, then the same step commits once`() {
+    fun `the audit insert fails for an API step - no route, no version row, no staged row, then the same step commits once`() {
         val route = "/rcvu/v1/audit"
         val body = apiStep(api(route, "GET", 1))
         val before = fingerprint()
@@ -720,35 +772,36 @@ class PromotionApiStepReceiveIntegrationTest {
             }
         assertSoftly {
             withClue("the server's error: $answer") { status shouldBe 500 }
-            withClue("no route, no version row, no accepted row") { fingerprint() shouldBe before }
+            withClue("no route, no version row, no staged row, no accepted row") { fingerprint() shouldBe before }
             val (again, saved) = push(body)
             withClue("the same step with the audit store back: $saved") { again shouldBe 200 }
             outcomes(saved["data"]["objects"].single()) shouldBe listOf(1 to "added")
+            visibilities(saved["data"]["objects"].single()) shouldBe listOf(1 to "staged")
             acceptedRows() shouldBe auditBefore + 1
         }
     }
 
     @Test
     @Order(51)
-    fun `Security 3 - a body carrying callable_keys 99 - the member is not read, the answer is the receiver's own`() {
+    fun `Security 3 - unexpected callable_keys is refused closed-field, and a valid staged step omits key counts and is not served`() {
         val route = "/rcvk/v1/numbers"
-        // The receiver's own numbers are made non-zero first: an older sibling arrives, and a key is bound at its folder.
-        push(apiStep(api("/rcvk/v1/older", "GET", 1))).first shouldBe 200
+        seedEligibleRoute("/rcvk/v1/older", "GET", 1)
         val (keyId, key) = mintKey("rcvk-folder-key")
         bind(keyId, "/rcvk/v1")
-        val body = apiStep(api(route, "GET", 1)).put("callable_keys", 99).put("bound_nodes", 99)
-        val (status, answer) = push(body)
-        withClue("the step lands: $answer") { status shouldBe 200 }
-        withClue("both numbers are the receiver's: present, integers, and not the sent 99") {
-            answer["data"]["callable_keys"]?.isInt shouldBe true
-            answer["data"]["bound_nodes"]?.isInt shouldBe true
-            answer["data"]["callable_keys"]?.asInt() shouldNotBe 99
-            answer["data"]["bound_nodes"]?.asInt() shouldNotBe 99
-        }
-        withClue("the receiver's own values: the folder's one live key, at one deciding node, and the real call serves it") {
-            answer["data"]["callable_keys"].asInt() shouldBe 1
-            answer["data"]["bound_nodes"].asInt() shouldBe 1
-            call(key, "GET", route).statusCode shouldBe 200
+        val forged = apiStep(api(route, "GET", 1)).put("callable_keys", 99).put("bound_nodes", 99)
+        assertRow(forged, INVALID_PARAM_TYPE, 400, "unknown_key")
+
+        val (status, answer) = push(apiStep(api(route, "GET", 1)))
+        assertSoftly {
+            withClue("the clean step stages: $answer") { status shouldBe 200 }
+            answer["data"].has("callable_keys") shouldBe false
+            answer["data"].has("bound_nodes") shouldBe false
+            answer.toString() shouldNotContain "callable_keys"
+            answer.toString() shouldNotContain "bound_nodes"
+            invalidateRegistry()
+            val served = call(key, "GET", route)
+            served.statusCode shouldBe 404
+            served.header("Allow") shouldBe null
         }
     }
 
@@ -759,17 +812,19 @@ class PromotionApiStepReceiveIntegrationTest {
     fun `the bounds changed between two pushes - the release at 60 is unchanged under a ceiling of 30, a new one at 31 is out of bounds`() {
         val narrowPort = narrowPort()
         val route = "/rcvb/v1/bounds"
-        val stored = apiStep(api(route, "GET", 1, timeout = WIDE_TIMEOUT))
-        val (first, landed) = push(stored)
-        withClue("the receiver with the default bounds stores the release at 60: $landed") { first shouldBe 200 }
+        val firstPush = apiStep(api(route, "GET", 1, timeout = WIDE_TIMEOUT))
+        val (first, landed) = push(firstPush)
+        withClue("the receiver with the default bounds stages the release at 60: $landed") { first shouldBe 200 }
         outcomes(landed["data"]["objects"].single()) shouldBe listOf(1 to "added")
         val before = contentTables()
         val auditBefore = acceptedRows()
-        val (status, answer) = push(stored, narrowPort)
+        val secondOp = apiStep(api(route, "GET", 1, timeout = WIDE_TIMEOUT))
+        val (status, answer) = push(secondOp, narrowPort)
         assertSoftly {
-            withClue("the SAME step to the receiver whose ceiling is 30: $answer") { status shouldBe 200 }
+            withClue("a new operation with the same release to the receiver whose ceiling is 30: $answer") { status shouldBe 200 }
             outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
-            withClue("the route row, the version rows and the pointer byte-equal") { contentTables() shouldBe before }
+            visibilities(answer["data"]["objects"].single()) shouldBe listOf(1 to "staged")
+            withClue("the route, version, binding, and staging tables byte-equal") { contentTables() shouldBe before }
             withClue("exactly one more accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
         }
         val fresh = apiStep(api(route, "GET", 2, timeout = NARROW_MAX + 1))
@@ -777,7 +832,7 @@ class PromotionApiStepReceiveIntegrationTest {
         val details = refused["error"]["details"]
         listOf(details["timeout_seconds"].asInt(), details["minimum"].asInt(), details["maximum"].asInt()) shouldBe
             listOf(NARROW_MAX + 1, 1, NARROW_MAX)
-        storedVersions(route, "GET").map { it.first } shouldBe listOf(1)
+        stagedVersions(route, "GET").map { it.first } shouldBe listOf(1)
     }
 
     @Test
@@ -785,25 +840,30 @@ class PromotionApiStepReceiveIntegrationTest {
     fun `target_changed - a stored release purged while the step waits at the guard - the object and the release named, nothing saved`() {
         val route = "/rcvc/v1/changed"
         val (status, landed) = push(apiStep(api(route, "GET", 1)))
-        withClue("release 1 lands: $landed") { status shouldBe 200 }
-        val row = landed["data"]["objects"].single()
+        withClue("release 1 stages: $landed") { status shouldBe 200 }
         val auditBefore = acceptedRows()
         val (refused, answer) =
             withGuardHeld(apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))) {
-                // REPOSITORY FIXTURE: the route and its versions deleted while the step waits at the writer guard.
-                jdbc.execute("DELETE FROM published_endpoints WHERE path_pattern = '$route' AND method = 'GET'")
+                // REPOSITORY FIXTURE: the staged row deleted while the step waits at the writer guard.
+                jdbc.execute(
+                    "DELETE FROM promotion_staged_version WHERE family = 'api_endpoint' " +
+                        "AND canonical_identity = '${canonicalEndpointId(route, "GET")}'",
+                )
             }
         assertSoftly {
             withClue("the answer is target_changed: $answer") {
                 refused shouldBe 409
                 answer["error"]["code"].asText() shouldBe TARGET_CHANGED
             }
-            withClue("it names the object as the first answer did, and the release that was gone: $answer") {
-                answer["error"]["details"]["object"]["family"].asText() shouldBe row["family"].asText()
-                answer["error"]["details"]["object"]["id"].asText() shouldBe row["id"].asText()
+            withClue("it names the object and the release that was gone: $answer") {
+                answer["error"]["details"]["object"]["family"].asText() shouldBe "api_endpoint"
+                answer["error"]["details"]["object"]["id"].asText() shouldBe route
                 answer["error"]["details"]["version"].asInt() shouldBe 1
             }
-            withClue("no row was written") { routeCount(route, "GET") shouldBe 0 }
+            withClue("no row was written") {
+                routeCount(route, "GET") shouldBe 0
+                stagedCount(route, "GET") shouldBe 0
+            }
             acceptedRows() shouldBe auditBefore
         }
     }
@@ -858,38 +918,54 @@ class PromotionApiStepReceiveIntegrationTest {
      */
     @Test
     @Order(70)
-    fun `pair b - a level-1 group B1, A1, B2 at this receiver - the base's Applied reads two rows, B then A, and no key number`() {
+    fun `envelope v1 tied pipeline group B1, A1, B2 at this receiver - two rows in first-entry order, B then A, and no key number`() {
         val a = newId()
         val b = newId()
         val b1 = groupEntry(b, "test/r879g_b", 1)
         val a1 = groupEntry(a, "test/r879g_a", 1, calls = listOf(b1))
         val b2 = groupEntry(b, "test/r879g_b", 2, calls = listOf(a1))
-        val step =
-            literal(PIPELINE_FILE).apply {
-                put("run_id", newId())
-                putArray("pipelines").apply { listOf(b1, a1, b2).forEach { add(it.deepCopy()) } }
+        val stepEntries =
+            listOf(b1, a1, b2).map { raw ->
+                val obj = raw.deepCopy()
+                val rawPins = obj.remove("pins")
+                val wirePins =
+                    rawPins?.map { p ->
+                        PromotionEnvelopeV1Helper.buildPin(
+                            p["family"].asText(),
+                            listOf(p["id"].asText()),
+                            p["version"].asInt(),
+                            p["body_hash"].asText(),
+                        )
+                    }.orEmpty()
+                PromotionEnvelopeV1Helper.buildEntry(
+                    identity = listOf(obj["id"].asText()),
+                    version = obj["version"].asInt(),
+                    bodyHash = obj["body_hash"].asText(),
+                    payload = obj,
+                    pins = wirePins,
+                )
             }
+        val step =
+            PromotionEnvelopeV1Helper.buildStep(
+                workspace = WORKSPACE,
+                family = "pipeline",
+                entries = stepEntries,
+            )
         val (status, bytes) = pushBytes(step)
         withClue("the group lands: $bytes") { status shouldBe 200 }
-        val answer = FrozenBase.readApplied(bytes)
+        val data = mapper.readTree(bytes)["data"]
         assertSoftly {
-            withClue("the six counts") {
-                listOf(
-                    answer.templates,
-                    answer.pipelines,
-                    answer.endpoints,
-                    answer.parameterSets,
-                    answer.visualizations,
-                    answer.dashboards,
-                ) shouldBe
-                    listOf(0, 3, 0, 0, 0, 0)
+            data["family"].asText() shouldBe "pipeline"
+            data["counts"]["objects"].asInt() shouldBe 2
+            data["counts"]["added"].asInt() shouldBe 3
+            data["counts"]["staged"].asInt() shouldBe 0
+            withClue("two rows in first-entry order, B then A") {
+                data["objects"].map { it["identity"][0].asText() } shouldBe listOf(b, a)
             }
-            withClue("two rows in first-entry order, B then A") { answer.objects?.map { it.id } shouldBe listOf(b, a) }
             withClue("each row's outcomes") {
-                answer.objects?.map { row -> row.outcomes.map { it.version to it.outcome } } shouldBe
+                data["objects"].map { row -> outcomes(row) } shouldBe
                     listOf(listOf(1 to ADDED, 2 to ADDED), listOf(1 to ADDED))
             }
-            withClue("B serves 2") { answer.objects?.first()?.servingVersion shouldBe 2 }
             bytes shouldNotContain "callable_keys"
             bytes shouldNotContain "bound_nodes"
         }
@@ -1029,19 +1105,19 @@ class PromotionApiStepReceiveIntegrationTest {
         val (status, answer) = push(apiStep(apiOver(route, method, 1, first, firstId), apiOver(route, method, 2, second, secondId)))
         withClue("the step lands: $answer") { status shouldBe 200 }
         outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "added", 2 to "added")
-        withClue("two releases, two pipelines: each version row names its own pipeline and number") {
+        withClue("two releases, two pipelines: each staged row names its own pipeline and number, and no live route was created") {
+            routeCount(route, method) shouldBe 0
             jdbc
                 .rows(
-                    "SELECT v.version::text AS v, v.pipeline_name AS p, v.pipeline_version::text AS pv " +
-                        "FROM published_endpoint_versions v " +
-                        "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$route' AND e.method = '$method' " +
-                        "ORDER BY v.version",
-                ).map { listOf(it.getValue("v"), it.getValue("p"), it.getValue("pv")) } shouldBe
+                    "SELECT version::text AS v, convert_from(portable_bytes, 'UTF8') AS body " +
+                        "FROM promotion_staged_version " +
+                        "WHERE family = 'api_endpoint' AND canonical_identity = '${canonicalEndpointId(route, method)}' " +
+                        "ORDER BY version",
+                ).map { row ->
+                    val payload = mapper.readTree(row.getValue("body"))
+                    listOf(row.getValue("v"), payload["pipeline"].asText(), payload["pipeline_version"].asText())
+                } shouldBe
                 listOf(listOf("1", first, "1"), listOf("2", second, "1"))
-        }
-        withClue("the created route's three older columns are the highest added release's, never release 1's") {
-            val columns = routeRow(route, method)
-            listOf(columns.getValue("pipeline_id"), columns.getValue("description")) shouldBe listOf(secondId, "API $route v2")
         }
         // The pinner's label: a GET route by its path, any other method before its path.
         val label = if (method == "GET") route else "$method $route"
@@ -1108,9 +1184,10 @@ class PromotionApiStepReceiveIntegrationTest {
         val firstAnswer = discarding.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
         val final = if (firstAnswer.code == PIPELINE_BUSY) discard(pipelineId) else firstAnswer
         assertSoftly {
-            withClue("the step lands: $answer") { status shouldBe 200 }
-            withClue("the API version is stored") {
-                storedVersions(route, method).map { it.first to it.second } shouldBe listOf(1 to "RELEASED")
+            withClue("the step stages: $answer") { status shouldBe 200 }
+            withClue("the API version is stored in promotion_staged_version") {
+                routeCount(route, method) shouldBe 0
+                stagedVersions(route, method).map { it.first to it.second } shouldBe listOf(1 to "STAGED")
             }
             withClue("the pipeline release stays RELEASED") { pipelineStatus(pipelineId) shouldBe "RELEASED" }
             withClue("the discard (or its retry) answered pinned; observed: $seen; first answer ${firstAnswer.code}") {
@@ -1166,13 +1243,52 @@ class PromotionApiStepReceiveIntegrationTest {
 
     private fun pinRow(entry: JsonNode): ObjectNode = entry["pins"][0] as ObjectNode
 
-    /** A step of the given API entries, in order, every other arm empty, with a fresh `run_id`. */
-    private fun apiStep(vararg entries: ObjectNode): ObjectNode =
-        literal(PIPELINE_FILE).apply {
-            put("run_id", newId())
-            putArray("pipelines")
-            putArray("endpoints").apply { entries.forEach { add(it.deepCopy()) } }
-        }
+    /** An envelope v1 step of the given API entries, in order, with a fresh `operation_id` and signed digests. */
+    private fun apiStep(
+        vararg entries: ObjectNode,
+        operationId: String = newId(),
+        stageRequired: Boolean = true,
+    ): ObjectNode {
+        val wireEntries =
+            entries.map { raw ->
+                val payload = raw.deepCopy()
+                val rawPins = payload.remove("pins")
+                val idComponents =
+                    listOfNotNull(
+                        payload.get("path")?.takeIf { it.isTextual }?.asText(),
+                        payload.get("method")?.takeIf { it.isTextual }?.asText(),
+                    )
+                val version = payload.get("version")?.takeIf { it.isInt }?.asInt() ?: 0
+                val bodyHash = payload.get("body_hash")?.asText() ?: NO_SUCH_HASH
+                val entryNode = mapper.createObjectNode()
+                val idArr = entryNode.putArray("identity")
+                idComponents.forEach { idArr.add(it) }
+                entryNode.put("version", version)
+                entryNode.put("body_hash", bodyHash)
+                entryNode.set<JsonNode>("payload", payload)
+                if (rawPins != null && rawPins.isArray) {
+                    val pinsArr = entryNode.putArray("pins")
+                    rawPins.forEach { p ->
+                        pinsArr.add(
+                            PromotionEnvelopeV1Helper.buildPin(
+                                p["family"].asText(),
+                                listOf(p["id"].asText()),
+                                p["version"].asInt(),
+                                p["body_hash"].asText(),
+                            ),
+                        )
+                    }
+                }
+                entryNode
+            }
+        return PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = "api_endpoint",
+            entries = wireEntries,
+            operationId = operationId,
+            stageRequired = stageRequired,
+        )
+    }
 
     /** The receiver's own hash of an API body: `PublishedEndpointVersionRepository.hashOf`, the ONE expression. */
     private fun apiHash(
@@ -1224,7 +1340,11 @@ class PromotionApiStepReceiveIntegrationTest {
         return response.statusCode() to mapper.readTree(response.body())
     }
 
-    private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["outcome"].asText() }
+    private fun outcomes(row: JsonNode): List<Pair<Int, String>> =
+        row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
+
+    private fun visibilities(row: JsonNode): List<Pair<Int, String>> =
+        row["outcomes"].map { it["version"].asInt() to it["visibility"].asText() }
 
     /**
      * Sends [body], asserts the refusal's code, its exact status and that nothing was written, no accepted audit row
@@ -1358,6 +1478,81 @@ class PromotionApiStepReceiveIntegrationTest {
         path: String,
         method: String,
     ): Int = jdbc.scalar("SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method'").toInt()
+
+    private fun canonicalEndpointId(
+        path: String,
+        method: String,
+    ): String = "${path.length}:$path${method.length}:$method"
+
+    private fun stagedVersions(
+        path: String,
+        method: String,
+    ): List<Triple<Int, String, String>> =
+        jdbc
+            .rows(
+                "SELECT version::text AS v, 'STAGED' AS s, body_hash AS h FROM promotion_staged_version " +
+                    "WHERE family = 'api_endpoint' AND canonical_identity = '${canonicalEndpointId(path, method)}' " +
+                    "ORDER BY version",
+            ).map { Triple(it.getValue("v").toInt(), it.getValue("s"), it.getValue("h")) }
+
+    private fun stagedCount(
+        path: String,
+        method: String,
+    ): Int =
+        jdbc
+            .scalar(
+                "SELECT count(*)::text FROM promotion_staged_version " +
+                    "WHERE family = 'api_endpoint' AND canonical_identity = '${canonicalEndpointId(path, method)}'",
+            ).toInt()
+
+    /** REPOSITORY FIXTURE: seeds a pre-existing ELIGIBLE route (and v[version]) directly in live tables and invalidates the registry. */
+    @Suppress("LongParameterList")
+    private fun seedEligibleRoute(
+        path: String,
+        method: String,
+        version: Int,
+        pipelineVersion: Int = 1,
+        timeout: Int = TIMEOUT,
+        description: String = "API $path v$version",
+        enabled: Boolean = true,
+        setPointer: Boolean = true,
+    ) {
+        val routeId = newId()
+        jdbc.execute(
+            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, description, " +
+                "is_enabled, created_by) VALUES ('$routeId', '${workspaceId()}', '$path', '$method', '${pipelineId()}', " +
+                "$timeout, '$description', $enabled, '$ADMIN_ID')",
+        )
+        seedEligibleVersion(path, method, version, pipelineVersion, timeout, description)
+        if (setPointer) {
+            jdbc.execute("UPDATE published_endpoints SET current_version = $version WHERE id = '$routeId'")
+        }
+        invalidateRegistry()
+    }
+
+    @Suppress("LongParameterList")
+    private fun seedEligibleVersion(
+        path: String,
+        method: String,
+        version: Int,
+        pipelineVersion: Int = 1,
+        timeout: Int = TIMEOUT,
+        description: String = "API $path v$version",
+    ) {
+        val routeId = jdbc.scalar("SELECT id::text FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method'")
+        val hash = apiHash(PIPELINE, pipelineVersion, timeout, description)
+        jdbc.execute(
+            "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                "timeout_seconds, description, body_hash, released_at, released_by, created_by) VALUES ('$routeId', $version, " +
+                "'RELEASED', '$PIPELINE', $pipelineVersion, $timeout, '$description', '$hash', NOW(), '$ADMIN_ID', '$ADMIN_ID')",
+        )
+    }
+
+    private fun invalidateRegistry() {
+        val registryType = Class.forName("co.datapipelines.application.endpoints.EndpointRegistry")
+        val registry = context.getBean(registryType)
+        registryType.getMethod("invalidate").invoke(registry)
+    }
 
     private fun bindingRowsOf(keyId: String): String =
         jdbc.scalar(
@@ -1812,6 +2007,7 @@ class PromotionApiStepReceiveIntegrationTest {
                 "caller_output",
             )
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
+        private const val INVALID_PARAM_TYPE = "pipeline.execution.invalid_parameter_type"
         private const val CONFLICT = "endpoint.version.conflict"
         private const val HASH_MISMATCH = "endpoint.promotion.hash_mismatch"
         private const val TIMEOUT_OUT_OF_BOUNDS = "endpoint.promotion.timeout_out_of_bounds"
@@ -1840,8 +2036,9 @@ class PromotionApiStepReceiveIntegrationTest {
                 "\$\$ BEGIN IF NEW.event = '$ACCEPTED' THEN RAISE EXCEPTION 'the audit store refuses'; END IF; " +
                 "RETURN NEW; END \$\$"
 
-        /** The API family's content tables: the route, its versions, and the key bindings. */
-        private val CONTENT_TABLES = listOf("published_endpoints", "published_endpoint_versions", "endpoint_key_bindings")
+        /** The API family's content tables: the route, its versions, the key bindings, and the staging table. */
+        private val CONTENT_TABLES =
+            listOf("published_endpoints", "published_endpoint_versions", "endpoint_key_bindings", "promotion_staged_version")
 
         private val database = SharedE2e.scratchDatabase("promotion_api_step_receive")
         private val jdbc = LakeReferenceIndexE2eTest.ScratchJdbc(database.jdbcUrl, database.username, database.password)

@@ -146,7 +146,7 @@ class PromotionPressDeadlineTest {
         withClue("the control completes the order: every step planned and emitted, the run minted") {
             control.refused shouldBe null
             control.planReady.single() shouldBe
-                "event=pipeline.promotion.plan_ready run_id=run-1 target=https://uat.example workspace=acme steps=$COUNT releases=$COUNT"
+                "event=pipeline.promotion.plan_ready operation_id=${UUID(0, 1)} target=https://uat.example workspace=acme steps=$COUNT releases=$COUNT"
             val planned = checkNotNull(control.run).plan.steps
             planned.map { it.objects.single().name } shouldBe names
             control.run.state shouldBe PromotionRun.STATE_STOPPED
@@ -349,12 +349,27 @@ class PromotionPressDeadlineTest {
         world(count = 0)
         every { client.inventory("acme") } returns
             PromotionWire.Inventory(
-                "uat",
-                false,
-                "acme",
-                promotionSteps = 2,
-                storedReleases =
-                    PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), endpoints = emptyList()),
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = "acme",
+                families =
+                    linkedMapOf(
+                        "template" to PromotionWire.FamilyInventory(),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to PromotionWire.FamilyInventory(),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                        "api_endpoint" to
+                            PromotionWire.FamilyInventory(
+                                capabilities =
+                                    mapOf(
+                                        "methods" to listOf("GET", "POST", "PUT", "PATCH", "DELETE"),
+                                        "exact_pin" to true,
+                                        "request_body_modes" to listOf("json"),
+                                    ),
+                            ),
+                    ),
             )
         val paths = (0 until COUNT).map { "/acme/v1/r_%05d".format(it) }
         val rows = paths.map { StoredEndpointReleaseRow(it, "GET", false, 1, "h-$it", StoredReleaseRow.POINTER_RELEASE, 1) }
@@ -383,7 +398,7 @@ class PromotionPressDeadlineTest {
                 )
             GraphSnapshot(1, listOf("n0"), listOf(root), emptyList(), emptyList(), true, true, emptyList(), Instant.EPOCH, "x")
         }
-        every { payloads.entryOf(workspace, FamilyKey.API_ENDPOINT, any()) } throws
+        every { payloads.stepEntryOf(workspace, FamilyKey.API_ENDPOINT, any(), any()) } throws
             PromotionFamilies.notFound(FamilyKey.API_ENDPOINT, "gone")
         return paths
     }
@@ -506,7 +521,7 @@ class PromotionPressDeadlineTest {
                 payloads = payloads,
                 clock = clock,
                 planningObserver = progress,
-                runIds = { "run-${++minted}" },
+                runIds = { UUID(0, (++minted).toLong()).toString() },
             )
         pushes = 0
         val logger = LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
@@ -553,11 +568,19 @@ class PromotionPressDeadlineTest {
         every { client.invalidate("acme") } returns Unit
         every { client.inventory("acme") } returns
             PromotionWire.Inventory(
-                "uat",
-                false,
-                "acme",
-                promotionSteps = 1,
-                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = "acme",
+                families =
+                    linkedMapOf(
+                        "template" to PromotionWire.FamilyInventory(),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to PromotionWire.FamilyInventory(),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                        "api_endpoint" to PromotionWire.FamilyInventory(),
+                    ),
             )
         every { templates.findStoredReleases(workspace, any()) } returns emptyList()
         every { sets.findStoredReleases(workspace, any()) } returns emptyList()
@@ -581,8 +604,10 @@ class PromotionPressDeadlineTest {
                 )
             }
         every { walk.snapshot(any(), actor, any()) } answers { snapshots.getValue(firstArg<ReleaseNodeIdentity>().entityId) }
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } throws PromotionFamilies.notFound(FamilyKey.PIPELINE, "gone")
-        every { client.push(any()) } answers {
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } throws
+            PromotionFamilies.notFound(FamilyKey.PIPELINE, "gone")
+        PromotionFamilies.ALL.forEach { fam -> every { payloads.readDefinition(workspace, fam, any(), any()) } returns null }
+        every { client.push(any(), any()) } answers {
             pushes++
             throw AssertionError("a push was made")
         }

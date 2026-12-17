@@ -49,7 +49,8 @@ class PromotionSetsRenderTest {
     @Test
     fun `the parameter-set table renders inside the same role guard as the pipelines table`() {
         val promoter = render { promotionModel() }
-        promoter shouldContain "name=\"parameter_set\""
+        promoter shouldContain "name=\"selection\""
+        promoter shouldContain "data-promotion-family=\"parameter_set\""
         promoter shouldContain "acme/sales/region_filters"
 
         // The sets table is inside the form: a reader's main never carries an input and the
@@ -60,7 +61,7 @@ class PromotionSetsRenderTest {
                 withRoles(canPromote = false, canAdminWorkspace = false, isSuperAdmin = false, roleLabel = "author")
             }
         val authorMain = author.substringAfter("<main").substringBefore("</main>")
-        authorMain shouldNotContain "name=\"parameter_set\""
+        authorMain shouldNotContain "name=\"selection\""
         authorMain shouldNotContain "<form"
         authorMain shouldContain "acme/sales/region_filters"
 
@@ -72,13 +73,14 @@ class PromotionSetsRenderTest {
         } shouldNotContain "Parameter sets</h2>"
     }
 
-    // ------------------------------------------------------------------ #523 §F
+    // ------------------------------------------------------------------ #523 §F / #1291 descriptor-driven sections
 
     @Test
-    fun `five tables - the template rows render for a promoter in the form and read-only for an author`() {
+    fun `registered family sections - template rows render for a promoter in the form and read-only for an author`() {
         val promoter = render { promotionModel(templates = TEMPLATE_CANDIDATES) }
-        promoter shouldContain "name=\"template\""
-        promoter shouldContain "data-promotion-templates=\"send\""
+        promoter shouldContain "name=\"selection\""
+        promoter shouldContain "data-promotion-family=\"template\""
+        promoter shouldContain "data-promotion-mode=\"send\""
         promoter shouldContain "acme/sql/daily_rollup"
 
         val author =
@@ -88,7 +90,8 @@ class PromotionSetsRenderTest {
             }
         val authorMain = author.substringAfter("<main").substringBefore("</main>")
         authorMain shouldNotContain "<form"
-        authorMain shouldContain "data-promotion-plan-templates=\"read-only\""
+        authorMain shouldContain "data-promotion-plan=\"read-only\""
+        authorMain shouldContain "data-promotion-family=\"template\""
         authorMain shouldContain "acme/sql/daily_rollup"
     }
 
@@ -103,7 +106,7 @@ class PromotionSetsRenderTest {
                 promotionModel(sets = emptyList(), pipelines = emptyList(), templates = TEMPLATE_CANDIDATES)
                 withRoles(canPromote = false, canAdminWorkspace = false, isSuperAdmin = false, roleLabel = "author")
             }
-        author shouldContain "data-promotion-plan-templates=\"read-only\""
+        author shouldContain "data-promotion-plan=\"read-only\""
         author shouldNotContain "Nothing to promote"
     }
 
@@ -124,10 +127,8 @@ class PromotionSetsRenderTest {
     }
 
     @Test
-    fun `the API line shows with rows and with an empty level-1 listing`() {
-        render { promotionModel() } shouldContain API_NOTE
+    fun `an empty listing shows nothing to promote`() {
         val empty = render { promotionModel(sets = emptyList(), pipelines = emptyList()) }
-        empty shouldContain API_NOTE
         empty shouldContain "Nothing in this workspace is newer than what the target stores."
     }
 
@@ -140,12 +141,11 @@ class PromotionSetsRenderTest {
         stopped shouldContain """data-promotion-step="not-attempted""""
         stopped shouldContain "unknown: the target may or may not have saved it; press Promote again"
         stopped shouldContain "if this step is unknown again and still listed, it takes longer than this server waits"
-        stopped shouldContain "still serves version 2; switch on the target when ready"
         stopped shouldContain "data-promotion-object"
 
         val paused = render { promotionModel(result = result(PAUSED)) }
         paused shouldContain """data-state="paused""""
-        paused shouldContain "step(s) remain: press Promote again."
+        paused shouldContain "step(s) remain: resume the operation below."
 
         val refused =
             render {
@@ -373,124 +373,93 @@ class PromotionSetsRenderTest {
             "details" to linkedMapOf("datasource" to datasource, "table" to table, "state" to state, "node_id" to "read"),
         )
 
-    // ------------------------------------------------------------------ level 2: the APIs
+    // ------------------------------------------------------------------ #1291 A4: APIs render staged with zero key sentences
 
     @Test
-    fun `six tables at level 2 - the API rows for a promoter in the form, method and path apart, and read-only for an author`() {
-        val promoter = render { promotionModel(endpoints = API_CANDIDATES, level = 2) }
-        promoter shouldContain "data-promotion-endpoints=\"send\""
-        promoter shouldContain "name=\"endpoint\" value=\"/acme/v1/orders\""
+    fun `API rows render for a promoter in the uniform selection form and read-only for an author`() {
+        val promoter = render { promotionModel(endpoints = API_CANDIDATES) }
+        promoter shouldContain "data-promotion-family=\"api_endpoint\""
+        promoter shouldContain "name=\"selection\" value=\"api_endpoint|/acme/v1/orders\""
         promoter shouldContain "<code data-promotion-api-method>GET</code>"
         promoter shouldContain "data-promotion-api-path>/acme/v1/orders</span>"
 
         val author =
             render {
-                promotionModel(endpoints = API_CANDIDATES, level = 2)
+                promotionModel(endpoints = API_CANDIDATES)
                 withRoles(canPromote = false, canAdminWorkspace = false, isSuperAdmin = false, roleLabel = "author")
             }
         val authorMain = author.substringAfter("<main").substringBefore("</main>")
         authorMain shouldNotContain "<form"
-        authorMain shouldContain "data-promotion-plan-endpoints=\"read-only\""
+        authorMain shouldContain "data-promotion-plan=\"read-only\""
+        authorMain shouldContain "data-promotion-family=\"api_endpoint\""
     }
 
     @Test
     fun `a workspace whose only candidate is an API - the form for a promoter, the table for an author, no empty state`() {
-        val promoter = render { promotionModel(sets = emptyList(), pipelines = emptyList(), endpoints = API_CANDIDATES, level = 2) }
+        val promoter = render { promotionModel(sets = emptyList(), pipelines = emptyList(), endpoints = API_CANDIDATES) }
         promoter shouldContain "<form"
         promoter shouldNotContain "Nothing to promote"
         val author =
             render {
-                promotionModel(sets = emptyList(), pipelines = emptyList(), endpoints = API_CANDIDATES, level = 2)
+                promotionModel(sets = emptyList(), pipelines = emptyList(), endpoints = API_CANDIDATES)
                 withRoles(canPromote = false, canAdminWorkspace = false, isSuperAdmin = false, roleLabel = "author")
             }
-        author shouldContain "data-promotion-plan-endpoints=\"read-only\""
+        author shouldContain "data-promotion-plan=\"read-only\""
         author shouldNotContain "Nothing to promote"
     }
 
     @Test
-    fun `two plans that differ in the level alone - level 1 has the line and no APIs table, level 2 has neither`() {
-        val one = render { promotionModel(sets = emptyList(), pipelines = emptyList(), level = 1) }
-        val two = render { promotionModel(sets = emptyList(), pipelines = emptyList(), level = 2) }
-        one shouldContain API_NOTE
-        one shouldNotContain "data-promotion-endpoints"
-        two shouldNotContain API_NOTE
-        two shouldNotContain "data-promotion-endpoints"
-        withClue("the line and the table never show together") {
-            render { promotionModel(endpoints = API_CANDIDATES, level = 2) } shouldNotContain API_NOTE
-            render { promotionModel(endpoints = API_CANDIDATES, level = 1) } shouldNotContain "data-promotion-endpoints"
-        }
-    }
-
-    @Test
-    fun `a created API shows exactly one key sentence, the whole text of its element, one per row of the table`() {
-        val cases =
-            listOf(
-                Triple("/acme/v1/orders", 1 to 1, "callable" to "1 key there can call this API now"),
-                Triple("/acme/v1/orders", 3 to 2, "callable" to "3 keys there can call this API now"),
-                Triple("/acme/v1/{region}", 1 to 1, "callable" to "1 key there can call at least one of its paths now"),
-                Triple("/acme/v1/{region}", 3 to 1, "callable" to "3 keys there can call at least one of its paths now"),
-                Triple("/acme/v1/orders", 0 to 0, "unbound" to PromotionApiObject.UNBOUND),
-                Triple("/acme/v1/orders", 0 to 2, "no-live-key" to PromotionApiObject.NO_LIVE_KEY),
-            )
+    fun `a staged API result shows staged visibility and never renders key counts or callability sentences`() {
+        val cases = listOf("/acme/v1/orders", "/acme/v1/{region}", "POST /acme/v1/writes")
         assertSoftly {
-            cases.forEach { (path, numbers, expected) ->
-                val rendered = render { promotionModel(result = apiResult(listOf(created(path, path, numbers)))) }
-                val elements = KEY_SENTENCE.findAll(rendered).map { it.groupValues[1] to it.groupValues[2] }.toList()
-                withClue("$path $numbers") { elements shouldBe listOf(expected) }
+            cases.forEach { route ->
+                val rendered = render { promotionModel(result = apiResult(listOf(stagedApi(route)))) }
+                rendered shouldContain """data-promotion-visibility="staged""""
+                rendered shouldNotContain "data-promotion-api-keys"
+                rendered shouldNotContain "can call this API now"
+                rendered shouldNotContain "can call at least one of its paths now"
                 rendered shouldNotContain KEY_FIRST
             }
         }
     }
 
     /**
-     * THE RUNNER'S OWN TREE, not typed by hand: [PromotionRunner] over a one-API plan whose push answers a created GET
-     * route with 3 and 1, its `asTree()` handed to the page's builder as a press hands it.
+     * THE RUNNER'S OWN TREE: [PromotionRunner] over a one-API plan whose push answers an envelope v1 staged receipt,
+     * its `asTree()` handed to [PromotionResultView.of].
      */
     @Test
-    fun `the runner's own tree of a created GET route - GET, the path, each version added, created and the sentence in its element`() {
+    fun `the runner's own tree of a staged GET route - GET, the path, each version staged, zero key sentences`() {
         val path = "/acme/v1/orders"
         val releases = listOf(1, 2).map { PlannedRelease(path, it, "h-$it", path, emptyList()) }
         val plan = PromotionPlan(listOf(PlannedStep(FamilyKey.API_ENDPOINT, listOf(PlannedObject(path, path)), releases)))
-        val answer = PipelineJson.objectMapper().readValue(RUNNER_ANSWER, PromotionWire.Applied::class.java)
+        val receipt = PipelineJson.objectMapper().readValue(RUNNER_RECEIPT, PromotionWire.StepReceipt::class.java)
         val run =
-            PromotionRunner().run(plan, "run-1", Deadline.after(Duration.ofSeconds(45))) { PromotionTargetClient.Pushed.Applied(answer) }
+            PromotionRunner().run(plan, "run-1", Deadline.after(Duration.ofSeconds(45))) { _, _ ->
+                PromotionTargetClient.Pushed.Applied(receipt)
+            }
         val rendered = render { promotionModel(result = PromotionResultView.of(PromotionRunFlash.Content.Run(run.asTree()))) }
         val element = OBJECT_ELEMENT.findAll(rendered).single().groupValues[1]
         val text = SPACES.replace(TAG.replace(element, " "), " ").trim()
         assertSoftly {
             withClue("the element's text, each tag a space: $element") {
-                text shouldBe "GET $path created v 1 added v 2 added 3 keys there can call this API now"
-            }
-            withClue("the sentence, whole, in that element") {
-                KEY_SENTENCE.findAll(element).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe
-                    listOf("callable" to "3 keys there can call this API now")
+                text shouldBe "GET $path created v 1 added staged v 2 added staged"
             }
             ROUTE.findAll(element).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe listOf("GET" to path)
+            rendered shouldNotContain "data-promotion-api-keys"
             rendered shouldNotContain KEY_FIRST
         }
     }
 
     @Test
-    fun `a created POST route at 0 and 0 shows the unbound sentence, an existing API shows R6 and no key element`() {
-        val post = render { promotionModel(result = apiResult(listOf(created("POST /acme/v1/writes", "POST /acme/v1/writes", 0 to 0)))) }
-        KEY_SENTENCE.findAll(post).map { it.groupValues[1] }.toList() shouldBe listOf("unbound")
-        post shouldContain "<code data-promotion-api-method>POST</code>"
-        val existing = render { promotionModel(result = apiResult(listOf(existed("/acme/v1/orders")))) }
-        existing shouldNotContain "data-promotion-api-keys"
-        existing shouldContain "still serves version 1; switch on the target when ready"
-        post shouldNotContain KEY_FIRST
-        existing shouldNotContain KEY_FIRST
-    }
-
-    @Test
-    fun `the held order is kept - a created GET of b then a created POST of a, each method and path in its own element`() {
+    fun `the held order is kept - a staged GET of b then a staged POST of a, each method and path in its own element`() {
         val rendered =
             render {
-                val held = listOf(created("/b/v1/x", "/b/v1/x", 0 to 0), created("POST /a/v1/x", "POST /a/v1/x", 0 to 0))
+                val held = listOf(stagedApi("/b/v1/x"), stagedApi("POST /a/v1/x"))
                 promotionModel(result = apiResult(held))
             }
         val shown = ROUTE.findAll(rendered).map { it.groupValues[1] to it.groupValues[2] }.toList()
         shown shouldBe listOf("GET" to "/b/v1/x", "POST" to "/a/v1/x")
+        rendered shouldNotContain "data-promotion-api-keys"
         rendered shouldNotContain KEY_FIRST
     }
 
@@ -519,7 +488,7 @@ class PromotionSetsRenderTest {
                         ),
                     ),
             )
-        val api = mapOf("family" to "api_endpoint", "objects" to listOf(created("/acme/v1/orders", "/acme/v1/orders", 1 to 1)))
+        val api = mapOf("family" to "api_endpoint", "objects" to listOf(stagedApi("/acme/v1/orders")))
 
         fun page(applied: List<Map<String, Any?>>) =
             render {
@@ -583,7 +552,7 @@ class PromotionSetsRenderTest {
     @Test
     fun `an API path holding a tag, an ampersand and a quote is escaped`() {
         val path = "/acme/v1/<b>&\"q"
-        val rendered = render { promotionModel(result = apiResult(listOf(created(path, path, 1 to 1)))) }
+        val rendered = render { promotionModel(result = apiResult(listOf(stagedApi(path)))) }
         rendered shouldContain "/acme/v1/&lt;b&gt;&amp;&quot;q"
         rendered shouldNotContain "/acme/v1/<b>"
         rendered shouldNotContain KEY_FIRST
@@ -606,32 +575,14 @@ class PromotionSetsRenderTest {
             ),
         )
 
-    /** A created API's object row, as the run tree holds it: the route key, both numbers. */
-    private fun created(
-        id: String,
-        name: String,
-        numbers: Pair<Int, Int>,
-    ): Map<String, Any?> =
+    /** A staged API object row in envelope v1 run tree shape (no key counts or serving_version). */
+    private fun stagedApi(routeKey: String): Map<String, Any?> =
         mapOf(
-            "id" to id,
-            "name" to name,
+            "id" to routeKey,
+            "name" to routeKey,
             "versions" to listOf(1),
             "object_created" to true,
-            "serving_version" to 1,
-            "outcomes" to listOf(mapOf("version" to 1, "outcome" to "added")),
-            "callable_keys" to numbers.first,
-            "bound_nodes" to numbers.second,
-        )
-
-    /** An existing API's object row: no number. */
-    private fun existed(id: String): Map<String, Any?> =
-        mapOf(
-            "id" to id,
-            "name" to id,
-            "versions" to listOf(2),
-            "object_created" to false,
-            "serving_version" to 1,
-            "outcomes" to listOf(mapOf("version" to 2, "outcome" to "added")),
+            "outcomes" to listOf(mapOf("version" to 1, "result" to "added", "visibility" to "staged")),
         )
 
     // ------------------------------------------------------------------ harness
@@ -750,13 +701,17 @@ class PromotionSetsRenderTest {
         const val KEY_FIRST = "binds a key first"
         val SPACES = Regex("\\s+")
 
-        /** A created GET route's answer, as a receiver writes it: one row, releases 1 and 2, 3 keys at 1 node. */
-        const val RUNNER_ANSWER =
-            """{"workspace":"acme","source_env":"dev","templates":0,"pipelines":0,"endpoints":2,"parameter_sets":0,""" +
-                """"visualizations":0,"dashboards":0,"lake_warnings":{"compared":true,"total":0,"rows":[]},""" +
-                """"objects":[{"family":"api_endpoint","id":"/acme/v1/orders","object_created":true,"serving_version":2,""" +
-                """"outcomes":[{"version":1,"outcome":"added"},{"version":2,"outcome":"added"}]}],""" +
-                """"callable_keys":3,"bound_nodes":1}"""
+        /** An envelope v1 staged GET route receipt: one row, releases 1 and 2 staged, zero key counts. */
+        const val RUNNER_RECEIPT =
+            """{"envelope_version":1,"operation_id":"00000000-0000-4000-8000-000000000001","step_id":1,""" +
+                """"plan_sha256":"0000000000000000000000000000000000000000000000000000000000000000",""" +
+                """"payload_sha256":"0000000000000000000000000000000000000000000000000000000000000000",""" +
+                """"workspace":"acme","family":"api_endpoint","format_version":1,""" +
+                """"objects":[{"identity":["/acme/v1/orders","GET"],"object_created":true,""" +
+                """"outcomes":[{"version":1,"body_hash":"h-1","result":"added","visibility":"staged"},""" +
+                """{"version":2,"body_hash":"h-2","result":"added","visibility":"staged"}],"metadata":{}}],""" +
+                """"counts":{"objects":1,"added":2,"unchanged":0,"staged":2},""" +
+                """"lake_warnings":{"compared":true,"total":0,"rows":[]}}"""
 
         /** One shown route: the method element and the path element that follows it. */
         val ROUTE =
@@ -769,20 +724,50 @@ class PromotionSetsRenderTest {
             templates: List<PromotionService.Candidate> = emptyList(),
             endpoints: List<PromotionService.Candidate> = emptyList(),
             level: Int = 1,
-        ) = PromotionService.Plan(
-            targetBaseUrl = "https://prod.example",
-            targetDeployment = "prod",
-            targetAuthoringEnabled = false,
-            targetPromotionSteps = level,
-            workspace = "acme",
-            promotable = pipelines,
-            promotableParameterSets = sets,
-            promotableVisualizations = emptyList(),
-            promotableDashboards = emptyList(),
-            examined = 4,
-            promotableTemplates = templates,
-            promotableEndpoints = endpoints,
-        )
+        ): PromotionService.Plan {
+            val sections =
+                listOf(
+                    PromotionService.FamilySection(
+                        "template",
+                        "Template",
+                        "Templates",
+                        templates.map { it.copy(selectionToken = "template|${it.name}") },
+                    ),
+                    PromotionService.FamilySection(
+                        "parameter_set",
+                        "Parameter set",
+                        "Parameter sets",
+                        sets.map { it.copy(selectionToken = "parameter_set|${it.name}") },
+                    ),
+                    PromotionService.FamilySection(
+                        "pipeline",
+                        "Pipeline",
+                        "Pipelines",
+                        pipelines.map { it.copy(selectionToken = "pipeline|${it.name}") },
+                    ),
+                    PromotionService.FamilySection(
+                        "api_endpoint",
+                        "API",
+                        "APIs",
+                        endpoints.map { it.copy(selectionToken = "api_endpoint|${it.name}") },
+                    ),
+                )
+            return PromotionService.Plan(
+                targetBaseUrl = "https://prod.example",
+                targetDeployment = "prod",
+                targetAuthoringEnabled = false,
+                targetEnvelopeVersion = level,
+                workspace = "acme",
+                promotable = pipelines,
+                promotableParameterSets = sets,
+                promotableVisualizations = emptyList(),
+                promotableDashboards = emptyList(),
+                examined = 4,
+                promotableTemplates = templates,
+                promotableEndpoints = endpoints,
+                familySections = sections,
+            )
+        }
 
         /** level 2 — one promotable GET API row: its route key is its name. */
         val API_CANDIDATES =

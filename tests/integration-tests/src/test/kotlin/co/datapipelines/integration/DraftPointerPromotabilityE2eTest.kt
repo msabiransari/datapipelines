@@ -37,11 +37,11 @@ private enum class Family(
     val segment: String,
     val wireField: String,
 ) {
-    TEMPLATES("templates", "templates"),
-    PIPELINES("pipelines", "pipelines"),
-    PARAMETER_SETS("parameter-sets", "parameter_sets"),
-    VISUALIZATIONS("visualizations", "visualizations"),
-    DASHBOARDS("dashboards", "dashboards"),
+    TEMPLATES("templates", "template"),
+    PIPELINES("pipelines", "pipeline"),
+    PARAMETER_SETS("parameter-sets", "parameter_set"),
+    VISUALIZATIONS("visualizations", "visualization"),
+    DASHBOARDS("dashboards", "dashboard"),
 }
 
 /**
@@ -417,8 +417,12 @@ class DraftPointerPromotabilityE2eTest {
         family: Family,
         name: String,
     ): List<Int> {
-        val rows: List<Map<String, Any?>> = wire.jsonPath().get("data.${family.wireField}") ?: emptyList()
-        return rows.filter { it["name"] == name }.map { (it["current_version"] as Number).toInt() }
+        val rows: List<Map<String, Any?>> =
+            wire.jsonPath().get("data.families.${family.wireField}.stored_releases") ?: emptyList()
+        return rows
+            .filter { it["name"] == name && it["pointer_state"] == "released" && it["current_version"] != null }
+            .map { (it["current_version"] as Number).toInt() }
+            .distinct()
     }
 
     private fun writeEvidence(

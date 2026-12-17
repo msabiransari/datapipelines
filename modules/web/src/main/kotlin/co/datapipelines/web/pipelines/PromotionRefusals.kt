@@ -25,7 +25,7 @@ object PromotionRefusals {
             mapOf("authoring_enabled" to true),
         )
 
-    /** R4.1 — the target reports fewer promotion steps than the selection needs: the upgrade sentence. */
+    /** R4.1 — the target reports fewer promotion steps or an unsupported envelope version. */
     fun stepsUnsupported(
         required: Int,
         reported: Int?,
@@ -34,6 +34,17 @@ object PromotionRefusals {
             PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED,
             PromotionMessages.UPGRADE,
             linkedMapOf("required" to required, "reported" to reported),
+        )
+
+    /** Target does not advertise [family], a common format version, or required capability. */
+    fun familyUnsupported(
+        family: String,
+        detail: String = "The promotion target does not support family '$family' or its required format/capabilities.",
+    ): ApiException =
+        ApiException(
+            PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED,
+            detail,
+            linkedMapOf("family" to family),
         )
 
     /** R4.3 — a limit of R11, ALONE: the limit and its configured value, the three ways on, no offenders. */
