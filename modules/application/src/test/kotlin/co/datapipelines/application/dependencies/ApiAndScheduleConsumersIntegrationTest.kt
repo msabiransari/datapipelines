@@ -92,7 +92,7 @@ class ApiAndScheduleConsumersIntegrationTest {
                 ),
             )
         apiConsumers = EndpointVersionPipelineConsumers(incoming)
-        scheduleConsumers = SchedulePipelineConsumers(incoming, jdbc)
+        scheduleConsumers = SchedulePipelineConsumers(incoming, jdbc, SCHEDULE_SHAPE)
         service =
             PipelineService(
                 pipelines = pipelines,
@@ -337,6 +337,33 @@ class ApiAndScheduleConsumersIntegrationTest {
         schedule("other", target = TARGET_PREFIX + "a39/someone_else")
 
         scheduleConsumers.anyVersionPins(workspaceId, pipelineName).shouldBeEmpty()
+    }
+
+    @Test
+    fun `#1291 - the workspace read answers every pipeline's pins exactly as the one-pipeline read does`() {
+        val second = "a39/second"
+        jdbc.update(
+            "INSERT INTO pipelines (id, name, display_name, owner_id, workspace_id) VALUES (:id, :name, 'P', :owner, :ws)",
+            mapOf("id" to UUID.randomUUID(), "name" to second, "owner" to userId, "ws" to workspaceId),
+        )
+        schedule("z_pinned", schema = 2, version = "1")
+        schedule("a_follows_current")
+        schedule("paused", schema = 2, version = "2", enabled = false)
+        schedule("blocked", schema = 2, version = "2", blocked = true)
+        schedule("malformed", schema = 2, version = "2.5")
+        schedule("past_int", schema = 2, version = "2147483648")
+        schedule("deleted", schema = 2, version = "1", deleted = true)
+        schedule("no_current", target = TARGET_PREFIX + second)
+        schedule("unstored", target = TARGET_PREFIX + "a39/unstored", schema = 2, version = "3")
+        schedule("not_a_pipeline", target = "report:" + pipelineName, schema = 2, version = "1")
+
+        val all = scheduleConsumers.workspaceVersionPins(workspaceId)
+
+        all.keys shouldContainExactlyInAnyOrder listOf(pipelineName, second, "a39/unstored")
+        all.forEach { (name, pins) -> withClue(name) { pins shouldBe scheduleConsumers.anyVersionPins(workspaceId, name) } }
+        all.getValue(pipelineName).map { it.name to it.pipelineVersion } shouldContainExactly
+            listOf("a_follows_current" to 2, "blocked" to 2, "malformed" to null, "past_int" to null, "paused" to 2, "z_pinned" to 1)
+        scheduleConsumers.workspaceVersionPins(UUID.randomUUID()) shouldBe emptyMap()
     }
 
     // ------------------------------------------------------------------ fixtures

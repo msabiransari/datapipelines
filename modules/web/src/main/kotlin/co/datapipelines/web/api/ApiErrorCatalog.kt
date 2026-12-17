@@ -849,6 +849,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // request, and no state of the target would make it valid.
         PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_RECEIPT_CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED to HttpStatus.BAD_REQUEST,
         PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to HttpStatus.CONFLICT,

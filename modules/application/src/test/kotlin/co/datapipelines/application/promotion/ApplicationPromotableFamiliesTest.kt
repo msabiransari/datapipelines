@@ -70,7 +70,7 @@ class ApplicationPromotableFamiliesTest {
     }
 
     @Test
-    fun `template family preserves implements sidecar outside legacy hash and rejects unknown fields and bad formats`() {
+    fun `template family omits and rejects implements on promotion codec while preserving legacy hash and rejecting unknown fields`() {
         val family = TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
         val hash = "a".repeat(64)
         every {
@@ -99,9 +99,10 @@ class ApplicationPromotableFamiliesTest {
             )
 
         val encoded = family.encode(def, 1)
+        String(encoded, Charsets.UTF_8).contains("implements") shouldBe false
         val decoded = family.decode(encoded, 1)
         decoded.template.id shouldBe "acme/report"
-        decoded.template.implements shouldContainExactly listOf("fact-1")
+        decoded.template.implements shouldBe null
         family.digest(decoded, 1) shouldBe hash
 
         // Unsupported format version fails
@@ -110,6 +111,12 @@ class ApplicationPromotableFamiliesTest {
         shouldThrow<IllegalArgumentException> {
             family.decode(encoded, 1, CodecLimits(maxBytes = 8))
         }.message shouldContain "exceeds codec limit"
+        // Template implements is rejected on the promotion codec (#1291 A4 / §8)
+        val withImplements =
+            """{"id":"x","engine":"freemarker","type":"sql","body":"select 1","version":1,"body_hash":"$hash","implements":["fact-1"]}"""
+        shouldThrow<IllegalArgumentException> {
+            family.decode(withImplements.toByteArray(), 1)
+        }.message shouldContain "undeclared payload fields"
         // Undeclared field fails
         val rogue = """{"id":"x","engine":"freemarker","type":"sql","body":"select 1","version":1,"body_hash":"$hash","rogue":true}"""
         shouldThrow<IllegalArgumentException> {

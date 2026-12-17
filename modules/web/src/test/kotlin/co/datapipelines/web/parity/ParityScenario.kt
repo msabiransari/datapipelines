@@ -2,9 +2,11 @@ package co.datapipelines.web.parity
 
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
+import co.datapipelines.application.promotion.PromotionCanonicalJson
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.parity.ParityScene.Companion.ROOT
 import co.datapipelines.web.pipelines.PromotionInventoryService
+import co.datapipelines.web.pipelines.PromotionWireParser
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -46,6 +48,7 @@ internal class ParityScenario(
         record("listing_after", listing())
         val steps = scene.target.steps.map { it.deepCopy<ObjectNode>() }
         record("stored", stored())
+        record("exact_replayed_steps", steps.map(::pushedExact))
         record("replayed_steps", steps.map(::pushed))
         record("stored_after_replay_equal", stored() == document["stored"])
         refusedSteps(steps)
@@ -74,44 +77,122 @@ internal class ParityScenario(
 
     /** Each family's own refusals over steps it has already taken: another hash, stored content that drifted, a taken name. */
     private fun refusedSteps(steps: List<ObjectNode>) {
-        for ((arm, table) in VERSION_TABLES) {
-            val step = steps.first { !it.path(arm).isEmpty }
-            record("refused_hash_mismatch_$arm", pushed(step.altered(arm) { it.put("body_hash", WRONG_HASH) }))
-
-            target.jdbc.update("UPDATE $table SET body_hash = '$WRONG_HASH' || '-' || body_hash", emptyMap<String, Any>())
-            record("refused_conflict_$arm", pushed(step))
-            target.jdbc.update(
-                "UPDATE $table SET body_hash = substr(body_hash, ${WRONG_HASH.length + 2})",
-                emptyMap<String, Any>(),
+        for ((family, table) in VERSION_TABLES) {
+            val step = steps.first { it.path("family").asText() == family }
+            record(
+                "refused_hash_mismatch_$family",
+                pushed(
+                    step.alteredEntries { entry ->
+                        entry.put("body_hash", WRONG_HASH)
+                        (entry["payload"] as? ObjectNode)?.put("body_hash", WRONG_HASH)
+                    },
+                ),
             )
-            if (arm in ID_ARMS) {
-                val other = UUID.nameUUIDFromBytes("other-$arm".toByteArray()).toString()
-                record("refused_taken_name_$arm", pushed(step.altered(arm) { it.put("id", other) }))
-                record("refused_rename_$arm", pushed(step.altered(arm) { it.put("name", "$ROOT/another") }))
+            recordConflictRefusal(family, table, step)
+            if (family in ID_FAMILIES) {
+                recordIdentityRefusals(family, step)
             }
         }
-        val route = steps.first { !it.path("endpoints").isEmpty }
+        val route = steps.first { it.path("family").asText() == "api_endpoint" }
         val body = EndpointVersionBody("$ROOT/orders", 1, TOO_LONG, "parity")
         val hash = target.bean<PublishedEndpointVersionRepository>().hashOf(body)
         val slow =
-            route.altered("endpoints") {
-                it.put("path", "/parity/v1/slow")
-                it.put("timeout_seconds", TOO_LONG)
-                it.put("body_hash", hash)
+            route.alteredEntries { entry ->
+                (entry["identity"] as ArrayNode).set(0, "/parity/v1/slow")
+                entry.put("body_hash", hash)
+                (entry["payload"] as? ObjectNode)?.apply {
+                    put("path", "/parity/v1/slow")
+                    put("timeout_seconds", TOO_LONG)
+                    put("body_hash", hash)
+                }
             }
-        record("refused_timeout_endpoints", pushed(slow))
+        record("refused_timeout_api_endpoint", pushed(slow))
     }
 
-    private fun ObjectNode.altered(
-        arm: String,
-        change: (ObjectNode) -> Unit,
-    ): ObjectNode = deepCopy().also { step -> (step[arm] as ArrayNode).forEach { change(it as ObjectNode) } }
+    private fun recordConflictRefusal(
+        family: String,
+        table: String,
+        step: ObjectNode,
+    ) {
+        val originalStagedHashes =
+            target.jdbc.query(
+                "SELECT canonical_identity, version, body_hash FROM promotion_staged_version WHERE family = :family",
+                mapOf("family" to family),
+            ) { rs, _ -> Triple(rs.getString("canonical_identity"), rs.getInt("version"), rs.getString("body_hash")) }
+        if (originalStagedHashes.isNotEmpty()) {
+            target.jdbc.update(
+                "UPDATE promotion_staged_version SET body_hash = '$WRONG_HASH' WHERE family = :family",
+                mapOf("family" to family),
+            )
+        }
+        target.jdbc.update("UPDATE $table SET body_hash = '$WRONG_HASH' || '-' || body_hash", emptyMap<String, Any>())
+        record("refused_conflict_$family", pushed(step))
+        target.jdbc.update(
+            "UPDATE $table SET body_hash = substr(body_hash, ${WRONG_HASH.length + 2})",
+            emptyMap<String, Any>(),
+        )
+        originalStagedHashes.forEach { (idKey, ver, origHash) ->
+            target.jdbc.update(
+                "UPDATE promotion_staged_version SET body_hash = :hash " +
+                    "WHERE family = :family AND canonical_identity = :idKey AND version = :ver",
+                mapOf("hash" to origHash, "family" to family, "idKey" to idKey, "ver" to ver),
+            )
+        }
+    }
 
+    private fun recordIdentityRefusals(
+        family: String,
+        step: ObjectNode,
+    ) {
+        val other = UUID.nameUUIDFromBytes("other-$family".toByteArray()).toString()
+        record(
+            "refused_taken_name_$family",
+            pushed(
+                step.alteredEntries { entry ->
+                    (entry["identity"] as ArrayNode).set(0, other)
+                    (entry["payload"] as? ObjectNode)?.put("id", other)
+                },
+            ),
+        )
+        record(
+            "refused_rename_$family",
+            pushed(
+                step.alteredEntries { entry ->
+                    (entry["payload"] as? ObjectNode)?.put("name", "$ROOT/another")
+                },
+            ),
+        )
+    }
+
+    private fun ObjectNode.alteredEntries(change: (ObjectNode) -> Unit): ObjectNode =
+        deepCopy().also { step -> (step["entries"] as ArrayNode).forEach { change(it as ObjectNode) } }
+
+    /** Exact-same operation_id + step_id + payload_sha256 replay: returns original receipt verbatim, zero new audits. */
+    private fun pushedExact(step: JsonNode): JsonNode =
+        answering {
+            scene.target.apply(step)
+        }
+
+    /** New-operation push with freshly recomputed plan_sha256 and payload_sha256. */
     private fun pushed(step: JsonNode): JsonNode =
         answering {
-            val fresh = (step.deepCopy<JsonNode>() as ObjectNode).put("run_id", UUID.randomUUID().toString())
-            ParityTarget.MAPPER.valueToTree(scene.target.apply(fresh))
+            val fresh = (step.deepCopy<JsonNode>() as ObjectNode)
+            fresh.put("operation_id", UUID.randomUUID().toString())
+            fresh.put("step_id", 1)
+            rehashEnvelope(fresh)
+            scene.target.apply(fresh)
         }
+
+    private fun rehashEnvelope(step: ObjectNode) {
+        val forPlan = step.deepCopy()
+        forPlan.remove("plan_sha256")
+        forPlan.remove("payload_sha256")
+        val planArr = PromotionWireParser.EXACT_STRICT_MAPPER.createArrayNode().add(forPlan)
+        step.put("plan_sha256", PromotionCanonicalJson.sha256Hex(planArr))
+        val forPayload = step.deepCopy()
+        forPayload.remove("payload_sha256")
+        step.put("payload_sha256", PromotionCanonicalJson.sha256Hex(forPayload))
+    }
 
     fun press(
         ticked: Ticked,
@@ -149,7 +230,7 @@ internal class ParityScenario(
         return linkedMapOf(
             "deployment" to plan.targetDeployment,
             "authoring" to plan.targetAuthoringEnabled,
-            "steps" to plan.targetPromotionSteps,
+            "envelope_version" to plan.targetEnvelopeVersion,
             "workspace" to plan.workspace,
             "examined" to plan.examined,
             "templates" to plan.promotableTemplates,
@@ -168,7 +249,7 @@ internal class ParityScenario(
                 .map(ParityTarget.MAPPER::readTree)
                 .associate { it["id"].asText() to it["name"].asText() }
         val tables =
-            (OBJECT_TABLES + VERSION_TABLES.values + "template_implements").associateWith { table ->
+            (OBJECT_TABLES + VERSION_TABLES.values + "template_implements" + "promotion_staged_version").associateWith { table ->
                 target
                     .rows("SELECT * FROM $table")
                     .map { row -> comparable(table, ParityTarget.MAPPER.readTree(names.entries.fold(row, ::named)) as ObjectNode) }
@@ -190,6 +271,7 @@ internal class ParityScenario(
     ): ObjectNode {
         row.remove(SERVER_CLOCK)
         if (table.startsWith("published_endpoint")) row.remove(listOf("id", "endpoint_id"))
+        if (table == "promotion_staged_version") row.remove(listOf("source_operation_id", "staged_at"))
         val released = row.path("released_at").asText(null)?.let { OffsetDateTime.parse(it).toInstant() } ?: return row
         val source = released == Instant.parse(ParityContent.RELEASED_AT)
         return row.put("released_at", if (source) ParityContent.RELEASED_AT else "<target clock>")
@@ -208,7 +290,12 @@ internal class ParityScenario(
     }
 
     private fun withoutRunIds(node: JsonNode): JsonNode {
-        (node as? ObjectNode)?.let { if (it.has("run_id")) it.put("run_id", "<run>") }
+        (node as? ObjectNode)?.let {
+            if (it.has("run_id")) it.put("run_id", "<run>")
+            if (it.has("operation_id")) it.put("operation_id", "<op>")
+            if (it.has("plan_sha256")) it.put("plan_sha256", "<plan_sha>")
+            if (it.has("payload_sha256")) it.put("payload_sha256", "<payload_sha>")
+        }
         (node as? ObjectNode)?.let { row -> SERVER_CLOCK.filter(row::has).forEach { row.put(it, "<clock>") } }
         node.forEach(::withoutRunIds)
         return node
@@ -225,19 +312,19 @@ internal class ParityScenario(
                 endpoints = listOf("/parity/v1/orders", "POST /parity/v1/orders"),
             )
 
-        /** The push body's arms with the version table each one fills. */
+        /** The push body's families with the version table each one fills. */
         private val VERSION_TABLES =
             linkedMapOf(
-                "templates" to "template_versions",
-                "parameter_sets" to "parameter_set_versions",
-                "pipelines" to "pipeline_versions",
-                "visualizations" to "visualization_versions",
-                "dashboards" to "dashboard_versions",
-                "endpoints" to "published_endpoint_versions",
+                "template" to "template_versions",
+                "parameter_set" to "parameter_set_versions",
+                "pipeline" to "pipeline_versions",
+                "visualization" to "visualization_versions",
+                "dashboard" to "dashboard_versions",
+                "api_endpoint" to "published_endpoint_versions",
             )
         private val OBJECT_TABLES =
             listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "published_endpoints")
-        private val ID_ARMS = setOf("parameter_sets", "pipelines", "visualizations", "dashboards")
+        private val ID_FAMILIES = setOf("parameter_set", "pipeline", "visualization", "dashboard")
         private val SERVER_CLOCK = listOf("created_at", "updated_at")
         private val WRONG_HASH = "f".repeat(64)
         private const val TOO_LONG = 100_000

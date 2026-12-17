@@ -50,6 +50,8 @@ class PipelinePurgePinGuardTest {
                 workspaceId: UUID,
                 pipelineName: String,
             ) = listOf(anySchedule)
+
+            override fun workspaceVersionPins(workspaceId: UUID) = error("a purge guard asks one pipeline")
         }
 
     private val guard = PipelinePurgePinGuard(pipelines, NoDashboards, endpointVersions, schedules)

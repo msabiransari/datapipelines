@@ -134,6 +134,8 @@ data class PromotableFamilyDescriptor(
     val notFoundErrorCode: String? = null,
     val checksNameHeld: Boolean = false,
     val checksPinNames: Boolean = false,
+    /** Registered transport capability constraints advertised in envelope v1 inventory (e.g. endpoint methods/body modes). */
+    val transportCapabilities: Map<String, Any> = emptyMap(),
 ) {
     init {
         require(rank >= 1) { "family $key rank must be positive, got $rank" }
@@ -240,6 +242,25 @@ interface PromotableFamily<T : Any> {
         definition: T,
     ): List<ExactPin>
 
+    /**
+     * Pure body-derived dependency references extracted from [definition] with zero repository or database calls
+     * (#1291 D1). Built-in families override this directly; extensions whose [pins] is already pure inherit this
+     * default projection without edits.
+     */
+    fun declaredPins(
+        scope: OwnerScope,
+        definition: T,
+    ): List<DeclaredPin> =
+        pins(scope, definition).map { pin ->
+            DeclaredPin(
+                family = pin.family,
+                lookupKey = pin.lookupKey,
+                version = pin.version,
+                directKey = null,
+                assertedBodyHash = pin.bodyHash.takeUnless { it == PromotionPinResolver.UNRESOLVED_HASH },
+            )
+        }
+
     /** Logical target-local requirements (datasources, lake tables, capabilities) resolved on target, never exported. */
     fun requirements(
         scope: OwnerScope,
@@ -260,6 +281,16 @@ interface PromotableFamily<T : Any> {
         scope: OwnerScope,
         definition: T,
     ): ActivationConstraints
+
+    /**
+     * Returns `true` only when [incoming] differs from [previous] solely in descriptor-allowed presentation fields
+     * (display label/description) with identical executable content, pins, scope, outputs, bindings and cache policy
+     * (#1291 A4 rule 2). Conservative default is `false`.
+     */
+    fun isPresentationOnlyChange(
+        previous: T,
+        incoming: T,
+    ): Boolean = false
 }
 
 /**
@@ -306,6 +337,11 @@ class LocalOnlyPromotableFamily(
         scope: OwnerScope,
         definition: Any,
     ): List<ExactPin> = refuse()
+
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: Any,
+    ): List<DeclaredPin> = refuse()
 
     override fun requirements(
         scope: OwnerScope,

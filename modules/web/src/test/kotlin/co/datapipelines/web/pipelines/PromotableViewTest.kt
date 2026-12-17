@@ -101,9 +101,9 @@ class PromotableViewTest {
         }
 
         against(emptyList()) shouldContainExactly listOf("acme/p")
-        against(listOf(stored("id-p", "acme/p", 2, "h2", pointer = PromotionWire.Pointer.NONE, current = null))) shouldContainExactly
+        against(listOf(stored("id-p", "acme/p", 2, "h2", pointer = PromotionWire.POINTER_NONE, current = null))) shouldContainExactly
             listOf("acme/p")
-        against(listOf(stored("id-p", "acme/p", 5, "h5", pointer = PromotionWire.Pointer.NONE, current = null))) shouldBe emptyList()
+        against(listOf(stored("id-p", "acme/p", 5, "h5", pointer = PromotionWire.POINTER_NONE, current = null))) shouldBe emptyList()
     }
 
     @Test
@@ -127,7 +127,7 @@ class PromotableViewTest {
                 visualizations = listOf(row("acme/viz/v", "id-v", 1, "hv")),
                 dashboards = listOf(row("acme/dash/d", "id-dd", 1, "hdd")),
             )
-        val view = PromotableView.of(projection, PromotionWire.Inventory("uat", false, "acme", promotionSteps = 1, storedReleases = EMPTY))
+        val view = PromotableView.of(projection, emptyInventory())
 
         view.pipelineLens.admits("acme/p") shouldBe true
         view.pipelineLens.admits("acme/draft") shouldBe false
@@ -145,7 +145,7 @@ class PromotableViewTest {
     fun `an empty workspace is a legal input - no row on any family and nothing examined`() {
         val projection = PromotionStoredReleases.Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
 
-        val view = PromotableView.of(projection, PromotionWire.Inventory("uat", false, "acme", promotionSteps = 1, storedReleases = EMPTY))
+        val view = PromotableView.of(projection, emptyInventory())
 
         PromotionFamilies.RANKED.forEach { family -> view.rows(family) shouldBe emptyList() }
         view.pipelineLens.admits("acme/p") shouldBe false
@@ -164,7 +164,7 @@ class PromotableViewTest {
                 storedApi("/acme/v1/equal", "GET", 2, current = 1),
             )
 
-        val rows = PromotableView.endpointRowsOf(source, apiInventory(target))
+        val rows = PromotableView.rowsOf(FamilyKey.API_ENDPOINT, source.map { it.asReleaseRow() }, apiInventory(target))
 
         rows.map { it.name } shouldContainExactly listOf("/acme/v1/newer")
         rows.single().targetVersion shouldBe 2
@@ -176,7 +176,7 @@ class PromotableViewTest {
         val source = listOf(api("/acme/v1/orders", "GET", 2), api("/acme/v1/orders", "POST", 2))
         val target = listOf(storedApi("/acme/v1/orders", "GET", 2))
 
-        val rows = PromotableView.endpointRowsOf(source, apiInventory(target))
+        val rows = PromotableView.rowsOf(FamilyKey.API_ENDPOINT, source.map { it.asReleaseRow() }, apiInventory(target))
 
         rows.map { it.name } shouldContainExactly listOf("POST /acme/v1/orders")
         rows.single().targetVersion shouldBe 0
@@ -184,12 +184,19 @@ class PromotableViewTest {
     }
 
     @Test
-    fun `an API against a level-1 inventory is no row although N is above 0`() {
+    fun `an API against an inventory without api_endpoint family is no row although N is above 0`() {
         val source = listOf(api("/acme/v1/orders", "GET", 4))
 
-        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = 1)) shouldBe emptyList()
-        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = null)) shouldBe emptyList()
-        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = 2)).map { it.name } shouldContainExactly
+        PromotableView.rowsOf(FamilyKey.API_ENDPOINT, source.map { it.asReleaseRow() }, emptyInventory(includeApi = false)) shouldBe
+            emptyList()
+        PromotableView
+            .rowsOf(
+                FamilyKey.API_ENDPOINT,
+                source.map {
+                    it.asReleaseRow()
+                },
+                apiInventory(emptyList()),
+            ).map { it.name } shouldContainExactly
             listOf("/acme/v1/orders")
     }
 
@@ -209,10 +216,10 @@ class PromotableViewTest {
         val targets: List<Triple<Int, String, Int?>?> =
             listOf(
                 null,
-                Triple(2, PromotionWire.Pointer.NONE, null),
-                Triple(2, PromotionWire.Pointer.RELEASE, 1),
-                Triple(5, PromotionWire.Pointer.NONE, null),
-                Triple(5, PromotionWire.Pointer.RELEASE, 2),
+                Triple(2, PromotionWire.POINTER_NONE, null),
+                Triple(2, PromotionWire.POINTER_RELEASED, 1),
+                Triple(5, PromotionWire.POINTER_NONE, null),
+                Triple(5, PromotionWire.POINTER_RELEASED, 2),
             )
         val answers = ArrayList<Int>()
         states.forEach { (pointer, current) ->
@@ -229,8 +236,11 @@ class PromotableViewTest {
                         )
                     val apiTarget = listOfNotNull(target?.let { (t, there, served) -> storedApi("/acme/v1/p", "GET", t, there, served) })
                     val asApi =
-                        PromotableView.endpointRowsOf(
-                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current)),
+                        PromotableView.rowsOf(
+                            FamilyKey.API_ENDPOINT,
+                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current))
+                                .filterNot { it.legacy }
+                                .map { it.asReleaseRow() },
                             apiInventory(apiTarget),
                         )
                     asApi.map { it.targetVersion to it.localVersion } shouldBe asPipeline.map { it.targetVersion to it.localVersion }
@@ -241,8 +251,18 @@ class PromotableViewTest {
         withClue("the grid holds both answers, listed and not listed: $answers") {
             answers.toSet() shouldBe setOf(0, 1)
         }
-        PromotableView.endpointRowsOf(listOf(api("/acme/v1/old", "GET", 3, legacy = true)), apiInventory(emptyList())) shouldBe
-            emptyList()
+        PromotableView
+            .of(
+                PromotionStoredReleases.Projection(
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    endpoints = listOf(api("/acme/v1/old", "GET", 3, legacy = true)),
+                ),
+                apiInventory(emptyList()),
+            ).endpoints shouldBe emptyList()
     }
 
     @Test
@@ -321,14 +341,27 @@ class PromotableViewTest {
         path: String,
         method: String,
         newest: Int,
-        pointer: String = PromotionWire.Pointer.RELEASE,
+        pointer: String = PromotionWire.POINTER_RELEASED,
         current: Int? = newest,
-    ) = PromotionWire.StoredEndpointRelease(path, method, newest, "h-$method-$path-$newest", pointer, current)
+    ) = PromotionWire.StoredRelease(
+        identity = listOf(path, method),
+        name = path,
+        version = newest,
+        bodyHash = "h-$method-$path-$newest",
+        formatVersion = 1,
+        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+        currentVersion = current,
+        pointerState = pointer,
+    )
 
-    private fun apiInventory(
-        rows: List<PromotionWire.StoredEndpointRelease>,
-        level: Int? = PromotionWire.API_PROMOTION_STEPS,
-    ) = PromotionWire.Inventory("uat", false, "acme", promotionSteps = level, storedReleases = EMPTY.copy(endpoints = rows))
+    private fun apiInventory(rows: List<PromotionWire.StoredRelease>) =
+        PromotionWire.Inventory(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            deployment = "uat",
+            authoringEnabled = false,
+            workspace = "acme",
+            families = emptyFamilies(includeApi = true) + ("api_endpoint" to PromotionWire.FamilyInventory(storedReleases = rows)),
+        )
 
     private fun row(
         name: String,
@@ -344,31 +377,51 @@ class PromotableViewTest {
         name: String,
         newest: Int,
         hash: String,
-        pointer: String = PromotionWire.Pointer.RELEASE,
+        pointer: String = PromotionWire.POINTER_RELEASED,
         current: Int? = newest,
-    ) = PromotionWire.StoredRelease(id, name, newest, hash, pointer, current)
+    ) = PromotionWire.StoredRelease(
+        identity = listOf(id),
+        name = name,
+        version = newest,
+        bodyHash = hash,
+        formatVersion = 1,
+        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+        currentVersion = current,
+        pointerState = pointer,
+    )
+
+    private fun emptyInventory(includeApi: Boolean = true) =
+        PromotionWire.Inventory(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            deployment = "uat",
+            authoringEnabled = false,
+            workspace = "acme",
+            families = emptyFamilies(includeApi),
+        )
+
+    private fun emptyFamilies(includeApi: Boolean = true): Map<String, PromotionWire.FamilyInventory> =
+        linkedMapOf<String, PromotionWire.FamilyInventory>(
+            "template" to PromotionWire.FamilyInventory(),
+            "parameter_set" to PromotionWire.FamilyInventory(),
+            "pipeline" to PromotionWire.FamilyInventory(),
+            "visualization" to PromotionWire.FamilyInventory(),
+            "dashboard" to PromotionWire.FamilyInventory(),
+        ).apply {
+            if (includeApi) put("api_endpoint", PromotionWire.FamilyInventory())
+        }
 
     private fun inventory(
         family: FamilyKey,
         rows: List<PromotionWire.StoredRelease>,
     ) = PromotionWire.Inventory(
-        "uat",
-        false,
-        "acme",
-        promotionSteps = 1,
-        storedReleases =
-            EMPTY.copy(
-                templates = if (family == FamilyKey.TEMPLATE) rows else emptyList(),
-                parameterSets = if (family == FamilyKey.PARAMETER_SET) rows else emptyList(),
-                pipelines = if (family == FamilyKey.PIPELINE) rows else emptyList(),
-                visualizations = if (family == FamilyKey.VISUALIZATION) rows else emptyList(),
-                dashboards = if (family == FamilyKey.DASHBOARD) rows else emptyList(),
-            ),
+        envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+        deployment = "uat",
+        authoringEnabled = false,
+        workspace = "acme",
+        families = emptyFamilies(includeApi = true) + (family.wire to PromotionWire.FamilyInventory(storedReleases = rows)),
     )
 
     private companion object {
         val FAMILIES = PromotionFamilies.RANKED
-
-        val EMPTY = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
     }
 }

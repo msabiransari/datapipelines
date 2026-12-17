@@ -10,7 +10,7 @@ import co.datapipelines.dependencies.LogicalObjectKey
  */
 data class GenericStepEntry(
     val key: LogicalObjectKey,
-    /** The engine's single-string identity of the object ([PromotionWireBridge.legacyIdOf]). */
+    /** The engine's single-string identity of the object ([PromotionIdentities.legacyIdOf]). */
     val legacyId: String,
     val name: String,
     val version: Int,

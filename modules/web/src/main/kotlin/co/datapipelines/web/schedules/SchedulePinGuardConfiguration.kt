@@ -4,6 +4,7 @@ import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.dependencies.SchedulePipelineConsumers
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.pipeline.ScheduleConsumers
+import co.datapipelines.web.release.ReleaseConfiguration
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -26,5 +27,10 @@ class SchedulePinGuardConfiguration {
     fun scheduleConsumers(
         dependencyFamilyRegistry: ObjectProvider<FamilyRegistry>,
         jdbc: NamedParameterJdbcTemplate,
-    ): ScheduleConsumers = SchedulePipelineConsumers(RegistryIncomingRows(dependencyFamilyRegistry::getObject), jdbc)
+    ): ScheduleConsumers =
+        SchedulePipelineConsumers(
+            RegistryIncomingRows(dependencyFamilyRegistry::getObject),
+            jdbc,
+            ReleaseConfiguration.SCHEDULE_TARGET,
+        )
 }

@@ -269,7 +269,7 @@ class LakePromotionCheckTest {
     fun `a sender row for a version that did not land matches nothing`() {
         every { index.references(pipeline) } returns listOf(reference(south, writtenTable = "events"))
         compare(listOf(sent(north, version = 4), sent(north, name = "p/other"))) shouldBe
-            LakePromotionCheck.ResolutionComparison(0, emptyList())
+            LakePromotionCheck.ResolutionComparison(positions = 1, matchedPositions = 0, total = 0, rows = emptyList())
     }
 
     @Test

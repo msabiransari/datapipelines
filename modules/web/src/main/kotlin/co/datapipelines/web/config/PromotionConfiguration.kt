@@ -1,30 +1,44 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
+import co.datapipelines.application.endpoints.EndpointRegistry
+import co.datapipelines.application.promotion.JdbcStagedVersionReservation
+import co.datapipelines.application.promotion.PromotionReceiveRepository
+import co.datapipelines.application.promotion.PromotionSendRepository
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.ApiKeyService
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.pipelines.EndpointPromotion
+import co.datapipelines.web.pipelines.OverlayStagedLakeScan
 import co.datapipelines.web.pipelines.PromotableViews
+import co.datapipelines.web.pipelines.PromotionExposureClassifier
+import co.datapipelines.web.pipelines.PromotionExposureWalk
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionSourceReads
+import co.datapipelines.web.pipelines.PromotionStagingValidation
 import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
+import co.datapipelines.web.pipelines.PromotionWireLimits
 import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
 import org.springframework.core.env.Environment
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 
@@ -43,82 +57,101 @@ import org.springframework.transaction.support.TransactionTemplate
  * deployment that has not yet renamed the variable keeps promoting under its own name.
  */
 @Configuration
-@Import(PromotionFamilyConfiguration::class)
+@Import(PromotionFamilyConfiguration::class, PromotionStorageConfiguration::class, PromotionExposureConfiguration::class)
 class PromotionConfiguration {
     @Bean
-    // A DI factory's arity is the container's business: every parameter is a bean the inventory genuinely
-    // needs (the receive-service bean's own suppression states the same for its factory).
+    fun promotionExposureClassifier(
+        dashboardKeyBindings: DashboardKeyBindingRepository,
+        exposureWalk: PromotionExposureWalk,
+    ): PromotionExposureClassifier = PromotionExposureClassifier(dashboardKeyBindings, exposureWalk)
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun promotionStagingValidation(
+        stagedVersions: PromotionStagedVersionRepository,
+        engines: co.datapipelines.templates.WorkspaceTemplateEngines,
+        templateRenderer: co.datapipelines.pipeline.TemplateDryRenderer,
+        templateStatuses: co.datapipelines.pipeline.TemplateVersionStatuses,
+        livePipelines: co.datapipelines.pipeline.PipelineResolver,
+        pipelineRepository: PipelineRepository,
+        datasources: co.datapipelines.pipeline.DatasourceRegistry,
+        parameterSetFacts: co.datapipelines.visualization.ParameterSetFacts,
+        visualizationRepository: co.datapipelines.visualization.VisualizationRepository,
+        pipelineProperties: PipelineProperties,
+    ): PromotionStagingValidation =
+        PromotionStagingValidation(
+            stagedVersions = stagedVersions,
+            engines = engines,
+            templateRenderer = templateRenderer,
+            templateStatuses = templateStatuses,
+            livePipelines = livePipelines,
+            pipelineRepository = pipelineRepository,
+            datasources = datasources,
+            parameterSetFacts = parameterSetFacts,
+            visualizationRepository = visualizationRepository,
+            maxCompositionDepth = pipelineProperties.maxCompositionDepth,
+        )
+
+    @Bean
     @Suppress("LongParameterList")
     fun promotionInventoryService(
         environment: Environment,
         workspaces: WorkspaceRepository,
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
         datasources: DatasourceRegistry,
-        // #194 lane D — the set arm of the inventory (§8.3).
-        repository: co.datapipelines.parameters.ParameterSetRepository,
-        // #10 L1c — the two transfer families' current releases.
-        visualizations: co.datapipelines.visualization.VisualizationService,
-        dashboards: co.datapipelines.visualization.DashboardService,
-        // #523 — the stored-release read (`stored_releases`), the same reader the sender projects its source with.
         storedReleases: PromotionStoredReleases,
+        receiveRepository: PromotionReceiveRepository,
     ): PromotionInventoryService =
         PromotionInventoryService(
-            workspaces,
-            pipelines,
-            templates,
-            datasources,
-            deploymentName(environment),
-            authoringEnabled(environment),
-            parameterSets = repository,
-            visualizations,
-            dashboards,
-            storedReleases,
+            workspaces = workspaces,
+            datasources = datasources,
+            deploymentName = deploymentName(environment),
+            authoringEnabled = authoringEnabled(environment),
+            storedReleases = storedReleases,
+            receiveRepository = receiveRepository,
         )
 
-    /**
-     * #523 (promotion-tree-walk R10, §A, §E) — one grouped stored-release read per registered portable
-     * family, through its storage port: the target's `stored_releases` and the source projection the listing, the lens and
-     * the planner read. ONE bean for both roles.
-     */
     @Bean
-    fun promotionStoredReleases(registry: PromotableFamilyRegistry): PromotionStoredReleases = PromotionStoredReleases(registry)
+    fun promotionStoredReleases(
+        registry: PromotableFamilyRegistry,
+        stagedVersions: PromotionStagedVersionRepository,
+    ): PromotionStoredReleases = PromotionStoredReleases(registry, stagedVersions)
 
-    /**
-     * The receiver. Its `TransactionTemplate` is built over the injected
-     * **`PlatformTransactionManager`** — since 056 the explicitly declared
-     * `metadataTransactionManager` (`app`'s `TransactionConfiguration`), the manager both
-     * import services' `NamedParameterJdbcTemplate` writes through. Named here because §10.4's
-     * all-or-nothing rule is only true if this is the right manager.
-     *
-     * **056 (R6) pointer:** when `PipelineService` lands, this demarcation moves onto it and
-     * this bean should take the service instead of a transaction template.
-     */
     @Bean
-    // A DI factory's arity is the container's business, not a design smell: every parameter is a
-    // bean this service genuinely needs, and collapsing them into a holder purely to satisfy the
-    // rule would add a type that exists only to be counted.
     @Suppress("LongParameterList")
     fun promotionReceiveService(
         environment: Environment,
         inventory: PromotionInventoryService,
-        // #523 — the five families' step ports (promotion-tree-walk R7).
         promotionStepFamilies: co.datapipelines.web.pipelines.PromotionStepFamilies,
         auditLogger: AuditLogger,
         transactionManager: PlatformTransactionManager,
-        // #517 — the workspace writer guard the step's transaction acquires first.
         guard: co.datapipelines.pipeline.release.ReleaseMutationGuard,
-        // #778 — the promotion-time lake check, run inside the step's transaction after the saves (slice D-E).
         lakeCheck: co.datapipelines.application.lake.LakePromotionCheck,
+        receiveRepository: PromotionReceiveRepository,
+        stagedVersions: PromotionStagedVersionRepository,
+        exposureClassifier: PromotionExposureClassifier,
+        endpointRegistry: EndpointRegistry,
+        stagingValidation: PromotionStagingValidation,
+        lakeScanner: co.datapipelines.application.lake.LakeReferenceScanService,
+        requestLimits: RequestLimitsProperties,
     ): PromotionReceiveService =
         PromotionReceiveService(
-            inventory,
-            promotionStepFamilies,
-            auditLogger,
-            TransactionTemplate(transactionManager),
-            authoringEnabled(environment),
-            guard,
+            inventory = inventory,
+            families = promotionStepFamilies,
+            auditLogger = auditLogger,
+            transactionTemplate = TransactionTemplate(transactionManager),
+            authoringEnabled = authoringEnabled(environment),
+            guard = guard,
             lakeCheck = lakeCheck,
+            deploymentName = deploymentName(environment),
+            receiveRepository = receiveRepository,
+            stagedVersionRepository = stagedVersions,
+            exposureClassifier = exposureClassifier,
+            afterCommitInvalidator = { _, family ->
+                if (family == FamilyKey.API_ENDPOINT) endpointRegistry.invalidate()
+            },
+            stagingValidation = stagingValidation,
+            stagedLakeScan = OverlayStagedLakeScan(lakeScanner, stagingValidation),
+            wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
         )
 
     /**
@@ -213,6 +246,7 @@ class PromotionConfiguration {
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
         bindings: co.datapipelines.application.endpoints.EndpointKeyBindingRepository,
         apiKeys: ApiKeyService,
+        stagedReservation: StagedVersionReservation,
     ): EndpointPromotion =
         EndpointPromotion(
             co.datapipelines.application.endpoints.EndpointPromotionImport(
@@ -228,6 +262,7 @@ class PromotionConfiguration {
                         maxSeconds = endpointsProperties.timeoutMaxSeconds,
                     ),
                 writeGuard = writeGuard,
+                stagedReservation = stagedReservation,
             ),
             co.datapipelines.application.endpoints.EndpointKeyCount(
                 bindings = bindings,
@@ -294,17 +329,12 @@ class PromotionConfiguration {
             statementLimit = releaseDependencies.toPlanningLimits().statementTimeout,
         )
 
-    /** #523 (§C) — each planned release as the step entry the receiver reads, `pins` included. */
+    /** #1291 — each planned release as an envelope v1 step entry, via registered family codecs and staged fallback. */
     @Bean
     fun promotionStepPayloads(
         registry: PromotableFamilyRegistry,
-        adapters: List<PromotionWebFamilyAdapter>,
-    ): PromotionStepPayloads {
-        val byFamily = adapters.associateBy { it.family }
-        return PromotionStepPayloads(registry) { workspaceId, family, release ->
-            byFamily[family]?.legacyEntry?.invoke(workspaceId, release)
-        }
-    }
+        stagedVersions: PromotionStagedVersionRepository,
+    ): PromotionStepPayloads = PromotionStepPayloads(registry, stagedVersions)
 
     @Bean
     @Suppress("LongParameterList")
@@ -315,11 +345,12 @@ class PromotionConfiguration {
         views: PromotableViews,
         sourceReads: PromotionSourceReads,
         payloads: PromotionStepPayloads,
-        // #791 §B — the sender's own lake resolutions ride every step (`lake_references`); always wired here.
         lakeReferences: co.datapipelines.web.pipelines.PromotionLakeReferences,
-        // #792 §C — the lake question asked once per press, after planning and before the first push; always wired here.
         lakeTablesQuestion: co.datapipelines.web.pipelines.PromotionLakeTablesQuestion,
         registry: PromotableFamilyRegistry,
+        sendRepository: PromotionSendRepository,
+        exposureClassifier: PromotionExposureClassifier,
+        requestLimits: RequestLimitsProperties,
     ): PromotionService =
         PromotionService(
             client = client,
@@ -331,6 +362,9 @@ class PromotionConfiguration {
             lakeReferences = lakeReferences,
             lakeTablesQuestion = lakeTablesQuestion,
             registry = registry,
+            sendRepository = sendRepository,
+            exposureClassifier = exposureClassifier,
+            wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
         )
 
     /**
@@ -377,4 +411,21 @@ class PromotionConfiguration {
 
     private fun authoringEnabled(environment: Environment): Boolean =
         environment.getProperty(AuthoringGuard.CONFIG_KEY, Boolean::class.java) ?: true
+}
+
+@Configuration(proxyBeanMethods = false)
+class PromotionStorageConfiguration {
+    @Bean
+    fun promotionSendRepository(jdbc: NamedParameterJdbcTemplate): PromotionSendRepository = PromotionSendRepository(jdbc)
+
+    @Bean
+    fun promotionReceiveRepository(jdbc: NamedParameterJdbcTemplate): PromotionReceiveRepository = PromotionReceiveRepository(jdbc)
+
+    @Bean
+    fun promotionStagedVersionRepository(jdbc: NamedParameterJdbcTemplate): PromotionStagedVersionRepository =
+        PromotionStagedVersionRepository(jdbc)
+
+    @Bean
+    fun stagedVersionReservation(stagedVersions: PromotionStagedVersionRepository): StagedVersionReservation =
+        JdbcStagedVersionReservation(stagedVersions)
 }

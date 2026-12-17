@@ -1,9 +1,9 @@
 package co.datapipelines.web.release
 
 import co.datapipelines.application.endpoints.EndpointReleaseSteps
+import co.datapipelines.application.lake.LakeReferenceScanService
 import co.datapipelines.pipeline.PipelineReleaseService
 import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.release.ReleasedVersionObserver
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.templates.TemplateReleaseService
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -51,8 +51,9 @@ class ReleaseWiringCollaborators {
     @Bean
     fun metadataTransactionManager(): PlatformTransactionManager = mockk(relaxed = true)
 
+    /** The scanner, under its own type as production declares it: the release observer, and the promotion receiver's (#1291). */
     @Bean
-    fun releasedVersionObserver(): ReleasedVersionObserver = ReleasedVersionObserver.NONE
+    fun releasedVersionObserver(): LakeReferenceScanService = mockk(relaxed = true)
 
     /** #786 — the API family's release steps, the coordinator's second root. */
     @Bean

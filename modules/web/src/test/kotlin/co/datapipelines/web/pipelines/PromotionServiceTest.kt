@@ -77,18 +77,13 @@ class PromotionServiceTest {
         every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
     }
 
-    private fun inventory(vararg targetPipelines: PromotionWire.StoredRelease) {
+    private fun inventory(
+        vararg targetPipelines: PromotionWire.StoredRelease,
+        includeApiEndpoint: Boolean = true,
+    ) {
         every { client.targetBaseUrl } returns "https://uat.example"
         every { client.invalidate("acme") } returns Unit
-        every { client.inventory("acme") } returns
-            PromotionWire.Inventory(
-                "uat",
-                false,
-                "acme",
-                promotionSteps = 1,
-                storedReleases =
-                    PromotionWire.StoredReleases(emptyList(), emptyList(), targetPipelines.toList(), emptyList(), emptyList()),
-            )
+        every { client.inventory("acme") } returns inventoryAnswer(targetPipelines.toList(), includeApiEndpoint)
     }
 
     private fun press(
@@ -117,7 +112,18 @@ class PromotionServiceTest {
 
     @Test
     fun `four names lensed - one body each, equal but for the name`() {
-        inventory(PromotionWire.StoredRelease(NOT_NEWER_ID, "acme/not_newer", 2, "h2", PromotionWire.Pointer.RELEASE, 2))
+        inventory(
+            PromotionWire.StoredRelease(
+                identity = listOf(NOT_NEWER_ID),
+                name = "acme/not_newer",
+                version = 2,
+                bodyHash = "h2",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = 2,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            ),
+        )
         projection(
             StoredReleaseRow(DRAFT_ID, "acme/draft_pointer", "D", 1, "h1", StoredReleaseRow.POINTER_OTHER, 2),
             StoredReleaseRow(NOT_NEWER_ID, "acme/not_newer", "N", 2, "h2", StoredReleaseRow.POINTER_RELEASE, 2),
@@ -134,7 +140,18 @@ class PromotionServiceTest {
 
     @Test
     fun `four names not lensed - not_released, not_released, not_newer, absent - three codes`() {
-        inventory(PromotionWire.StoredRelease(NOT_NEWER_ID, "acme/not_newer", 2, "h2", PromotionWire.Pointer.RELEASE, 2))
+        inventory(
+            PromotionWire.StoredRelease(
+                identity = listOf(NOT_NEWER_ID),
+                name = "acme/not_newer",
+                version = 2,
+                bodyHash = "h2",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = 2,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            ),
+        )
         projection(
             StoredReleaseRow(DRAFT_ID, "acme/draft_pointer", "D", 1, "h1", StoredReleaseRow.POINTER_OTHER, 2),
             StoredReleaseRow(NOT_NEWER_ID, "acme/not_newer", "N", 2, "h2", StoredReleaseRow.POINTER_RELEASE, 2),
@@ -174,10 +191,11 @@ class PromotionServiceTest {
     }
 
     @Test
-    fun `R4-1 - a target without promotion_steps is refused with the upgrade sentence before any source read`() {
+    fun `R4-1 - a target without envelope v1 is refused with the upgrade sentence before any source read`() {
         every { client.targetBaseUrl } returns "https://uat.example"
         every { client.invalidate("acme") } returns Unit
-        every { client.inventory("acme") } returns PromotionWire.Inventory("uat", false, "acme")
+        every { client.inventory("acme") } returns
+            PromotionWire.Inventory(envelopeVersion = 0, deployment = "uat", workspace = "acme", authoringEnabled = false)
 
         val refused = refusal(lensed = false, name = "acme/p")
 
@@ -194,40 +212,20 @@ class PromotionServiceTest {
         projection(StoredReleaseRow(id.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
         every { pipelines.findReleasedVersions(workspace, id, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", id.toString())
-                .put("version", 1)
-        val sent = slot<PromotionWire.Batch>()
-        every { client.push(capture(sent)) } returns
-            PromotionTargetClient.Pushed.Applied(
-                PromotionWire.Applied(
-                    workspace = "acme",
-                    sourceEnv = "dev",
-                    templates = 0,
-                    pipelines = 1,
-                    objects =
-                        listOf(
-                            PromotionWire.AppliedObject(
-                                "pipeline",
-                                id.toString(),
-                                true,
-                                null,
-                                listOf(PromotionWire.AppliedOutcome(1, "added")),
-                            ),
-                        ),
-                ),
-            )
+        PromotionFamilies.ALL.forEach { family -> every { payloads.readDefinition(workspace, family, any(), any()) } returns null }
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } returns
+            stepEntryFor(id.toString(), "acme/p", 1, "h1")
+        val sent = slot<PromotionWire.PushStep>()
+        every { client.push(capture(sent), any()) } answers { appliedFor(sent.captured) }
 
         val run = press(lensed = false, "acme/p")
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
         run.runId shouldBe "run-1"
         verify(exactly = 1) { walk.snapshot(any(), actor, any()) }
-        sent.captured.runId shouldBe "run-1"
-        sent.captured.pipelines.size shouldBe 1
-        sent.captured.templates shouldBe emptyList()
+        sent.captured.operationId shouldBe "run-1"
+        sent.captured.entries.size shouldBe 1
+        sent.captured.family shouldBe "pipeline"
         sent.captured.sourceEnv shouldBe "dev"
         verify(exactly = 1) { client.invalidate("acme") }
     }
@@ -255,9 +253,9 @@ class PromotionServiceTest {
         run.state shouldBe PromotionRun.STATE_COMPLETED
         run.applied
             .single()
-            .answer.objects
-            ?.single()
-            ?.id shouldBe id.toString()
+            .receipt.objects
+            .single()
+            .identity shouldBe listOf(id.toString())
     }
 
     @Test
@@ -265,8 +263,8 @@ class PromotionServiceTest {
         stubOnePipeline()
         var minted = 0
         val ids = serviceWith(java.time.Clock.systemUTC()) { "run-${++minted}" }
-        val sent = mutableListOf<PromotionWire.Batch>()
-        every { client.push(capture(sent)) } answers { appliedFor(sent.last()) }
+        val sent = mutableListOf<PromotionWire.PushStep>()
+        every { client.push(capture(sent), any()) } answers { appliedFor(sent.last()) }
 
         val first =
             ids.promote(
@@ -297,7 +295,7 @@ class PromotionServiceTest {
 
         first.runId shouldBe "run-1"
         second.runId shouldBe "run-2"
-        sent.map { it.runId } shouldBe listOf("run-1", "run-2")
+        sent.map { it.operationId } shouldBe listOf("run-1", "run-2")
     }
 
     @Test
@@ -312,13 +310,10 @@ class PromotionServiceTest {
         every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { pipelines.findReleasedVersions(workspace, other, any()) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
+        PromotionFamilies.ALL.forEach { family -> every { payloads.readDefinition(workspace, family, any(), any()) } returns null }
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } answers {
             val release = thirdArg<PlannedRelease>()
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", release.id)
-                .put("name", release.name)
-                .put("version", release.version)
+            stepEntryFor(release.id, release.name, release.version, release.bodyHash)
         }
         val index = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
         listOf(pipelineId to "read_p", other to "read_q").forEach { (id, node) ->
@@ -333,27 +328,8 @@ class PromotionServiceTest {
                 )
             } returns listOf(lakeReference(node))
         }
-        val sent = mutableListOf<PromotionWire.Batch>()
-        every { client.push(capture(sent)) } answers {
-            val batch = firstArg<PromotionWire.Batch>()
-            val id =
-                batch.pipelines
-                    .single()
-                    .path("id")
-                    .asText()
-            PromotionTargetClient.Pushed.Applied(
-                PromotionWire.Applied(
-                    workspace = "acme",
-                    sourceEnv = "dev",
-                    templates = 0,
-                    pipelines = 1,
-                    objects =
-                        listOf(
-                            PromotionWire.AppliedObject("pipeline", id, true, 1, listOf(PromotionWire.AppliedOutcome(1, "added"))),
-                        ),
-                ),
-            )
-        }
+        val sent = mutableListOf<PromotionWire.PushStep>()
+        every { client.push(capture(sent), any()) } answers { appliedFor(firstArg()) }
         val lakeService =
             PromotionService(
                 client = client,
@@ -411,13 +387,12 @@ class PromotionServiceTest {
         )
 
     /**
-     * Level 2 — R4.1's API clause: an API in the selection against a level-1 target is refused before any source read,
-     * with the level it needs and the level reported. The source reads are STUBBED with valid rows, so a read that ran
-     * would answer, not throw: the absence of each read is its own assertion.
+     * Envelope v1 capability clause: an API in the selection against a target that omits `api_endpoint` from its
+     * advertised `families` map is refused with `pipeline.promotion.family_unsupported` before any source read.
      */
     @Test
-    fun `R4-1's API clause - an API ticked against level 1 is steps_unsupported, required 2, reported 1, and none of the six reads runs`() {
-        inventory()
+    fun `R4-1's API clause - an API ticked against a target omitting api_endpoint is family_unsupported and none of the six reads runs`() {
+        inventory(includeApiEndpoint = false)
         projection(StoredReleaseRow("id-p", "acme/p", "P", 1, "h", StoredReleaseRow.POINTER_RELEASE, 1))
 
         val refused =
@@ -437,7 +412,7 @@ class PromotionServiceTest {
             }
 
         refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-        refused.details shouldBe mapOf("required" to 2, "reported" to 1)
+        refused.details["family"] shouldBe "api_endpoint"
         verify(exactly = 0) { templates.findStoredReleases(any(), any()) }
         verify(exactly = 0) { sets.findStoredReleases(any(), any()) }
         verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
@@ -447,8 +422,8 @@ class PromotionServiceTest {
     }
 
     @Test
-    fun `the same selection without the API against level 1 - the six reads run and the plan is #523's`() {
-        inventory()
+    fun `the same selection without the API against a target omitting api_endpoint - the six reads run and the plan is built`() {
+        inventory(includeApiEndpoint = false)
         projection()
         every { pipelines.findByNameAnyStatus(workspace, "acme/nowhere") } returns null
 
@@ -464,11 +439,10 @@ class PromotionServiceTest {
     }
 
     /**
-     * The plan's level is the snapshot's own, 1 and 2, with ONE inventory request each: the REAL views over the client, so
-     * the request counted is the client's own inventory read — one cached read per plan, and no fresh read.
+     * The plan's envelope version is the snapshot's own, with ONE cached inventory request and zero fresh reads.
      */
     @Test
-    fun `plan's level - targetPromotionSteps is the snapshot's own, 1 and 2, with ONE inventory request each`() {
+    fun `plan's envelope version - targetEnvelopeVersion is the snapshot's own with ONE cached inventory request`() {
         every { client.targetBaseUrl } returns "https://uat.example"
         projection()
         val realViews = PromotableViews(stored, client, mockk(), mockk())
@@ -478,37 +452,17 @@ class PromotionServiceTest {
                 promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
                 deploymentName = "dev",
                 views = realViews,
-                sourceReads =
-                    PromotionSourceReads(stored, walk, StatementCeiling.NONE),
+                sourceReads = PromotionSourceReads(stored, walk, StatementCeiling.NONE),
                 payloads = payloads,
                 runIds = { "run-1" },
             )
-        listOf(1, 2).forEach { level ->
-            withClue("level $level") {
-                val inventory =
-                    PromotionWire.Inventory(
-                        "uat",
-                        false,
-                        "acme",
-                        promotionSteps = level,
-                        storedReleases =
-                            PromotionWire.StoredReleases(
-                                emptyList(),
-                                emptyList(),
-                                emptyList(),
-                                emptyList(),
-                                emptyList(),
-                                endpoints = if (level >= 2) emptyList() else null,
-                            ),
-                    )
-                clearMocks(client, answers = false, recordedCalls = true, verificationMarks = true)
-                every { client.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Present(inventory)
+        val inventory = inventoryAnswer()
+        clearMocks(client, answers = false, recordedCalls = true, verificationMarks = true)
+        every { client.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Present(inventory)
 
-                planner.plan(workspace, "acme").targetPromotionSteps shouldBe level
-                verify(exactly = 1) { client.cachedInventory(any()) }
-                verify(exactly = 0) { client.inventory(any()) }
-            }
-        }
+        planner.plan(workspace, "acme").targetEnvelopeVersion shouldBe PromotionWire.ENVELOPE_VERSION
+        verify(exactly = 1) { client.cachedInventory(any()) }
+        verify(exactly = 0) { client.inventory(any()) }
     }
 
     @Test
@@ -525,14 +479,7 @@ class PromotionServiceTest {
     @Test
     fun `plan - the five families' rows, the template rows the fifth member`() {
         every { client.targetBaseUrl } returns "https://uat.example"
-        val inventory =
-            PromotionWire.Inventory(
-                "uat",
-                false,
-                "acme",
-                promotionSteps = 1,
-                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
-            )
+        val inventory = inventoryAnswer()
         val view =
             PromotableView.of(
                 PromotionStoredReleases.Projection(
@@ -542,7 +489,7 @@ class PromotionServiceTest {
                     visualizations = emptyList(),
                     dashboards = emptyList(),
                 ),
-                inventory,
+                PromotionIdentities.fromWire(inventory),
             )
         every { views.compute(workspace, "acme") } returns PromotableViews.Computed.Ready(view, inventory)
 
@@ -576,9 +523,11 @@ class PromotionServiceTest {
         val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
 
         fun lakeLinesOf(warnings: PromotionWire.LakeWarnings?): List<String> {
-            every { client.push(any()) } answers {
+            every { client.push(any(), any()) } answers {
                 val applied = appliedFor(firstArg()) as PromotionTargetClient.Pushed.Applied
-                PromotionTargetClient.Pushed.Applied(applied.applied.copy(lakeWarnings = warnings))
+                PromotionTargetClient.Pushed.Applied(
+                    applied.receipt.copy(lakeWarnings = warnings ?: PromotionWire.LakeWarnings.NOT_COMPARED),
+                )
             }
             return co.datapipelines.logcapture
                 .capturingLogEvents(logger) { press(lensed = false, "acme/p") }
@@ -631,8 +580,8 @@ class PromotionServiceTest {
                 .objectMapper()
 
         fun sentBy(promotion: PromotionService): com.fasterxml.jackson.databind.JsonNode {
-            val sent = slot<PromotionWire.Batch>()
-            every { client.push(capture(sent)) } answers { appliedFor(firstArg()) }
+            val sent = slot<PromotionWire.PushStep>()
+            every { client.push(capture(sent), any()) } answers { appliedFor(firstArg()) }
             promotion.promote(
                 workspace,
                 "acme",
@@ -729,7 +678,8 @@ class PromotionServiceTest {
     @Test
     fun `r9 C - a catalogued failure building the step's body is the stopped step source_failed and no push`() {
         stubOnePipeline()
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } throws PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/p@1")
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } throws
+            PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/p@1")
 
         val run = press(lensed = false, "acme/p")
 
@@ -739,7 +689,7 @@ class PromotionServiceTest {
         stopped["source_error"] shouldBe
             mapOf("code" to PipelineErrorCodes.Execution.NOT_FOUND, "message" to "Pipeline 'acme/p@1' not found.")
         run.applied shouldBe emptyList()
-        verify(exactly = 0) { client.push(any()) }
+        verify(exactly = 0) { client.push(any(), any()) }
         verify(exactly = 1) { client.invalidate("acme") }
     }
 
@@ -793,36 +743,19 @@ class PromotionServiceTest {
         every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { pipelines.findReleasedVersions(workspace, otherId, any()) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
+        PromotionFamilies.ALL.forEach { family -> every { payloads.readDefinition(workspace, family, any(), any()) } returns null }
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } answers {
             val release = thirdArg<PlannedRelease>()
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", release.id)
-                .put("version", release.version)
+            stepEntryFor(release.id, release.name, release.version, release.bodyHash)
         }
         var pushes = 0
-        every { client.push(any()) } answers {
-            val batch = firstArg<PromotionWire.Batch>()
+        every { client.push(any(), any()) } answers {
+            val step = firstArg<PromotionWire.PushStep>()
             pushStarts += clock?.instant()
-            trace += "push:${batch.runId}"
+            trace += "push:${step.operationId}"
             clock?.advance(pushAdvance(pushes++))
             pushEnds += clock?.instant()
-            // One object per step; a step may carry several of its releases (the slow gather's plan carries two).
-            val id =
-                batch.pipelines
-                    .first()
-                    .path("id")
-                    .asText()
-            val outcomes = batch.pipelines.map { PromotionWire.AppliedOutcome(it.path("version").asInt(), "added") }
-            PromotionTargetClient.Pushed.Applied(
-                PromotionWire.Applied(
-                    workspace = "acme",
-                    sourceEnv = "dev",
-                    templates = 0,
-                    pipelines = batch.pipelines.size,
-                    objects = listOf(PromotionWire.AppliedObject("pipeline", id, true, 1, outcomes)),
-                ),
-            )
+            appliedFor(step)
         }
     }
 
@@ -837,7 +770,7 @@ class PromotionServiceTest {
         runIdAt: MutableList<Instant> = mutableListOf(),
     ): Pair<PromotionService, PromotionRunner> {
         val runner = io.mockk.spyk(PromotionRunner())
-        every { runner.run(any(), any(), any(), any()) } answers {
+        every { runner.run(any(), any(), any(), any(), any(), any(), any()) } answers {
             trace += "runner"
             callOriginal()
         }
@@ -887,7 +820,7 @@ class PromotionServiceTest {
             object : ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
                 override fun append(event: ch.qos.logback.classic.spi.ILoggingEvent) {
                     if (event.formattedMessage.startsWith("event=pipeline.promotion.plan_ready")) {
-                        trace += "plan_ready:" + event.formattedMessage.substringAfter("run_id=").substringBefore(' ')
+                        trace += "plan_ready:" + event.formattedMessage.substringAfter("operation_id=").substringBefore(' ')
                     }
                 }
             }
@@ -931,8 +864,8 @@ class PromotionServiceTest {
                 lakePress(service).exceptionOrNull() shouldBe outcome
 
                 trace shouldContainExactly listOf("inventory", "planner", "question")
-                verify(exactly = 0) { runner.run(any(), any(), any(), any()) }
-                verify(exactly = 0) { client.push(any()) }
+                verify(exactly = 0) { runner.run(any(), any(), any(), any(), any(), any(), any()) }
+                verify(exactly = 0) { client.push(any(), any()) }
                 verify(exactly = 1) { client.invalidate("acme") }
             }
         }
@@ -983,8 +916,8 @@ class PromotionServiceTest {
                 calls shouldBe 2
                 trace.count { it == "runId" } shouldBe 0
                 trace.count { it.startsWith("plan_ready") } shouldBe 0
-                verify(exactly = 0) { runner.run(any(), any(), any(), any()) }
-                verify(exactly = 0) { client.push(any()) }
+                verify(exactly = 0) { runner.run(any(), any(), any(), any(), any(), any(), any()) }
+                verify(exactly = 0) { client.push(any(), any()) }
             }
         }
     }
@@ -1214,7 +1147,7 @@ class PromotionServiceTest {
         name: String,
     ): DeadlinePress {
         var pushes = 0
-        every { client.push(any()) } answers {
+        every { client.push(any(), any()) } answers {
             pushes++
             appliedFor(firstArg())
         }
@@ -1273,43 +1206,99 @@ class PromotionServiceTest {
         projection(StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
         every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
-        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", pipelineId.toString())
-                .put("version", 1)
-        every { client.push(any()) } answers { appliedFor(firstArg()) }
+        PromotionFamilies.ALL.forEach { family -> every { payloads.readDefinition(workspace, family, any(), any()) } returns null }
+        every { payloads.stepEntryOf(workspace, FamilyKey.PIPELINE, any(), any()) } returns
+            stepEntryFor(pipelineId.toString(), "acme/p", 1, "h1")
+        every { client.push(any(), any()) } answers { appliedFor(firstArg()) }
         return pipelineId
     }
 
-    private fun inventoryAnswer() =
-        PromotionWire.Inventory(
-            "uat",
-            false,
-            "acme",
-            promotionSteps = 1,
-            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+    private fun stepEntryFor(
+        id: String,
+        name: String,
+        version: Int,
+        hash: String,
+    ): PromotionWire.StepEntry =
+        PromotionWire.StepEntry(
+            identity = listOf(id),
+            version = version,
+            bodyHash = hash,
+            payload =
+                JsonNodeFactory.instance
+                    .objectNode()
+                    .put("id", id)
+                    .put("name", name)
+                    .put("version", version),
+            pins = emptyList(),
         )
 
-    private fun appliedFor(batch: PromotionWire.Batch): PromotionTargetClient.Pushed =
-        PromotionTargetClient.Pushed.Applied(
-            PromotionWire.Applied(
-                workspace = "acme",
-                sourceEnv = "dev",
-                templates = 0,
-                pipelines = batch.pipelines.size,
-                objects =
-                    listOf(
-                        PromotionWire.AppliedObject(
-                            "pipeline",
-                            pipelineId.toString(),
-                            true,
-                            1,
-                            listOf(PromotionWire.AppliedOutcome(1, "added")),
+    private fun inventoryAnswer(
+        targetPipelines: List<PromotionWire.StoredRelease> = emptyList(),
+        includeApiEndpoint: Boolean = true,
+    ): PromotionWire.Inventory {
+        val families =
+            linkedMapOf(
+                "template" to PromotionWire.FamilyInventory("portable", listOf(1)),
+                "parameter_set" to PromotionWire.FamilyInventory("portable", listOf(1)),
+                "pipeline" to PromotionWire.FamilyInventory("portable", listOf(1), storedReleases = targetPipelines),
+                "visualization" to PromotionWire.FamilyInventory("portable", listOf(1)),
+                "dashboard" to PromotionWire.FamilyInventory("portable", listOf(1)),
+            )
+        if (includeApiEndpoint) {
+            families["api_endpoint"] =
+                PromotionWire.FamilyInventory(
+                    transferClassification = "portable",
+                    formatVersions = listOf(1),
+                    capabilities =
+                        mapOf(
+                            "methods" to listOf("GET", "POST", "PUT", "PATCH", "DELETE"),
+                            "exact_pin" to true,
+                            "request_body_modes" to listOf("json"),
                         ),
-                    ),
+                )
+        }
+        return PromotionWire.Inventory(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            deployment = "uat",
+            workspace = "acme",
+            authoringEnabled = false,
+            families = families,
+        )
+    }
+
+    private fun appliedFor(step: PromotionWire.PushStep): PromotionTargetClient.Pushed {
+        val objects =
+            step.entries.groupBy { it.identity }.map { (identity, entries) ->
+                PromotionWire.ReceiptObject(
+                    identity = identity,
+                    objectCreated = true,
+                    outcomes =
+                        entries.map {
+                            PromotionWire.ReceiptOutcome(
+                                it.version,
+                                it.bodyHash,
+                                PromotionWire.RESULT_ADDED,
+                                PromotionWire.VISIBILITY_ELIGIBLE,
+                            )
+                        },
+                )
+            }
+        return PromotionTargetClient.Pushed.Applied(
+            PromotionWire.StepReceipt(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                operationId = step.operationId,
+                stepId = step.stepId,
+                planSha256 = step.planSha256,
+                payloadSha256 = step.payloadSha256,
+                workspace = step.workspace,
+                family = step.family,
+                formatVersion = step.formatVersion,
+                objects = objects,
+                counts = PromotionWire.ReceiptCounts(objects = objects.size, added = step.entries.size, unchanged = 0, staged = 0),
+                lakeWarnings = PromotionWire.LakeWarnings.NOT_COMPARED,
             ),
         )
+    }
 
     private fun serviceWith(
         clock: java.time.Clock,

@@ -120,10 +120,12 @@ class PromotableViewsStatementCountTest {
     }
 
     @Test
-    fun `an older target - no promotion_steps - reads nothing`() {
+    fun `an older target - unsupported envelope_version - reads nothing`() {
         val client = mockk<PromotionTargetClient>()
         every { client.cachedInventory("ops") } returns
-            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
+            PromotionTargetClient.CachedInventory.Present(
+                PromotionWire.Inventory(envelopeVersion = 0, deployment = "uat", authoringEnabled = false, workspace = "ops"),
+            )
         every { client.targetBaseUrl } returns "https://uat.example.test"
 
         counting.statements = 0
@@ -166,11 +168,19 @@ class PromotableViewsStatementCountTest {
         every { client.cachedInventory("ops") } returns
             PromotionTargetClient.CachedInventory.Present(
                 PromotionWire.Inventory(
-                    "uat",
-                    false,
-                    "ops",
-                    promotionSteps = 1,
-                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                    envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                    deployment = "uat",
+                    authoringEnabled = false,
+                    workspace = "ops",
+                    families =
+                        linkedMapOf(
+                            "template" to PromotionWire.FamilyInventory(),
+                            "parameter_set" to PromotionWire.FamilyInventory(),
+                            "pipeline" to PromotionWire.FamilyInventory(),
+                            "visualization" to PromotionWire.FamilyInventory(),
+                            "dashboard" to PromotionWire.FamilyInventory(),
+                            "api_endpoint" to PromotionWire.FamilyInventory(),
+                        ),
                 ),
             )
         return client

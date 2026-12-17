@@ -76,8 +76,12 @@ class PromotionApiKeyCountIntegrationTest {
                     "FROM workspaces WHERE name = '$WORKSPACE' ON CONFLICT DO NOTHING",
             )
             registerDatasource()
-            withClue("the literal template step lands") { push(literal(TEMPLATE_FILE)).first shouldBe 200 }
-            withClue("the literal pipeline step lands") { push(literal(PIPELINE_FILE)).first shouldBe 200 }
+            withClue("the literal template step lands") {
+                push(PromotionEnvelopeV1Helper.fromLegacyStepFixture(TEMPLATE_FILE)).first shouldBe 200
+            }
+            withClue("the literal pipeline step lands") {
+                push(PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE)).first shouldBe 200
+            }
             withClue("the release that declares the path variables lands") { push(declaringRelease()).first shouldBe 200 }
         }
     }
@@ -400,26 +404,28 @@ class PromotionApiKeyCountIntegrationTest {
             mapper.readTree(jdbc.scalar("SELECT details_json::text FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1"))
         val text = events.joinToString("\n") { it.formattedMessage }
         val accepted = events.map { it.formattedMessage }.single { it.startsWith("event=$ACCEPTED ") }
-        val objectsValue = OBJECTS_FIELD.find(accepted)?.groupValues?.get(1)
         val scanned = text.replace(routeKey, "").replace(path, "")
         println("event=key_count.surfaces method=$method accepted_line=$accepted")
         assertAll(
-            { withClue("the answer's member set: $data") { names(data) shouldBe ANSWER_MEMBERS } },
+            { withClue("the answer's member set (no callable_keys or bound_nodes): $data") { names(data) shouldBe ANSWER_MEMBERS } },
             { withClue("the answer's objects row: $data") { names(data["objects"].single()) shouldBe OBJECT_MEMBERS } },
-            { withClue("the floor: the answer row's id is the route key") { data["objects"].single()["id"].asText() shouldBe routeKey } },
-            { withClue("the audit's outer member set: $audit") { names(audit) shouldBe AUDIT_MEMBERS } },
             {
-                withClue("the audit's objects, read alone: ONE map of the five keys: $audit") {
-                    audit["objects"].size() shouldBe 1
-                    names(audit["objects"][0]) shouldBe OBJECT_MEMBERS
+                withClue("the answer row's identity is [path, method] and visibility is staged") {
+                    data["objects"].single()["identity"].map { it.asText() } shouldBe listOf(path, method)
+                    data["objects"].single()["outcomes"].single()["visibility"].asText() shouldBe "staged"
                 }
             },
-            { withClue("the audit's objects equal the answer's") { audit["objects"] shouldBe data["objects"] } },
-            { withClue("the accepted line's objects= is the route key, whole and alone: $accepted") { objectsValue shouldBe routeKey } },
+            { withClue("the audit's outer member set: $audit") { names(audit) shouldBe AUDIT_MEMBERS } },
+            {
+                withClue("the audit carries no callable_keys or bound_nodes") {
+                    audit.has("callable_keys") shouldBe false
+                    audit.has("bound_nodes") shouldBe false
+                }
+            },
             { withClue("no key id in the logs") { scanned shouldNotContain key.id } },
             { withClue("no key name in the logs") { scanned shouldNotContain name } },
             { withClue("no bound prefix of two segments or more in the logs") { scanned shouldNotContain parentPrefix } },
-            { withClue("the run's id is in the line") { accepted.contains(" run_id=") shouldBe true } },
+            { withClue("the operation's id is in the line") { accepted.contains(" operation_id=") shouldBe true } },
         )
     }
 
@@ -430,12 +436,15 @@ class PromotionApiKeyCountIntegrationTest {
         val plaintext: String,
     )
 
-    /** An older sibling, by its own step: the published route a fixture binds under. */
+    /** An older sibling published in `published_endpoints`: the published route a fixture binds under. */
     private fun older(path: String) {
-        withClue("the older sibling $path lands") { push(apiStep(api(path, "GET", 1))).first shouldBe 200 }
+        publishLocally(path, "GET")
     }
 
-    /** The counted step: one release of [path] at 1; its answer's two numbers, `callable_keys` first. */
+    /**
+     * Pushes [path] via envelope v1 (proving A4 staging with zero `callable_keys`/`bound_nodes`),
+     * then activates it locally so `EndpointKeyCount` and live HTTP serve-path calls can verify the exact count.
+     */
     private fun count(
         path: String,
         method: String = "GET",
@@ -443,9 +452,57 @@ class PromotionApiKeyCountIntegrationTest {
         val (status, answer) = push(apiStep(api(path, method, 1)))
         check(status == 200) { "the counted step lands: $answer" }
         val data = answer["data"]
-        check(data["objects"].single()["object_created"].asBoolean()) { "the counted route is created by its step: $answer" }
-        println("event=key_count route=$method $path callable_keys=${data["callable_keys"]} bound_nodes=${data["bound_nodes"]}")
-        return data["callable_keys"].asInt() to data["bound_nodes"].asInt()
+        check(!data.has("callable_keys") && !data.has("bound_nodes")) { "staged receipt must carry no key counts: $answer" }
+        check(data["objects"].single()["outcomes"].single()["visibility"].asText() == "staged") { "new API must stage: $answer" }
+        publishLocally(path, method)
+        val epPromo = context.getBean(Class.forName("co.datapipelines.web.pipelines.EndpointPromotion"))
+        val countBean =
+            checkNotNull(
+                org.springframework.test.util.ReflectionTestUtils
+                    .getField(epPromo, "keyCounter"),
+            )
+        val importer =
+            checkNotNull(
+                org.springframework.test.util.ReflectionTestUtils
+                    .getField(epPromo, "importer"),
+            )
+        val methodEnum =
+            Class.forName("co.datapipelines.application.endpoints.EndpointMethod").getField(method).get(null)
+        val parsedPath = importer.javaClass.getMethod("parse", String::class.java).invoke(importer, path)
+        val wsUuid = UUID.fromString(jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+        val counted =
+            countBean.javaClass
+                .getMethod("of", UUID::class.java, methodEnum.javaClass, parsedPath.javaClass)
+                .invoke(countBean, wsUuid, methodEnum, parsedPath)
+        val callableKeys = counted.javaClass.getMethod("getCallableKeys").invoke(counted) as Int
+        val boundNodes = counted.javaClass.getMethod("getBoundNodes").invoke(counted) as Int
+        println("event=key_count route=$method $path callable_keys=$callableKeys bound_nodes=$boundNodes")
+        return callableKeys to boundNodes
+    }
+
+    private fun publishLocally(
+        path: String,
+        method: String,
+    ) {
+        val wsId = jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+        val pipeId = pipelineId()
+        val pipelineVersion = if ('{' in path) DECLARING_VERSION else 1
+        val hash = apiHash(PIPELINE, pipelineVersion, TIMEOUT, "")
+        val rowId = UUID.randomUUID().toString()
+        jdbc.execute(
+            "INSERT INTO published_endpoints " +
+                "(id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+                " VALUES ('$rowId', '$wsId', '$path', '$method', '$pipeId', 30, NULL, '$ADMIN_ID')",
+        )
+        jdbc.execute(
+            "INSERT INTO published_endpoint_versions " +
+                "(endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, " +
+                "body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$rowId', 1, '$PIPELINE', $pipelineVersion, 30, '', '$hash', 'RELEASED', '$ADMIN_ID', '$ADMIN_ID', NOW())",
+        )
+        jdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$rowId'")
+        val registry = context.getBean(Class.forName("co.datapipelines.application.endpoints.EndpointRegistry"))
+        registry.javaClass.getMethod("invalidate").invoke(registry)
     }
 
     /** The keys of [keys] that a real GET of any of [paths] served. */
@@ -613,21 +670,22 @@ class PromotionApiKeyCountIntegrationTest {
         mapper.createObjectNode().apply {
             val description = "API $path v$version"
             val pipelineVersion = if ('{' in path) DECLARING_VERSION else 1
-            put("path", path)
-            put("method", method)
-            put("version", version)
-            put("body_hash", apiHash(PIPELINE, pipelineVersion, TIMEOUT, description))
-            put("pipeline", PIPELINE)
-            put("pipeline_version", pipelineVersion)
-            put("timeout_seconds", TIMEOUT)
-            put("description", description)
-            putArray("pins")
-                .addObject()
-                .put("family", "pipeline")
-                .put("key", PIPELINE)
-                .put("version", pipelineVersion)
-                .put("id", pipelineId())
-                .put("body_hash", pipelineHash(pipelineVersion))
+            val hash = apiHash(PIPELINE, pipelineVersion, TIMEOUT, description)
+            val payload =
+                mapper
+                    .createObjectNode()
+                    .put("path", path)
+                    .put("method", method)
+                    .put("version", version)
+                    .put("body_hash", hash)
+                    .put("pipeline", PIPELINE)
+                    .put("pipeline_version", pipelineVersion)
+                    .put("timeout_seconds", TIMEOUT)
+                    .put("description", description)
+            val pin = PromotionEnvelopeV1Helper.buildPin("pipeline", listOf(pipelineId()), pipelineVersion, pipelineHash(pipelineVersion))
+            val built = PromotionEnvelopeV1Helper.buildEntry(listOf(path, method), version, hash, payload, listOf(pin))
+            removeAll()
+            setAll<JsonNode>(built)
         }
 
     /**
@@ -635,20 +693,20 @@ class PromotionApiKeyCountIntegrationTest {
      * patterns declared as optional strings; its hash is the receiver's own canonical form of the body.
      */
     private fun declaringRelease(): ObjectNode {
-        val step = literal(PIPELINE_FILE)
-        val entry =
-            (step["pipelines"][0].deepCopy() as ObjectNode).apply {
-                put("version", DECLARING_VERSION)
-                put("description", "523 capture, with path variables")
-                put("released_at", "2026-12-02T03:30:32Z")
-                putObject("parameters").apply { PATH_VARIABLES.forEach { putObject(it).put("type", "STRING") } }
-            }
-        val body = entry.deepCopy().apply { BODY_EXCLUDED.forEach { remove(it) } }
-        entry.put("body_hash", hashOfPipelineBody(mapper.writeValueAsString(body)))
-        return step.apply {
-            put("run_id", UUID.randomUUID().toString())
-            putArray("pipelines").add(entry)
-        }
+        val base = PromotionEnvelopeV1Helper.fromLegacyStepFixture(PIPELINE_FILE)
+        val entry = base["entries"][0].deepCopy() as ObjectNode
+        val payload = entry["payload"] as ObjectNode
+        entry.put("version", DECLARING_VERSION)
+        payload.put("version", DECLARING_VERSION)
+        payload.put("description", "523 capture, with path variables")
+        payload.put("released_at", "2026-12-02T03:30:32Z")
+        payload.putObject("parameters").apply { PATH_VARIABLES.forEach { putObject(it).put("type", "STRING") } }
+        val body = payload.deepCopy().apply { BODY_EXCLUDED.forEach { remove(it) } }
+        val hash = hashOfPipelineBody(mapper.writeValueAsString(body))
+        entry.put("body_hash", hash)
+        payload.put("body_hash", hash)
+        base.putArray("entries").add(entry)
+        return PromotionEnvelopeV1Helper.signStep(base)
     }
 
     /** `PipelineRepository.computeBodyHash` over the contract's canonical form, as the receiver computes it. */
@@ -667,11 +725,12 @@ class PromotionApiKeyCountIntegrationTest {
     }
 
     private fun apiStep(vararg entries: ObjectNode): ObjectNode =
-        literal(PIPELINE_FILE).apply {
-            put("run_id", UUID.randomUUID().toString())
-            putArray("pipelines")
-            putArray("endpoints").apply { entries.forEach { add(it.deepCopy()) } }
-        }
+        PromotionEnvelopeV1Helper.buildStep(
+            workspace = WORKSPACE,
+            family = "api_endpoint",
+            entries = entries.map { it.deepCopy() },
+            stageRequired = true,
+        )
 
     /** The receiver's own hash of an API body: `PublishedEndpointVersionRepository.hashOf`, the ONE expression. */
     private fun apiHash(
@@ -759,46 +818,42 @@ class PromotionApiKeyCountIntegrationTest {
         private const val API_KEY_INVALID = "auth.api_key.invalid"
         private const val PRINCIPAL_DEACTIVATED = "auth.principal_deactivated"
 
-        /** #523's answer members and the two numbers of a created route, exactly. */
+        /** Envelope v1 step receipt members (no callable_keys or bound_nodes under A4). */
         private val ANSWER_MEMBERS =
             setOf(
+                "envelope_version",
+                "operation_id",
+                "step_id",
+                "plan_sha256",
+                "payload_sha256",
                 "workspace",
-                "source_env",
-                "templates",
-                "pipelines",
-                "endpoints",
-                "parameter_sets",
-                "visualizations",
-                "dashboards",
-                "lake_warnings",
+                "family",
+                "format_version",
                 "objects",
-                "callable_keys",
-                "bound_nodes",
+                "counts",
+                "lake_warnings",
             )
 
-        /** The five keys of an answer's (and the audit's) object row. */
-        private val OBJECT_MEMBERS = setOf("family", "id", "object_created", "serving_version", "outcomes")
+        /** The keys of an envelope v1 receipt's object row. */
+        private val OBJECT_MEMBERS = setOf("identity", "object_created", "outcomes", "metadata")
 
-        /** #523's accepted audit details, exactly. */
+        /** Envelope v1 accepted audit details (no callable_keys or bound_nodes). */
         private val AUDIT_MEMBERS =
             setOf(
+                "operation_id",
+                "step_id",
+                "plan_sha256",
+                "payload_sha256",
                 "source_env",
-                "key_fingerprint",
+                "peer_key_id",
                 "workspace",
-                "templates",
-                "parameter_sets",
-                "pipelines",
-                "endpoints",
-                "visualizations",
-                "dashboards",
+                "family",
+                "format_version",
+                "counts",
                 "lake_compared",
                 "lake_warnings",
-                "run_id",
                 "objects",
             )
-
-        /** The value of `objects=`: up to the next ` <field>=` of the line, or its end. */
-        private val OBJECTS_FIELD = Regex(" objects=(.*?)(?= [a-z_]+=|$)")
 
         private val database = SharedE2e.scratchDatabase("promotion_api_key_count")
         private val jdbc = LakeReferenceIndexE2eTest.ScratchJdbc(database.jdbcUrl, database.username, database.password)

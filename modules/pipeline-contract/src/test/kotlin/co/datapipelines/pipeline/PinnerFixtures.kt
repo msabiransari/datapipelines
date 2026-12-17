@@ -28,4 +28,6 @@ object NoSchedulePins : ScheduleConsumers {
         workspaceId: UUID,
         pipelineName: String,
     ): List<SchedulePin> = emptyList()
+
+    override fun workspaceVersionPins(workspaceId: UUID): Map<String, List<SchedulePin>> = emptyMap()
 }

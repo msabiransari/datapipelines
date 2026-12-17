@@ -261,18 +261,19 @@ class PromotionTargetClientCacheTest {
      * `steps_unsupported`, not as malformed.
      */
     @Test
-    fun `r9 A - five empty lists are complete, and an older answer without a level passes to the upgrade path`() {
-        val complete = client(document(STEPS_1 + ""","stored_releases":$FIVE_EMPTY"""), ttlSeconds = 0)
+    fun `r9 A - complete envelope v1 families are valid, and an older answer without envelope_version passes to the upgrade path`() {
+        val complete = client(document(ENV_1 + ""","families":$SIX_EMPTY"""), ttlSeconds = 0)
         val present = complete.inventory("analytics")
-        present.promotionSteps shouldBe 1
+        present.envelopeVersion shouldBe 1
         PromotionStoredReleases.readable(present) shouldBe true
         server?.stop(0)
 
-        listOf("", ""","promotion_steps":null""", ""","promotion_steps":0""").forEach { level ->
+        listOf("", ""","envelope_version":0""").forEach { level ->
             val older = client(document(level), ttlSeconds = 0)
             val views = PromotableViews(io.mockk.mockk(), older, io.mockk.mockk(), io.mockk.mockk())
             withClue("older answer '$level'") {
-                older.inventory("analytics").storedReleases shouldBe null
+                shouldThrow<ApiException> { older.inventory("analytics") }.code shouldBe
+                    PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
                 views.compute(java.util.UUID.randomUUID(), "analytics") shouldBe
                     PromotableViews.Computed.Unavailable("steps_unsupported", PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED)
             }
@@ -466,7 +467,7 @@ class PromotionTargetClientCacheTest {
                 runIds = {
                     spent = budgetSpent
                     minted++
-                    "run-1"
+                    "00000000-0000-4000-8000-000000000001"
                 },
             )
 
@@ -493,12 +494,22 @@ class PromotionTargetClientCacheTest {
                         .StoredReleaseVersion(1, "h1", "acme/p"),
                 )
             io.mockk.every { walk.snapshot(any(), any(), any()) } answers { releasedRoot() }
-            io.mockk.every { payloads.entryOf(workspace, co.datapipelines.dependencies.FamilyKey.PIPELINE, any()) } answers {
+            io.mockk.every { payloads.stepEntryOf(workspace, co.datapipelines.dependencies.FamilyKey.PIPELINE, any(), any()) } answers {
                 if (payloadThrows) error("a payload read failed")
-                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
-                    .objectNode()
-                    .put("id", pipelineId.toString())
-                    .put("version", 1)
+                PromotionWire.StepEntry(
+                    identity = listOf(pipelineId.toString()),
+                    version = 1,
+                    bodyHash = "h1",
+                    payload =
+                        com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                            .objectNode()
+                            .put("id", pipelineId.toString())
+                            .put("version", 1),
+                    pins = emptyList(),
+                )
+            }
+            PromotionFamilies.ALL.forEach { fam ->
+                io.mockk.every { payloads.readDefinition(workspace, fam, any(), any()) } returns null
             }
         }
 
@@ -581,26 +592,18 @@ class PromotionTargetClientCacheTest {
                 reply(
                     exchange,
                     200,
-                    """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
+                    """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,"deployment":"uat",""" +
+                        """"authoring_enabled":false,""" +
                         (if (lake != null) """"lake_table_states":true,""" else "") +
-                        """"workspace":"acme","pipelines":[],"templates":[],"datasources":[],"promotion_steps":1,""" +
-                        """"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}}}""",
+                        """"workspace":"acme","datasources":[],"families":$SIX_EMPTY}}""",
                 )
             }
         }
         started.createContext("/api/v1/promotion/push") { exchange ->
             pushes.incrementAndGet()
             val sent = MAPPER.readTree(exchange.requestBody.readAllBytes())
-            val entry = sent.path("pipelines").first()
             if (pushStatus == 200) {
-                reply(
-                    exchange,
-                    200,
-                    """{"schema_version":1,"correlation_id":"c","data":{"workspace":"acme","source_env":"dev",""" +
-                        """"templates":0,"pipelines":1,"endpoints":0,"parameter_sets":0,"visualizations":0,"dashboards":0,""" +
-                        """"objects":[{"family":"pipeline","id":"${entry.path("id").asText()}","object_created":true,""" +
-                        """"serving_version":null,"outcomes":[{"version":1,"outcome":"added"}]}]}}""",
-                )
+                reply(exchange, 200, receiptForStep(sent))
             } else {
                 reply(
                     exchange,
@@ -612,6 +615,20 @@ class PromotionTargetClientCacheTest {
         started.start()
         server = started
         return "http://127.0.0.1:${started.address.port}"
+    }
+
+    private fun receiptForStep(sent: com.fasterxml.jackson.databind.JsonNode): String {
+        val entry = sent.path("entries").first()
+        return """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,""" +
+            """"operation_id":"${sent.path("operation_id").asText()}","step_id":${sent.path("step_id").asInt()},""" +
+            """"plan_sha256":"${sent.path("plan_sha256").asText()}",""" +
+            """"payload_sha256":"${sent.path("payload_sha256").asText()}",""" +
+            """"workspace":"acme","family":"pipeline","format_version":1,""" +
+            """"objects":[{"identity":["${entry.path("identity")[0].asText()}"],"object_created":true,""" +
+            """"outcomes":[{"version":1,"body_hash":"${entry.path("body_hash").asText()}",""" +
+            """"result":"added","visibility":"eligible"}],"metadata":{}}],""" +
+            """"counts":{"objects":1,"added":1,"unchanged":0,"staged":0},""" +
+            """"lake_warnings":{"compared":true,"total":0,"rows":[]}}}"""
     }
 
     private val pushes = AtomicInteger()
@@ -640,7 +657,7 @@ class PromotionTargetClientCacheTest {
         workspace: String = "acme",
     ): String =
         """{"schema_version":1,"correlation_id":"c","data":{"deployment":"$BODY_SENTINEL","authoring_enabled":false,""" +
-            """"workspace":"$workspace","pipelines":[],"templates":[],"datasources":[]$data}}"""
+            """"workspace":"$workspace","datasources":[]$data}}"""
 
     /**
      * #1167 (R11) — the `workspace` query parameter a stub was asked for, URL-decoded as [answering] reads it and trimmed
@@ -675,42 +692,43 @@ class PromotionTargetClientCacheTest {
 
     @Test
     fun `888 case 1a - datasources written as an empty list is a sent member`() {
-        val present = presentOf(document(level = 1))
+        val present = presentOf(document())
         present.sentMembers shouldContain "datasources"
     }
 
     @Test
     fun `888 case 1b - datasources removed is not a sent member, though the type decodes it as an empty list`() {
-        val present = presentOf(document(level = 1).apply { remove("datasources") })
+        val present = presentOf(document().apply { remove("datasources") })
         present.inventory.datasources shouldBe emptyList()
         present.sentMembers shouldNotContain "datasources"
     }
 
     @Test
-    fun `888 case 1c - a valid level-1 answer sent the five release lists and not endpoints`() {
-        val present = presentOf(document(level = 1))
-        present.sentReleaseLists shouldBe FIVE_LISTS
-        present.sentMembers shouldContainAll setOf("datasources", "promotion_steps", "stored_releases")
+    fun `888 case 1c - a valid envelope v1 answer sent its family lists and members`() {
+        val present = presentOf(document(includeApi = false))
+        present.sentReleaseLists shouldBe FIVE_FAMILIES
+        present.sentMembers shouldContainAll setOf("envelope_version", "datasources", "families")
     }
 
     @Test
-    fun `888 case 1d - a valid level-2 answer sent the six release lists`() {
-        val present = presentOf(document(level = 2))
-        present.sentReleaseLists shouldBe FIVE_LISTS + "endpoints"
+    fun `888 case 1d - a valid envelope v1 answer with api_endpoint sent all six family lists`() {
+        val present = presentOf(document(includeApi = true))
+        present.sentReleaseLists shouldBe FIVE_FAMILIES + "api_endpoint"
     }
 
     @Test
-    fun `888 case 1e - a top-level member NAMED stored_releases-dot-endpoints is a name of data, never a release list`() {
-        val present = presentOf(document(level = 1).apply { putArray("stored_releases.endpoints") })
-        present.sentMembers shouldContain "stored_releases.endpoints"
-        present.sentReleaseLists shouldNotContain "endpoints"
-        present.sentReleaseLists shouldBe FIVE_LISTS
+    fun `888 case 1e - an undeclared top-level member named families-dot-api_endpoint is refused by strict envelope v1 decode`() {
+        val outcome =
+            client(answering { _ -> envelope(document(includeApi = false).apply { putArray("families.api_endpoint") }) }, 0)
+                .cachedInventory("analytics")
+        val unreachable = outcome.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Unreachable>()
+        unreachable.reason shouldBe "malformed_response"
     }
 
     @Test
     fun `888 case 2a - an answer served from the window carries the sets of the probe that filled it`() {
         var withDatasources = true
-        val client = client(answering { _ -> envelope(document(level = 1).apply { if (!withDatasources) remove("datasources") }) }, 60)
+        val client = client(answering { _ -> envelope(document().apply { if (!withDatasources) remove("datasources") }) }, 60)
 
         val first = client.cachedInventory("analytics") as PromotionTargetClient.CachedInventory.Present
         withDatasources = false
@@ -726,7 +744,7 @@ class PromotionTargetClientCacheTest {
         val client =
             client(
                 answering { workspace ->
-                    envelope(document(level = 1, workspace = workspace).apply { if (workspace == "finance") remove("datasources") })
+                    envelope(document(workspace = workspace).apply { if (workspace == "finance") remove("datasources") })
                 },
                 60,
             )
@@ -756,7 +774,7 @@ class PromotionTargetClientCacheTest {
 
     @Test
     fun `888 case 4 - datasources written null is refused by the decode - the cached read is Unreachable (measured on the base)`() {
-        val client = client(answering { _ -> envelope(document(level = 1).apply { putNull("datasources") }) }, 0)
+        val client = client(answering { _ -> envelope(document().apply { putNull("datasources") }) }, 0)
 
         val cached = client.cachedInventory("analytics")
         cached.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Unreachable>()
@@ -765,7 +783,7 @@ class PromotionTargetClientCacheTest {
 
     @Test
     fun `888 case 5 - a miss makes exactly one GET`() {
-        val client = client(answering { _ -> envelope(document(level = 2)) }, 60)
+        val client = client(answering { _ -> envelope(document()) }, 60)
 
         client.cachedInventory("analytics").shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Present>()
 
@@ -777,26 +795,27 @@ class PromotionTargetClientCacheTest {
         return outcome.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Present>()
     }
 
-    /** A VALID inventory of [workspace] at [level], the product's type serialized by the product's mapper; every list empty. */
+    /** A VALID envelope v1 inventory of [workspace], the product's type serialized by the product's mapper; every list empty. */
     private fun document(
-        level: Int,
+        includeApi: Boolean = true,
         workspace: String = "analytics",
     ): ObjectNode =
         MAPPER.valueToTree(
             PromotionWire.Inventory(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                 deployment = "uat",
                 authoringEnabled = false,
                 workspace = workspace,
-                promotionSteps = level,
-                storedReleases =
-                    PromotionWire.StoredReleases(
-                        templates = emptyList(),
-                        parameterSets = emptyList(),
-                        pipelines = emptyList(),
-                        visualizations = emptyList(),
-                        dashboards = emptyList(),
-                        endpoints = if (level >= PromotionWire.API_PROMOTION_STEPS) emptyList() else null,
-                    ),
+                families =
+                    linkedMapOf<String, PromotionWire.FamilyInventory>(
+                        "template" to PromotionWire.FamilyInventory(),
+                        "parameter_set" to PromotionWire.FamilyInventory(),
+                        "pipeline" to PromotionWire.FamilyInventory(),
+                        "visualization" to PromotionWire.FamilyInventory(),
+                        "dashboard" to PromotionWire.FamilyInventory(),
+                    ).apply {
+                        if (includeApi) put("api_endpoint", PromotionWire.FamilyInventory())
+                    },
             ),
         )
 
@@ -873,8 +892,8 @@ class PromotionTargetClientCacheTest {
         started.createContext("/api/v1/promotion/inventory") { exchange ->
             requests.incrementAndGet()
             val body =
-                """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
-                    """"workspace":"${askedWorkspace(exchange)}","pipelines":[],"templates":[],"datasources":[]}}"""
+                """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,"deployment":"uat","authoring_enabled":false,""" +
+                    """"workspace":"${askedWorkspace(exchange)}","datasources":[],"families":$SIX_EMPTY}}"""
             val bytes = body.toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, bytes.size.toLong())
@@ -919,25 +938,26 @@ class PromotionTargetClientCacheTest {
 
         /** r9 §A — a value only the body carries: a message that echoed the body would contain it. */
         const val BODY_SENTINEL = "uat-body-sentinel-r9"
-        const val STEPS_1 = ""","promotion_steps":1"""
-        const val FIVE_EMPTY = """{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}"""
+        const val ENV_1 = ""","envelope_version":1"""
+        const val FAM = """{"transfer_classification":"portable","format_versions":[1],"capabilities":{},"stored_releases":[]}"""
+        const val SIX_EMPTY =
+            """{"template":$FAM,"parameter_set":$FAM,"pipeline":$FAM,"visualization":$FAM,"dashboard":$FAM,"api_endpoint":$FAM}"""
 
-        /** r9 §A — the incomplete step-capable answers, each with its label: the members after the older lists. */
+        /** r9 §A — incomplete envelope v1 answers: missing or null `families`, or null family object / stored_releases. */
         val INCOMPLETE: List<Pair<String, String>> =
             listOf(
-                "level 1, no stored_releases" to STEPS_1,
-                "level 1, stored_releases null" to "$STEPS_1,\"stored_releases\":null",
-                "level 2, no dashboards list" to
-                    ""","promotion_steps":2,"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[]}""",
-                "level 1, pipelines list null" to
-                    """$STEPS_1,"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":null,"visualizations":[],""" +
-                    """"dashboards":[]}""",
-                "level 1, no templates list" to
-                    """$STEPS_1,"stored_releases":{"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}""",
+                "envelope 1, no families" to ENV_1,
+                "envelope 1, families null" to "$ENV_1,\"families\":null",
+                "envelope 1, families not an object" to "$ENV_1,\"families\":[]",
+                "envelope 1, pipeline entry null" to "$ENV_1,\"families\":{\"pipeline\":null}",
+                "envelope 1, pipeline stored_releases null" to
+                    (
+                        "$ENV_1,\"families\":{\"pipeline\":{\"transfer_classification\":\"portable\"," +
+                            "\"format_versions\":[1],\"stored_releases\":null}}"
+                    ),
             )
 
-        /** #888 — the five level-1 release lists by their wire names. */
-        val FIVE_LISTS = setOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
+        val FIVE_FAMILIES = setOf("template", "parameter_set", "pipeline", "visualization", "dashboard")
 
         /** Past the default 45 s budget on every read once armed: the budget is spent before the first step. */
         const val BUDGET_JUMP_SECONDS = 60L

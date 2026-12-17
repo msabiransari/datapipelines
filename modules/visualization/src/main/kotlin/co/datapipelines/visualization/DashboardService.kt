@@ -15,6 +15,7 @@ import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePlanRequest
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreRechecks
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.TransactionOperations
 import java.util.UUID
@@ -79,13 +80,14 @@ class DashboardService(
      */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
     private val maxBlockers: Int = ReleaseBounds.DEFAULT_MAX_BLOCKERS,
-    private val lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
+    internal val lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
+    stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** Repository-owned, lens-filtered navigation metadata only. */
     fun navigation(request: co.datapipelines.pipeline.NavigationRequest): List<co.datapipelines.pipeline.NavigationRow> =
         repository.navigation(request)
 
-    private val lifecycle = ArtifactLifecycle(repository, authoring, transactions, newId)
+    private val lifecycle = ArtifactLifecycle(repository, authoring, transactions, newId, stagedReservation)
 
     /** [block] in one metadata transaction, the workspace writer guard acquired first (#517); the lifecycle's transactions join it. */
     private fun <T> guarded(
@@ -540,8 +542,21 @@ class DashboardService(
         workspaceId: UUID,
         document: DashboardDocument,
         lookup: LookupPreparation? = null,
+    ): DashboardDocument = validateWith(workspaceId, document, validator, lookup)
+
+    internal fun validatorWith(
+        pipelinesOverlay: PipelineReleaseFacts,
+        setsOverlay: ParameterSetFacts,
+        visualizationsOverlay: VisualizationPins,
+    ): DashboardValidator = validator.over(pipelinesOverlay, setsOverlay, visualizationsOverlay)
+
+    internal fun validateWith(
+        workspaceId: UUID,
+        document: DashboardDocument,
+        activeValidator: DashboardValidator,
+        lookup: LookupPreparation?,
     ): DashboardDocument {
-        val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
+        val validation = activeValidator.validate(workspaceId, document, requireReleasedSources = true)
         if (validation is ArtifactValidation.Invalid) {
             throw ArtifactValidationException(
                 importLens(validation.result),
@@ -888,5 +903,39 @@ class DashboardService(
                     }
                 },
             )
+    }
+}
+
+/** #1291 A4 — validates a staged dashboard over promotion-only dependency overlays without runtime writes. */
+fun DashboardService.validateForStaging(
+    workspaceId: UUID,
+    document: DashboardDocument,
+    pipelinesOverlay: PipelineReleaseFacts,
+    setsOverlay: ParameterSetFacts,
+    visualizationsOverlay: VisualizationPins,
+    lookup: LookupPreparation? = null,
+): DashboardDocument =
+    validateWith(
+        workspaceId,
+        document,
+        validatorWith(pipelinesOverlay, setsOverlay, visualizationsOverlay),
+        lookup,
+    )
+
+/** #1291 A4 — prepares an import lookup over promotion-only dependency overlays before the transaction opens. */
+fun DashboardService.prepareImportLookupForStaging(
+    workspaceId: UUID,
+    document: DashboardDocument,
+    pipelinesOverlay: PipelineReleaseFacts,
+    setsOverlay: ParameterSetFacts,
+    visualizationsOverlay: VisualizationPins,
+): LookupPreparation? {
+    val lookup = document.body.endUserLookup ?: return null
+    val active = validatorWith(pipelinesOverlay, setsOverlay, visualizationsOverlay)
+    val failure = active.importFailures(workspaceId, document, emptyList()).firstOrNull()
+    return if (failure == null) {
+        lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
+    } else {
+        LookupPreparation.Refused(failure)
     }
 }

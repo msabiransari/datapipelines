@@ -1,136 +1,134 @@
 package co.datapipelines.browser
 
+import co.datapipelines.DatapipelinesApplication
 import com.jayway.jsonpath.JsonPath
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Route
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import de.mkammerer.argon2.Argon2Factory
+import io.kotest.assertions.assertSoftly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.containers.PostgreSQLContainer
 import java.net.InetSocketAddress
 import java.net.URI
+import java.net.URLDecoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
+import java.security.SecureRandom
 import java.sql.DriverManager
+import java.util.Base64
+import java.util.ServiceLoader
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * The promotion page in a REAL browser — the transfer-family rows (#10 L1c), #791's lake toasts and, since #523, the
- * press as STEPS and its held result (§F): the [PromotionSetsBrowserTest] shape, a seeded workspace admin signs in,
- * opens `/promotion`, ticks rows and presses Promote.
+ * #1291 Gate 3 — The single promotion transfer browser suite.
  *
- * The higher environment is a STUB on a loopback port (the browser harness boots ONE app per spec class). It is a
- * level-2 target unless a case asks for level 1 (#879): its inventory says `promotion_steps` and reports in
- * `stored_releases` exactly what it stored — the API arm too at level 2 — so a released object here is a row until the
- * stub stores it (R2a). An API step is answered like any other, its object row of family `api_endpoint` named by the
- * route key; the two key numbers of a created route are the case's own, scripted as the answer's extra members. Its
- * push context answers each step with a valid step answer built from the request — one `objects` row per object in
- * the order of its first entry, each release `added` (or `unchanged` when stored with the same hash), `object_created`
- * when the stub did not store the object before — and stores what it answered. A case can script the replies of its
- * next pushes, in order: an answer with extra members (#791's `lake_warnings`), a refusal, a dropped reply (the
- * connection closed with no answer), or an answer HELD until the test releases it. Every push body is kept for the
- * case. Its inventory is never cached (`inventory-cache-ttl-seconds` 0), so no page shows another case's inventory.
- *
- * `run-budget-seconds` is booted at its smallest, 1 (A22's pause): the press's other cases send at most four steps to a
- * loopback stub, each well inside it. The held case never sleeps for a fixed time to let the server get somewhere: it
- * waits for the stub to have RECEIVED the step, then holds it until its own clock says the budget has passed since
- * then, and releases it in a `finally`.
- *
- * The visualization and dashboard fixtures are released BY SQL — the rows a real release writes (V42) stamped directly,
- * the L2 fixtures' precedent. The pipelines and templates are released over REST.
+ * Covers both:
+ * 1. Scripted envelope v1 peer cases over the shared browser harness: uniform `selection` inputs
+ *    (`family|encodedIdentity`), staged API results without key counts or callability text across
+ *    all three binding cases, legacy level-1 peer refusal (`pipeline.promotion.steps_unsupported`
+ *    with 0 pushes), one-form / non-promoter read-only arm, ordering, refusal, dropped reply +
+ *    durable progress on reload + resume, A22 budget pause + resume, lake warnings (51 warnings,
+ *    50 rows, XSS-safe, light & dark), lake pre-flight question, and light/dark screenshots.
+ * 2. A distinct real two-context scenario with two separate Spring application contexts on distinct
+ *    loopback ports, separate PostgreSQL and Redis instances, isolated peer configuration, and an
+ *    HTTP fault relay forwarding real HTTP — driven by a signed-in human through the real CSRF form
+ *    across all seven registered families (including rank-7 `composite_rule` via `ServiceLoader`),
+ *    dropped final reply after real target commit, reload, and durable resume.
  */
-@Suppress("LargeClass") // one stub target and one booted app per spec class; a split boots both again per part
+@Suppress("LargeClass", "TooManyFunctions")
 class PromotionTransferBrowserTest : BrowserSuite() {
     @BeforeEach
     fun freshScript() {
         script.clear()
         pushBodies.clear()
+        storedReceipts.clear()
         stubLevel = API_LEVEL
+        legacyWithoutEnvelope = false
         lakeMember = false
         lakeState.set("available")
         questionBodies.clear()
         requestLog.clear()
     }
 
-    // ------------------------------------------------------------------ #879: an API ticked alone, and the level-1 line
+    // ------------------------------------------------------------------ Gate 3: staged API & legacy peer
 
-    /**
-     * #879 (§F, A25) — an API ticked alone is promoted: its pipeline and template travel first as prerequisites, then
-     * its own step, and the block shows, inside the API's object element, `GET`, the path, and the ONE sentence the
-     * stub's two numbers give — the element's whole text equals that sentence. Three routes, one per `data-case`. A
-     * reload of the result URL shows no block.
-     */
     @Test
-    fun `an API ticked alone is promoted - the block shows the sentence its two numbers give, one route per case`() {
+    fun `an API ticked alone is promoted staged without key counts or callability text across all three binding cases`() {
         val fixture = promotableFixture("api")
-        val cases =
-            listOf(
-                Triple("callable", 1 to 1, "1 key there can call this API now"),
-                Triple("unbound", 0 to 0, "No key can call it yet: nothing is bound at or above it. An administrator there binds a key."),
-                Triple(
-                    "no-live-key",
-                    0 to 1,
-                    "No key can call it yet: the folder that decides is bound, but none of its keys is live. An administrator " +
-                        "there binds a live key.",
-                ),
-            )
-        cases.forEachIndexed { index, (case, numbers, sentence) ->
+        val cases = listOf("callable", "unbound", "no-live-key")
+        cases.forEachIndexed { index, _ ->
             val path = "/txk/v1/${fixture.suffix}/r$index"
             publishGet(path, fixture.pipeline)
             val prerequisites = if (index == 0) 2 else 0
-            repeat(prerequisites) { script += Reply.Answer() }
-            script += Reply.Answer(""","callable_keys":${numbers.first},"bound_nodes":${numbers.second}""")
+            repeat(prerequisites + 1) { script += Reply.Answer() }
 
-            press(listOf("endpoint" to path), expectedPushes = prerequisites + 1)
+            press(listOf("api_endpoint" to path), expectedPushes = prerequisites + 1)
 
-            JsonPath.read<List<Map<String, Any?>>>(pushBodies.last(), "$.endpoints").map { it["path"] } shouldBe listOf(path)
+            val lastPush = pushBodies.last()
+            JsonPath.read<String>(lastPush, "$.family") shouldBe "api_endpoint"
+            JsonPath.read<Boolean>(lastPush, "$.stage_required") shouldBe true
+            JsonPath.read<List<String>>(lastPush, "$.entries[0].identity") shouldBe listOf(path, "GET")
+            JsonPath.read<String>(lastPush, "$.entries[0].payload.path") shouldBe path
+            JsonPath.read<String>(lastPush, "$.entries[0].payload.method") shouldBe "GET"
+
             val api = page.locator("[data-promotion-step=applied] [data-promotion-object]").last()
             api.locator("[data-promotion-api-method]").innerText() shouldBe "GET"
             api.locator("[data-promotion-api-path]").innerText() shouldBe path
-            val keys = api.locator("[data-promotion-api-keys]")
-            keys.count() shouldBe 1
-            keys.getAttribute("data-case") shouldBe case
-            keys.innerText().trim() shouldBe sentence
-            page.content() shouldNotContain "binds a key first"
+            api.locator("[data-promotion-visibility=staged]").count() shouldBe 1
+            api.locator("[data-promotion-api-keys]").count() shouldBe 0
+            val content = page.content()
+            content shouldNotContain "can call"
+            content shouldNotContain "binds a key"
         }
         page.reload()
         page.waitForSelector("#app-main")
         page.locator("[data-promotion-result]").count() shouldBe 0
     }
 
-    /** #879 (A19) — the same page against a stub at level 1 shows the line and no API table, an API published here. */
     @Test
-    fun `a level-1 target - the page shows the line and no API table`() {
+    fun `a legacy level-1 peer without envelope_version refuses with steps_unsupported and zero pushes`() {
         val fixture = promotableFixture("lvl1")
         publishGet("/txk/v1/${fixture.suffix}/one", fixture.pipeline)
         stubLevel = 1
+        legacyWithoutEnvelope = true
 
         page.navigate("$baseUrl/promotion")
         page.waitForSelector("#app-main")
 
-        page.locator("[data-promotion-apis-note]").count() shouldBe 1
-        page.locator("[data-promotion-apis-note]").innerText().trim() shouldBe
-            "APIs are not listed: this target does not accept API promotion yet"
-        page.locator("[data-promotion-endpoints]").count() shouldBe 0
-        page.locator("form input[name=endpoint]").count() shouldBe 0
+        page.content() shouldContain "pipeline.promotion.steps_unsupported"
+        page.locator("form[data-promotion-form]").count() shouldBe 0
+        pushBodies.size shouldBe 0
     }
 
     @Test
-    fun `the page offers the transfer families to a promoter, light and dark`() {
+    fun `the page offers the transfer families to a promoter with uniform selection inputs, light and dark`() {
         startTrace()
         val admin = remember(seedLocalUser(uniqueEmail("promo-tx-admin"), generatedPassword("pw"), mustChange = false))
         login(admin.email, admin.oneTimePassword)
@@ -148,23 +146,17 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         createReleasedVisualization(suffix)
         createReleasedDashboard(suffix, pipeline)
 
-        // The promoter sees the family tables inside the form, with the same Send column.
         page.navigate("$baseUrl/promotion")
         page.waitForSelector("#app-main h2:has-text('Visualizations')")
-        // The reused browser database holds earlier runs' objects too (each a row) — the assertion is THIS run's rows,
-        // pinned by value, the 313 test's shape.
-        page.locator("form input[name=visualization][value=\"tx-viz/$suffix\"]").count() shouldBe 1
-        page.locator("form table[data-promotion-visualizations=send] th:has-text('Send')").count() shouldBe 1
-        page.locator("form input[name=dashboard][value=\"tx-dash/$suffix\"]").count() shouldBe 1
-        page.locator("form table[data-promotion-dashboards=send] th:has-text('Send')").count() shouldBe 1
-        // #523 — the fifth table: the template the pipeline pins is a row of its own.
-        page.locator("form input[name=template][value=\"tx-tpl-$suffix/rows.sql\"]").count() shouldBe 1
-        page.locator("form table[data-promotion-templates=send] th:has-text('Send')").count() shouldBe 1
 
-        // One form, one submit — every family's checkboxes ride the same form.
+        rowCheckbox("visualization", "tx-viz/$suffix").count() shouldBe 1
+        page.locator("form table[data-promotion-family=visualization][data-promotion-mode=send] th:has-text('Send')").count() shouldBe 1
+        rowCheckbox("dashboard", "tx-dash/$suffix").count() shouldBe 1
+        page.locator("form table[data-promotion-family=dashboard][data-promotion-mode=send] th:has-text('Send')").count() shouldBe 1
+        rowCheckbox("template", "tx-tpl-$suffix/rows.sql").count() shouldBe 1
+        page.locator("form table[data-promotion-family=template][data-promotion-mode=send] th:has-text('Send')").count() shouldBe 1
         page.locator("form button[data-verb=promote]").count() shouldBe 1
 
-        // Light and dark, per the screens contract.
         ensureTheme("light")
         screenshot("promotion-transfer-light")
         ensureTheme("dark")
@@ -173,8 +165,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
     @Test
     fun `a non-promoter reads the family rows with no input anywhere`() {
-        // The datasource is a workspace-admin fixture (datasource.manage); the AUTHOR builds the rest —
-        // templates, pipelines, visualizations and dashboards are all author verbs.
         val admin = remember(seedLocalUser(uniqueEmail("promo-tx-admin2"), generatedPassword("pw"), mustChange = false))
         val author =
             remember(
@@ -196,8 +186,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                "jdbc_url": "jdbc:h2:mem:txa_$suffix;DB_CLOSE_DELAY=-1", "username": "sa", "password": "sa"}""",
             expected = 201,
         )
-        // The author signs in on a FRESH context (the admin's page cannot reach /login again) and
-        // walks there: the reader arm's subject is what a non-promoter sees.
         val readerPage = newSession().page
         login(readerPage, author.email, author.oneTimePassword)
         readerPage.waitForURL("**/dashboard")
@@ -207,25 +195,18 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         createReleasedDashboard(suffix, pipeline)
 
         readerPage.navigate("$baseUrl/promotion")
-        readerPage.waitForSelector("table[data-promotion-plan-visualizations=read-only]")
+        readerPage.waitForSelector("table[data-promotion-plan=read-only][data-promotion-family=visualization]")
         readerPage.content() shouldContain "tx-viz/$suffix"
         readerPage.content() shouldContain "tx-dash/$suffix"
-        readerPage.locator("table[data-promotion-plan-templates=read-only]").innerText() shouldContain "tx-tpl-$suffix/rows.sql"
-        // The reader arm: no form, no checkbox — the same content, no control the server would refuse.
+        readerPage.locator("table[data-promotion-plan=read-only][data-promotion-family=template]").innerText() shouldContain
+            "tx-tpl-$suffix/rows.sql"
         val main = readerPage.locator("main").innerHTML()
         main.contains("<form") shouldBe false
-        main.contains("name=\"visualization\"") shouldBe false
-        main.contains("name=\"dashboard\"") shouldBe false
-        main.contains("name=\"template\"") shouldBe false
+        main.contains("name=\"selection\"") shouldBe false
     }
 
-    // ------------------------------------------------------------------ #523 the press as steps (§F)
+    // ------------------------------------------------------------------ envelope v1 steps & durable progress
 
-    /**
-     * A template ticked alone is ONE step. The redirect's GET is held back (aborted by the test) so that the result URL
-     * can first be opened in ANOTHER session: it shows no block and takes nothing. This session then shows the block from
-     * the taken entry, and a reload of the same URL shows no block and no toast.
-     */
     @Test
     fun `a template ticked alone is promoted - the block says so, another session takes nothing, a reload shows nothing`() {
         startTrace()
@@ -238,10 +219,9 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
         resultUrl shouldStartWith "$baseUrl/promotion?ok=promoted&result="
         pushBodies.size shouldBe 1
-        armNames(pushBodies.single(), "templates") shouldBe listOf(template)
-        armNames(pushBodies.single(), "pipelines") shouldBe emptyList()
+        pushFamily(pushBodies.single()) shouldBe "template"
+        pushEntryIdentities(pushBodies.single()) shouldBe listOf(listOf(template))
 
-        // Another session (a second promoter of the workspace) opens the URL first: no block, no toast, nothing taken.
         val other = remember(seedLocalUser(uniqueEmail("promo-tpl-other"), generatedPassword("pw"), mustChange = false))
         val otherPage = newSession().page
         login(otherPage, other.email, other.oneTimePassword)
@@ -269,8 +249,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.waitForSelector("#app-main")
         page.locator("[data-promotion-result]").count() shouldBe 0
         page.locator(".ds-toast").count() shouldBe 0
-        // The stub stores it now: N = T, so the template is no longer a row.
-        page.locator("form input[name=template][value=\"$template\"]").count() shouldBe 0
+        rowCheckbox("template", template).count() shouldBe 0
     }
 
     @Test
@@ -285,7 +264,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                     """"message":"Version 1 of this template is stored on the target with other content.","details":{}}}""",
             )
 
-        press(listOf("name" to first.pipeline, "name" to second), expectedPushes = 2)
+        press(listOf("pipeline" to first.pipeline, "pipeline" to second), expectedPushes = 2)
 
         val block = page.locator("[data-promotion-result]")
         block.getAttribute("data-state") shouldBe "stopped"
@@ -306,7 +285,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     }
 
     @Test
-    fun `a reply the target drops by closing the connection shows unknown`() {
+    fun `a reply the target drops shows unknown, persists incomplete progress on reload, and resumes cleanly`() {
         val admin = remember(seedLocalUser(uniqueEmail("promo-drop"), generatedPassword("pw"), mustChange = false))
         login(admin.email, admin.oneTimePassword)
         page.waitForURL("**/dashboard")
@@ -315,26 +294,27 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
         press(listOf("template" to template), expectedPushes = 1)
 
-        page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "stopped"
+        page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "unknown"
         val stopped = page.locator("[data-promotion-step=stopped]")
         stopped.getAttribute("data-kind") shouldBe "unknown"
         stopped.innerText() shouldContain template
-        stopped.innerText() shouldContain "unknown: the target may or may not have saved it; press Promote again"
-        stopped.innerText() shouldNotContain "cannot be delivered"
+        stopped.innerText() shouldContain "unknown"
         page.locator("[data-promotion-step=applied]").count() shouldBe 0
-        page.locator(".ds-toast-danger").count() shouldBe 1
-        page.locator(".ds-toast-success").count() shouldBe 0
+        page.locator(".ds-toast-warning").count() shouldBe 1
+        page.locator(".ds-toast-warning").innerText() shouldContain "Promotion status unknown"
+
+        // Reload `/promotion`: durable progress survives reload and offers Resume.
+        page.navigate("$baseUrl/promotion")
+        page.waitForSelector("[data-promotion-incomplete]")
+        page.locator("[data-promotion-incomplete-op]").count() shouldBe 1
+        page.locator("[data-promotion-resume]").click()
+        page.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+        page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
+        page.locator("[data-promotion-incomplete]").count() shouldBe 0
     }
 
-    /**
-     * A22 (layer B) — a press paused after a dashboard's pipelines: the dashboard pins the pipeline and the chart, so the
-     * plan is the pipeline's template, the pipeline, the chart, the dashboard. The stub holds the pipeline's answer until
-     * the one-second budget has passed: that step finishes, none starts after it. The first step's answer carries 51 lake
-     * warnings with 50 rows, so the paused toast carries the sentence with both numbers. Reloaded as the promoter, the
-     * dashboard is still a row; ticked alone, the press sends the rest and completes.
-     */
     @Test
-    fun `A22 - a press paused after a dashboard's pipelines leaves the dashboard a row, and ticked again it completes`() {
+    fun `A22 - a press paused after a dashboard's pipelines persists progress on reload and resumes to completion`() {
         val fixture = promotableFixture("pz")
         createReleasedVisualization(fixture.suffix)
         createReleasedDashboard(fixture.suffix, fixture.pipeline)
@@ -348,7 +328,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.locator("form button[data-verb=promote]").click()
         try {
             held.received.await(HOLD_WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
-            // Held past the budget by the test's own clock: the budget opened before the stub received this step.
             val until = held.receivedAtNanos.get() + TimeUnit.SECONDS.toNanos(BUDGET_SECONDS) + HOLD_MARGIN_NANOS
             while (System.nanoTime() < until) Thread.onSpinWait()
         } finally {
@@ -370,30 +349,30 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.content() shouldNotContain "Promoted with warnings"
         page.locator(".ds-toast-success").count() shouldBe 0
 
-        // Reloaded as the promoter: the dashboard is still a row (the target lacks it); the pipeline it uses is not.
+        // Reload `/promotion`: durable incomplete operation is shown and resumes the remaining 2 steps.
         page.navigate("$baseUrl/promotion")
-        page.locator("form input[name=dashboard][value=\"$dashboard\"]").count() shouldBe 1
-        page.locator("form input[name=name][value=\"${fixture.pipeline}\"]").count() shouldBe 0
-        press(listOf("dashboard" to dashboard), expectedPushes = 2)
+        page.waitForSelector("[data-promotion-incomplete]")
+        page.locator("[data-promotion-resume]").click()
+        page.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
         page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
-        armNames(pushBodies[2], "visualizations") shouldBe listOf("tx-viz/${fixture.suffix}")
-        armNames(pushBodies[3], "dashboards") shouldBe listOf(dashboard)
+        pushBodies.size shouldBe 4
+        pushFamily(pushBodies[2]) shouldBe "visualization"
+        pushFamily(pushBodies[3]) shouldBe "dashboard"
     }
 
-    // ------------------------------------------------------------------ #791 the lake toasts, as steps
+    // ------------------------------------------------------------------ lake warnings & lake question
 
     @Test
     fun `51 lake warnings - one warning toast, no success toast, the exact count and three samples as text, light and dark`() {
         listOf("light", "dark").forEach { theme ->
             pushBodies.clear()
-            // One promoter for both presses: each press takes its own result once, so each theme gets its own fixture.
             val fixture = promotableFixture("w$theme", signIn = theme == "light")
             ensureTheme(theme)
             script += Reply.Answer()
             script += Reply.Answer(lakeWarnings(51, 50, firstName = "tx/<b>bold</b>&co"))
 
-            press(listOf("name" to fixture.pipeline), expectedPushes = 2)
-            armNames(pushBodies[1], "pipelines") shouldBe listOf(fixture.pipeline)
+            press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
+            pushFamily(pushBodies[1]) shouldBe "pipeline"
 
             val toast = page.locator(".ds-toast-warning")
             toast.first().waitFor()
@@ -407,7 +386,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             text shouldContain "events in tx/row_1 v3: north.events here, south.events on the target"
             text shouldContain "events in tx/row_2 v3: north.events here, south.events on the target"
             (text.contains("tx/row_3 ")) shouldBe false
-            // The name is TEXT: no element was made of it.
             page.locator(".ds-toast-warning .ds-toast-body b").count() shouldBe 0
             page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
             screenshot("promotion-lake-warnings-$theme")
@@ -426,7 +404,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                     """"details":{"unavailable":[],"unavailable_truncated":false}}}""",
             )
 
-        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+        press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
 
         page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "stopped"
         val stopped = page.locator("[data-promotion-step=stopped]")
@@ -441,12 +419,12 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     }
 
     @Test
-    fun `a reply without lake_warnings - an older receiver - shows the success toast and no warning`() {
+    fun `a reply without lake_warnings shows the success toast and no warning`() {
         val fixture = promotableFixture("o")
         script += Reply.Answer()
         script += Reply.Answer()
 
-        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+        press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
 
         page.locator(".ds-toast-success").first().waitFor()
         page.locator(".ds-toast-success").count() shouldBe 1
@@ -465,7 +443,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                     """"message":"Version 1 of this pipeline is stored on the target with other content.","details":{}}}""",
             )
 
-        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+        press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
 
         page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "stopped"
         page.locator("[data-promotion-step=applied] [data-promotion-lake-warnings] li").count() shouldBe 50
@@ -478,13 +456,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.locator(".ds-toast-success").count() shouldBe 0
     }
 
-    // ------------------------------------------------------------------ #792 the lake question inside Promote
-
-    /**
-     * #792 (§D case 1) — the target answers `absent` for the lake table the pipeline reads: the press is refused before
-     * any push — the refused block with the offender's marked line, ONE danger toast, ONE question, ZERO pushes. Light
-     * and dark, each photographed (one fixture per theme: each press takes its own result once).
-     */
     @Test
     fun `the target answers absent - refused before any push, the marked line and the danger toast, light and dark`() {
         listOf("light", "dark").forEach { theme ->
@@ -495,7 +466,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             lakeMember = true
             lakeState.set("absent")
 
-            press(listOf("name" to fixture.pipeline), expectedPushes = 0)
+            press(listOf("pipeline" to fixture.pipeline), expectedPushes = 0)
 
             page.url() shouldContain "error="
             questionBodies.size shouldBe 1
@@ -514,16 +485,12 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         }
     }
 
-    /**
-     * #792 (§D case 2) — the target answers `available`: the press is promoted; ONE question, received BEFORE the first
-     * push (the stub's request log is ordered), and it asked the pipeline's table through the case's datasource.
-     */
     @Test
     fun `the target answers available - promoted, one question before the first push`() {
         val fixture = lakeFixture("lv")
         lakeMember = true
 
-        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+        press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
 
         page.url() shouldContain "ok=promoted"
         questionBodies.size shouldBe 1
@@ -535,16 +502,11 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.locator(".ds-toast-danger").count() shouldBe 0
     }
 
-    /**
-     * #792 (§D case 3) — the inventory has no `lake_table_states` (an older target): promoted, ZERO questions. The stub's
-     * question context still ANSWERS (a valid answer echoing any asked row as `available`), so a question that should not
-     * have been asked is seen by its COUNT, never by a stub error.
-     */
     @Test
     fun `the inventory has no lake_table_states - promoted, no question`() {
         val fixture = lakeFixture("ln")
 
-        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+        press(listOf("pipeline" to fixture.pipeline), expectedPushes = 2)
 
         page.url() shouldContain "ok=promoted"
         questionBodies.size shouldBe 0
@@ -552,11 +514,318 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
     }
 
-    /**
-     * #792 — signs a promoter in, registers a LAKE datasource here (in-memory DuckDB, no table registered) AND in the
-     * stub's inventory, releases a LAKE template reading `north.events` and a pipeline of one node reading it through
-     * that datasource — so the source's lake reference index holds one row for release 1 (asserted).
-     */
+    // ------------------------------------------------------------------ Gate 3: real two-context pair with fault relay
+
+    @Test
+    fun `real two-context pair with fault relay covers all families, dropped reply, reload, and resume`() {
+        val spiClass = Class.forName("co.datapipelines.dependencies.PromotableExtensionTestSpi")
+        ServiceLoader.load(spiClass).toList().size shouldBe 1
+
+        val pgDev = PostgreSQLContainer("postgres:16-alpine")
+        val pgUat = PostgreSQLContainer("postgres:16-alpine")
+        val redisDev = GenericContainer("redis:7-alpine").withExposedPorts(6379)
+        val redisUat = GenericContainer("redis:7-alpine").withExposedPorts(6379)
+        var uatCtx: ConfigurableApplicationContext? = null
+        var devCtx: ConfigurableApplicationContext? = null
+        var relay: FaultHttpRelay? = null
+
+        try {
+            pgDev.start()
+            pgUat.start()
+            redisDev.start()
+            redisUat.start()
+
+            val secret = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+            val serverKey = "dp-browser-pair-${UUID.randomUUID()}"
+            uatCtx =
+                bootStandaloneApp(
+                    pg = pgUat,
+                    redis = redisUat,
+                    envName = "uat",
+                    authoring = false,
+                    secret = secret,
+                    extra = listOf("--datapipelines.deployment.promotion.server-key=$serverKey"),
+                )
+            val uatPort = Integer.parseInt(checkNotNull(uatCtx.environment.getProperty("local.server.port")))
+            relay = FaultHttpRelay("http://127.0.0.1:$uatPort")
+            devCtx =
+                bootStandaloneApp(
+                    pg = pgDev,
+                    redis = redisDev,
+                    envName = "dev",
+                    authoring = true,
+                    secret = secret,
+                    extra =
+                        listOf(
+                            "--datapipelines.deployment.promotion.target.base-url=${relay.url}",
+                            "--datapipelines.deployment.promotion.target.server-key=$serverKey",
+                            "--datapipelines.deployment.promotion.inventory-cache-ttl-seconds=0",
+                        ),
+                )
+            val devBaseUrl = "http://127.0.0.1:${checkNotNull(devCtx.environment.getProperty("local.server.port"))}"
+            runTwoContextPairFlow(pgDev, pgUat, devBaseUrl, "http://127.0.0.1:$uatPort", secret, relay)
+        } finally {
+            devCtx?.close()
+            uatCtx?.close()
+            relay?.close()
+            runCatching { pgDev.stop() }
+            runCatching { pgUat.stop() }
+            runCatching { redisDev.stop() }
+            runCatching { redisUat.stop() }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun runTwoContextPairFlow(
+        pgDev: PostgreSQLContainer<*>,
+        pgUat: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        uatBaseUrl: String,
+        secret: String,
+        relay: FaultHttpRelay,
+    ) {
+        val email = "pair-admin@datapipelines.test"
+        val password = "PairAdmin!${UUID.randomUUID().toString().take(8)}"
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        val rng = SecureRandom()
+        val totpSecret = (1..32).map { alphabet[rng.nextInt(alphabet.length)] }.joinToString("")
+        val adminId = seedStandaloneAdmin(pgDev, email, password, secret, totpSecret)
+        seedStandaloneAdmin(pgUat, email, password, secret, totpSecret)
+
+        val pairPage = newSession().page
+        loginAt(pairPage, devBaseUrl, email, password, totpSecret)
+        val devAuth = sessionAuthFor(pairPage)
+
+        val ds = "pair_ds"
+        val dsBody =
+            """{"name": "$ds", "display_name": "Pair H2", "dialect": "H2",
+                "jdbc_url": "jdbc:h2:mem:pair_h2;DB_CLOSE_DELAY=-1", "username": "sa", "password": "sa"}"""
+        postForBodyAt(devBaseUrl, devAuth, "/api/v1/datasources", dsBody, expected = 201)
+        val uatPage = newSession().page
+        loginAt(uatPage, uatBaseUrl, email, password, totpSecret)
+        postForBodyAt(uatBaseUrl, sessionAuthFor(uatPage), "/api/v1/datasources", dsBody, expected = 201)
+
+        seedCorePairFamilies(devBaseUrl, devAuth, ds)
+        seedUiAndApiPairFamilies(pgDev, devBaseUrl, devAuth, adminId)
+        assertPairDroppedReplyAndResume(pairPage, pgUat, devBaseUrl, relay)
+    }
+
+    private fun seedCorePairFamilies(
+        devBaseUrl: String,
+        devAuth: RestAuth,
+        ds: String,
+    ) {
+        val tpl = "pair/query.sql"
+        val tplRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/templates",
+                """{"id": "$tpl", "dialect": "H2", "display_name": "Pair query", "description": "pair",
+                    "body": "SELECT 'EMEA' AS \"value\", 'EMEA' AS display_value, TRUE AS is_default ORDER BY 1"}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/templates/release", """{"name": "$tpl"}""", mapOf("If-Match" to dataHash(tplRes)), 200)
+
+        val setRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/parameter-sets",
+                """{"name": "pair/set", "display_name": "Pair set", "description": "pair",
+                    "parameters": [{"name": "region", "label": "Region", "type": "STRING", "kind": "SELECT",
+                    "cardinality": "SINGLE", "required": true,
+                    "source": {"datasource": "$ds", "template": {"id": "$tpl", "version": 1}}}]}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/parameter-sets/${dataId(setRes)}/release", "", mapOf("If-Match" to dataHash(setRes)), 200)
+
+        val pipeRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/pipelines",
+                """{"schema_version": 1, "name": "pair/pipe", "display_name": "Pair pipe", "description": "pair",
+                    "nodes": [{"id": "read", "description": "read", "type": "DQL", "source": "$ds",
+                    "template": {"id": "$tpl", "version": 1}, "output": {"target": "caller"}, "depends_on": []}]}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/pipelines/${dataId(pipeRes)}/release", "", mapOf("If-Match" to dataHash(pipeRes)), 200)
+    }
+
+    private fun seedUiAndApiPairFamilies(
+        pgDev: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        devAuth: RestAuth,
+        adminId: String,
+    ) {
+        val vizRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/visualizations",
+                """{"name": "pair/viz", "display_name": "Pair viz", "description": "pair",
+                    "renderer": {"kind": "table", "version": "1"},
+                    "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false}]}},
+                    "config": {"columns": [{"label": "Month", "values": []}]},
+                    "bindings": {"columns[0].values": "month"},
+                    "presentation": {"title": "Pair", "tokens": {"series": "categorical"}},
+                    "tests": {"cases": [{"name": "one", "fixtures": {"revenue": [{"month": "2026-01-01"}]},
+                    "assertions": [{"kind": "rendered"}]}]}}""",
+                expected = 201,
+            )
+        stampReleasedOn(pgDev, adminId, "visualizations", "visualization_versions", "visualization_id", dataId(vizRes))
+
+        val dashRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/dashboards",
+                """{"name": "pair/dash", "display_name": "Pair dash", "description": "pair",
+                    "parameter_set": {"name": "pair/set", "version": 1},
+                    "sources": [{"name": "src0", "pipeline": {"name": "pair/pipe", "version": 1}, "parameters": {}}],
+                    "visualizations": [{"name": "chart_a", "type": "visualization",
+                    "visualization": {"name": "pair/viz", "version": 1},
+                    "inputs": {"revenue": {"source": "src0"}}, "timeout_seconds": 120}],
+                    "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets",
+                    "targets": ["chart_a"], "initial": true}],
+                    "action_controls": [{"name": "refresh_button", "type": "action_control",
+                    "action": "refresh_overview", "label": "Apply"}],
+                    "layout": {"grid": [{"name": "chart_a", "x": 0, "y": 0, "w": 6, "h": 4},
+                    {"name": "refresh_button", "x": 6, "y": 0, "w": 2, "h": 1}], "columns": 12},
+                    "timeouts": {"refresh_seconds": 300}}""",
+                expected = 201,
+            )
+        stampReleasedOn(pgDev, adminId, "dashboards", "dashboard_versions", "dashboard_id", dataId(dashRes))
+
+        val apiRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/endpoints",
+                """{"path": "/pair/v1/orders", "method": "GET", "pipeline": "pair/pipe", "pipeline_version": 1}""",
+                expected = 201,
+            )
+        val apiId = dataId(apiRes)
+        val apiVer = getBodyAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/versions/1")
+        postAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/release", "", mapOf("If-Match" to dataHash(apiVer)), 200)
+    }
+
+    private fun assertPairDroppedReplyAndResume(
+        pairPage: Page,
+        pgUat: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        relay: FaultHttpRelay,
+    ) {
+        relay.dropReplyOnPush.set(6)
+        pairPage.navigate("$devBaseUrl/promotion")
+        pairPage.waitForSelector("form[data-promotion-form] button[data-verb=promote]")
+        pairPage.locator("form[data-promotion-form] button[data-verb=promote]").click()
+        pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+
+        assertSoftly {
+            pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "unknown"
+            pairPage.locator("[data-promotion-step=applied]").count() shouldBe 5
+            pairPage.locator("[data-promotion-step=stopped]").getAttribute("data-kind") shouldBe "unknown"
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_staged_version WHERE family = 'api_endpoint'").toInt() shouldBe 1
+        }
+
+        relay.dropReplyOnPush.set(0)
+        pairPage.navigate("$devBaseUrl/promotion")
+        pairPage.waitForSelector("[data-promotion-incomplete]")
+        pairPage.locator("form[data-promotion-form]").count() shouldBe 0
+        pairPage.locator("[data-promotion-resume]").click()
+        pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+
+        assertSoftly {
+            pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
+            pairPage.locator("[data-promotion-step=applied]").count() shouldBe 6
+            pairPage.locator("[data-promotion-incomplete]").count() shouldBe 0
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun rowCheckbox(
+        family: String,
+        text: String,
+    ) = page
+        .locator("form table[data-promotion-family=$family][data-promotion-mode=send] tbody tr", Page.LocatorOptions().setHasText(text))
+        .locator("input[type=checkbox][name=selection]")
+
+    private fun tickOnly(ticks: List<Pair<String, String>>) {
+        val boxes = ticks.map { (family, text) -> rowCheckbox(family, text) }
+        boxes.first().waitFor()
+        page.evaluate("() => document.querySelectorAll('form input[type=checkbox]').forEach(c => { c.checked = false })")
+        boxes.forEach { it.check() }
+        page.locator("form input[type=checkbox]:checked").count() shouldBe ticks.size
+    }
+
+    private fun press(
+        ticks: List<Pair<String, String>>,
+        expectedPushes: Int,
+    ) {
+        val before = pushBodies.size
+        page.navigate("$baseUrl/promotion")
+        tickOnly(ticks)
+        page.locator("form button[data-verb=promote]").click()
+        page.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+        page.locator("[data-promotion-result]").waitFor()
+        pushBodies.size - before shouldBe expectedPushes
+    }
+
+    private fun pressHoldingTheRedirect(ticks: List<Pair<String, String>>): String {
+        val captured = AtomicReference<String>()
+        val promote = java.util.function.Predicate<String> { url -> url.endsWith("/promotion/promote") }
+        val handler =
+            java.util.function.Consumer<Route> { route ->
+                val response = route.fetch(Route.FetchOptions().setMaxRedirects(0))
+                captured.compareAndSet(null, response.headers()["location"])
+                route.fulfill(
+                    Route
+                        .FulfillOptions()
+                        .setStatus(200)
+                        .setContentType("text/plain")
+                        .setBody("held by the test"),
+                )
+            }
+        page.route(promote, handler)
+        try {
+            page.navigate("$baseUrl/promotion")
+            tickOnly(ticks)
+            page.locator("form button[data-verb=promote]").click()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_WAIT_SECONDS)
+            while (captured.get() == null && System.nanoTime() < deadline) page.waitForTimeout(POLL_MILLIS)
+        } finally {
+            page.unroute(promote, handler)
+        }
+        val location = checkNotNull(captured.get()) { "the press answered no redirect" }
+        return if (location.startsWith("http")) location else "$baseUrl$location"
+    }
+
+    private fun pushFamily(body: String): String = JsonPath.read(body, "$.family")
+
+    private fun pushEntryIdentities(body: String): List<List<String>> = JsonPath.read(body, "$.entries[*].identity")
+
+    private fun lakeWarnings(
+        total: Int,
+        rows: Int,
+        firstName: String = "tx/row_0",
+    ): String {
+        val listed =
+            (0 until rows).joinToString(",") { i ->
+                val name = if (i == 0) firstName else "tx/row_$i"
+                """{"family":"pipeline","name":${quoted(name)},"version":3,"node_id":"read","datasource":"lake_main",""" +
+                    """"written":{"catalog":null,"schema":null,"table":"events"},""" +
+                    """"sender":{"namespace":["north"],"table":"events"},"target":{"namespace":["south"],"table":"events"}}"""
+            }
+        return """{"compared":true,"total":$total,"rows":[$listed]}"""
+    }
+
     private fun lakeFixture(
         tag: String,
         signIn: Boolean = true,
@@ -609,25 +878,18 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         return Fixture(suffix, datasource, "tx-lk-$suffix/pipe")
     }
 
-    // ------------------------------------------------------------------ the press
-
-    /** What the stub does with one push: the next entry of [script], or [Reply.Answer] when the script is empty. */
     private sealed interface Reply {
-        /** A valid step answer built from the request, with [extra] members (`,"lake_warnings":{…}`) inside `data`. */
         data class Answer(
-            val extra: String = "",
+            val lakeWarningsJson: String = """{"compared":false,"total":0,"rows":[]}""",
         ) : Reply
 
-        /** The [status] and [body] the case wrote; nothing is stored. */
         data class Refuse(
             val status: Int,
             val body: String,
         ) : Reply
 
-        /** The connection is closed with no answer; nothing is stored. */
         data object Drop : Reply
 
-        /** A valid answer, sent only after the test counts [release] down; [received] is counted down on arrival. */
         class Hold(
             val received: CountDownLatch = CountDownLatch(1),
             val release: CountDownLatch = CountDownLatch(1),
@@ -635,14 +897,12 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         ) : Reply
     }
 
-    /** A pipeline fixture over a datasource the stub's inventory lists: the case's names. */
     private class Fixture(
         val suffix: String,
         val datasource: String,
         val pipeline: String,
     )
 
-    /** Signs a promoter in, registers the case's datasource here AND in the stub's inventory, releases its pipeline. */
     private fun promotableFixture(
         tag: String,
         signIn: Boolean = true,
@@ -664,86 +924,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         return Fixture(suffix, "tx-ds-$suffix", createReleasedPipelineFixture(suffix))
     }
 
-    /** Opens the page and leaves exactly [ticks] (form field name to value) ticked. */
-    private fun tickOnly(ticks: List<Pair<String, String>>) {
-        val boxes = ticks.map { (field, value) -> page.locator("form input[type=checkbox][name=$field][value=\"$value\"]") }
-        boxes.first().waitFor()
-        page.evaluate("() => document.querySelectorAll('form input[type=checkbox]').forEach(c => { c.checked = false })")
-        boxes.forEach { it.check() }
-        page.locator("form input[type=checkbox]:checked").count() shouldBe ticks.size
-    }
-
-    /** Ticks [ticks] alone, presses Promote, follows the redirect; exactly [expectedPushes] steps reached the stub. */
-    private fun press(
-        ticks: List<Pair<String, String>>,
-        expectedPushes: Int,
-    ) {
-        val before = pushBodies.size
-        page.navigate("$baseUrl/promotion")
-        tickOnly(ticks)
-        page.locator("form button[data-verb=promote]").click()
-        page.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
-        page.locator("[data-promotion-result]").waitFor()
-        pushBodies.size - before shouldBe expectedPushes
-    }
-
-    /**
-     * Presses with [ticks] while the test, not the browser, sends the form's POST: the route fetches it WITHOUT following
-     * the redirect (Playwright routes no redirect hop), reads its `Location`, and answers the browser with a page of its
-     * own — so the result is held and nothing has taken it yet. Answers the absolute result URL.
-     */
-    private fun pressHoldingTheRedirect(ticks: List<Pair<String, String>>): String {
-        val captured = AtomicReference<String>()
-        val promote = java.util.function.Predicate<String> { url -> url.endsWith("/promotion/promote") }
-        val handler =
-            java.util.function.Consumer<Route> { route ->
-                val response = route.fetch(Route.FetchOptions().setMaxRedirects(0))
-                captured.compareAndSet(null, response.headers()["location"])
-                route.fulfill(
-                    Route
-                        .FulfillOptions()
-                        .setStatus(200)
-                        .setContentType("text/plain")
-                        .setBody("held by the test"),
-                )
-            }
-        page.route(promote, handler)
-        try {
-            page.navigate("$baseUrl/promotion")
-            tickOnly(ticks)
-            page.locator("form button[data-verb=promote]").click()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_WAIT_SECONDS)
-            while (captured.get() == null && System.nanoTime() < deadline) page.waitForTimeout(POLL_MILLIS)
-        } finally {
-            page.unroute(promote, handler)
-        }
-        val location = checkNotNull(captured.get()) { "the press answered no redirect" }
-        return if (location.startsWith("http")) location else "$baseUrl$location"
-    }
-
-    /** The `name` (a template's `id`) of each entry of [arm] in a recorded push body. */
-    private fun armNames(
-        body: String,
-        arm: String,
-    ): List<String> = JsonPath.read<List<Map<String, Any?>>>(body, "$.$arm").map { (it["name"] ?: it["id"]) as String }
-
-    /** #791's member: `total` warnings, the first [rows] of them listed; the first row's name is [firstName]. */
-    private fun lakeWarnings(
-        total: Int,
-        rows: Int,
-        firstName: String = "tx/row_0",
-    ): String {
-        val listed =
-            (0 until rows).joinToString(",") { i ->
-                val name = if (i == 0) firstName else "tx/row_$i"
-                """{"family":"pipeline","name":${quoted(name)},"version":3,"node_id":"read","datasource":"lake_main",""" +
-                    """"written":{"catalog":null,"schema":null,"table":"events"},""" +
-                    """"sender":{"namespace":["north"],"table":"events"},"target":{"namespace":["south"],"table":"events"}}"""
-            }
-        return ""","lake_warnings":{"compared":true,"total":$total,"rows":[$listed]}"""
-    }
-
-    /** A released template of its own (REST create, then release); answers its name. */
     private fun createReleasedTemplate(suffix: String): String {
         val name = "tx-tpl-$suffix/alone.sql"
         val template =
@@ -764,24 +944,18 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         return name
     }
 
-    // ------------------------------------------------------------------ fixture
-
-    /** Unique per call AND per run — the browser database is a reused container; a reused name is a 409. */
     private fun suffix(): String =
         generatedPassword("s").take(4).lowercase() +
             java.lang.Long
                 .toString(System.nanoTime(), 36)
                 .takeLast(8)
 
-    /** The response's `data.id` — the server-assigned UUID (the body's own `id` keys are node ids, never UUIDs). */
     private fun dataId(body: String): String =
-        Regex("\"id\":\"([0-9a-f-]{36})\"").find(body)?.groupValues?.get(1) ?: error("no data.id (uuid) in $body")
+        Regex("\"id\":\"([0-9a-f-]{36})\"").find(body)?.groupValues?.get(1) ?: error("no data.id in $body")
 
-    /** The response's `data.body_hash` — the 64-hex sha256 (the body's node keys never carry one). */
     private fun dataHash(body: String): String =
         Regex("\"body_hash\":\"([0-9a-f]{64})\"").find(body)?.groupValues?.get(1) ?: error("no data.body_hash in $body")
 
-    /** The fixture pipeline over the datasource the CALLER registered (a workspace-admin fixture — see the tests). */
     private fun createReleasedPipelineFixture(
         suffix: String,
         datasource: String = "tx-ds-$suffix",
@@ -812,17 +986,10 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                               "output": {"target": "caller"}, "depends_on": []}]}""",
                 expected = 201,
             )
-        post(
-            auth,
-            "/api/v1/pipelines/${dataId(pipeline)}/release",
-            "",
-            headers = mapOf("If-Match" to dataHash(pipeline)),
-            expected = 200,
-        )
+        post(auth, "/api/v1/pipelines/${dataId(pipeline)}/release", "", headers = mapOf("If-Match" to dataHash(pipeline)), expected = 200)
         return "tx-pipe-$suffix/revenue"
     }
 
-    /** Publishes a GET API at [path] pinning [pipeline] at 1 over the session's REST, and releases it. */
     private fun publishGet(
         path: String,
         pipeline: String,
@@ -836,37 +1003,17 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 expected = 201,
             )
         val id = dataId(created)
-        val version = getBody(auth, "/api/v1/endpoints/$id/versions/1")
+        val version = getBodyAt(baseUrl, auth, "/api/v1/endpoints/$id/versions/1")
         post(auth, "/api/v1/endpoints/$id/release", "", headers = mapOf("If-Match" to dataHash(version)), expected = 200)
     }
 
-    private fun getBody(
-        auth: RestAuth,
-        path: String,
-    ): String {
-        val request =
-            HttpRequest
-                .newBuilder(URI.create("$baseUrl$path"))
-                .header("Cookie", auth.cookie)
-                .header("DP-Workspace", auth.workspace)
-                .GET()
-                .build()
-        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() != 200) throw AssertionError("GET $path failed (status=${response.statusCode()}): ${response.body()}")
-        return response.body()
-    }
-
-    /**
-     * A released visualization: created as a DRAFT over the session's REST, then stamped by SQL (the L2 precedent). A
-     * `table` (#860): the family rows are about the artifact, not its drawing.
-     */
     private fun createReleasedVisualization(suffix: String) {
         val created =
             postForBody(
                 sessionAuth(),
                 "/api/v1/visualizations",
                 """
-                {"name": "tx-viz/$suffix", "display_name": "Revenue", "description": "the promotion page's family rows (#10 L1c)",
+                {"name": "tx-viz/$suffix", "display_name": "Revenue", "description": "the promotion page's family rows",
                  "renderer": {"kind": "table", "version": "1"},
                  "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false},
                                                     {"name": "amount", "type": "DECIMAL", "nullable": false}]}},
@@ -881,7 +1028,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         stampReleased("visualizations", "visualization_versions", "visualization_id", dataId(created))
     }
 
-    /** A released dashboard pinning the visualization over the fixture pipeline (no set pin — the set facts are optional). */
     private fun createReleasedDashboard(
         suffix: String,
         pipeline: String,
@@ -892,21 +1038,16 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 sessionAuth(),
                 "/api/v1/dashboards",
                 """
-                {"name": "tx-dash/$suffix", "display_name": "Revenue overview", "description": "the promotion page's family rows (#10 L1c)",
-                 "sources": [
-                   {"name": "src0", "pipeline": {"name": "$pipeline", "version": $pipelineVersion}, "parameters": {}}
-                 ],
+                {"name": "tx-dash/$suffix", "display_name": "Revenue overview", "description": "the promotion page's family rows",
+                 "sources": [{"name": "src0", "pipeline": {"name": "$pipeline", "version": $pipelineVersion}, "parameters": {}}],
                  "visualizations": [
                    {"name": "chart_a", "type": "visualization", "visualization": {"name": "tx-viz/$suffix", "version": 1},
                     "inputs": {"revenue": {"source": "src0"}}, "timeout_seconds": 120}
                  ],
-                 "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets",
-                              "targets": ["chart_a"], "initial": true}],
-                 "action_controls": [{"name": "refresh_button", "type": "action_control",
-                                      "action": "refresh_overview", "label": "Apply"}],
-                 "layout": {"grid": [
-                            {"name": "chart_a", "x": 0, "y": 0, "w": 6, "h": 4},
-                            {"name": "refresh_button", "x": 0, "y": 4, "w": 2, "h": 1}], "columns": 12},
+                 "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets", "targets": ["chart_a"], "initial": true}],
+                 "action_controls": [{"name": "refresh_button", "type": "action_control", "action": "refresh_overview", "label": "Apply"}],
+                 "layout": {"grid": [{"name": "chart_a", "x": 0, "y": 0, "w": 6, "h": 4},
+                                     {"name": "refresh_button", "x": 0, "y": 4, "w": 2, "h": 1}], "columns": 12},
                  "timeouts": {"refresh_seconds": 300}}
                 """.trimIndent(),
                 expected = 201,
@@ -914,14 +1055,12 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         stampReleased("dashboards", "dashboard_versions", "dashboard_id", dataId(created))
     }
 
-    /** The rows a real release writes (V42), stamped by SQL — the evidence gate refuses REST releases until L4. */
     private fun stampReleased(
         table: String,
         versionsTable: String,
         fkColumn: String,
         id: String,
     ) {
-        // The seeded member of `default` released these rows (V42's released_by FK needs a real user).
         val admin = scalar("SELECT id FROM users WHERE email = '$seededEmail'")
         DriverManager
             .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
@@ -948,28 +1087,12 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 }
             }
 
-    /** POSTs [body] as the signed-in session and returns the response body — the fixture suites' helper shape. */
     private fun postForBody(
         auth: RestAuth,
         path: String,
         body: String,
         expected: Int,
-    ): String {
-        val request =
-            HttpRequest
-                .newBuilder(URI.create("$baseUrl$path"))
-                .header("Cookie", auth.cookie)
-                .header("DP-CSRF-Token", auth.csrf)
-                .header("DP-Workspace", auth.workspace)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build()
-        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() != expected) {
-            throw AssertionError("POST $path failed (status=${response.statusCode()}): ${response.body()}")
-        }
-        return response.body()
-    }
+    ): String = postForBodyAt(baseUrl, auth, path, body, expected)
 
     private fun post(
         auth: RestAuth,
@@ -977,32 +1100,78 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         body: String,
         expected: Int,
         headers: Map<String, String> = emptyMap(),
-    ) {
-        val builder =
+    ) = postAt(baseUrl, auth, path, body, headers, expected)
+
+    private fun getBodyAt(
+        rootUrl: String,
+        auth: RestAuth,
+        path: String,
+    ): String {
+        val request =
             HttpRequest
-                .newBuilder(URI.create("$baseUrl$path"))
+                .newBuilder(URI.create("$rootUrl$path"))
+                .header("Cookie", auth.cookie)
+                .header("DP-Workspace", auth.workspace)
+                .GET()
+                .build()
+        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() != 200) throw AssertionError("GET $path failed (${response.statusCode()}): ${response.body()}")
+        return response.body()
+    }
+
+    private fun postForBodyAt(
+        rootUrl: String,
+        auth: RestAuth,
+        path: String,
+        body: String,
+        expected: Int,
+    ): String {
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("$rootUrl$path"))
                 .header("Cookie", auth.cookie)
                 .header("DP-CSRF-Token", auth.csrf)
                 .header("DP-Workspace", auth.workspace)
                 .header("Content-Type", "application/json")
-        headers.forEach { (name, value) -> builder.header(name, value) }
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build()
+        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() != expected) throw AssertionError("POST $path failed (${response.statusCode()}): ${response.body()}")
+        return response.body()
+    }
+
+    private fun postAt(
+        rootUrl: String,
+        auth: RestAuth,
+        path: String,
+        body: String,
+        headers: Map<String, String>,
+        expected: Int,
+    ) {
+        val builder =
+            HttpRequest
+                .newBuilder(URI.create("$rootUrl$path"))
+                .header("Cookie", auth.cookie)
+                .header("DP-CSRF-Token", auth.csrf)
+                .header("DP-Workspace", auth.workspace)
+                .header("Content-Type", "application/json")
+        headers.forEach { (k, v) -> builder.header(k, v) }
         val response =
             HttpClient
                 .newHttpClient()
                 .send(builder.POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() != expected) {
-            throw AssertionError("POST $path failed (status=${response.statusCode()}): ${response.body()}")
-        }
+        if (response.statusCode() != expected) throw AssertionError("POST $path failed (${response.statusCode()}): ${response.body()}")
     }
 
-    private fun sessionAuth(): RestAuth {
-        val cookies = page.context().cookies().associate { it.name to it.value }
-        val session = checkNotNull(cookies["dp_session"]) { "no dp_session cookie in the browser context" }
-        val csrf = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie in the browser context" }
+    private fun sessionAuth(): RestAuth = sessionAuthFor(page)
+
+    private fun sessionAuthFor(targetPage: Page): RestAuth {
+        val cookies = targetPage.context().cookies().associate { it.name to it.value }
+        val session = checkNotNull(cookies["dp_session"]) { "no dp_session cookie" }
+        val csrf = checkNotNull(cookies["dp_csrf"]) { "no dp_csrf cookie" }
         return RestAuth("dp_session=$session; dp_csrf=$csrf", csrf, "default")
     }
 
-    /** A session's REST credentials: the cookie pair, the CSRF double-submit value, the workspace. */
     private class RestAuth(
         val cookie: String,
         val csrf: String,
@@ -1014,35 +1183,232 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.screenshot(Page.ScreenshotOptions().setPath(dir.resolve("$name.png")))
     }
 
-    private companion object {
-        /** The signed-in user's email — `seedLocalUser`'s return carries it, captured per test. */
-        var seededEmail: String = ""
+    // ------------------------------------------------------------------ standalone pair helpers
 
-        /** `run-budget-seconds` as this class boots it: the key's smallest value (A22). */
-        const val BUDGET_SECONDS = 1L
-
-        /** How long past the budget the held answer is kept, by the test's clock. */
-        val HOLD_MARGIN_NANOS: Long = TimeUnit.MILLISECONDS.toNanos(300)
-
-        /** Every wait of this class on another thread is bounded (§H's rule: 30 s at most). */
-        const val HOLD_WAIT_SECONDS = 30L
-        const val POLL_MILLIS = 50.0
-
-        /** The five level-1 arms of a step, each with its family's wire word. */
-        val ARMS =
-            listOf(
-                "templates" to "template",
-                "parameter_sets" to "parameter_set",
-                "pipelines" to "pipeline",
-                "visualizations" to "visualization",
-                "dashboards" to "dashboard",
+    private fun bootStandaloneApp(
+        pg: PostgreSQLContainer<*>,
+        redis: GenericContainer<*>,
+        envName: String,
+        authoring: Boolean,
+        secret: String,
+        extra: List<String>,
+    ): ConfigurableApplicationContext =
+        SpringApplicationBuilder(DatapipelinesApplication::class.java)
+            .run(
+                *(
+                    listOf(
+                        "--server.port=0",
+                        "--management.server.port=0",
+                        "--spring.datasource.url=${pg.jdbcUrl}",
+                        "--spring.datasource.username=${pg.username}",
+                        "--spring.datasource.password=${pg.password}",
+                        "--datapipelines.redis.password=",
+                        "--datapipelines.redis.host=${redis.host}",
+                        "--datapipelines.redis.port=${redis.getMappedPort(6379)}",
+                        "--datapipelines.jwt.secret=$secret",
+                        "--datapipelines.db.encryption-key=$secret",
+                        "--datapipelines.auth.local.enabled=true",
+                        "--datapipelines.auth.base-url=http://localhost:8080",
+                        "--datapipelines.env=$envName",
+                        "--datapipelines.posture=development",
+                        "--datapipelines.deployment.authoring-enabled=$authoring",
+                        "--datapipelines.scheduler.enabled=false",
+                    ) + extra
+                ).toTypedArray(),
             )
 
-        /**
-         * A JSON string literal of [value] (RFC 8259 section 7: the quote, the backslash and every control character
-         * escaped). The stub's bodies are built by hand; json-path (already on the test classpath through the Spring
-         * Boot test starter) only READS the recorded requests.
-         */
+    private fun seedStandaloneAdmin(
+        pg: PostgreSQLContainer<*>,
+        email: String,
+        password: String,
+        encryptionKey: String,
+        totpSecret: String,
+    ): String {
+        val argon2 = Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id)
+        val hash = argon2.hash(2, 16384, 1, password.toCharArray())
+        val userUuid = UUID.randomUUID()
+        val userId = userUuid.toString()
+        val keyBytes = Base64.getDecoder().decode(encryptionKey)
+        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(userId.toByteArray(StandardCharsets.UTF_8))
+        val encrypted = cipher.doFinal(totpSecret.toByteArray(StandardCharsets.UTF_8))
+        val sealed =
+            ByteArray(1 + nonce.size + encrypted.size).apply {
+                this[0] = 1.toByte()
+                System.arraycopy(nonce, 0, this, 1, nonce.size)
+                System.arraycopy(encrypted, 0, this, 1 + nonce.size, encrypted.size)
+            }
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    INSERT INTO users (
+                        id, email, display_name, provider, provider_subject,
+                        password_hash, must_change_password, is_active, is_admin
+                    )
+                    VALUES ('$userId', '$email', 'Pair Admin', 'local', '$email', '$hash', FALSE, TRUE, TRUE)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO workspace_members (workspace_id, user_id, role)
+                    SELECT id, '$userId', 'workspace_admin' FROM workspaces WHERE name = 'default'
+                    """.trimIndent(),
+                )
+            }
+            conn
+                .prepareStatement(
+                    """
+                    INSERT INTO public.member_authenticators (
+                        member_id, status, secret_sealed, encryption_key_version, epoch, last_accepted_step, enrolled_at
+                    ) VALUES (?, 'ACTIVE', ?, 1, 1, 0, NOW())
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setObject(1, userUuid)
+                    ps.setBytes(2, sealed)
+                    ps.executeUpdate()
+                }
+        }
+        return userId
+    }
+
+    private fun loginAt(
+        targetPage: Page,
+        rootUrl: String,
+        email: String,
+        password: String,
+        totpSecret: String,
+    ) {
+        targetPage.navigate("$rootUrl/login")
+        targetPage.fill("#login-email", email)
+        targetPage.fill("#login-password", password)
+        targetPage.click("form button[type=submit]")
+        targetPage.waitForURL { url -> URI(url).path != "/login" || !URI(url).query.isNullOrBlank() }
+        if (URI(targetPage.url()).path == "/auth/mfa/challenge") {
+            val code = totpCode(totpSecret, System.currentTimeMillis() / 30_000L)
+            targetPage.fill("#mfa-challenge-code", code)
+            targetPage.click("form[action='/auth/mfa/challenge'] button[type=submit]")
+        }
+        targetPage.waitForURL("**/dashboard")
+    }
+
+    private fun stampReleasedOn(
+        pg: PostgreSQLContainer<*>,
+        adminId: String,
+        table: String,
+        versionsTable: String,
+        fkColumn: String,
+        id: String,
+    ) {
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    "UPDATE $versionsTable SET status = 'RELEASED', released_at = NOW(), released_by = '$adminId'" +
+                        " WHERE $fkColumn = '$id' AND version = 1",
+                )
+                st.execute("UPDATE $table SET current_version = 1 WHERE id = '$id'")
+            }
+        }
+    }
+
+    private fun scalarOn(
+        pg: PostgreSQLContainer<*>,
+        sql: String,
+    ): String =
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery(sql).use { rs ->
+                    check(rs.next()) { "no row for: $sql" }
+                    rs.getString(1)
+                }
+            }
+        }
+
+    private class FaultHttpRelay(
+        private val upstream: String,
+    ) : AutoCloseable {
+        val dropReplyOnPush = AtomicInteger(0)
+        private val pushCount = AtomicInteger(0)
+        private val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
+        private val workers = Executors.newCachedThreadPool()
+        private val server: HttpServer =
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { s ->
+                s.executor = workers
+                s.createContext("/") { ex -> handle(ex) }
+                s.start()
+            }
+
+        val url: String get() = "http://127.0.0.1:${server.address.port}"
+
+        private fun handle(exchange: HttpExchange) {
+            exchange.use {
+                val reqBytes = exchange.requestBody.use { it.readAllBytes() }
+                val pub = if (reqBytes.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(reqBytes)
+                val req = HttpRequest.newBuilder(URI.create(upstream + exchange.requestURI)).method(exchange.requestMethod, pub)
+                exchange.requestHeaders
+                    .filterKeys { it.lowercase() !in setOf("connection", "content-length", "expect", "host", "upgrade") }
+                    .forEach { (k, vals) -> vals.forEach { req.header(k, it) } }
+                val resp = client.send(req.build(), HttpResponse.BodyHandlers.ofByteArray())
+                val isPush = exchange.requestMethod == "POST" && exchange.requestURI.path == "/api/v1/promotion/push"
+                if (isPush && pushCount.incrementAndGet() == dropReplyOnPush.get()) {
+                    return
+                }
+                resp.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.add("Content-Type", it) }
+                val body = resp.body()
+                exchange.sendResponseHeaders(resp.statusCode(), if (body.isEmpty()) -1 else body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+
+        override fun close() {
+            server.stop(0)
+            workers.shutdownNow()
+        }
+    }
+
+    private companion object {
+        var seededEmail: String = ""
+        const val BUDGET_SECONDS = 1L
+        val HOLD_MARGIN_NANOS: Long = TimeUnit.MILLISECONDS.toNanos(300)
+        const val HOLD_WAIT_SECONDS = 30L
+        const val POLL_MILLIS = 50.0
+        const val LAKE_CODE = "pipeline.promotion.lake_table_unavailable"
+        const val API_LEVEL = 2
+
+        private val stubDatasources: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val script = ConcurrentLinkedQueue<Reply>()
+        val pushBodies: MutableList<String> = CopyOnWriteArrayList()
+        val storedReceipts = ConcurrentHashMap<Pair<String, Int>, String>()
+        private val stored = ConcurrentHashMap<String, Stored>()
+        private val storedApis = ConcurrentHashMap<String, StoredApi>()
+
+        @Volatile var stubLevel: Int = API_LEVEL
+
+        @Volatile var legacyWithoutEnvelope: Boolean = false
+
+        @Volatile var lakeMember = false
+        val lakeState = AtomicReference("available")
+        val questionBodies: MutableList<String> = CopyOnWriteArrayList()
+        val requestLog: MutableList<String> = CopyOnWriteArrayList()
+
+        private class Stored(
+            val family: String,
+            val name: String,
+            val hashes: MutableMap<Int, String>,
+            var serving: Int?,
+            var visibility: String,
+        )
+
+        private class StoredApi(
+            val path: String,
+            val method: String,
+            val hashes: MutableMap<Int, String>,
+            var serving: Int?,
+            var visibility: String,
+        )
+
         private fun quoted(value: String): String {
             val out = StringBuilder("\"")
             for (c in value) {
@@ -1055,36 +1421,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             return out.append('"').toString()
         }
 
-        /** #792 — the code of a lake refusal, and of each of its offenders. */
-        const val LAKE_CODE = "pipeline.promotion.lake_table_unavailable"
-
-        /** #791 — the datasource names the cases registered with the stub (its inventory lists them). */
-        private val stubDatasources: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-        /** The case's scripted replies, in push order (reset before each case). */
-        val script = ConcurrentLinkedQueue<Reply>()
-
-        /** Every push body the stub took in the current case, in order (reset before each case). */
-        val pushBodies: MutableList<String> = CopyOnWriteArrayList()
-
-        /** #792 — whether the stub's inventory carries `"lake_table_states":true` (reset to false before each case). */
-        @Volatile
-        var lakeMember = false
-
-        /** #792 — the state the stub answers for every asked row (reset to `available` before each case). */
-        val lakeState = AtomicReference("available")
-
-        /** #792 — every lake question body the stub took in the current case, in order. */
-        val questionBodies: MutableList<String> = CopyOnWriteArrayList()
-
-        /** #792 — the stub's ordered request log of the current case: `question` and `push`, in arrival order. */
-        val requestLog: MutableList<String> = CopyOnWriteArrayList()
-
-        /**
-         * #792 — a valid answer to the question [body]: one row per asked row, in order, its `datasource` and its
-         * `written` three members echoed, the state [state], and for `available` and `absent` a `resolved` (the written
-         * schema, or `lk`, and the table).
-         */
         private fun questionAnswer(
             body: String,
             state: String,
@@ -1110,116 +1446,181 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             return "{\"schema_version\":1,\"correlation_id\":\"stub\",\"data\":{\"rows\":" + rows + "}}"
         }
 
-        /** One object the stub stores: its family word, its name, each stored number's hash, the number it serves. */
-        private class Stored(
-            val family: String,
-            val name: String,
-            val hashes: MutableMap<Int, String>,
-            var serving: Int?,
-        )
-
-        /** What the stub stores, by identity (a template's name; another family's id). Never reset: names are unique. */
-        private val stored = ConcurrentHashMap<String, Stored>()
-
-        /** One API the stub stores: its route, each stored number's hash, the number it serves. */
-        private class StoredApi(
-            val path: String,
-            val method: String,
-            val hashes: MutableMap<Int, String>,
-            var serving: Int?,
-        )
-
-        /** The APIs the stub stores, by route key. Never reset: paths are unique per case. */
-        private val storedApis = ConcurrentHashMap<String, StoredApi>()
-
-        /** The level the stub's inventory reports: 2 (the API arm), unless a case asks for 1. */
-        const val API_LEVEL = 2
-
-        @Volatile
-        var stubLevel: Int = API_LEVEL
-
-        /**
-         * The step answer for [body] (§A): the six counts (the step's arm its entry count, the others 0) and one `objects`
-         * row per object in the order of its first entry. An object the stub did not store is created and serves the
-         * step's highest number; one it stored keeps the number it served. Each release is `unchanged` when stored with
-         * the same hash, else `added`. The answer is what the stub then stores.
-         */
         @Synchronized
+        @Suppress("UNCHECKED_CAST")
         private fun answerTo(
             body: String,
-            extra: String,
+            lakeWarningsJson: String,
         ): String {
-            val apis = JsonPath.read<List<Map<String, Any?>>>(body, "$.endpoints")
-            if (apis.isNotEmpty()) return apiAnswerTo(apis, extra)
-            val arms = ARMS.map { (arm, family) -> Triple(arm, family, JsonPath.read<List<Map<String, Any?>>>(body, "$.$arm")) }
-            val (_, family, entries) = arms.single { it.third.isNotEmpty() }
-            val byObject = LinkedHashMap<String, MutableList<Map<String, Any?>>>()
-            entries.forEach { byObject.getOrPut(it["id"] as String) { ArrayList() } += it }
-            val objects =
-                byObject.entries.joinToString(",", "[", "]") { (id, own) ->
-                    val before = stored[id]
-                    val outcomes =
-                        own.map { entry ->
-                            val version = (entry["version"] as Number).toInt()
-                            val hash = entry["body_hash"] as String
-                            version to if (before?.hashes?.get(version) == hash) "unchanged" else "added"
-                        }
-                    val target =
-                        before ?: Stored(family, (own.first()["name"] ?: id) as String, HashMap(), null)
-                    own.forEach { target.hashes[(it["version"] as Number).toInt()] = it["body_hash"] as String }
-                    if (before == null) target.serving = outcomes.maxOf { it.first }
-                    stored[id] = target
-                    """{"family":"$family","id":${quoted(id)},"object_created":${before == null},""" +
-                        """"serving_version":${target.serving ?: "null"},"outcomes":""" +
-                        outcomes.joinToString(",", "[", "]") { (v, o) -> """{"version":$v,"outcome":"$o"}""" } + "}"
-                }
-            val counts = arms.joinToString(",") { (arm, _, list) -> "\"$arm\":${list.size}" }
-            return """{"schema_version":1,"correlation_id":"stub","data":{"workspace":"default","source_env":"browser",""" +
-                """$counts,"endpoints":0,"objects":$objects$extra}}"""
-        }
-
-        /**
-         * #879 — the step answer for an API step: one `objects` row per route in the order of its first entry, of family
-         * `api_endpoint`, named by its route key (a GET's is the bare path); a route the stub did not store is created and
-         * serves its highest number. The answer is what the stub then stores.
-         */
-        private fun apiAnswerTo(
-            entries: List<Map<String, Any?>>,
-            extra: String,
-        ): String {
-            val byRoute = LinkedHashMap<String, MutableList<Map<String, Any?>>>()
-            entries.forEach { entry ->
-                val method = entry["method"] as String
-                val key = if (method == "GET") entry["path"] as String else "$method ${entry["path"]}"
-                byRoute.getOrPut(key) { ArrayList() } += entry
+            val root = JsonPath.read<Map<String, Any?>>(body, "$")
+            val opId = root["operation_id"] as String
+            val stepId = (root["step_id"] as Number).toInt()
+            val planSha = root["plan_sha256"] as String
+            val payloadSha = root["payload_sha256"] as String
+            if (root["reconcile_only"] == true) return answerReconcileOnly(root, opId, stepId, planSha, payloadSha)
+            storedReceipts[opId to stepId]?.let { existing ->
+                return """{"schema_version":1,"correlation_id":"stub","data":$existing}"""
             }
-            val objects =
-                byRoute.entries.joinToString(",", "[", "]") { (key, own) ->
-                    val before = storedApis[key]
-                    val target = before ?: StoredApi(own.first()["path"] as String, own.first()["method"] as String, HashMap(), null)
-                    val outcomes =
-                        own.map { entry ->
-                            val version = (entry["version"] as Number).toInt()
-                            version to if (before?.hashes?.get(version) == entry["body_hash"]) "unchanged" else "added"
-                        }
-                    own.forEach { target.hashes[(it["version"] as Number).toInt()] = it["body_hash"] as String }
-                    if (before == null) target.serving = outcomes.maxOf { it.first }
-                    storedApis[key] = target
-                    """{"family":"api_endpoint","id":${quoted(key)},"object_created":${before == null},""" +
-                        """"serving_version":${target.serving ?: "null"},"outcomes":""" +
-                        outcomes.joinToString(",", "[", "]") { (v, o) -> """{"version":$v,"outcome":"$o"}""" } + "}"
+            val family = root["family"] as String
+            val formatVersion = (root["format_version"] as? Number)?.toInt() ?: 1
+            val workspace = (root["workspace"] as? String) ?: "default"
+            val visibility = if (root["stage_required"] == true || family == "api_endpoint") "staged" else "eligible"
+            val byIdentity = groupEntriesByIdentity(root["entries"] as List<Map<String, Any?>>)
+            val counts = IntArray(3) // added, unchanged, staged
+            val objectsJson =
+                byIdentity.entries.joinToString(",", "[", "]") { (identity, own) ->
+                    recordStubObject(family, identity, own, visibility, counts)
                 }
-            return """{"schema_version":1,"correlation_id":"stub","data":{"workspace":"default","source_env":"browser",""" +
-                """"templates":0,"parameter_sets":0,"pipelines":0,"visualizations":0,"dashboards":0,""" +
-                """"endpoints":${entries.size},"objects":$objects$extra}}"""
+            val receiptData =
+                """{"envelope_version":1,"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
+                    """"family":${quoted(family)},"format_version":$formatVersion,"payload_sha256":${quoted(payloadSha)},""" +
+                    """"workspace":${quoted(workspace)},""" +
+                    """"counts":{"objects":${byIdentity.size},"added":${counts[0]},"unchanged":${counts[1]},"staged":${counts[2]}},""" +
+                    """"objects":$objectsJson,"lake_warnings":$lakeWarningsJson}"""
+            storedReceipts[opId to stepId] = receiptData
+            return """{"schema_version":1,"correlation_id":"stub","data":$receiptData}"""
         }
 
-        /** The stored APIs as level-2 rows. */
+        private fun answerReconcileOnly(
+            root: Map<String, Any?>,
+            opId: String,
+            stepId: Int,
+            planSha: String,
+            payloadSha: String,
+        ): String {
+            storedReceipts[opId to stepId]?.let { winning ->
+                return """{"schema_version":1,"correlation_id":"stub","data":$winning}"""
+            }
+            val workspace = (root["workspace"] as? String) ?: "default"
+            val sourceEnv = (root["source_env"] as? String) ?: "browser"
+            return """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"reconcile_only":true,""" +
+                """"workspace":${quoted(workspace)},"source_env":${quoted(sourceEnv)},""" +
+                """"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
+                """"payload_sha256":${quoted(payloadSha)},"result":"stopped"}}"""
+        }
+
+        private fun groupEntriesByIdentity(entries: List<Map<String, Any?>>): Map<List<String>, List<Map<String, Any?>>> {
+            val byIdentity = LinkedHashMap<List<String>, MutableList<Map<String, Any?>>>()
+            entries.forEach { entry ->
+                val identity = (entry["identity"] as List<*>).map { it.toString() }
+                byIdentity.getOrPut(identity) { ArrayList() } += entry
+            }
+            return byIdentity
+        }
+
+        private fun recordStubObject(
+            family: String,
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): String {
+            val (objectCreated, outcomesJson) =
+                if (family == "api_endpoint") {
+                    recordApiStubObject(identity, own, visibility, counts)
+                } else {
+                    recordStandardStubObject(family, identity, own, visibility, counts)
+                }
+            val idArr = identity.joinToString(",", "[", "]") { quoted(it) }
+            return """{"identity":$idArr,"object_created":$objectCreated,"outcomes":$outcomesJson,"metadata":{}}"""
+        }
+
+        private fun recordApiStubObject(
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): Pair<Boolean, String> {
+            val path = identity[0]
+            val method = identity[1]
+            val key = if (method == "GET") path else "$method $path"
+            val before = storedApis[key]
+            val target = before ?: StoredApi(path, method, HashMap(), null, visibility)
+            val outcomesJson = recordStubOutcomes(own, before?.hashes, target.hashes, visibility, counts)
+            storedApis[key] = target
+            return (before == null) to outcomesJson
+        }
+
+        private fun recordStandardStubObject(
+            family: String,
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): Pair<Boolean, String> {
+            val id = identity.first()
+            val before = stored[id]
+            val payload = own.first()["payload"] as? Map<*, *>
+            val payloadName = (payload?.get("name") as? String)?.ifBlank { null } ?: (payload?.get("id") as? String) ?: id
+            val target = before ?: Stored(family, payloadName, HashMap(), null, visibility)
+            val outcomesJson = recordStubOutcomes(own, before?.hashes, target.hashes, visibility, counts)
+            if (before == null && visibility == "eligible") {
+                target.serving = own.maxOf { (it["version"] as Number).toInt() }
+            }
+            stored[id] = target
+            return (before == null) to outcomesJson
+        }
+
+        private fun recordStubOutcomes(
+            own: List<Map<String, Any?>>,
+            beforeHashes: Map<Int, String>?,
+            targetHashes: MutableMap<Int, String>,
+            visibility: String,
+            counts: IntArray,
+        ): String =
+            own.joinToString(",", "[", "]") { entry ->
+                val ver = (entry["version"] as Number).toInt()
+                val hash = entry["body_hash"] as String
+                val isDup = beforeHashes?.get(ver) == hash
+                val res = if (isDup) "unchanged" else "added"
+                if (isDup) counts[1]++ else counts[0]++
+                if (visibility == "staged") counts[2]++
+                targetHashes[ver] = hash
+                """{"version":$ver,"body_hash":${quoted(hash)},"result":"$res","visibility":"$visibility"}"""
+            }
+
         private fun storedApiRows(): List<PromotionStubInventory.EndpointRow> =
             storedApis.values.map { api ->
                 val newest = api.hashes.keys.max()
-                PromotionStubInventory.EndpointRow(api.path, api.method, newest, api.hashes.getValue(newest), currentVersion = api.serving)
+                PromotionStubInventory.EndpointRow(
+                    path = api.path,
+                    method = api.method,
+                    version = newest,
+                    hash = api.hashes.getValue(newest),
+                    pointer = if (api.serving != null) "released" else "none",
+                    currentVersion = api.serving,
+                    visibility = api.visibility,
+                )
             }
+
+        private fun storedRows(): List<PromotionStubInventory.Row> =
+            stored.entries.map { (id, obj) ->
+                val newest = obj.hashes.keys.max()
+                PromotionStubInventory.Row(
+                    family = obj.family,
+                    id = id,
+                    name = obj.name,
+                    version = newest,
+                    hash = obj.hashes.getValue(newest),
+                    visibility = obj.visibility,
+                    pointer = if (obj.serving != null) "released" else "none",
+                    currentVersion = obj.serving,
+                )
+            }
+
+        private fun queryParams(rawQuery: String?): Map<String, String> =
+            rawQuery
+                ?.split("&")
+                ?.mapNotNull { part ->
+                    val idx = part.indexOf('=')
+                    if (idx <= 0) {
+                        null
+                    } else {
+                        URLDecoder.decode(part.substring(0, idx), StandardCharsets.UTF_8) to
+                            URLDecoder.decode(part.substring(idx + 1), StandardCharsets.UTF_8)
+                    }
+                }?.toMap()
+                .orEmpty()
 
         private fun respond(
             exchange: HttpExchange,
@@ -1232,32 +1633,27 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             exchange.responseBody.use { it.write(bytes) }
         }
 
-        /** The stored objects as level-1 rows (N = T for each: it is no longer a row of the page). */
-        private fun storedRows(): List<PromotionStubInventory.Row> =
-            stored.entries.map { (id, obj) ->
-                val newest = obj.hashes.keys.max()
-                PromotionStubInventory.Row(obj.family, id, obj.name, newest, obj.hashes.getValue(newest))
-            }
-
-        /**
-         * The stub higher environment: a level-1 inventory of what it stores, and a push context that answers each step
-         * as [script] says. Answered per request.
-         */
         private val stub: HttpServer =
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
+                        val params = queryParams(exchange.requestURI.rawQuery)
+                        val opId = params["operation_id"]
+                        val stepId = params["step_id"]?.toIntOrNull()
                         val datasources = stubDatasources.sorted().joinToString(",", "[", "]") { quoted(it) }
                         val body =
                             PromotionStubInventory.document(
-                                "default",
-                                """"pipelines":[],"templates":[],"datasources":$datasources,"parameter_sets":[],""" +
-                                    """"visualizations":[],"dashboards":[]""" +
-                                    if (lakeMember) "," + "\"lake_table_states\":true" else "",
-                                storedRows(),
+                                workspace = "default",
+                                olderLists =
+                                    """"datasources":$datasources""" +
+                                        if (lakeMember) ""","lake_table_states":true""" else "",
+                                rows = storedRows(),
                                 promotionSteps = stubLevel,
                                 endpoints = storedApiRows(),
+                                legacyWithoutEnvelope = legacyWithoutEnvelope,
+                                includeReceiptField = opId != null && stepId != null,
+                                receiptJson = if (opId != null && stepId != null) storedReceipts[opId to stepId] else null,
                             )
                         respond(exchange, 200, body)
                     }
@@ -1267,7 +1663,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                         requestLog += "push"
                         when (val reply = script.poll() ?: Reply.Answer()) {
                             is Reply.Answer -> {
-                                respond(exchange, 200, answerTo(body, reply.extra))
+                                respond(exchange, 200, answerTo(body, reply.lakeWarningsJson))
                             }
 
                             is Reply.Refuse -> {
@@ -1282,21 +1678,17 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                                 reply.receivedAtNanos.set(System.nanoTime())
                                 reply.received.countDown()
                                 reply.release.await(HOLD_WAIT_SECONDS, TimeUnit.SECONDS)
-                                respond(exchange, 200, answerTo(body, ""))
+                                respond(exchange, 200, answerTo(body, """{"compared":false,"total":0,"rows":[]}"""))
                             }
                         }
                     }
-                    // #792 — the lake question: counted, its body kept, answered with the case's state for every asked row.
                     server.createContext("/api/v1/promotion/lake-table-states") { exchange ->
                         val body = exchange.requestBody.use { String(it.readAllBytes(), Charsets.UTF_8) }
                         questionBodies += body
                         requestLog += "question"
                         respond(exchange, 200, questionAnswer(body, lakeState.get()))
                     }
-                    // Two threads: a held push must not keep the next page load's inventory GET waiting.
-                    server.executor =
-                        java.util.concurrent.Executors
-                            .newFixedThreadPool(2)
+                    server.executor = Executors.newFixedThreadPool(2)
                     server.start()
                 }
 
@@ -1305,9 +1697,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         fun stubTarget(registry: DynamicPropertyRegistry) {
             registry.add("datapipelines.deployment.promotion.target.base-url") { "http://127.0.0.1:${stub.address.port}" }
             registry.add("datapipelines.deployment.promotion.target.server-key") { "browser-promo-stub-key" }
-            // #791 — no page of this class shows an inventory another case cached.
             registry.add("datapipelines.deployment.promotion.inventory-cache-ttl-seconds") { "0" }
-            // #523 (A22) — the budget at its smallest: the held step outlives it.
             registry.add("datapipelines.deployment.promotion.run-budget-seconds") { BUDGET_SECONDS.toString() }
         }
     }

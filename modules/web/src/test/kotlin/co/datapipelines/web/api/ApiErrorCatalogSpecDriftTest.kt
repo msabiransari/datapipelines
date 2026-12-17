@@ -509,8 +509,10 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 558 → 560 with #1287: §13.2 gains `pipeline.import.result_policy_conflict` (409) and
          * §13.10 gains `result.policy_unavailable` (503).
+         *
+         * 560 → 561 with #1291: §13.13 gains `pipeline.promotion.receipt_conflict` (409).
          */
-        const val SECTION_13_ROW_COUNT = 560
+        const val SECTION_13_ROW_COUNT = 561
 
         /**
          * §12's distinct validation codes.

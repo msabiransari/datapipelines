@@ -13,6 +13,7 @@ import co.datapipelines.pipeline.release.ReleaseNodeStatus
 import co.datapipelines.pipeline.release.ReleasePlanRequest
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreRechecks
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateDraft
 import co.datapipelines.templates.TemplateRepository
@@ -96,6 +97,7 @@ open class TemplateReleaseService(
      */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
     private val maxBlockers: Int = ReleaseBounds.DEFAULT_MAX_BLOCKERS,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     private fun lockWorkspace(workspaceId: UUID) = guard.acquire(workspaceId, ReleaseFamily.TEMPLATE)
 
@@ -334,6 +336,7 @@ open class TemplateReleaseService(
     ): TemplateVersionDetail {
         authoring.requireTemplateAuthoring()
         lockWorkspace(workspaceId)
+        stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(id), version, "restore")
         requireTemplate(workspaceId, id)
         val detail = findVersionOr404(workspaceId, id, version)
         if (detail.status != PipelineVersionStatus.DISCARDED) throw notDiscarded(id, version, detail.status)
@@ -416,6 +419,7 @@ open class TemplateReleaseService(
         version: Int,
     ): Int {
         lockWorkspace(workspaceId)
+        stagedReservation.requireVersionNotStaged(workspaceId, "template", listOf(id), version, "switch")
         requireTemplate(workspaceId, id)
         val detail = findVersionOr404(workspaceId, id, version)
         if (!PipelineVersionStatus.eligibleForPointer(detail.status, authoring.developmentPosture)) {

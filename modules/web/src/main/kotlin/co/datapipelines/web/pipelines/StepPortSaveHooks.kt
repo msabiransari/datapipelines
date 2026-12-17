@@ -75,12 +75,22 @@ class StepPortSaveHooks<T : Any> private constructor(
     ): StepItem {
         val format = checkNotNull(family.descriptor.highestFormatVersion())
         val body = PromotionPayloadJson.read(family.encode(definition, format))
-        val id = legacyIdOf(family.identity(scope, definition))
-        val entry = PromotionStepShape.Entry(0, id, family.version(definition), emptyList(), body)
+        val scoped = family.identity(scope, definition)
+        val id = legacyIdOf(scoped)
+        val entry =
+            PromotionStepShape.Entry(
+                0,
+                scoped.key,
+                id,
+                family.version(definition),
+                family.digest(definition, format),
+                emptyList(),
+                body,
+            )
         return port().read(workspaceOf(scope), entry)
     }
 
-    private fun legacyIdOf(key: ScopedObjectKey): String = PromotionWireBridge.legacyIdOf(family.descriptor.key, key.key)
+    private fun legacyIdOf(key: ScopedObjectKey): String = PromotionIdentities.legacyIdOf(family.descriptor.key, key.key)
 
     private fun workspaceOf(scope: OwnerScope): UUID =
         requireNotNull((scope as? OwnerScope.Workspace)?.workspaceId) { "a built-in family is owned by a workspace" }

@@ -195,7 +195,7 @@ class DependencyTreeProjectionTest {
         return targetMarksOf(inventoryAnswer(node, row, listed), WORKSPACE)
     }
 
-    /** A complete level-2 answer of [WORKSPACE] with every list sent, holding [row] for [node] (by its key) when non-null. */
+    /** A complete envelope v1 answer of [WORKSPACE] with every list sent, holding [row] for [node] (by its key) when non-null. */
     private fun inventoryAnswer(
         node: Node,
         row: Pair<Int, String>?,
@@ -205,32 +205,53 @@ class DependencyTreeProjectionTest {
             listOfNotNull(
                 row?.let { (version, hash) ->
                     val key = TargetMarks.keyOf(node) as TargetMarks.TargetKey.Id
-                    PromotionWire.StoredRelease(key.value, node.name.orEmpty(), version, hash, "release", version)
+                    PromotionWire.StoredRelease(
+                        identity = listOf(key.value),
+                        name = node.name.orEmpty(),
+                        version = version,
+                        bodyHash = hash,
+                        formatVersion = 1,
+                        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                        currentVersion = version,
+                        pointerState = PromotionWire.POINTER_RELEASED,
+                    )
                 },
             )
         check(node.family == FamilyKey.DATASOURCE || node.family in READBACK_FAMILIES) { "no read-back for a ${node.family} mark" }
-        val listOf = { family: FamilyKey -> if (node.family == family) rows else emptyList() }
+        val familyInv = { family: FamilyKey ->
+            PromotionWire.FamilyInventory(
+                storedReleases =
+                    if (node.family ==
+                        family
+                    ) {
+                        rows
+                    } else {
+                        emptyList()
+                    },
+            )
+        }
+        val families =
+            linkedMapOf(
+                "template" to familyInv(FamilyKey.TEMPLATE),
+                "parameter_set" to familyInv(FamilyKey.PARAMETER_SET),
+                "pipeline" to familyInv(FamilyKey.PIPELINE),
+                "visualization" to familyInv(FamilyKey.VISUALIZATION),
+                "dashboard" to familyInv(FamilyKey.DASHBOARD),
+                "api_endpoint" to PromotionWire.FamilyInventory(),
+            )
         val inventory =
             PromotionWire.Inventory(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                 deployment = "uat",
                 authoringEnabled = false,
                 workspace = WORKSPACE,
                 datasources = datasources,
-                promotionSteps = PromotionWire.API_PROMOTION_STEPS,
-                storedReleases =
-                    PromotionWire.StoredReleases(
-                        templates = listOf(FamilyKey.TEMPLATE),
-                        parameterSets = listOf(FamilyKey.PARAMETER_SET),
-                        pipelines = listOf(FamilyKey.PIPELINE),
-                        visualizations = listOf(FamilyKey.VISUALIZATION),
-                        dashboards = listOf(FamilyKey.DASHBOARD),
-                        endpoints = emptyList(),
-                    ),
+                families = families,
             )
         return PromotionTargetClient.CachedInventory.Present(
             inventory,
-            sentMembers = setOf("datasources", "promotion_steps", "stored_releases"),
-            sentReleaseLists = setOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints"),
+            sentMembers = setOf("envelope_version", "datasources", "families"),
+            sentReleaseLists = families.keys,
         )
     }
 

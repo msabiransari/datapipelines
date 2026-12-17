@@ -7,6 +7,7 @@ import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import org.springframework.transaction.support.TransactionOperations
@@ -38,6 +39,7 @@ class EndpointVersionService(
     private val lens: PromoterLens? = null,
     transactions: TransactionOperations? = null,
     writeGuard: MetadataWriterGuard = MetadataWriterGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     private val writes = EndpointWrites(endpoints, versions, registry, transactions, writeGuard)
 
@@ -123,6 +125,13 @@ class EndpointVersionService(
                     } else {
                         versions.insertDraft(endpoint.id, body, principal.userId)
                     }
+                stagedReservation.requireVersionNotStaged(
+                    endpoint.workspaceId,
+                    "api_endpoint",
+                    listOf(endpoint.pathPattern, endpoint.method.name),
+                    written.version,
+                    "save",
+                )
                 // The pipeline's creation rule: a draft becomes current only when there is no current and it is eligible.
                 if (endpoint.current == null && pins.eligible(written.status)) versions.setCurrent(endpoint.id, written.version)
                 endpoint to written
@@ -191,6 +200,13 @@ class EndpointVersionService(
         EndpointWrites.requireAuthoring(authoring)
         val (endpoint, moved) =
             guarded(principal, endpointId) { endpoint ->
+                stagedReservation.requireVersionNotStaged(
+                    endpoint.workspaceId,
+                    "api_endpoint",
+                    listOf(endpoint.pathPattern, endpoint.method.name),
+                    version,
+                    "restore",
+                )
                 val found = versions.find(endpoint.id, version) ?: throw notFound(endpoint.id, version)
                 if (found.status != PipelineVersionStatus.DISCARDED) {
                     throw wrongStatus(PipelineErrorCodes.Endpoint.VERSION_NOT_DISCARDED, found)
@@ -220,6 +236,13 @@ class EndpointVersionService(
         EndpointWrites.requireAuthoring(authoring)
         val (endpoint, moved) =
             guarded(principal, endpointId) { endpoint ->
+                stagedReservation.requireVersionNotStaged(
+                    endpoint.workspaceId,
+                    "api_endpoint",
+                    listOf(endpoint.pathPattern, endpoint.method.name),
+                    version,
+                    "switch",
+                )
                 val found = versions.find(endpoint.id, version) ?: throw notFound(endpoint.id, version)
                 if (!pins.eligible(found.status)) throw wrongStatus(PipelineErrorCodes.Endpoint.VERSION_NOT_ELIGIBLE, found)
                 pins.check(endpoint.workspaceId, endpoint.parsed, found.body, EndpointPinValidator.Admission.ELIGIBLE, endpoint.method)

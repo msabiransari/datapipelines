@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.TemplateReleaser
 import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.DashboardRepository
@@ -28,6 +29,7 @@ import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.visualization.VisualizationValidator
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -154,6 +156,7 @@ class VisualizationConfiguration {
         // #873 §D.1 — the restore recheck walks the stored body's whole closure (the shared port) and its blocker bound.
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         bounds: co.datapipelines.pipeline.release.ReleaseBounds,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): VisualizationService =
         VisualizationService(
             repository,
@@ -170,6 +173,7 @@ class VisualizationConfiguration {
                     .coordination { coordinator.getObject() },
             restoreGuard = restoreGuard,
             maxBlockers = bounds.maxBlockers,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     @Bean
@@ -188,6 +192,7 @@ class VisualizationConfiguration {
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         bounds: co.datapipelines.pipeline.release.ReleaseBounds,
         lookupPreparation: DashboardLookupPreparation,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): DashboardService =
         DashboardService(
             repository,
@@ -203,6 +208,7 @@ class VisualizationConfiguration {
             restoreGuard = restoreGuard,
             maxBlockers = bounds.maxBlockers,
             lookupPreparation = lookupPreparation,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     /**

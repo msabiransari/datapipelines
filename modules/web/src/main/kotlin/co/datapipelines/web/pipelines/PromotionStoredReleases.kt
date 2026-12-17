@@ -3,8 +3,12 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.application.promotion.StagedVersionRecord
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PointerState
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotableStoragePort
 import co.datapipelines.dependencies.ScopedObjectKey
@@ -21,13 +25,14 @@ import co.datapipelines.visualization.VisualizationRepository
 import java.util.UUID
 
 /**
- * #523 / #1290 (P01a A3) — the stored-release reads of every registered portable family, each through its own
- * `PromotableFamily.storage`: one grouped statement per family, the caller's [ReadProgress] handed into it. No family is
- * named here; a family the registry does not hold is refused by the registry.
+ * Stored-release reads across every registered portable family through its [PromotableStoragePort], merged with
+ * inert staged versions from [PromotionStagedVersionRepository] for promotion inventory and onward transfer (#1291).
  */
 class PromotionStoredReleases(
     /** The one authority on which families exist; the sender's other reads dispatch through it too. */
     val registry: PromotableFamilyRegistry,
+    /** Inert staged versions visible ONLY to promotion inventory and onward transfer (null in read-only unit tests). */
+    val stagedVersions: PromotionStagedVersionRepository? = null,
 ) {
     /** Over the six built-in repositories alone: reads only, through the same registry dispatch (directly built callers). */
     @Suppress("LongParameterList") // the six families' repositories
@@ -40,6 +45,7 @@ class PromotionStoredReleases(
         endpoints: PublishedEndpointVersionRepository,
     ) : this(
         BuiltInPromotableFamilies.readOnlyRegistry(pipelines, templates, parameterSets, visualizations, dashboards, endpoints),
+        stagedVersions = null,
     )
 
     /** Every registered portable family's grouped read, in ascending rank order; [read] bounds one family's read. */
@@ -48,38 +54,46 @@ class PromotionStoredReleases(
         progress: ReadProgress = ReadProgress.NONE,
         read: (FamilyKey, () -> List<StoredObjectSummary>) -> List<StoredObjectSummary> = { _, body -> body() },
     ): Projection {
-        val byFamily = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>(registry.portableKeys.size)
-        val legacyRoutes = ArrayList<StoredEndpointReleaseRow>()
+        val summariesByFamily = LinkedHashMap<FamilyKey, List<StoredObjectSummary>>(registry.portableKeys.size)
         for (family in registry.portableKeys) {
-            val summaries = read(family) { summariesOf(workspaceId, family, progress) }
-            byFamily[family] = rowsFrom(summaries)
-            legacyRoutes += PromotionWireBridge.endpointRowsOf(family, summaries)
+            summariesByFamily[family] = read(family) { summariesOf(workspaceId, family, progress) }
         }
-        return Projection(byFamily = byFamily, endpoints = legacyRoutes)
+        val stagedByFamily = stagedVersions?.listByWorkspace(workspaceId).orEmpty().groupBy { it.family }
+        val byFamily = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>(registry.portableKeys.size)
+        val endpointRows = ArrayList<StoredEndpointReleaseRow>()
+        for (family in registry.portableKeys) {
+            val summaries = summariesByFamily.getValue(family)
+            val staged = stagedByFamily[family].orEmpty()
+            byFamily[family] = mergedRows(family, summaries, staged)
+            if (family == FamilyKey.API_ENDPOINT) {
+                endpointRows += endpointRowsOf(summaries, staged)
+            }
+        }
+        return Projection(byFamily = byFamily, endpoints = endpointRows)
     }
 
-    /** Whether the workspace holds an object of [family] submitted as [name], in any lifecycle state. */
+    /** Whether the workspace holds an object of [family] submitted as [name], in any lifecycle state (live or staged). */
     fun exists(
         workspaceId: UUID,
         family: FamilyKey,
         name: String,
-    ): Boolean = storageOf(family).existsByName(OwnerScope.Workspace(workspaceId), name)
-
-    /** level 2 — the API family's rows as the legacy wire carries them: the legacy (not promotable) routes included. */
-    fun endpointRows(
-        workspaceId: UUID,
-        progress: ReadProgress = ReadProgress.NONE,
-    ): List<StoredEndpointReleaseRow> =
-        PromotionWireBridge.endpointRowsOf(FamilyKey.API_ENDPOINT, summariesOf(workspaceId, FamilyKey.API_ENDPOINT, progress))
+    ): Boolean =
+        storageOf(family).existsByName(OwnerScope.Workspace(workspaceId), name) ||
+            stagedVersions?.findByName(workspaceId, family, name)?.isNotEmpty() == true
 
     /** ONE portable family's grouped read; an object the family marks legacy is never a promotion row. */
     fun rowsOf(
         workspaceId: UUID,
         family: FamilyKey,
         progress: ReadProgress = ReadProgress.NONE,
-    ): List<StoredReleaseRow> = rowsFrom(summariesOf(workspaceId, family, progress))
+    ): List<StoredReleaseRow> =
+        mergedRows(
+            family,
+            summariesOf(workspaceId, family, progress),
+            stagedVersions?.listByFamily(workspaceId, family).orEmpty(),
+        )
 
-    /** The RELEASED numbers of the object [id] of [family], ascending, each with its stored hash and the name it bears. */
+    /** All released + staged version numbers of object [id] of [family], ascending. */
     fun releases(
         workspaceId: UUID,
         family: FamilyKey,
@@ -89,10 +103,81 @@ class PromotionStoredReleases(
         val storage = storageOf(family)
         if (id.isEmpty()) return emptyList()
         val scope = OwnerScope.Workspace(workspaceId)
-        return storage
-            .listReleasedVersions(scope, ScopedObjectKey(scope, PromotionWireBridge.logicalKeyOf(id)), progress.meter())
-            .map { StoredReleaseVersion(it.version, it.bodyHash, it.name) }
+        val logicalKey = PromotionIdentities.logicalKeyOf(family, id)
+        val eligible =
+            storage
+                .listReleasedVersions(scope, ScopedObjectKey(scope, logicalKey), progress.meter())
+                .map { StoredReleaseVersion(it.version, it.bodyHash, it.name) }
+        val staged =
+            stagedVersions
+                ?.findByIdentity(workspaceId, family, logicalKey)
+                .orEmpty()
+                .map { StoredReleaseVersion(it.version, it.bodyHash, it.logicalName) }
+        if (staged.isEmpty()) return eligible
+        val merged = LinkedHashMap<Int, StoredReleaseVersion>()
+        eligible.forEach { merged[it.version] = it }
+        staged.forEach { merged.putIfAbsent(it.version, it) }
+        return merged.values.sortedBy { it.version }
     }
+
+    /** Exact eligible + staged stored releases for envelope v1 `GET /api/v1/promotion/inventory`. */
+    fun inventoryReleases(
+        workspaceId: UUID,
+        family: FamilyKey,
+        stagedForFamily: List<StagedVersionRecord> = stagedVersions?.listByFamily(workspaceId, family).orEmpty(),
+    ): List<PromotionWire.StoredRelease> {
+        val promotable = registry.requirePortable(family)
+        val storage = checkNotNull(promotable.storage)
+        val defaultFormat = checkNotNull(promotable.descriptor.highestFormatVersion())
+        val scope = OwnerScope.Workspace(workspaceId)
+        val liveSummaries = storage.listStoredObjects(scope, WorkMeter.NONE)
+        val livePointer =
+            liveSummaries.associate { summary ->
+                val state = PromotionIdentities.wirePointerOf(summary.pointer)
+                val current = summary.currentVersion.takeIf { summary.pointer == PointerState.RELEASE }
+                summary.key.key to (state to current)
+            }
+        val rows = ArrayList<PromotionWire.StoredRelease>()
+        liveSummaries.forEach { summary ->
+            val (pointerState, currentVersion) = livePointer.getValue(summary.key.key)
+            storage.listReleasedVersions(scope, summary.key, WorkMeter.NONE).forEach { rel ->
+                rows +=
+                    PromotionWire.StoredRelease(
+                        identity = summary.key.key.components,
+                        name = summary.name,
+                        version = rel.version,
+                        bodyHash = rel.bodyHash,
+                        formatVersion = defaultFormat,
+                        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                        currentVersion = currentVersion,
+                        pointerState = pointerState,
+                    )
+            }
+        }
+        stagedForFamily.forEach { staged ->
+            val (pointerState, currentVersion) = livePointer[staged.canonicalIdentity] ?: (PromotionWire.POINTER_NONE to null)
+            rows +=
+                PromotionWire.StoredRelease(
+                    identity = staged.canonicalIdentity.components,
+                    name = staged.logicalName,
+                    version = staged.version,
+                    bodyHash = staged.bodyHash,
+                    formatVersion = staged.formatVersion,
+                    visibility = PromotionWire.VISIBILITY_STAGED,
+                    currentVersion = currentVersion,
+                    pointerState = pointerState,
+                )
+        }
+        return rows.sortedWith(compareBy<PromotionWire.StoredRelease> { LogicalObjectKey(it.identity) }.thenBy { it.version })
+    }
+
+    /** Exact eligible + staged release for onward transfer; returns null if neither store holds it. */
+    fun findStagedExact(
+        workspaceId: UUID,
+        family: FamilyKey,
+        key: LogicalObjectKey,
+        version: Int,
+    ): StagedVersionRecord? = stagedVersions?.findExact(workspaceId, family, key, version)
 
     private fun storageOf(family: FamilyKey): PromotableStoragePort<*> = checkNotNull(registry.requirePortable(family).storage)
 
@@ -102,13 +187,66 @@ class PromotionStoredReleases(
         progress: ReadProgress,
     ): List<StoredObjectSummary> = storageOf(family).listStoredObjects(OwnerScope.Workspace(workspaceId), progress.meter())
 
-    private fun rowsFrom(summaries: List<StoredObjectSummary>): List<StoredReleaseRow> =
-        summaries.filterNot { it.legacy }.map(PromotionWireBridge::releaseRowOf)
+    private fun mergedRows(
+        family: FamilyKey,
+        summaries: List<StoredObjectSummary>,
+        staged: List<StagedVersionRecord>,
+    ): List<StoredReleaseRow> {
+        val byKey = LinkedHashMap<LogicalObjectKey, StoredReleaseRow>()
+        summaries.filterNot { it.legacy }.forEach { summary ->
+            byKey[summary.key.key] = PromotionIdentities.releaseRowOf(summary)
+        }
+        staged.groupBy { it.canonicalIdentity }.forEach { (key, records) ->
+            val top = records.maxBy { it.version }
+            val existing = byKey[key]
+            if (existing == null || top.version > existing.newestVersion) {
+                byKey[key] =
+                    StoredReleaseRow(
+                        id = PromotionIdentities.legacyIdOf(family, key),
+                        name = top.logicalName,
+                        displayName = top.displayName.takeUnless { family == FamilyKey.API_ENDPOINT },
+                        newestVersion = top.version,
+                        newestHash = top.bodyHash,
+                        pointer = StoredReleaseRow.POINTER_RELEASE,
+                        currentVersion = existing?.currentVersion,
+                        keyComponents = key.components,
+                    )
+            }
+        }
+        return byKey.values.toList()
+    }
 
-    /**
-     * Family-keyed stored-release projection (`byFamily`) retaining compatibility accessors for existing six-family
-     * callers and the legacy `PromotionWire.StoredReleases` bridge.
-     */
+    private fun endpointRowsOf(
+        summaries: List<StoredObjectSummary>,
+        staged: List<StagedVersionRecord>,
+    ): List<StoredEndpointReleaseRow> {
+        val byKey = LinkedHashMap<LogicalObjectKey, StoredEndpointReleaseRow>()
+        summaries.forEach {
+            val (path, method) = it.key.key.components
+            byKey[it.key.key] =
+                StoredEndpointReleaseRow(path, method, it.legacy, it.newestVersion, it.newestHash, it.pointer.wire, it.currentVersion)
+        }
+        staged.groupBy { it.canonicalIdentity }.forEach { (key, records) ->
+            if (key.components.size != 2) return@forEach
+            val top = records.maxBy { it.version }
+            val existing = byKey[key]
+            if (existing == null || top.version > existing.newestVersion) {
+                byKey[key] =
+                    StoredEndpointReleaseRow(
+                        path = key.components[0],
+                        method = key.components[1],
+                        legacy = false,
+                        newestVersion = top.version,
+                        newestHash = top.bodyHash,
+                        pointer = StoredReleaseRow.POINTER_RELEASE,
+                        currentVersion = existing?.currentVersion,
+                    )
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    /** Family-keyed stored-release projection (`byFamily`) across all registered portable families. */
     data class Projection(
         val byFamily: Map<FamilyKey, List<StoredReleaseRow>>,
         val endpoints: List<StoredEndpointReleaseRow> = emptyList(),
@@ -139,10 +277,8 @@ class PromotionStoredReleases(
         val visualizations: List<StoredReleaseRow> get() = byFamily[FamilyKey.VISUALIZATION].orEmpty()
         val dashboards: List<StoredReleaseRow> get() = byFamily[FamilyKey.DASHBOARD].orEmpty()
 
-        /** Returns the stored-release rows for any registered portable [family]. */
         fun of(family: FamilyKey): List<StoredReleaseRow> = byFamily[family].orEmpty()
 
-        /** Compatibility copy helper preserving named-arm copies for existing tests and callers. */
         fun copy(
             templates: List<StoredReleaseRow> = this.templates,
             parameterSets: List<StoredReleaseRow> = this.parameterSets,
@@ -164,40 +300,14 @@ class PromotionStoredReleases(
                 endpoints = endpoints,
             )
 
-        /** Legacy six-field wire bridge projection; fails if an unrepresentable extension family is present. */
-        fun toWire(): PromotionWire.StoredReleases = PromotionWireBridge.toWireStoredReleases(this)
-
         companion object {
             val EMPTY = Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         }
     }
 
     companion object {
-        /** Legacy wire helper: target rows of a level-1 family, or null when missing. */
-        fun targetRows(
-            inventory: PromotionWire.Inventory,
-            family: FamilyKey,
-        ): List<PromotionWire.StoredRelease>? {
-            val stored = inventory.storedReleases ?: return null
-            return when (family) {
-                FamilyKey.TEMPLATE -> stored.templates
-                FamilyKey.PARAMETER_SET -> stored.parameterSets
-                FamilyKey.PIPELINE -> stored.pipelines
-                FamilyKey.VISUALIZATION -> stored.visualizations
-                FamilyKey.DASHBOARD -> stored.dashboards
-                else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
-            }
-        }
-
-        fun targetEndpointRows(inventory: PromotionWire.Inventory): List<PromotionWire.StoredEndpointRelease>? =
-            inventory.storedReleases?.endpoints
-
-        fun readable(inventory: PromotionWire.Inventory): Boolean {
-            val level = inventory.promotionSteps ?: 0
-            return level >= 1 &&
-                PromotionFamilies.RANKED.all { targetRows(inventory, it) != null } &&
-                (level < PromotionWire.API_PROMOTION_STEPS || targetEndpointRows(inventory) != null)
-        }
+        /** Envelope v1 inventory is readable iff `envelope_version == 1`. */
+        fun readable(inventory: PromotionWire.Inventory): Boolean = inventory.envelopeVersion == PromotionWire.ENVELOPE_VERSION
     }
 }
 

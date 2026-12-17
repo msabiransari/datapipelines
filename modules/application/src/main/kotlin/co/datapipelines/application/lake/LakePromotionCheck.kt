@@ -26,6 +26,9 @@ import com.fasterxml.jackson.databind.JsonNode
  * never part of SQL. A sender row for another workspace's content, or for a version this push did not land, matches
  * nothing and discloses nothing.
  *
+ * A release the step only STAGED is judged the same way (#1291 R3-D3) from [Landed.references], the same scanner's
+ * in-memory answer over the promotion overlay: it has no index row, and it gets none here.
+ *
  * The refusal and the warnings name only what the promoter already sees: their own content's names, versions and node
  * or selector ids, the datasource NAME and table names — never SQL text, never a parser message. `target` is not set
  * here — the sender's relay supplies it (`PromotionTargetClient` overlays the receiver's details on its own `target`).
@@ -35,11 +38,17 @@ class LakePromotionCheck(
     private val availability: LakeTableAvailability,
     private val maxReported: Int = DEFAULT_MAX_REPORTED,
 ) {
-    /** One version the batch landed, with its display name. */
+    /**
+     * One version the batch added, with its display name. [references] are the rows of an in-memory scan for a release the
+     * index holds nothing for (#1291 R3-D3: a STAGED one); null reads the index, which the import just wrote.
+     */
     data class Landed(
         val version: ScannedVersion,
         val name: String,
+        val references: List<LakeTableReference>? = null,
     )
+
+    private fun referencesOf(entry: Landed): List<LakeTableReference> = entry.references ?: index.references(entry.version)
 
     /**
      * One position the SENDER resolved — a row of the request's `lake_references`, as plain values. [resolved] is built
@@ -73,11 +82,18 @@ class LakePromotionCheck(
         val target: LakeTableIdentity,
     )
 
-    /** [total] is EXACT; [rows] are its first `maxReported`, in the order of the landed versions, then `ordinal`. */
+    /**
+     * [positions] counts distinct resolved receiver positions and [matchedPositions] counts those covered by the sender.
+     * [total] counts all differences and [rows] holds the first `maxReported`, in landed-version order, then `ordinal`.
+     */
     data class ResolutionComparison(
+        val positions: Int,
+        val matchedPositions: Int,
         val total: Int,
         val rows: List<ResolutionWarning>,
-    )
+    ) {
+        val fullyCompared: Boolean get() = positions > 0 && matchedPositions == positions
+    }
 
     /** Throws the catalogued refusal when any [landed] version reads a lake table name this deployment cannot serve. */
     fun refuseUnavailable(
@@ -89,7 +105,7 @@ class LakePromotionCheck(
                 val seen = HashSet<Pair<String, Any>>()
                 val kept = HashMap<Pair<String, String>, MutableList<LakeTableIdentity>>()
                 // One pass in the index's order, so absent and unresolved rows share that one order.
-                index.references(entry.version).mapNotNull { reference ->
+                referencesOf(entry).mapNotNull { reference ->
                     val resolved = reference.resolved
                     // #1163's duplicate rule comes first, as before: a later row of an identity already kept is not asked.
                     if (resolved != null && !firstOfItsTable(kept, reference, resolved)) return@mapNotNull null
@@ -164,15 +180,18 @@ class LakePromotionCheck(
                     )
                 senderByKey.getOrPut(key) { ArrayList() } += row.resolved
             }
+        val positions = HashSet<PositionKey>()
+        var matchedPositions = 0
         val warnings =
             landed.flatMap { entry ->
-                index
-                    .references(entry.version)
+                referencesOf(entry)
                     .sortedBy { it.ordinal }
                     .mapNotNull { reference -> reference.resolved?.let { reference to it } }
-                    .distinctBy { (reference, _) -> keyOf(entry, reference) }
                     .mapNotNull { (reference, target) ->
-                        val senders = senderByKey[keyOf(entry, reference)] ?: return@mapNotNull null
+                        val key = keyOf(entry, reference)
+                        if (!positions.add(key)) return@mapNotNull null
+                        val senders = senderByKey[key] ?: return@mapNotNull null
+                        matchedPositions++
                         if (senders.any { it.sameAs(target) }) {
                             null
                         } else {
@@ -192,7 +211,12 @@ class LakePromotionCheck(
                         }
                     }
             }
-        return ResolutionComparison(total = warnings.size, rows = warnings.take(maxReported))
+        return ResolutionComparison(
+            positions = positions.size,
+            matchedPositions = matchedPositions,
+            total = warnings.size,
+            rows = warnings.take(maxReported),
+        )
     }
 
     /** The position key of §B: the members two deployments name a position by, compared exactly. */

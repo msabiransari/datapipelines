@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePlanRequest
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreRechecks
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.TransactionOperations
 import java.util.UUID
@@ -102,12 +103,13 @@ class VisualizationService(
      */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
     private val maxBlockers: Int = ReleaseBounds.DEFAULT_MAX_BLOCKERS,
+    stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** Repository-owned, lens-filtered navigation metadata only. */
     fun navigation(request: co.datapipelines.pipeline.NavigationRequest): List<co.datapipelines.pipeline.NavigationRow> =
         repository.navigation(request)
 
-    private val lifecycle = ArtifactLifecycle(repository, authoring, transactions, newId)
+    private val lifecycle = ArtifactLifecycle(repository, authoring, transactions, newId, stagedReservation)
 
     /**
      * The `columns` a chart occurrence is served with (design record 2026-11-06 §4.1 "Types at render"): `{field:
@@ -391,8 +393,21 @@ class VisualizationService(
     fun validateForImport(
         workspaceId: UUID,
         document: VisualizationDocument,
+    ): VisualizationDocument = validateWith(workspaceId, document, validator)
+
+    /** #1291 A4 — validates a staged visualization over a promotion-only template overlay without runtime writes. */
+    fun validateForStaging(
+        workspaceId: UUID,
+        document: VisualizationDocument,
+        templatesOverlay: TemplateContractFacts,
+    ): VisualizationDocument = validateWith(workspaceId, document, validator.over(templatesOverlay))
+
+    private fun validateWith(
+        workspaceId: UUID,
+        document: VisualizationDocument,
+        activeValidator: VisualizationValidator,
     ): VisualizationDocument =
-        when (val validation = validator.validate(workspaceId, document)) {
+        when (val validation = activeValidator.validate(workspaceId, document)) {
             is ArtifactValidation.Valid -> validation.document
 
             is ArtifactValidation.Invalid -> throw ArtifactValidationException(

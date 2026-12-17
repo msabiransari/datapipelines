@@ -37,6 +37,13 @@ class DashboardValidator(
     /** The most DISTINCT executions one refresh may run (`datapipelines.dashboards.admission.max-executions-per-refresh`, 16). */
     private val maxExecutionsPerRefresh: Int = DEFAULT_MAX_EXECUTIONS_PER_REFRESH,
 ) {
+    /** Returns a validator with the same runtime caps over promotion-only dependency overlays (#1291 A4). */
+    fun over(
+        pipelines: PipelineReleaseFacts = this.pipelines,
+        sets: ParameterSetFacts = this.sets,
+        visualizations: VisualizationPins = this.visualizations,
+    ): DashboardValidator = DashboardValidator(pipelines, sets, visualizations, maxRefreshSeconds, maxExecutionsPerRefresh)
+
     /**
      * Every rule over [document]; the document itself when it passes.
      *

@@ -63,7 +63,7 @@ class PromotionLakeTablesQuestionTest {
         seed(1, 1, ref(0, "events"))
 
         listOf(null, false).forEach { member -> question.refuseUnavailable(workspace, "acme", inventory(member), plan) }
-        question.refuseUnavailable(workspace, "acme", inventory(null).copy(lakeTableStates = null), plan)
+        question.refuseUnavailable(workspace, "acme", inventory(false), plan)
 
         reads.shouldBeEmpty()
         calls.shouldBeEmpty()
@@ -449,7 +449,7 @@ class PromotionLakeTablesQuestionTest {
         ) = step(FamilyKey.PARAMETER_SET, obj(n, name) to versions.toList())
 
         fun inventory(member: Boolean?) =
-            PromotionWire.Inventory(deployment = "uat", authoringEnabled = false, workspace = "acme", lakeTableStates = member)
+            PromotionWire.Inventory(deployment = "uat", authoringEnabled = false, workspace = "acme", lakeTableStates = member ?: false)
 
         fun ref(
             ordinal: Int,

@@ -7,6 +7,7 @@ import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import org.springframework.transaction.support.TransactionOperations
@@ -56,6 +57,7 @@ class EndpointPublishService(
     transactions: TransactionOperations? = null,
     /** #841 — the writer guard; an exhausted wait refuses `endpoint.write.busy` (409) with nothing written. */
     writeGuard: MetadataWriterGuard = MetadataWriterGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     private val writes = EndpointWrites(endpoints, versions, registry, transactions, writeGuard)
 
@@ -92,6 +94,7 @@ class EndpointPublishService(
             writes.inTransaction {
                 // #841: workspace guard → the pin's checks under it → registry key → overlap check + inserts.
                 writes.writeGuard.workspaces(listOf(workspaceId), PipelineErrorCodes.Endpoint.WRITE_BUSY)
+                stagedReservation.requireRouteNotStagedConflict(workspaceId, parsed.pattern, method.name, allowExactSameRoute = false)
                 val resolved = pins.check(workspaceId, parsed, body, EndpointPinValidator.Admission.ELIGIBLE, method)
                 writes.createWithFirstVersion(
                     workspaceId,

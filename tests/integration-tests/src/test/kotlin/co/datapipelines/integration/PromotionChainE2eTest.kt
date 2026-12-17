@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.integration.PromotionChainFixtures.Companion.WORKSPACE
 import co.datapipelines.integration.PromotionChainFixtures.Companion.portOf
 import co.datapipelines.integration.PromotionChainFixtures.Family
@@ -8,9 +10,12 @@ import co.datapipelines.integration.PromotionChainFixtures.Plan
 import co.datapipelines.integration.PromotionChainFixtures.Refused
 import co.datapipelines.integration.PromotionChainFixtures.Row
 import co.datapipelines.integration.PromotionChainFixtures.Sender
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
@@ -18,6 +23,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
@@ -27,8 +33,11 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Path
 import java.security.SecureRandom
+import java.sql.DriverManager
 import java.util.Base64
+import java.util.UUID
 
 /**
  * The promotion CHAIN, end to end (#1152): `dev` → `uat` → `prod`, where the middle server is a
@@ -60,6 +69,9 @@ import java.util.Base64
 @Suppress("LargeClass") // one chain of three booted deployments, its Orders in sequence; a split re-boots all three per part
 class PromotionChainE2eTest {
     private val mapper = ObjectMapper()
+
+    @TempDir
+    private lateinit var lakeFiles: Path
 
     private fun assertEquals(
         expected: Any?,
@@ -139,12 +151,12 @@ class PromotionChainE2eTest {
         assertEquals(WHOLE_TREE, releasesByFamily(tree), "uat → prod: every release of the tree, in its steps")
         // A.3 — prod's own database, not the sender's report.
         assertSameAsDev(prodJdbc, "prod")
-        val runId = tree["run_id"] as String
+        val operationId = tree["operation_id"] as String
         val audit =
             prodJdbc.row(
                 "SELECT count(*)::text AS rows, count(*) FILTER (WHERE details_json->>'source_env' = 'uat')::text AS from_uat," +
                     " coalesce(bool_or(details_json::text LIKE '%' || '$PROD_KEY' || '%'), false)::text AS leaked FROM audit_log" +
-                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'run_id' = '$runId'",
+                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$operationId'",
             )
         assertAll(
             { assertEquals(pushes.size.toString(), audit["rows"], "prod's accepted audit rows: one per step the relay recorded") },
@@ -211,7 +223,7 @@ class PromotionChainE2eTest {
         val prodBefore = snapshot(prodJdbc)
         val (_, second) = pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(CHILD)) }
         assertOnlyTheChildMoved(second, "uat → prod")
-        val entries = mapper.readTree(second.single().body).path("pipelines").toList()
+        val entries = mapper.readTree(second.single().body).path("entries").toList()
         assertAll(
             { assertEquals(listOf(2), entries.map { it.path("version").asInt() }, "uat → prod: one entry, version 2") },
             { assertEquals(listOf(devV2Hash), entries.map { it.path("body_hash").asText() }, "with dev's hash") },
@@ -259,7 +271,7 @@ class PromotionChainE2eTest {
         val listed = uat().plan()
         assertEquals(listOf(Row(SKIP, 5, 2)), listed.pipelines.filter { it.name == SKIP }, "uat lists SKIP: N 5 above prod's T 2")
         val (_, toProd) = pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(SKIP)) }
-        val entries = mapper.readTree(toProd.single().body).path("pipelines").toList()
+        val entries = mapper.readTree(toProd.single().body).path("entries").toList()
         assertAll(
             { assertEquals(1, toProd.size, "uat → prod: ONE step") },
             { assertEquals(listOf(3, 5), entries.map { it.path("version").asInt() }, "its entries are 3 then 5") },
@@ -364,10 +376,13 @@ class PromotionChainE2eTest {
                         " (SELECT (current_version IS NULL)::text FROM pipelines WHERE id = '$id') AS cleared",
                 )
             val onUat =
-                mapper.readTree(inventoryOn(portUat, UAT_KEY).body()).path("data").path("stored_releases").path("pipelines").count {
-                    it.path("id").asText() ==
-                        id
-                }
+                mapper
+                    .readTree(inventoryOn(portUat, UAT_KEY).body())
+                    .path("data")
+                    .path("families")
+                    .path("pipeline")
+                    .path("stored_releases")
+                    .count { it.path("identity").firstOrNull()?.asText() == id }
             val listed = dev().plan().pipelines.map { it.name }
             val mark = relayToUat.mark()
             val code = outcomeOf { dev().promote(pipelines = listOf(SEEDED)) }
@@ -396,37 +411,47 @@ class PromotionChainE2eTest {
     // ------------------------------------------------------------------ the API, by its own presses (level 2)
 
     /**
-     * #879 (§H) — after every pipeline hop of this class kept the omission, dev lists the API and promotes it to uat by
-     * itself: ONE step, of family `api_endpoint`, at the dev → uat relay. uat stores dev's numbers and dev's hashes, and
-     * the row of the version uat SERVES names the pipeline and the pipeline number of dev's row of that version.
+     * #1291 A4 — after every internal pipeline hop kept the omission, dev lists the API and promotes it to uat by
+     * itself: ONE step, of family `api_endpoint` with `stage_required = true`, at the dev → uat relay. uat stores dev's
+     * version and hash ONLY in `promotion_staged_version` (not in `published_endpoints`) and reports it staged in its inventory.
      */
     @Test
     @Order(60)
-    fun `the API travels to uat by its own step - dev's numbers and hashes, and the served row pins what dev's pins`() {
+    fun `the API travels to uat by its own step - lands staged with dev's numbers, hashes and pins, not in published_endpoints`() {
         val listed = dev().plan().endpoints
         val mark = relayToUat.mark()
         val tree = explained { dev().promote(endpoints = listOf(API_PATH)) }
         val pushes = relayToUat.pushes(mark)
+        val uatInv = mapper.readTree(inventoryOn(portUat, UAT_KEY).body()).path("data")
+        val uatStagedInv =
+            uatInv
+                .path("families")
+                .path("api_endpoint")
+                .path("stored_releases")
+                .filter { it.path("identity").map { c -> c.asText() } == listOf(API_PATH, "GET") }
         assertAll(
             { assertEquals(listOf(Row(API_PATH, 1, 0)), listed, "dev lists the API, absent on uat") },
             { assertEquals("completed", tree["state"], "the run completed: $tree") },
             { assertEquals(listOf("api_endpoint"), familiesOf(tree), "ONE step, the API's") },
             { assertEquals(1, pushes.size, "ONE push at the dev → uat relay") },
-            { assertEquals(listOf(1), pushes.map { mapper.readTree(it.body).path("endpoints").size() }, "the push carries the API") },
-            { assertEquals(apiVersionRows(devJdbc), apiVersionRows(uatJdbc), "uat stores dev's numbers and hashes") },
-            { assertEquals(devPinOf(servedVersion(uatJdbc)), servedPin(uatJdbc), "uat's served row pins what dev's row pins") },
+            { assertEquals("api_endpoint", mapper.readTree(pushes.single().body).path("family").asText(), "family on wire") },
+            { assertEquals(1, mapper.readTree(pushes.single().body).path("entries").size(), "the push carries the API") },
+            { assertEquals(true, mapper.readTree(pushes.single().body).path("stage_required").asBoolean(), "exposed family stages") },
+            { assertEquals("", apiVersionRows(uatJdbc), "uat does not install the staged route into published_endpoints") },
+            { assertEquals(apiVersionRows(devJdbc), stagedApiVersionRows(uatJdbc), "uat stages dev's numbers and hashes") },
+            { assertEquals(devPinOf(1), stagedApiPin(uatJdbc, 1), "uat's staged row pins what dev's row pins") },
+            { assertEquals(listOf("staged"), uatStagedInv.map { it.path("visibility").asText() }, "uat inventory reports staged") },
         )
     }
 
     /**
-     * #879 (§H) — uat lists the API (N above prod's T) and promotes it onward by itself: ONE step at the uat → prod relay.
-     * The assertion #523 displaced, back on the stored rows: prod's version rows carry dev's numbers and hashes, the row
-     * prod SERVES names dev's pipeline and pipeline number, and prod's accepted audit row of the step names `uat` and the
-     * family `api_endpoint`.
+     * #1291 A4 — uat (with authoring off and zero activation) lists the staged API (N above prod's T) and promotes it
+     * onward by itself: ONE step at the uat → prod relay. prod stores dev's numbers, hashes and pins in
+     * `promotion_staged_version` alone, and prod's accepted audit row names `uat`, `api_endpoint`, and `staged = 1`.
      */
     @Test
     @Order(61)
-    fun `uat promotes the API onward by its own step - prod stores dev's numbers and hashes, its audit names uat`() {
+    fun `uat promotes the staged API onward without activating - prod stages dev's numbers and hashes, its audit names uat`() {
         val listed = uat().plan().endpoints
         val mark = relayToProd.mark()
         val tree = explained { uat().promote(endpoints = listOf(API_PATH)) }
@@ -434,62 +459,360 @@ class PromotionChainE2eTest {
         val audit =
             prodJdbc.row(
                 "SELECT count(*)::text AS rows, string_agg(details_json->>'source_env', ',') AS source," +
-                    " string_agg(details_json->'objects'->0->>'family', ',') AS family FROM audit_log" +
-                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'run_id' = '${tree["run_id"]}'",
+                    " string_agg(details_json->>'family', ',') AS family," +
+                    " string_agg(details_json->'counts'->>'staged', ',') AS staged FROM audit_log" +
+                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '${tree["operation_id"]}'",
             )
         assertAll(
-            { assertEquals(listOf(Row(API_PATH, 1, 0)), listed, "uat lists the API, absent on prod") },
+            { assertEquals(listOf(Row(API_PATH, 1, 0)), listed, "uat lists the staged API, absent on prod") },
             { assertEquals("completed", tree["state"], "the run completed: $tree") },
             { assertEquals(listOf("api_endpoint"), familiesOf(tree), "ONE step, the API's") },
             { assertEquals(1, pushes.size, "ONE push at the uat → prod relay") },
-            { assertEquals(apiVersionRows(devJdbc), apiVersionRows(prodJdbc), "prod stores dev's numbers and hashes") },
-            { assertEquals(devPinOf(servedVersion(prodJdbc)), servedPin(prodJdbc), "prod's served row pins what dev's row pins") },
-            { assertEquals(devPinOf(servedVersion(uatJdbc)), servedPin(uatJdbc), "and uat's still does") },
+            { assertEquals("", apiVersionRows(prodJdbc), "prod does not install the staged route into published_endpoints") },
+            { assertEquals(apiVersionRows(devJdbc), stagedApiVersionRows(prodJdbc), "prod stages dev's numbers and hashes") },
+            { assertEquals(devPinOf(1), stagedApiPin(prodJdbc, 1), "prod's staged row pins what dev's row pins") },
+            { assertEquals("", apiVersionRows(uatJdbc), "uat still never activated the staged route") },
             { assertEquals("1", audit["rows"], "one accepted audit row on prod for the step") },
             { assertEquals("uat", audit["source"], "it names uat") },
             { assertEquals("api_endpoint", audit["family"], "and the family api_endpoint") },
+            { assertEquals("1", audit["staged"], "and records 1 staged version") },
         )
     }
 
-    /** #879 (§H) — a key bound ON PROD by prod's own service, after the route arrived, is served a real call. */
+    /**
+     * #1291 A4 — even with a local key bound ON PROD to the staged route, calling it is refused with opaque 404
+     * `endpoint.not_found` and no `Allow` header. Separately, a route that already has a previously eligible version on
+     * prod continues serving that eligible version after a newer version arrives staged.
+     */
     @Test
     @Order(62)
-    fun `a key prod binds to the arrived API is served a real call on prod`() {
-        val key = fixtures.mintEndpointKeyOn(portProd, "promo-chain-prod-caller", bindings = listOf(API_PATH))
-        val answer =
+    fun `a staged route is refused even with a local binding while a previously eligible route continues serving`() {
+        val eligiblePath = "/promo/v1/eligible"
+        val (devEligibleId, devV1Hash) = seedPreviouslyEligibleProdRoute(eligiblePath)
+        val prefixKey = fixtures.mintEndpointKeyOn(portProd, "promo-chain-prod-prefix-caller", bindings = listOf("/promo/v1"))
+
+        assertStagedRouteRefusedOpaque(prefixKey)
+        assertEligibleRouteServes(prefixKey, eligiblePath, "previously eligible v1 serves on prod")
+
+        val devV2Hash = bumpAndReleaseDevRoute(devEligibleId, devV1Hash)
+        explained { dev().promote(endpoints = listOf(eligiblePath)) }
+        explained { uat().promote(endpoints = listOf(eligiblePath)) }
+
+        assertEligibleRouteServes(prefixKey, eligiblePath, "previously eligible v1 continues serving after v2 stages")
+        assertAll(
+            { assertEquals(1, fixtures.currentVersion(prodJdbc, Family.API, eligiblePath), "prod pointer still serves v1") },
+            {
+                assertEquals(
+                    "2:$devV2Hash",
+                    stagedApiVersionRows(prodJdbc, eligiblePath),
+                    "v2 landed staged in promotion_staged_version on prod",
+                )
+            },
+        )
+    }
+
+    @Test
+    @Order(70)
+    fun `A1i a staged pipeline sent onward without lake positions lands staged and reports no comparison`() {
+        val pipeline = "test/staged_lake_present"
+        val route = "/promo/v1/staged-lake-present"
+        stageLakeOnMiddle(pipeline, route, "staged_lake_present", registerOnProd = true)
+        val mark = relayToProd.mark()
+
+        pressLakeRoute(portUat, route, "ok=promoted")
+
+        val push = lakePipelinePush(mark)
+        val request = mapper.readTree(push.body)
+        request.path("lake_references") shouldBe mapper.createArrayNode()
+        val warnings = mapper.readTree(push.answer).path("data").path("lake_warnings")
+        warnings.path("compared").asText() shouldBe "false"
+        warnings.path("total").asInt(-1) shouldBe 0
+        warnings.path("rows") shouldBe mapper.createArrayNode()
+        val audit = mapper.readTree(prodJdbc.scalar("SELECT details_json ${lakeStepAudit(request)}"))
+        audit.path("lake_compared").asText() shouldBe "false"
+        audit.path("lake_warnings").asInt(-1) shouldBe 0
+        assertStagedLakeOnly(prodJdbc, pipeline)
+    }
+
+    @Test
+    @Order(71)
+    fun `A1j a staged pipeline sent onward still needs the destination lake table`() {
+        val pipeline = "test/staged_lake_missing"
+        val route = "/promo/v1/staged-lake-missing"
+        stageLakeOnMiddle(pipeline, route, "staged_lake_missing", registerOnProd = false)
+        val mark = relayToProd.mark()
+
+        pressLakeRoute(portUat, route, "error=stopped")
+
+        val push = lakePipelinePush(mark)
+        val request = mapper.readTree(push.body)
+        val error = mapper.readTree(push.answer).path("error")
+        push.status shouldBe 409
+        error.path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
+        error
+            .path("details")
+            .path("unavailable")
+            .single()
+            .path("table")
+            .asText() shouldBe "events"
+        val operation = UUID.fromString(request.path("operation_id").asText())
+        val step = request.path("step_id").asInt()
+        val committedDependency = relayToProd.pushes(mark).first()
+        mapper
+            .readTree(committedDependency.answer)
+            .path("data")
+            .path("step_id")
+            .asInt() shouldBe step - 1
+        prodJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operation'") shouldBe step.toString()
+        prodJdbc.scalar("SELECT count(*) FROM promotion_receipt WHERE operation_id = '$operation' AND step_id = $step") shouldBe "0"
+        prodJdbc.scalar("SELECT count(*) ${lakeStepAudit(request)}") shouldBe "0"
+        prodJdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE logical_name = '$pipeline'") shouldBe "0"
+        fixtures.versionRows(prodJdbc, Family.PIPELINE, pipeline) shouldBe 0
+    }
+
+    private fun stageLakeOnMiddle(
+        pipeline: String,
+        route: String,
+        datasource: String,
+        registerOnProd: Boolean,
+    ) {
+        val events = lakeFiles.resolve("events.parquet")
+        DriverManager.getConnection("jdbc:duckdb:").use { connection ->
+            connection.createStatement().use { it.execute("COPY (SELECT 1 AS id) TO '$events' (FORMAT PARQUET)") }
+        }
+        listOf(portDev, portUat, portProd).forEach { port ->
+            postLakeFixture(
+                port,
+                "/api/v1/datasources",
+                """{"name":"$datasource","display_name":"Chain lake","dialect":"LAKE",""" +
+                    """"jdbc_url":"jdbc:duckdb::memory:","credential":{"kind":"none"}}""",
+            )
+            if (port != portProd || registerOnProd) {
+                val namespace = if (port == portProd) "south" else "north"
+                postLakeFixture(
+                    port,
+                    "/api/v1/datasources/$datasource/tables",
+                    """{"namespace":["$namespace"],"name":"events","format":"parquet","location":"${events.toUri()}"}""",
+                )
+            }
+        }
+        val template = "$pipeline.sql"
+        fixtures.createReleasedTemplateOn(portDev, template, "SELECT id FROM events", dialect = "LAKE")
+        val node = readNode() + mapOf("source" to datasource, "template" to mapOf("id" to template, "version" to 1))
+        fixtures.createReleasedPipelineOn(portDev, pipeline, listOf(node))
+        fixtures.publishGetOn(portDev, route, pipeline, 1)
+        pressLakeRoute(portDev, route, "ok=promoted")
+        assertStagedLakeOnly(uatJdbc, pipeline)
+    }
+
+    private fun postLakeFixture(
+        port: Int,
+        path: String,
+        json: String,
+    ) {
+        given()
+            .port(port)
+            .asSession(fixtures.session())
+            .contentType(ContentType.JSON)
+            .body(json)
+            .post(path)
+            .then()
+            .statusCode(201)
+    }
+
+    private fun pressLakeRoute(
+        port: Int,
+        route: String,
+        outcome: String,
+    ) {
+        val identity = LogicalObjectKey.of(route, "GET").encode()
+        val response =
+            given()
+                .port(port)
+                .asSession(fixtures.session())
+                .redirects()
+                .follow(false)
+                .contentType(ContentType.URLENC)
+                .formParam("selection", "api_endpoint|$identity")
+                .formParam("submission_id", UUID.randomUUID().toString())
+                .post("/promotion/promote")
+        response.statusCode() shouldBe 302
+        response.header("Location").substringAfter('?').substringBefore('&') shouldBe outcome
+    }
+
+    private fun lakePipelinePush(mark: Int): PromotionRecordingRelay.Exchange =
+        relayToProd.pushes(mark).single { mapper.readTree(it.body).path("family").asText() == "pipeline" }
+
+    private fun lakeStepAudit(request: JsonNode): String {
+        val operation = UUID.fromString(request.path("operation_id").asText())
+        val step = request.path("step_id").asInt()
+        return "FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$operation'" +
+            " AND details_json->>'step_id' = '$step'"
+    }
+
+    private fun assertStagedLakeOnly(
+        jdbc: Jdbc,
+        pipeline: String,
+    ) {
+        val id = devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$pipeline'")
+        jdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE logical_name = '$pipeline' AND version = 1") shouldBe "1"
+        jdbc.scalar("SELECT count(*) FROM pipeline_versions WHERE pipeline_id = '$id' AND version = 1") shouldBe "0"
+        jdbc.scalar("SELECT count(*) FROM lake_reference_scans WHERE entity_id = '$id' AND version = 1") shouldBe "0"
+        jdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$id' AND version = 1") shouldBe "0"
+    }
+
+    private fun seedPreviouslyEligibleProdRoute(eligiblePath: String): Pair<String, String> {
+        fixtures.publishGetOn(portDev, eligiblePath, PARENT, 1)
+        val devEligibleId = devJdbc.scalar("SELECT id::text FROM published_endpoints WHERE path_pattern = '$eligiblePath'")
+        val devV1Hash =
+            devJdbc.scalar(
+                "SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 1",
+            )
+        val prodParentId = prodJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$PARENT'")
+        val prodWsId = prodJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+        val eligibleRowId =
+            java.util.UUID
+                .randomUUID()
+                .toString()
+        val adminId = PromotionChainFixtures.ADMIN_USER_ID
+        prodJdbc.execute(
+            "INSERT INTO published_endpoints " +
+                "(id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+                " VALUES ('$eligibleRowId', '$prodWsId', '$eligiblePath', 'GET', '$prodParentId', 30, NULL, '$adminId')",
+        )
+        prodJdbc.execute(
+            "INSERT INTO published_endpoint_versions " +
+                "(endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, " +
+                "body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$eligibleRowId', 1, '$PARENT', 1, 30, '', '$devV1Hash', 'RELEASED', '$adminId', '$adminId', NOW())",
+        )
+        prodJdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$eligibleRowId'")
+        prod!!
+            .getBean(Class.forName("co.datapipelines.application.endpoints.EndpointRegistry"))
+            .let { reg -> reg.javaClass.getMethod("invalidate").invoke(reg) }
+        return devEligibleId to devV1Hash
+    }
+
+    private fun assertStagedRouteRefusedOpaque(prefixKey: String) {
+        val stagedAnswer =
             httpClient.send(
                 HttpRequest
                     .newBuilder(URI.create("http://localhost:$portProd/api$API_PATH"))
-                    .header(API_KEY_HEADER, key)
+                    .header(API_KEY_HEADER, prefixKey)
                     .GET()
                     .build(),
                 HttpResponse.BodyHandlers.ofString(),
             )
-        assertEquals(HTTP_OK, answer.statusCode(), "the API on prod, called with prod's own bound key: ${answer.body()}")
+        assertAll(
+            {
+                assertEquals(
+                    HTTP_NOT_FOUND,
+                    stagedAnswer.statusCode(),
+                    "staged API refuses with 404 even under local prefix binding: ${stagedAnswer.body()}",
+                )
+            },
+            {
+                assertEquals(
+                    "endpoint.not_found",
+                    mapper
+                        .readTree(stagedAnswer.body())
+                        .path("error")
+                        .path("code")
+                        .asText(),
+                    "opaque endpoint.not_found",
+                )
+            },
+            { assertEquals(true, stagedAnswer.headers().firstValue("Allow").isEmpty, "no Allow header on never-active staged route") },
+        )
+    }
+
+    private fun assertEligibleRouteServes(
+        prefixKey: String,
+        eligiblePath: String,
+        clue: String,
+    ) {
+        val call =
+            httpClient.send(
+                HttpRequest
+                    .newBuilder(URI.create("http://localhost:$portProd/api$eligiblePath"))
+                    .header(API_KEY_HEADER, prefixKey)
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        assertEquals(HTTP_OK, call.statusCode(), "$clue: ${call.body()}")
+    }
+
+    private fun bumpAndReleaseDevRoute(
+        devEligibleId: String,
+        devV1Hash: String,
+    ): String {
+        io.restassured.RestAssured
+            .given()
+            .port(portDev)
+            .contentType(io.restassured.http.ContentType.JSON)
+            .asSession(fixtures.session())
+            .header("If-Match", devV1Hash)
+            .body("""{"pipeline": "$CHILD", "pipeline_version": 1, "description": "v2 change"}""")
+            .`when`()
+            .put("/api/v1/endpoints/$devEligibleId/draft")
+            .then()
+            .statusCode(HTTP_OK)
+        val devV2Hash =
+            devJdbc.scalar(
+                "SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 2",
+            )
+        io.restassured.RestAssured
+            .given()
+            .port(portDev)
+            .asSession(fixtures.session())
+            .header("If-Match", devV2Hash)
+            .`when`()
+            .post("/api/v1/endpoints/$devEligibleId/release")
+            .then()
+            .statusCode(HTTP_OK)
+        return devV2Hash
     }
 
     /** The families of a run's applied steps, in order. */
     private fun familiesOf(tree: Map<String, Any?>): List<Any?> = (tree["applied"] as List<*>).map { (it as Map<*, *>)["family"] }
 
     /** The API's RELEASED version rows on [jdbc] as `version:hash`, by version. */
-    private fun apiVersionRows(jdbc: Jdbc): String =
+    private fun apiVersionRows(
+        jdbc: Jdbc,
+        path: String = API_PATH,
+    ): String =
         jdbc.scalar(
             "SELECT coalesce(string_agg(v.version || ':' || v.body_hash, ',' ORDER BY v.version), '') " +
                 "FROM published_endpoint_versions v JOIN published_endpoints e ON e.id = v.endpoint_id " +
-                "WHERE e.path_pattern = '$API_PATH' AND e.method = 'GET' AND v.status = 'RELEASED'",
+                "WHERE e.path_pattern = '$path' AND e.method = 'GET' AND v.status = 'RELEASED'",
         )
 
-    /** The version the API's route row on [jdbc] serves. */
-    private fun servedVersion(jdbc: Jdbc): Int =
-        jdbc.scalar("SELECT current_version::text FROM published_endpoints WHERE path_pattern = '$API_PATH' AND method = 'GET'").toInt()
-
-    /** The pin of the version [jdbc] serves: the pipeline's name and number, as `name@number`. */
-    private fun servedPin(jdbc: Jdbc): String =
+    /** The API's STAGED version rows in `promotion_staged_version` on [jdbc] as `version:hash`, by version. */
+    private fun stagedApiVersionRows(
+        jdbc: Jdbc,
+        path: String = API_PATH,
+    ): String =
         jdbc.scalar(
-            "SELECT v.pipeline_name || '@' || v.pipeline_version FROM published_endpoint_versions v " +
-                "JOIN published_endpoints e ON e.id = v.endpoint_id AND v.version = e.current_version " +
-                "WHERE e.path_pattern = '$API_PATH' AND e.method = 'GET'",
+            "SELECT coalesce(string_agg(version || ':' || body_hash, ',' ORDER BY version), '') " +
+                "FROM promotion_staged_version WHERE family = 'api_endpoint' AND logical_name = '$path'",
         )
+
+    /** The pipeline pin recorded on `promotion_staged_version` on [jdbc] for [version], as `name@number`. */
+    private fun stagedApiPin(
+        jdbc: Jdbc,
+        version: Int,
+    ): String {
+        val pinsJson =
+            jdbc.scalar(
+                "SELECT pins_json::text FROM promotion_staged_version " +
+                    "WHERE family = 'api_endpoint' AND logical_name = '$API_PATH' AND version = $version",
+            )
+        val pin = mapper.readTree(pinsJson).single()
+        val pipelineId = pin.path("identity").single().asText()
+        val pipelineName = jdbc.scalar("SELECT name FROM pipelines WHERE id = '$pipelineId'")
+        return "$pipelineName@${pin.path("version").asInt()}"
+    }
 
     /** The pin of dev's row [version] of the API, as `name@number`. */
     private fun devPinOf(version: Int): String =
@@ -528,9 +851,9 @@ class PromotionChainE2eTest {
             },
             {
                 assertEquals(
-                    emptyList<Int>(),
-                    pushes.map { mapper.readTree(it.body).path("endpoints").size() }.filter { it > 0 },
-                    "no recorded step has an entry in endpoints",
+                    emptyList<String>(),
+                    pushes.map { mapper.readTree(it.body).path("family").asText() }.filter { it == "api_endpoint" },
+                    "no recorded step has family api_endpoint",
                 )
             },
             { assertEquals(before, endpointTables(receiver), "the receiver's endpoint and binding tables are byte-equal to before") },
@@ -604,39 +927,27 @@ class PromotionChainE2eTest {
         assertAll(*sameVersionAndHash.toTypedArray())
     }
 
-    /** A.5 — read from the step's recorded ANSWER: the counts when only the CHILD moves, its one `added` outcome. */
+    /** A.5 — read from the step's recorded ANSWER: the envelope v1 receipt counts when only the CHILD moves, its one `added` outcome. */
     private fun assertOnlyTheChildMoved(
         pushes: List<PromotionRecordingRelay.Exchange>,
         hop: String,
     ) {
         assertEquals(1, pushes.size, "$hop: one step")
         val data = mapper.readTree(pushes.single().answer).path("data")
-        val counts =
-            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints").associateWith {
-                data.path(it).asInt(-1)
-            }
+        val counts = data.path("counts")
         val objects = data.path("objects").toList()
         assertAll(
-            {
-                assertEquals(
-                    mapOf(
-                        "templates" to 0,
-                        "parameter_sets" to 0,
-                        "pipelines" to 1,
-                        "visualizations" to 0,
-                        "dashboards" to 0,
-                        "endpoints" to 0,
-                    ),
-                    counts,
-                    "$hop: only the CHILD moves",
-                )
-            },
+            { assertEquals("pipeline", data.path("family").asText(), "$hop: family is pipeline") },
+            { assertEquals(1, counts.path("objects").asInt(-1), "$hop: one object") },
+            { assertEquals(1, counts.path("added").asInt(-1), "$hop: one added") },
+            { assertEquals(0, counts.path("unchanged").asInt(-1), "$hop: zero unchanged") },
+            { assertEquals(0, counts.path("staged").asInt(-1), "$hop: zero staged") },
             { assertEquals(1, objects.size, "$hop: one object row") },
             { assertEquals(false, objects.single().path("object_created").asBoolean(true), "$hop: the CHILD existed") },
             {
                 assertEquals(
                     listOf(2 to "added"),
-                    objects.single().path("outcomes").map { it.path("version").asInt() to it.path("outcome").asText() },
+                    objects.single().path("outcomes").map { it.path("version").asInt() to it.path("result").asText() },
                     "$hop: one outcome, version 2 added",
                 )
             },
@@ -693,7 +1004,7 @@ class PromotionChainE2eTest {
 
     /** The `version` of each entry of a recorded pipeline step, in the step's order. */
     private fun entryVersions(push: PromotionRecordingRelay.Exchange): List<Int> =
-        mapper.readTree(push.body).path("pipelines").map { it.path("version").asInt() }
+        mapper.readTree(push.body).path("entries").map { it.path("version").asInt() }
 
     /** The RELEASED version numbers [name] holds on [jdbc], ascending. */
     private fun storedVersions(

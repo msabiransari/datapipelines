@@ -8,6 +8,7 @@ import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.SimpleTransactionStatus
 import org.springframework.transaction.support.TransactionCallback
@@ -65,9 +66,11 @@ class ArtifactLifecycle<B : Any>(
     private val authoring: AuthoringGuard,
     internal val transactions: TransactionOperations = DIRECT,
     private val newId: () -> UUID = UUID::randomUUID,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     private val kind = repository.kind
     private val codes = kind.codes
+    private val familyWire = if (kind == ArtifactKind.VISUALIZATION) "visualization" else "dashboard"
 
     // ---- writes ---------------------------------------------------------------------------------------
 
@@ -80,8 +83,10 @@ class ArtifactLifecycle<B : Any>(
         via: WriteSurface,
     ): ArtifactVersion<B> {
         requireAuthoring()
+        stagedReservation.requireNameNotStaged(workspaceId, familyWire, name)
         val id = newId()
         val detail = repository.create(workspaceId, id, name, body, actor, CreateLifecycle.DRAFT, via)
+        stagedReservation.requireVersionNotStaged(workspaceId, familyWire, listOf(id.toString()), detail.version, "create")
         return checkNotNull(repository.findVersion(workspaceId, id, detail.version))
     }
 
@@ -107,6 +112,7 @@ class ArtifactLifecycle<B : Any>(
         // copy-on-write arm (§5.1), whose guard then decides: both answer null on a stale base.
         val inPlace = repository.findDraft(workspaceId, id)?.let { repository.writeDraft(workspaceId, id, body, expectedHash, actor, via) }
         val written = inPlace ?: repository.createDraft(workspaceId, id, body, expectedHash, actor, via) ?: throw staleBase(workspaceId, id)
+        stagedReservation.requireVersionNotStaged(workspaceId, familyWire, listOf(id.toString()), written.version, "save")
         return checkNotNull(repository.findVersion(workspaceId, id, written.version))
     }
 
@@ -202,6 +208,7 @@ class ArtifactLifecycle<B : Any>(
         version: Int,
     ): VersionMoved {
         requireAuthoring()
+        stagedReservation.requireVersionNotStaged(workspaceId, familyWire, listOf(id.toString()), version, "restore")
         val detail = repository.findVersionDetail(workspaceId, id, version) ?: throw notFound(id, version)
         if (detail.status != PipelineVersionStatus.DISCARDED) throw wrongStatus(codes.notDiscarded, id, version, detail.status)
         return transactions.execute { repository.restoreVersion(workspaceId, id, version) } ?: throw staleBase(workspaceId, id)
@@ -213,6 +220,7 @@ class ArtifactLifecycle<B : Any>(
         id: UUID,
         version: Int,
     ): Switched {
+        stagedReservation.requireVersionNotStaged(workspaceId, familyWire, listOf(id.toString()), version, "switch")
         val record = repository.findRecord(workspaceId, id) ?: throw notFound(id)
         repository.findVersionDetail(workspaceId, id, version) ?: throw notFound(id, version)
         val pointer =
@@ -238,6 +246,10 @@ class ArtifactLifecycle<B : Any>(
         export: ArtifactExport<B>,
         actor: UUID,
     ): ArtifactImported {
+        stagedReservation.requireNameNotStaged(workspaceId, familyWire, export.name, listOf(export.id.toString()))
+        export.version?.let {
+            stagedReservation.requireVersionNotStaged(workspaceId, familyWire, listOf(export.id.toString()), it, "import")
+        }
         if (export.version != null) {
             val declared = export.bodyHash ?: throw hashRefused("body_hash_missing", null, null)
             val actual = repository.computeBodyHash(export.body)

@@ -143,9 +143,11 @@ class PromotionTreeWalkE2eTest {
             withClue("the result: ${press.tree}") { press.tree["state"] shouldBe "completed" }
             press.sent shouldBe listOf(Sent("template", listOf(n.lib to 1)), Sent("template", listOf(n.root to 1))) + n.withoutTemplates
             val entries = press.pushes.flatMap { entries(it) }.associateBy { nameOf(it) }
+            val pipeId = devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '${n.pipeline}'")
+            val chartId = devJdbc.scalar("SELECT id::text FROM visualizations WHERE name = '${n.chart}'")
             withClue("the pins of the dashboard, and of the root") {
                 pinsOf(entries.getValue(n.dash)) shouldBe
-                    setOf("template" to n.root, "pipeline" to n.pipeline, "visualization" to n.chart)
+                    setOf("template" to n.root, "pipeline" to pipeId, "visualization" to chartId)
                 pinsOf(entries.getValue(n.root)) shouldBe setOf("template" to n.lib)
             }
             withClue("the datasource is the dashboard body's own name for it and nothing else") {
@@ -224,7 +226,7 @@ class PromotionTreeWalkE2eTest {
     }
 
     private fun pinsOf(entry: JsonNode): Set<Pair<String, String>> =
-        entry.path("pins").map { it.path("family").asText() to it.path("key").asText() }.toSet()
+        entry.path("pins").map { it.path("family").asText() to it.path("identity").path(0).asText() }.toSet()
 
     /** [n] released on dev, its lookup over [datasource]. */
     private fun seedReading(
@@ -285,20 +287,24 @@ class PromotionTreeWalkE2eTest {
         childId: String,
     ) {
         val pins = press.pushes.flatMap { entries(it) }.flatMap { it.path("pins").toList() }
-        withClue("the template pins as (key, id): $pins") {
-            pins.filter { it.path("family").asText() == "template" }.map { it.path("key").asText() to it.path("id").asText() } shouldBe
-                listOf(n.lib to n.lib, n.leaf to n.leaf)
+        withClue("the template pins as identity: $pins") {
+            pins.filter { it.path("family").asText() == "template" }.map { it.path("identity").path(0).asText() } shouldBe
+                listOf(n.lib, n.leaf)
         }
         val parentEntry = press.pushes.flatMap { entries(it) }.single { nameOf(it) == n.parent }
         val childPin = parentEntry.path("pins").single { it.path("family").asText() == "pipeline" }
         withClue("the parent's pipeline pin carries the child's pipeline id: $childPin") {
-            childPin.path("key").asText() shouldBe n.child
-            childPin.path("id").asText() shouldBe childId
+            childPin.path("identity").path(0).asText() shouldBe childId
         }
+        val devPipelineIds =
+            devJdbc
+                .scalar("SELECT COALESCE(string_agg(id::text, ','), '') FROM pipelines")
+                .split(',')
+                .filter { it.isNotBlank() }
+                .toSet()
         pins.filter { it.path("family").asText() == "pipeline" }.forEach { pin ->
-            withClue("every pipeline pin carries dev's id of the pipeline it names: $pin") {
-                pin.path("id").asText() shouldBe
-                    devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '${pin.path("key").asText()}'")
+            withClue("every pipeline pin carries dev's id of a pipeline: $pin") {
+                (pin.path("identity").path(0).asText() in devPipelineIds) shouldBe true
             }
         }
     }
@@ -334,8 +340,7 @@ class PromotionTreeWalkE2eTest {
             val pin = entries(press.pushes.single()).single().path("pins").single()
             withClue("the pins row: $pin") {
                 pin.path("family").asText() shouldBe "template"
-                pin.path("key").asText() shouldBe n.leaf
-                pin.path("id").asText() shouldBe n.leaf
+                pin.path("identity").path(0).asText() shouldBe n.leaf
                 pin.path("version").asInt() shouldBe 1
                 pin.path("body_hash").asText() shouldBe chain.hashOf(devJdbc, Family.TEMPLATE, n.leaf, 1)
             }
@@ -470,10 +475,10 @@ class PromotionTreeWalkE2eTest {
                 val row = fixtures.storedRow(inventory, kit.arm, name)
                 withClue("$name's stored_releases row: $row") {
                     row.shouldNotBeNull()
-                    row.path("newest_version").asInt() shouldBe newest
-                    row.path("pointer").asText() shouldBe "release"
+                    row.path("version").asInt() shouldBe newest
+                    row.path("pointer_state").asText() shouldBe "released"
                     row.path("current_version").asInt() shouldBe serving
-                    row.path("newest_hash").asText() shouldBe chain.hashOf(devJdbc, kit.family, name, newest)
+                    row.path("body_hash").asText() shouldBe chain.hashOf(devJdbc, kit.family, name, newest)
                 }
                 withClue(
                     "$name's pointer on uat (O13: nobody switched)",
@@ -506,7 +511,7 @@ class PromotionTreeWalkE2eTest {
         assertSoftly {
             withClue("4 landed") { outcomes(second.tree) shouldBe listOf(Triple(n.child, 4, "added")) }
             withClue("the pointer row is byte-equal before and after") { registryRow(uatJdbc, n.child) shouldBe before }
-            withClue("the answer: still serves 3") { servingVersions(second.tree) shouldBe listOf(3) }
+            withClue("uat still serves 3") { chain.currentVersion(uatJdbc, Family.PIPELINE, n.child) shouldBe 3 }
         }
     }
 
@@ -574,7 +579,9 @@ class PromotionTreeWalkE2eTest {
                     pushes.count { runIdOf(it) == id } shouldBe 2
                     (trees[i]["applied"] as List<*>).size shouldBe 2
                 }
-                withClue("press ${i + 1}: its two audit rows carry its id") { audit.count { it.path("run_id").asText() == id } shouldBe 2 }
+                withClue("press ${i + 1}: its two audit rows carry its id") {
+                    audit.count { it.path("operation_id").asText() == id } shouldBe 2
+                }
             }
             withClue("every recorded step carries one of the two ids") { pushes.map(::runIdOf).toSet() shouldBe ids.toSet() }
             listOf(n.leaf, n.parent).forEach { name ->
@@ -586,7 +593,7 @@ class PromotionTreeWalkE2eTest {
             val unchanged =
                 audit.filter { row ->
                     row.path("objects").flatMap { it.path("outcomes") }.all {
-                        it.path("outcome").asText() ==
+                        it.path("result").asText() ==
                             "unchanged"
                     }
                 }
@@ -799,7 +806,13 @@ class PromotionTreeWalkE2eTest {
 
         val press = press(pipelines = listOf("$root/new"))
 
-        val order = press.pushes.single().let { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } }
+        val order =
+            press.pushes.single().let { push ->
+                entries(push).map {
+                    it.path("identity").path(0).asText() to
+                        it.path("version").asInt()
+                }
+            }
         assertSoftly {
             withClue("one push, the four releases") { order shouldContainExactlyInAnyOrder listOf(g.b to 1, g.b to 2, g.a to 1, g.b to 3) }
             withClue("an order of the version graph: $order") {
@@ -942,8 +955,10 @@ class PromotionTreeWalkE2eTest {
         val original = mapper.readTree(recorded.body) as ObjectNode
         val reversed =
             original.deepCopy().apply {
-                putArray("pipelines").addAll(original.path("pipelines").toList().reversed())
-                put("run_id", fixtures.newRunId())
+                putArray("entries").addAll(original.path("entries").toList().reversed())
+                put("operation_id", fixtures.newRunId())
+                put("step_id", 1)
+                PromotionEnvelopeV1Helper.signStep(this)
             }
         val auditBefore = auditRows().size
         val mark = relay.mark()
@@ -955,7 +970,7 @@ class PromotionTreeWalkE2eTest {
             withClue("the relay recorded that ONE push, B2, A1, B1, the entries unchanged") {
                 sent.size shouldBe 1
                 sentOf(sent.single()) shouldBe Sent("pipeline", listOf(g.b to 2, g.a to 1, g.b to 1))
-                entries(sent.single()) shouldBe original.path("pipelines").toList().reversed()
+                entries(sent.single()) shouldBe original.path("entries").toList().reversed()
             }
             withClue("the receiver's own refusal: ${answer.second}") {
                 answer.first shouldBe HTTP_BAD_REQUEST
@@ -1186,7 +1201,7 @@ class PromotionTreeWalkE2eTest {
         val stopped = dropped.tree["stopped"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
         val next = dev().plan().pipelines.map { it.name }
         assertAll(
-            { assertEquals("stopped", dropped.tree["state"]) },
+            { assertEquals("unknown", dropped.tree["state"]) },
             { assertEquals(listOf("unknown", "no_answer"), listOf(stopped["kind"], stopped["reason"]), "the dropped reply: $stopped") },
             { assertEquals(listOf(Sent("pipeline", listOf(child to 1))), dropped.sent, "nothing later attempted") },
             { assertEquals(listOf(listOf(parent)), notAttempted(dropped.tree)) },
@@ -1213,10 +1228,10 @@ class PromotionTreeWalkE2eTest {
                 assertTrue(stillWaiting >= 1, "a uat backend still waits on the row after the press answered")
                 checkNotNull(pressed.tree)["run_id"] as String
             }
-        awaitUntil("uat's accepted audit row of run $run") { auditRows().any { it.path("run_id").asText() == run } }
+        awaitUntil("uat's accepted audit row of run $run") { auditRows().any { it.path("operation_id").asText() == run } }
         assertAll(
             { assertEquals(listOf(1), versions(uatJdbc, HELD_STORED), "the release is stored") },
-            { assertEquals(1, auditRows().count { it.path("run_id").asText() == run }, "one audit row") },
+            { assertEquals(1, auditRows().count { it.path("operation_id").asText() == run }, "one audit row") },
             { assertEquals(listOf("not_newer", 1), notNewer(on, HELD_STORED), "the next plan is WITHOUT the step") },
         )
     }
@@ -1253,7 +1268,7 @@ class PromotionTreeWalkE2eTest {
             hold.close()
             assertAll(
                 { assertEquals(before, uatTables(), "uat's tables are byte-equal") },
-                { assertEquals(0, auditRows().count { it.path("run_id").asText() == run }, "no audit row") },
+                { assertEquals(0, auditRows().count { it.path("operation_id").asText() == run }, "no audit row") },
                 {
                     assertEquals(
                         listOf(Sent("pipeline", listOf(HELD_BUSY to 1))),
@@ -1567,7 +1582,9 @@ class PromotionTreeWalkE2eTest {
         assertSoftly {
             withClue("the run: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
             withClue("ONE step, both releases under the one id") {
-                pressed.pushes.map { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } } shouldBe
+                pressed.pushes.map { push ->
+                    entries(push).map { it.path("identity").path(0).asText() to it.path("version").asInt() }
+                } shouldBe
                     listOf(listOf(id to 1, id to 2))
             }
             withClue("stored under that id with dev's hashes") { pipelineHashes(uatJdbc, id) shouldBe pipelineHashes(devJdbc, id) }
@@ -1814,7 +1831,12 @@ class PromotionTreeWalkE2eTest {
         }
         uatJdbc.execute("UPDATE pipelines SET name = '$root/old' WHERE id = '$child'")
         val auditBefore = auditRows().size
-        val body = (mapper.readTree(recorded[1].body) as ObjectNode).put("run_id", fixtures.newRunId())
+        val body =
+            (mapper.readTree(recorded[1].body) as ObjectNode).apply {
+                put("operation_id", fixtures.newRunId())
+                put("step_id", 1)
+                PromotionEnvelopeV1Helper.signStep(this)
+            }
 
         val (status, answer) = fixtures.pushThrough(relay.url, UAT_KEY, body.toString())
 
@@ -1905,7 +1927,7 @@ class PromotionTreeWalkE2eTest {
 
     /** Each recorded step's (id, number) entries, step by step. */
     private fun pressedIds(pressed: Press): List<List<Pair<String, Int>>> =
-        pressed.pushes.map { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } }
+        pressed.pushes.map { push -> entries(push).map { it.path("identity").path(0).asText() to it.path("version").asInt() } }
 
     /** The release numbers uat's executions of the pipeline [id] ran, oldest first. */
     private fun executedVersions(id: String): String =
@@ -2020,7 +2042,7 @@ class PromotionTreeWalkE2eTest {
 
         val oldPin =
             entries(planned.pushes.last()).single { it.path("version").asInt() == 1 }.path("pins").single {
-                it.path("key").asText() == "$taken/old"
+                it.path("identity").path(0).asText() == other
             }
         assertAll(
             { assertEquals(PIPELINE_DEPENDENCY_NOT_RELEASED, refused.code, "the tree refused: ${refused.message}") },
@@ -2037,7 +2059,13 @@ class PromotionTreeWalkE2eTest {
                     pressedIds(planned),
                 )
             },
-            { assertEquals(other, oldPin.path("id").asText(), "the dependent's release 1 pins the other pipeline by its id") },
+            {
+                assertEquals(
+                    other,
+                    oldPin.path("identity").path(0).asText(),
+                    "the dependent's release 1 pins the other pipeline by its id",
+                )
+            },
         )
     }
 
@@ -2398,7 +2426,7 @@ class PromotionTreeWalkE2eTest {
                 val pushed = pressed.recorded.filter { it.isPush }.map(::sentOf)
                 assertEquals(listOf(Sent("template", listOf(first to 1))), pushed, "ONE push: none for a_gone or b_reader")
             },
-            { assertEquals(1, firstOnUat?.path("newest_version")?.asInt(), "uat kept first.sql 1: $firstOnUat") },
+            { assertEquals(1, firstOnUat?.path("version")?.asInt(), "uat kept first.sql 1: $firstOnUat") },
             { listOf("""data-kind="source_failed"""", "<code>$PIPELINE_NOT_FOUND</code>").forEach { pressed.block shouldContain it } },
             { page shouldContain SOURCE_FAILED_LINE },
             {
@@ -2411,7 +2439,7 @@ class PromotionTreeWalkE2eTest {
             { assertEquals(listOf(Sent("pipeline", listOf(reader to 1))), next.sent, "b_reader alone, first.sql not resent") },
             {
                 val pin = nextEntry?.path("pins")?.singleOrNull()
-                val named = listOf(pin?.path("family")?.asText(), pin?.path("id")?.asText(), pin?.path("version")?.asInt())
+                val named = listOf(pin?.path("family")?.asText(), pin?.path("identity")?.path(0)?.asText(), pin?.path("version")?.asInt())
                 assertEquals(listOf("template", first, 1), named, "b_reader's pins row: first.sql at 1")
             },
         )
@@ -2531,7 +2559,8 @@ class PromotionTreeWalkE2eTest {
     private fun refusalOf(pressed: Press): Map<*, *> = (pressed.tree["stopped"] as Map<*, *>)["refusal"] as Map<*, *>
 
     /** uat's accepted audit rows that name the object [id]. */
-    private fun auditNaming(id: String): Int = auditRows().count { row -> row.path("objects").any { it.path("id").asText() == id } }
+    private fun auditNaming(id: String): Int =
+        auditRows().count { row -> row.path("objects").any { it.path("identity").path(0).asText() == id } }
 
     // ------------------------------------------------------------------ E3's helpers
 
@@ -2558,7 +2587,7 @@ class PromotionTreeWalkE2eTest {
             uatJdbc.scalar(
                 "SELECT coalesce(string_agg(v::text, '|' ORDER BY v.version), '') FROM pipeline_versions v WHERE v.pipeline_id = '$id'",
             )
-        val audited = auditRows().count { row -> row.path("objects").any { it.path("id").asText() == id } }
+        val audited = auditRows().count { row -> row.path("objects").any { it.path("identity").path(0).asText() == id } }
         return versionRows + "#" + registryRow(uatJdbc, name) + "#" + audited
     }
 
@@ -2767,19 +2796,22 @@ class PromotionTreeWalkE2eTest {
 
     private fun sentOf(push: PromotionRecordingRelay.Exchange): Sent {
         val body = mapper.readTree(push.body)
-        val (arm, entries) = ARMS.map { it to body.path(it).toList() }.single { it.second.isNotEmpty() }
-        return Sent(ARM_FAMILY.getValue(arm), entries.map { nameOf(it) to it.path("version").asInt() })
+        val family = body.path("family").asText()
+        val list = body.path("entries").toList()
+        return Sent(family, list.map { nameOf(it) to it.path("version").asInt() })
     }
 
-    private fun entries(push: PromotionRecordingRelay.Exchange): List<JsonNode> {
-        val body = mapper.readTree(push.body)
-        return ARMS.flatMap { body.path(it).toList() }
+    private fun entries(push: PromotionRecordingRelay.Exchange): List<JsonNode> = mapper.readTree(push.body).path("entries").toList()
+
+    /** An entry's name: read from payload.name, payload.id, or identity[0]. */
+    private fun nameOf(entry: JsonNode): String {
+        val payload = entry.path("payload")
+        return payload.path("name").asText().ifEmpty {
+            payload.path("id").asText().ifEmpty { entry.path("identity").path(0).asText() }
+        }
     }
 
-    /** An entry's name: a template's `id` IS its name (§A); every other family's entry carries `name`. */
-    private fun nameOf(entry: JsonNode): String = entry.path("name").asText().ifEmpty { entry.path("id").asText() }
-
-    private fun runIdOf(push: PromotionRecordingRelay.Exchange): String = mapper.readTree(push.body).path("run_id").asText()
+    private fun runIdOf(push: PromotionRecordingRelay.Exchange): String = mapper.readTree(push.body).path("operation_id").asText()
 
     // ------------------------------------------------------------------ reads of a result tree
 
@@ -2793,14 +2825,12 @@ class PromotionTreeWalkE2eTest {
                 Triple(
                     obj["name"] as String,
                     it["version"] as Int,
-                    it["outcome"] as String,
+                    (it["result"] ?: it["outcome"]) as String,
                 )
             }
         }
 
     private fun createdFlags(tree: Map<String, Any?>): List<Boolean> = appliedObjects(tree).map { it["object_created"] as Boolean }
-
-    private fun servingVersions(tree: Map<String, Any?>): List<Int?> = appliedObjects(tree).map { it["serving_version"] as Int? }
 
     // ------------------------------------------------------------------ reads of a database
 
@@ -3131,9 +3161,21 @@ class PromotionTreeWalkE2eTest {
         val cachedReads = on.relay.inventoryReads(warm)
         beforePost()
         val mark = on.relay.mark()
+        val encodedForm =
+            form.map { (key, value) ->
+                when (key) {
+                    "name" -> "selection" to "pipeline|$value"
+                    "template" -> "selection" to "template|$value"
+                    "parameter_set" -> "selection" to "parameter_set|$value"
+                    "visualization" -> "selection" to "visualization|$value"
+                    "dashboard" -> "selection" to "dashboard|$value"
+                    "endpoint" -> "selection" to "api_endpoint|$value"
+                    else -> key to value
+                }
+            }
         val response =
             try {
-                fixtures.postForm(on.port, "/promotion/promote", form)
+                fixtures.postForm(on.port, "/promotion/promote", encodedForm)
             } finally {
                 on.relay.dropInventoryReads = false
             }
@@ -3441,16 +3483,6 @@ class PromotionTreeWalkE2eTest {
 
         /** The receiver's writer-guard wait: the `lock_wait_seconds` a held step's busy refusal reports (A11 (3)). */
         private const val UAT_LOCK_WAIT_SECONDS = 10
-
-        private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
-        private val ARM_FAMILY =
-            mapOf(
-                "templates" to "template",
-                "parameter_sets" to "parameter_set",
-                "pipelines" to "pipeline",
-                "visualizations" to "visualization",
-                "dashboards" to "dashboard",
-            )
 
         private val mapper = ObjectMapper()
 

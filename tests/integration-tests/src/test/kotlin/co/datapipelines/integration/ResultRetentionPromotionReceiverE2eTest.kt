@@ -40,7 +40,7 @@ class ResultRetentionPromotionReceiverE2eTest : SharedOneProviderOidcE2eBase() {
     @Test
     fun `a promoted pipeline with unapproved LONG is refused 409 and stores nothing, the same one without it lands`() {
         // No clean here: a configured push acts as the System account this context seeded at boot, and every id is new.
-        val (templateStatus, template) = push(literal("/promotion-step/template-step.json"))
+        val (templateStatus, template) = push(PromotionEnvelopeV1Helper.fromLegacyStepFixture("/promotion-step/template-step.json"))
         withClue("the template step: $template") { templateStatus shouldBe 200 }
         val accepted = acceptedRows()
 
@@ -64,19 +64,26 @@ class ResultRetentionPromotionReceiverE2eTest : SharedOneProviderOidcE2eBase() {
      * first push declares a wrong one, and the refusal names the right one.
      */
     private fun pipelineStep(retention: String?): ObjectNode {
-        val step = literal("/promotion-step/pipeline-step.json").put("run_id", UUID.randomUUID().toString())
+        val base = PromotionEnvelopeV1Helper.fromLegacyStepFixture("/promotion-step/pipeline-step.json")
         val id = UUID.randomUUID().toString()
-        val entry = step["pipelines"][0].deepCopy<ObjectNode>()
-        entry.put("id", id).put("name", "test/r01_${id.take(8)}").put("body_hash", "0".repeat(64))
-        entry["nodes"].forEach { (it as ObjectNode).put("source", "tempdb") }
-        if (retention != null) (entry["settings"] as ObjectNode).putObject("result").put("retention", retention)
-        step.putArray("pipelines").add(entry)
-        val (status, mismatch) = push(step)
+        val entry = base["entries"][0].deepCopy<ObjectNode>()
+        entry.putArray("identity").add(id)
+        entry.put("body_hash", "0".repeat(64))
+        val payload = entry["payload"] as ObjectNode
+        payload.put("id", id).put("name", "test/r01_${id.take(8)}").put("body_hash", "0".repeat(64))
+        payload["nodes"].forEach { (it as ObjectNode).put("source", "tempdb") }
+        if (retention != null) (payload["settings"] as ObjectNode).putObject("result").put("retention", retention)
+        base.putArray("entries").add(entry)
+        PromotionEnvelopeV1Helper.signStep(base)
+        val (status, mismatch) = push(base)
         withClue("the hash probe: $mismatch") { status shouldBe 400 }
         val error = mismatch.path("error")
         error.path("code").asText() shouldBe "pipeline.import.hash_mismatch"
-        entry.put("body_hash", error.path("details").path("recomputed_body_hash").asText())
-        return step
+        val recomputed = error.path("details").path("recomputed_body_hash").asText()
+        entry.put("body_hash", recomputed)
+        payload.put("body_hash", recomputed)
+        base.put("operation_id", UUID.randomUUID().toString())
+        return PromotionEnvelopeV1Helper.signStep(base)
     }
 
     private fun push(step: JsonNode): Pair<Int, JsonNode> {
@@ -91,14 +98,9 @@ class ResultRetentionPromotionReceiverE2eTest : SharedOneProviderOidcE2eBase() {
         return response.statusCode() to mapper.readTree(response.body())
     }
 
-    private fun literal(file: String): ObjectNode {
-        val stream = checkNotNull(javaClass.getResourceAsStream(file)) { "missing test resource $file" }
-        return stream.use { mapper.readTree(it) as ObjectNode }
-    }
-
     /** The `pipelines` and `pipeline_versions` rows of [step]'s pipeline. */
     private fun stored(step: ObjectNode): Pair<Int, Int> {
-        val id = step["pipelines"][0]["id"].asText()
+        val id = step["entries"][0]["identity"][0].asText()
         return count("SELECT COUNT(*) FROM pipelines WHERE id = '$id'") to
             count("SELECT COUNT(*) FROM pipeline_versions WHERE pipeline_id = '$id'")
     }

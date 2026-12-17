@@ -508,12 +508,29 @@ internal class PromotionTreeWalkFixtures(
         return mapper.readTree(response.body()).path("data")
     }
 
-    /** The `stored_releases` row of [arm] named [name], or null. */
+    /** The envelope v1 `families.<family>.stored_releases` row of [arm] named [name], or null. */
     fun storedRow(
         inventory: JsonNode,
         arm: String,
         name: String,
-    ): JsonNode? = inventory.path("stored_releases").path(arm).firstOrNull { it.path("name").asText() == name }
+    ): JsonNode? {
+        val family =
+            when (arm) {
+                "templates" -> "template"
+                "parameter_sets" -> "parameter_set"
+                "pipelines" -> "pipeline"
+                "visualizations" -> "visualization"
+                "dashboards" -> "dashboard"
+                "endpoints" -> "api_endpoint"
+                else -> arm
+            }
+        return inventory
+            .path("families")
+            .path(family)
+            .path("stored_releases")
+            .filter { it.path("name").asText() == name }
+            .maxByOrNull { it.path("version").asInt() }
+    }
 
     /**
      * The real execute route on [port] for the pipeline [id] (its served release); the execution's status on the

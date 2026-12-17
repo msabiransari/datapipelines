@@ -7,6 +7,7 @@ import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.pipeline.release.ReleasePlanRequest
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
@@ -146,6 +147,7 @@ open class PipelineService(
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
     /** #1287 — local result retention policy check before restore or activation; [ResultPolicyGate.ALLOW_ALL] in tests. */
     private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
     private val restorePins = PipelineRestorePins(pipelines, templateStatuses, templateIds, maxBlockers, deserializer, restoreGuard)
@@ -258,6 +260,7 @@ open class PipelineService(
         // #517: the guard before validation, so the pin targets it checks cannot change before the insert.
         lockWorkspace(workspaceId)
         val validated = validate(bodyJson, workspaceId)
+        stagedReservation.requireNameNotStaged(workspaceId, "pipeline", validated.pipeline.name)
         val record =
             pipelines.create(
                 workspaceId,
@@ -311,6 +314,7 @@ open class PipelineService(
     ): SavedPipeline {
         lockWorkspace(workspaceId)
         val validated = validate(bodyJson, workspaceId)
+        stagedReservation.requireNameNotStaged(workspaceId, "pipeline", validated.pipeline.name, listOf(pipelineId.toString()))
         val written =
             drafts.write(
                 workspaceId = workspaceId,
@@ -321,6 +325,7 @@ open class PipelineService(
                 actor = actor,
                 via = via,
             )
+        stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(pipelineId.toString()), written.version.version, "save")
         // A no-op reports the current RELEASED state and must NOT carry a draft pointer: nothing
         // was opened. Otherwise the pointer is the row just written — `PipelineDraftService`
         // returns the draft it created or overwrote, so there is nothing to re-read.
@@ -786,6 +791,7 @@ open class PipelineService(
     ): PipelineRestoreResult {
         authoring.requirePipelineAuthoring()
         lockWorkspace(workspaceId)
+        stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(pipelineId.toString()), version, "restore")
         // AnyStatus: restoring the first version of a DISCARDED entity is the one way back
         // (§3.5's `{X,X}` rows) — a live-only read would 404 the restore.
         val record = pipelines.findByIdAnyStatus(workspaceId, pipelineId) ?: throw pipelineNotFound(pipelineId)
@@ -938,6 +944,7 @@ open class PipelineService(
         version: Int,
     ): PipelineRecord {
         lockWorkspace(workspaceId)
+        stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(pipelineId.toString()), version, "switch")
         // AnyStatus: a DISCARDED entity's versions are addressable — their switch answer is
         // not_eligible (the status check below), not a 404.
         val record = pipelines.findByIdAnyStatus(workspaceId, pipelineId) ?: throw pipelineNotFound(pipelineId)

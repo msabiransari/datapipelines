@@ -2,7 +2,9 @@ package co.datapipelines.application.endpoints
 
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import java.util.UUID
@@ -32,6 +34,7 @@ class EndpointPromotionImport(
     registry: EndpointRegistry,
     private val timeouts: EndpointPublishService.TimeoutBounds,
     writeGuard: MetadataWriterGuard = MetadataWriterGuard.NONE,
+    private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** No transaction of its own: the receiver's one transaction holds every write (`PromotionReceiveService`). */
     private val writes = EndpointWrites(endpoints, versions, registry, transactions = null, writeGuard = writeGuard)
@@ -118,6 +121,29 @@ class EndpointPromotionImport(
     ) {
         val pipeline = pipelines.findByName(workspaceId, highest.body.pipelineName) ?: return
         writes.createRoute(workspaceId, parsed, highest.method, pipeline.id, highest.body, actor)
+    }
+
+    /**
+     * A4 staging validation: enforces timeout bounds, cross-workspace and same-workspace path-overlap conflicts,
+     * and native pin validation (path variables, method compatibility) without writing to `published_endpoints`
+     * or invalidating `EndpointRegistry`.
+     */
+    fun validateForStaging(
+        workspaceId: UUID,
+        parsed: EndpointPath.Parsed,
+        release: Release,
+        stagedPipelines: PipelineResolver? = null,
+    ) {
+        refuseTimeoutOutOfBounds(release)
+        writes.writeGuard.endpointRegistry(PipelineErrorCodes.Endpoint.WRITE_BUSY)
+        endpoints.checkPathConflictForStaging(workspaceId, parsed, release.method)
+        stagedReservation.requireRouteNotStagedConflict(
+            workspaceId = workspaceId,
+            pathPattern = parsed.pattern,
+            method = release.method.name,
+            allowExactSameRoute = true,
+        )
+        pins.checkForStaging(workspaceId, parsed, release.body, release.method, stagedPipelines)
     }
 
     /**

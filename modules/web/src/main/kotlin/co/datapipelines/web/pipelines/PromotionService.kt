@@ -1,74 +1,42 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.endpoints.ApiRoute
+import co.datapipelines.application.promotion.PromotionSendRecord
+import co.datapipelines.application.promotion.PromotionSendRepository
 import co.datapipelines.auth.PromotionProperties
-import co.datapipelines.auth.PromotionServerKeys
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.StoredReleaseRow
-import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiException
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.node.ObjectNode
 import org.slf4j.LoggerFactory
 import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 
 /**
- * The SENDER (promotion-tree-walk; #523 §C): the listing and the press. TWO public functions, both over JDK types only —
- * the two-server tests call them by reflection.
- *
- * ## The listing is one function
- * [plan] reads the CACHED inventory through [PromotableViews.compute] — the rule (R2a, §E) that the page, the lens and
- * the guard of [promote] share. An older target (no `promotion_steps`) is R4.1's upgrade sentence.
- *
- * ## One press
- * [promote] reads ONE fresh inventory, opens the planning deadline, checks the target's posture (R4.1), computes the
- * rows from the source projection against THAT inventory, plans (R4.2 to R4.4, the pure [PromotionPlanner]), asks the
- * target which lake tables of the whole plan it cannot serve (#792, [PromotionLakeTablesQuestion]), mints the run id,
- * opens the budget and runs the plan one step per push ([PromotionRunner]). A refusal before the run is thrown;
- * everything after is a [PromotionRun]. The inventory cache is cleared on every exit.
- *
- * #523 r9: the planning deadline bounds the projection and everything after it up to the complete plan (R11); a step
- * whose body cannot be built on this server once the run started is that run's stopped step, `source_failed`, never a
- * refusal that loses the steps already applied (D2, R5–R6). #523 r10: the rows and their materialization for the
- * planner count their work on that deadline too ([PromotionPlanDeadline]), so planning stops in progress when it ends.
+ * The SENDER (versioning §10, #1291 A1–A4): envelope v1 planning, capability/format negotiation,
+ * A4 exposure classification, durable `promotion_send` persistence, revision-guarded human retry,
+ * and locked A3 `reconcile_only` settlement.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class PromotionService(
     private val client: PromotionTargetClient,
     private val promotionProperties: PromotionProperties,
     private val deploymentName: String,
-    /** 178 — the rule computed once for the page and the lens; the page reads THIS, never its own copy of the rule. */
     private val views: PromotableViews,
-    /** #523 — the planner's reads of this server for one press; since r9 also the press's bounded source projection. */
     private val sourceReads: PromotionSourceReads,
-    /** #523 — each planned release as the step entry the receiver reads. */
     private val payloads: PromotionStepPayloads,
-    /**
-     * #791 §B — the sender's reader of its own lake reference index: each step's `lake_references`. The bean always
-     * passes it; the `null` default omits the member and exists only for tests that build the service by hand.
-     */
     private val lakeReferences: PromotionLakeReferences? = null,
-    /**
-     * #792 §C — the lake question, asked once per press after the plan and before the run id. The bean always passes
-     * it; the `null` default asks nothing and exists only for tests that build the service by hand. Declared before
-     * [runIds], which stays the last parameter (a function type takes a trailing lambda).
-     */
     private val lakeTablesQuestion: PromotionLakeTablesQuestion? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val runner: PromotionRunner = PromotionRunner(),
-    /**
-     * #523 r10 — told each unit of planning work the press counts on its deadline (tests observe progress through it);
-     * nothing in production.
-     */
     planningObserver: PromotionPlanDeadline.Observer = PromotionPlanDeadline.Observer.NONE,
-    /** Unified promotion family registry (P01a #1290); optional for hand-built unit tests. */
     private val registry: PromotableFamilyRegistry? = null,
-    /** The run id of one press: a fresh UUID each time (A18). */
+    private val sendRepository: PromotionSendRepository? = null,
+    private val exposureClassifier: PromotionExposureClassifier = PromotionExposureClassifier(),
+    private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
     private val runIds: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
@@ -76,53 +44,76 @@ class PromotionService(
     private val planner =
         PromotionPlanner(promotionProperties.maxPlanVersions, promotionProperties.planDeadlineSeconds, planningObserver, registry)
 
-    /** One listed row: the object's name, N as [localVersion] and T as [targetVersion]. */
+    private val executor =
+        PromotionSendExecutor(
+            client = client,
+            promotionProperties = promotionProperties,
+            deploymentName = deploymentName,
+            payloads = payloads,
+            lakeReferences = lakeReferences,
+            lakeTablesQuestion = lakeTablesQuestion,
+            clock = clock,
+            runSteps = { plan, opId, budget, planSha, already, startIdx, sendStep ->
+                runner.run(plan, opId, budget, planSha, already, startIdx, sendStep)
+            },
+            pushStep = { step, raw -> client.push(step, raw) },
+            registry = registry,
+            sendRepository = sendRepository,
+            targetIdentity = ::targetIdentity,
+            wireLimits = wireLimits,
+        )
+
+    /** One listed row: object name, display label, N, T, optional API route, and stable UI selection token. */
     data class Candidate(
         val name: String,
         val displayName: String,
         val localVersion: Int,
-        /** T: the highest RELEASED number the target stores, 0 when it stores none (R2a). */
         val targetVersion: Int,
-        /** level 2 — an API row's route as the source stores it (its [name] is the route key); null for the five families. */
         val route: ApiRoute? = null,
+        val keyComponents: List<String> = listOf(name),
+        val selectionToken: String = name,
     )
 
-    /** What the promotion screen renders (§10.1, D8). */
+    /** One descriptor-driven family section rendered on `/promotion` without hardcoded family branches. */
+    data class FamilySection(
+        val familyKey: String,
+        val label: String,
+        val pluralLabel: String,
+        val candidates: List<Candidate>,
+    )
+
+    /** What the promotion screen renders (§10.1, §4.17). */
     data class Plan(
         val targetBaseUrl: String,
         val targetDeployment: String,
         val targetAuthoringEnabled: Boolean,
-        /**
-         * The `promotion_steps` of the SAME inventory snapshot the plan was computed from: the page tells a level-1 target
-         * from a level-2 target that already has every API by it (both list no API).
-         */
-        val targetPromotionSteps: Int,
+        val targetEnvelopeVersion: Int,
         val workspace: String,
-        /** The pipeline rows. Empty means "nothing to promote", which is the common state. */
         val promotable: List<Candidate>,
-        /** #194 lane D — the parameter-set rows. */
         val promotableParameterSets: List<Candidate>,
-        /** #10 L1c — the visualization rows. */
         val promotableVisualizations: List<Candidate>,
-        /** #10 L1c — the dashboard rows. */
         val promotableDashboards: List<Candidate>,
-        /** How many pipelines this server stores with a release — so an empty listing reads as "in sync", not "broken". */
         val examined: Int,
-        /** #523 (§C) — the template rows. */
         val promotableTemplates: List<Candidate> = emptyList(),
-        /** The API rows (level 2): a candidate's name is the route key; in the object key's order, the path then the method. */
         val promotableEndpoints: List<Candidate> = emptyList(),
-        /** Family-keyed candidates for all registered portable families in ascending rank order (P01a #1290 A3). */
         val promotableByFamily: Map<FamilyKey, List<Candidate>> = emptyMap(),
-        /** Human-readable singular labels keyed by family from the registered descriptors. */
         val familyLabels: Map<FamilyKey, String> = emptyMap(),
-    )
+        val familySections: List<FamilySection> = emptyList(),
+    ) {
+        val hasAnyPromotable: Boolean get() = familySections.any { it.candidates.isNotEmpty() }
+    }
 
-    /**
-     * What this workspace could promote to the configured target, right now (R2a), against the cached inventory. An
-     * unreadable target is still this page's error state, re-raised with the code and reason the client recorded; an
-     * older target is R4.1's upgrade sentence.
-     */
+    /** Lists incomplete durable operations for [actor] in [workspaceId] against the configured target. */
+    fun incompleteOperations(
+        workspaceId: UUID,
+        actor: UUID,
+    ): List<PromotionSendState.IncompleteOperation> =
+        sendRepository
+            ?.findIncompleteForActor(workspaceId, actor, targetIdentity())
+            .orEmpty()
+            .map(PromotionSendState::toIncompleteSummary)
+
+    /** Computes the cached promotion listing for `/promotion`. */
     fun plan(
         workspaceId: UUID,
         workspaceName: String,
@@ -135,7 +126,7 @@ class PromotionService(
 
                 is PromotableViews.Computed.Unavailable -> {
                     if (computed.code == PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED) {
-                        throw PromotionRefusals.stepsUnsupported(required = 1, reported = null)
+                        throw PromotionRefusals.stepsUnsupported(required = PromotionWire.ENVELOPE_VERSION, reported = null)
                     }
                     throw ApiException(
                         computed.code,
@@ -145,32 +136,50 @@ class PromotionService(
                 }
             }
 
-        fun List<PromotableView.Candidate>.listed() =
-            map { Candidate(it.name, it.displayName, it.localVersion, it.targetVersion, it.route) }
+        fun listed(
+            family: FamilyKey,
+            items: List<PromotableView.Candidate>,
+        ) = items.map {
+            Candidate(
+                name = it.name,
+                displayName = it.displayName,
+                localVersion = it.localVersion,
+                targetVersion = it.targetVersion,
+                route = it.route,
+                keyComponents = it.keyComponents,
+                selectionToken = PromotionSendState.encodeUiSelection(family, it.keyComponents),
+            )
+        }
+        val byFamily = view.byFamily.mapValues { (family, items) -> listed(family, items) }
+        val sections =
+            byFamily.map { (family, candidates) ->
+                FamilySection(
+                    familyKey = family.wire,
+                    label = view.familyLabels[family] ?: family.wire,
+                    pluralLabel = view.familyPluralLabels[family] ?: family.wire,
+                    candidates = candidates,
+                )
+            }
         return Plan(
             targetBaseUrl = client.targetBaseUrl,
             targetDeployment = inventory.deployment,
             targetAuthoringEnabled = inventory.authoringEnabled,
-            targetPromotionSteps = inventory.promotionSteps ?: 0,
+            targetEnvelopeVersion = inventory.envelopeVersion,
             workspace = workspaceName,
-            promotable = view.pipelines.listed(),
-            promotableParameterSets = view.parameterSets.listed(),
-            promotableVisualizations = view.visualizations.listed(),
-            promotableDashboards = view.dashboards.listed(),
+            promotable = byFamily[FamilyKey.PIPELINE].orEmpty(),
+            promotableParameterSets = byFamily[FamilyKey.PARAMETER_SET].orEmpty(),
+            promotableVisualizations = byFamily[FamilyKey.VISUALIZATION].orEmpty(),
+            promotableDashboards = byFamily[FamilyKey.DASHBOARD].orEmpty(),
             examined = view.examinedPipelines,
-            promotableTemplates = view.templates.listed(),
-            promotableEndpoints = view.endpoints.listed(),
-            promotableByFamily = view.byFamily.mapValues { (_, items) -> items.listed() },
+            promotableTemplates = byFamily[FamilyKey.TEMPLATE].orEmpty(),
+            promotableEndpoints = byFamily[FamilyKey.API_ENDPOINT].orEmpty(),
+            promotableByFamily = byFamily,
             familyLabels = view.familyLabels,
+            familySections = sections,
         )
     }
 
-    /**
-     * One press (§C, in THIS order): the fresh inventory; the planning deadline; R4.1; the projection and the rows; R4.2,
-     * then the plan; the lake question (#792); the run id, the budget and the run. [actor] and [lensed] are the caller's
-     * authority, from the session principal and nowhere else. A refusal before the run is thrown; the run itself is the
-     * answer.
-     */
+    /** Legacy six-list convenience entry point delegating to [promoteSelection]. */
     fun promote(
         workspaceId: UUID,
         workspaceName: String,
@@ -195,139 +204,245 @@ class PromotionService(
         return promoteSelection(workspaceId, workspaceName, actor, lensed, selection)
     }
 
-    /** Family-keyed promotion entry point; enforces legacy wire preflight before any push (P01a #1290 A3). */
+    /** Family-keyed promotion entry point with optional single-use [submissionId] idempotency token (#1291 A1–A3). */
     fun promoteSelection(
         workspaceId: UUID,
         workspaceName: String,
         actor: UUID,
         lensed: Boolean,
         selection: Map<FamilyKey, List<String>>,
+        submissionId: UUID? = null,
     ): PromotionRun {
         require(selection.values.any { it.isNotEmpty() }) { "promote() needs at least one ticked name" }
+        val normalizedSelectionJson = wireLimits.orRefusePress { PromotionSendState.encodeSelectionJson(selection) }
+        if (submissionId != null && sendRepository != null) {
+            val existing = sendRepository.findBySubmission(workspaceId, submissionId)
+            if (existing != null) {
+                return handleExistingSubmission(existing, workspaceId, workspaceName, actor, normalizedSelectionJson)
+            }
+        }
         try {
-            val inventory = client.inventory(workspaceName)
-            val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
-            // The target's posture first, from two values: a refused press converts none of the rows that target chose to send.
-            planner.checkPosture(inventory.authoringEnabled, inventory.promotionSteps, selection)
-            val planning = planner.deadlineOf(deadline)
-            val target = planner.withinDeadline(planning) { PromotionWireBridge.fromWire(inventory, planning) }
-            val portableKeys = registry?.portableKeys ?: PromotionFamilies.ALL
-            val (sourceRows, rows) =
-                planner.withinDeadline(planning) {
-                    val projection =
-                        sourceReads.projection(
-                            workspaceId,
-                            deadline,
-                            planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
-                        )
-                    val view = PromotableView.of(projection, target, registry, planning)
-                    plannerProjection(projection, planning) to portableKeys.associateWith { view.rows(it, planning) }
-                }
-            val plan =
-                planner.plan(
-                    PromotionPlanner.Input(
-                        workspaceId = workspaceId,
-                        lensed = lensed,
-                        selection = selection,
-                        rows = rows,
-                        projection = sourceRows,
-                        target = target,
-                        source = sourceReads.forPress(workspaceId, actor),
-                        deadline = deadline,
-                    ),
-                )
-            PromotionWireBridge.requireWireRepresentable(plan)
-            lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
-            val runId = runIds()
-            log.info(
-                "event=pipeline.promotion.plan_ready run_id={} target={} workspace={} steps={} releases={}",
-                runId,
-                client.targetBaseUrl,
-                workspaceName,
-                plan.steps.size,
-                plan.plannedReleases,
-            )
-            val budget = Deadline.after(Duration.ofSeconds(promotionProperties.runBudgetSeconds.toLong()), clock)
-            return runner.run(plan, runId, budget) { step -> send(workspaceId, workspaceName, runId, step) }
+            return planAndExecute(workspaceId, workspaceName, actor, lensed, selection, submissionId, normalizedSelectionJson)
         } finally {
             client.invalidate(workspaceName)
         }
     }
 
-    /**
-     * One step of the run: its body built on this server, then ONE push. #523 r9 — a catalogued failure while BUILDING
-     * the body (a planned release discarded on the source since the plan, `PromotionStepPayloads`' family not-found) is
-     * [PromotionStepOutcome.SourceFailed]: no request is sent and the runner stops there. The catch covers construction
-     * only; the push's own four outcomes are the client's, and any other failure passes unchanged.
-     */
-    private fun send(
+    private fun planAndExecute(
         workspaceId: UUID,
         workspaceName: String,
-        runId: String,
-        step: PlannedStep,
-    ): PromotionStepOutcome {
-        val batch =
-            try {
-                stepOf(workspaceId, workspaceName, runId, step)
-            } catch (e: DatapipelinesException) {
-                // The runner's one step event says `outcome=source_failed`; no event of its own (§C: no new log key).
-                return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
+        actor: UUID,
+        lensed: Boolean,
+        selection: Map<FamilyKey, List<String>>,
+        submissionId: UUID?,
+        normalizedSelectionJson: String,
+    ): PromotionRun {
+        val inventory = fetchVerifiedInventory(workspaceName)
+        val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
+        val planning = planner.deadlineOf(deadline)
+        val target = planner.withinDeadline(planning) { PromotionIdentities.fromWire(inventory, planning) }
+        planner.checkPosture(target, selection)
+        val plan = buildPlan(workspaceId, actor, lensed, selection, target, deadline, planning)
+        val formats = negotiateFormatsAndCapabilities(plan, target)
+        lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
+
+        val operationId = runIds()
+        log.info(
+            "event=pipeline.promotion.plan_ready operation_id={} target={} workspace={} steps={} releases={}",
+            operationId,
+            client.targetBaseUrl,
+            workspaceName,
+            plan.steps.size,
+            plan.plannedReleases,
+        )
+        val stageFlags =
+            exposureClassifier.classifyPlan(workspaceId, plan, target, registry) { fam, key, ver ->
+                payloads.readDefinition(workspaceId, fam, key, ver)
             }
-        return client.push(batch).also { pushed ->
-            if (pushed is PromotionTargetClient.Pushed.Applied) logLakeWarnings(pushed.applied.lakeWarnings, workspaceName)
+        val builtPushes =
+            when (val built = executor.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags)) {
+                is PromotionSendExecutor.BuiltSteps.Ready -> built.pushes
+                is PromotionSendExecutor.BuiltSteps.SourceFailure -> return built.run
+            }
+        val planSha256 = builtPushes.first().step.planSha256
+        val persisted =
+            sendRepository?.let {
+                executor.persistInitialSend(
+                    workspaceId = workspaceId,
+                    operationId = UUID.fromString(operationId),
+                    submissionId = submissionId ?: UUID.randomUUID(),
+                    actor = actor,
+                    selectionJson = normalizedSelectionJson,
+                    planSha256 = planSha256,
+                    plan = plan,
+                    pushes = builtPushes,
+                )
+            }
+        if (persisted != null && persisted.operationId.toString() != operationId) {
+            return handleExistingSubmission(persisted, workspaceId, workspaceName, actor, normalizedSelectionJson)
+        }
+        return executor.executeFrom(
+            workspaceId = workspaceId,
+            workspaceName = workspaceName,
+            operationId = operationId,
+            planSha256 = planSha256,
+            plan = plan,
+            pushes = builtPushes,
+            initialRecord = persisted,
+            retainedReceipts = LinkedHashMap(),
+            startStepIndex = 0,
+        )
+    }
+
+    private fun fetchVerifiedInventory(workspaceName: String): PromotionWire.Inventory {
+        val inventory = client.inventory(workspaceName)
+        if (inventory.authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
+        if (inventory.envelopeVersion != PromotionWire.ENVELOPE_VERSION) {
+            throw PromotionRefusals.stepsUnsupported(
+                required = PromotionWire.ENVELOPE_VERSION,
+                reported = inventory.envelopeVersion.takeIf { it > 0 },
+            )
+        }
+        return inventory
+    }
+
+    /** Resumes an incomplete durable promotion operation for its initiating [actor] against the same configured target. */
+    fun resumeOperation(
+        workspaceId: UUID,
+        workspaceName: String,
+        actor: UUID,
+        operationId: UUID,
+    ): PromotionRun {
+        val repo =
+            requireNotNull(sendRepository) { "PromotionSendRepository is required to resume a durable operation" }
+        val record =
+            repo.findByOperation(workspaceId, operationId)
+                ?: throw ApiException(
+                    PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+                    "Promotion operation $operationId was not found in this workspace.",
+                    linkedMapOf("operation_id" to operationId.toString()),
+                )
+        verifyOperationOwner(record, actor)
+        try {
+            val plan = PromotionSendState.decodePlanSummary(record.planSummaryJson)
+            val receipts = PromotionSendState.decodeReceipts(record.receiptsJson)
+            if (record.status == PromotionSendRecord.STATUS_COMPLETE || record.status == PromotionSendRecord.STATUS_STOPPED) {
+                return executor.reconstructTerminalRun(record, plan, receipts)
+            }
+            val pushes = PromotionSendState.decodeStepPushes(record.stepPushesJson)
+            return executor.reconcileAndContinue(workspaceId, workspaceName, record, plan, pushes, receipts)
+        } finally {
+            client.invalidate(workspaceName)
         }
     }
 
-    /** One planned step as the push body: its family's arm, the run id, and #791's rows for its entries. */
-    private fun stepOf(
+    private fun handleExistingSubmission(
+        existing: PromotionSendRecord,
         workspaceId: UUID,
         workspaceName: String,
-        runId: String,
-        step: PlannedStep,
-    ): PromotionWire.Batch {
-        val entries: List<JsonNode> = step.releases.map { payloads.entryOf(workspaceId, step.family, it) }
-        val withoutPins = entries.map { (it.deepCopy() as ObjectNode).apply { remove("pins") } }
-        val lakeRefs =
-            lakeReferences?.rowsFor(
-                workspaceId,
-                if (step.family == FamilyKey.PIPELINE) withoutPins else emptyList(),
-                if (step.family == FamilyKey.PARAMETER_SET) withoutPins else emptyList(),
+        actor: UUID,
+        submittedSelectionJson: String,
+    ): PromotionRun {
+        verifyOperationOwner(existing, actor)
+        if (PromotionWireParser.EXACT_STRICT_MAPPER.readTree(existing.selectedRootsJson) !=
+            PromotionWireParser.EXACT_STRICT_MAPPER.readTree(submittedSelectionJson)
+        ) {
+            throw ApiException(
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+                "A different selection cannot reuse an existing promotion submission token. Reload the promotion page.",
+                linkedMapOf("submission_id" to existing.submissionId.toString()),
             )
-        return PromotionWireBridge.toWireBatch(
-            sourceEnv = deploymentName,
-            keyFingerprint = PromotionServerKeys.fingerprint(promotionProperties.target.serverKey),
-            workspace = workspaceName,
-            runId = runId,
-            step = step,
-            entries = entries,
-            lakeReferences = lakeRefs,
-        )
+        }
+        return resumeOperation(workspaceId, workspaceName, actor, existing.operationId)
     }
 
-    /**
-     * #791 §C — one line when the target reported lake positions that resolve to a different table there: the reply's
-     * rows (its first 50) as ONE JSON string from the mapper, so a control character in a name is escaped.
-     */
-    private fun logLakeWarnings(
-        warnings: PromotionWire.LakeWarnings?,
-        workspaceName: String,
+    private fun verifyOperationOwner(
+        record: PromotionSendRecord,
+        actor: UUID,
     ) {
-        if (warnings == null || warnings.total <= 0) return
-        log.warn(
-            "event=pipeline.promotion.lake_warnings target={} workspace={} total={} listed={} rows={}",
-            client.targetBaseUrl,
-            workspaceName,
-            warnings.total,
-            warnings.rows.size,
-            MAPPER.writeValueAsString(warnings.rows),
+        if (record.actorId != actor) {
+            throw ApiException(
+                PipelineErrorCodes.Auth.PROMOTION_KEY_INVALID,
+                "Only the user who started operation ${record.operationId} may resume it.",
+                linkedMapOf("operation_id" to record.operationId.toString()),
+            )
+        }
+        if (record.targetIdentity != targetIdentity()) {
+            throw ApiException(
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+                "The configured promotion target changed since operation ${record.operationId} started.",
+                linkedMapOf("operation_id" to record.operationId.toString()),
+            )
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildPlan(
+        workspaceId: UUID,
+        actor: UUID,
+        lensed: Boolean,
+        selection: Map<FamilyKey, List<String>>,
+        target: TargetInventoryProjection,
+        deadline: Deadline,
+        planning: PromotionPlanDeadline,
+    ): PromotionPlan {
+        val portableKeys = registry?.portableKeys ?: PromotionFamilies.ALL
+        val (sourceRows, rows) =
+            planner.withinDeadline(planning) {
+                val projection =
+                    sourceReads.projection(
+                        workspaceId,
+                        deadline,
+                        planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
+                    )
+                val view = PromotableView.of(projection, target, registry, planning)
+                plannerProjection(projection, planning) to portableKeys.associateWith { view.rows(it, planning) }
+            }
+        val planned =
+            planner.plan(
+                PromotionPlanner.Input(
+                    workspaceId = workspaceId,
+                    lensed = lensed,
+                    selection = selection,
+                    rows = rows,
+                    projection = sourceRows,
+                    target = target,
+                    source = sourceReads.forPress(workspaceId, actor),
+                    deadline = deadline,
+                ),
+            )
+        return PromotionPlan(
+            planned.steps.map { step ->
+                val servingById =
+                    target
+                        .familyInfo(step.family)
+                        ?.newestByObject
+                        ?.associate { it.legacyId to it.currentVersion }
+                        .orEmpty()
+                step.copy(objects = step.objects.map { obj -> obj.copy(targetServing = servingById[obj.id]) })
+            },
         )
     }
 
-    /**
-     * The planner's source projection: the five families' lists by key, and the API's rows (level 2) as the same row
-     * type, the legacy routes left out. Each API row is one unit of the press's [planning] clock (R11): this loop is on
-     * the press's path between the deadline's opening and the plan.
-     */
+    private fun negotiateFormatsAndCapabilities(
+        plan: PromotionPlan,
+        target: TargetInventoryProjection,
+    ): Map<FamilyKey, Int> {
+        val negotiated = LinkedHashMap<FamilyKey, Int>()
+        plan.steps.forEach { step ->
+            val family = step.family
+            val senderFormats = registry?.descriptor(family)?.supportedFormatVersions ?: setOf(1)
+            val common =
+                target.highestCommonFormat(family, senderFormats)
+                    ?: throw PromotionRefusals.familyUnsupported(family.wire)
+            negotiated[family] = common
+            if (family == FamilyKey.API_ENDPOINT) {
+                PromotionEndpointCapabilities.refusal(target, step.objects.map { it.keyComponents })?.let { throw it }
+            }
+        }
+        return negotiated
+    }
+
     private fun plannerProjection(
         projection: PromotionStoredReleases.Projection,
         planning: PromotionPlanDeadline,
@@ -347,9 +462,5 @@ class PromotionService(
         return result
     }
 
-    private companion object {
-        val MAPPER =
-            co.datapipelines.pipeline.PipelineJson
-                .objectMapper()
-    }
+    private fun targetIdentity(): String = client.targetBaseUrl.trimEnd('/')
 }

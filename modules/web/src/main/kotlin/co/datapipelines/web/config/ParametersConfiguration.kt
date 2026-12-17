@@ -16,8 +16,10 @@ import co.datapipelines.pipeline.TemplateIds
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateReleaser
 import co.datapipelines.pipeline.TemplateVersionStatuses
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -101,6 +103,7 @@ class ParametersConfiguration {
         coordinator: org.springframework.beans.factory.ObjectProvider<co.datapipelines.web.release.ReleaseCoordinator>,
         // #873 §D.3 — the restore recheck walks below every live selector pin (the shared port).
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): ParameterSetService =
         ParameterSetService(
             repository,
@@ -120,6 +123,7 @@ class ParametersConfiguration {
                 co.datapipelines.web.release.ParameterSetReleaseParticipant
                     .coordination { coordinator.getObject() },
             restoreGuard = restoreGuard,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     /** #376 — the durable evaluation history's tables (V48), read by the History tab and the hourly housekeeping. */

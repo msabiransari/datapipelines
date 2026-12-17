@@ -44,9 +44,14 @@ class PromotionSetsBrowserTest : BrowserSuite() {
         // The promoter sees the sets table inside the form, with the same Send column.
         page.navigate("$baseUrl/promotion")
         page.waitForSelector("#app-main h2:has-text('Parameter sets')")
-        val box = page.locator("form input[name=parameter_set][value=\"$SET_PREFIX/$setSuffix\"]")
-        box.count() shouldBe 1
-        page.locator("form table[data-promotion-sets=send] th:has-text('Send')").count() shouldBe 1
+        val setRow =
+            page.locator(
+                "form table[data-promotion-family=parameter_set][data-promotion-mode=send] tbody tr",
+                Page.LocatorOptions().setHasText("$SET_PREFIX/$setSuffix"),
+            )
+        setRow.count() shouldBe 1
+        setRow.locator("input[name=selection]").count() shouldBe 1
+        page.locator("form table[data-promotion-family=parameter_set][data-promotion-mode=send] th:has-text('Send')").count() shouldBe 1
 
         // One form, one submit — the set checkboxes ride the same form as the pipelines'.
         page.locator("form button[data-verb=promote]").count() shouldBe 1
@@ -69,12 +74,12 @@ class PromotionSetsBrowserTest : BrowserSuite() {
         createAndReleaseSet(sessionAuth(), setSuffix)
 
         page.navigate("$baseUrl/promotion")
-        page.waitForSelector("table[data-promotion-plan-sets=read-only]")
+        page.waitForSelector("table[data-promotion-plan=read-only][data-promotion-family=parameter_set]")
         page.content() shouldContain "$SET_PREFIX/$setSuffix"
         // The reader arm: no form, no checkbox — the same content, no control the server would refuse.
         val main = page.locator("main").innerHTML()
         main.contains("<form") shouldBe false
-        main.contains("name=\"parameter_set\"") shouldBe false
+        main.contains("name=\"selection\"") shouldBe false
     }
 
     // ------------------------------------------------------------------ fixture

@@ -10,9 +10,11 @@ import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePin
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreReach
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.visualization.VisualizationTestDb.WORKSPACE
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.UUID
 
 /**
  * The real repositories and services over [VisualizationTestDb], with a REAL transaction manager (the atomicity
@@ -20,13 +22,15 @@ import org.springframework.transaction.support.TransactionTemplate
  * template side of the visualization release is two recording fakes: [templateStatuses] answers the pin's status,
  * [templateReleaser] records what the cascade released. [evidence] defaults to PASS — the gate's own default
  * (`NOT_INSTALLED`, refusing) is proven by its own cases. [charts] is the chart rules the validator runs (a planted D-A
- * row makes a save warn, #860).
+ * row makes a save warn, #860). [newId] is the id source both services share, so a case can know a created id (#1291).
  */
 internal class LifecycleHarness(
     authoringEnabled: Boolean = true,
     evidence: ReleaseEvidence = ReleaseEvidence { _, _ -> EvidenceVerdict.Pass },
     charts: ChartDocumentRules = ChartDocumentRules.DEFAULT,
     lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
+    stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
+    newId: () -> UUID = UUID::randomUUID,
 ) {
     val jdbc = VisualizationTestDb.jdbc
     val fakes = ValidatorFakes.Fakes()
@@ -70,7 +74,9 @@ internal class LifecycleHarness(
                 },
             evidence = evidence,
             transactions = transactions,
+            newId = newId,
             restoreGuard = restoreGuard,
+            stagedReservation = stagedReservation,
         )
 
     val dashboards =
@@ -81,8 +87,10 @@ internal class LifecycleHarness(
             sets = fakes.setFacts,
             authoring = AuthoringGuard(authoringEnabled),
             transactions = transactions,
+            newId = newId,
             restoreGuard = restoreGuard,
             lookupPreparation = lookupPreparation,
+            stagedReservation = stagedReservation,
         )
 
     /** The production-shaped release judge (O2) over this harness's ports — statuses and facts as seeded. */

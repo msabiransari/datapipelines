@@ -8,6 +8,8 @@ import co.datapipelines.application.endpoints.EndpointPromotionImport
 import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.release.StepObject
 import java.util.UUID
 
@@ -42,18 +44,6 @@ class EndpointPromotion(
             route: String,
             version: Int,
         ): String = EndpointPromotionImport.versionTakenMessage(route, version)
-
-        /**
-         * #1040 — what this build's receiver half imports of a method-bearing route, still advertised in its inventory for
-         * a sender older than #523 ([PromotionWire.Inventory.endpointCapabilities]); this build's sender reads the level.
-         * Every mutation method, exactly pinned, every body mode; it promises no bind (#1153).
-         */
-        val CAPABILITIES: PromotionWire.EndpointCapabilities =
-            PromotionWire.EndpointCapabilities(
-                methods = EndpointMethod.ALL.filter { it.isMutation }.map { it.name },
-                exactPin = true,
-                requestBodyModes = EndpointBodyContract.Mode.entries.map { it.wire },
-            )
     }
 }
 
@@ -91,8 +81,8 @@ class EndpointStepPort(
         if (parsed.pattern != path) {
             throw PromotionStepShape.malformed(
                 PromotionStepShape.REASON_ENTRY_INVALID,
-                "arm" to PromotionFamilies.arm(family),
-                "path" to "${PromotionFamilies.arm(family)}[${entry.index}].path",
+                "family" to family.wire,
+                "path" to "entries[${entry.index}].payload.path",
             )
         }
         val release =
@@ -160,6 +150,14 @@ class EndpointStepPort(
         item: StepItem,
         actor: UUID,
     ) = importer.land(workspaceId, item.api().parsed, item.api().release, actor)
+
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) = importer.validateForStaging(workspaceId, item.api().parsed, item.api().release, stagedPipelines)
 
     override fun conflict(
         workspaceId: UUID,

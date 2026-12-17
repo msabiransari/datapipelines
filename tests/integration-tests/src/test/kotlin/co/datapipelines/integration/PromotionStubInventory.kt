@@ -65,7 +65,7 @@ object PromotionStubInventory {
      * ([authoringEnabled]), `promotion_steps` [promotionSteps] (1 unless a test plays a level-2 target) and the
      * `stored_releases` built from [rows] — with the API arm built from [endpoints] at level 2 or more.
      */
-    @Suppress("LongParameterList") // the envelope's members, each defaulted to the level-1 stub every older test plays
+    @Suppress("LongParameterList") // the envelope's members, each defaulted to envelope v1 for stub targets
     fun document(
         workspace: String,
         olderLists: String,
@@ -75,57 +75,113 @@ object PromotionStubInventory {
         promotionSteps: Int = 1,
         endpoints: List<EndpointRow> = emptyList(),
     ): String {
-        val members = if (olderLists.isBlank()) "" else "$olderLists,"
-        val stored = storedReleases(rows, endpoints.takeIf { promotionSteps >= API_LEVEL })
-        return """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"$deployment","authoring_enabled":$authoringEnabled,""" +
-            """"workspace":"$workspace",$members"promotion_steps":$promotionSteps,"stored_releases":$stored}}"""
+        val extras =
+            if (olderLists.isBlank()) {
+                mapper.createObjectNode()
+            } else {
+                mapper.readTree("{$olderLists}")
+            }
+        val data = mapper.createObjectNode()
+        data.put("envelope_version", 1)
+        data.put("deployment", deployment)
+        data.put("workspace", workspace)
+        data.put("authoring_enabled", authoringEnabled)
+        data.put("business_enabled", false)
+        val dsNode = extras.get("datasources")
+        if (dsNode != null && dsNode.isArray) {
+            data.set<com.fasterxml.jackson.databind.JsonNode>("datasources", dsNode)
+        } else {
+            data.putArray("datasources")
+        }
+        val lakeNode = extras.get("lake_table_states")
+        if (lakeNode != null) {
+            data.set<com.fasterxml.jackson.databind.JsonNode>("lake_table_states", lakeNode)
+        } else {
+            data.put("lake_table_states", false)
+        }
+        data.set<com.fasterxml.jackson.databind.JsonNode>(
+            "families",
+            familiesNode(rows, endpoints.takeIf { promotionSteps >= API_LEVEL || endpoints.isNotEmpty() }),
+        )
+        val envelope = mapper.createObjectNode()
+        envelope.put("schema_version", 1)
+        envelope.put("correlation_id", "stub")
+        envelope.set<com.fasterxml.jackson.databind.JsonNode>("data", data)
+        return mapper.writeValueAsString(envelope)
     }
 
-    /** The lowest level whose `stored_releases` holds the API arm. */
+    /** The lowest legacy level whose callers expect `api_endpoint` advertised in `families`. */
     private const val API_LEVEL = 2
 
+    private fun familiesNode(
+        rows: List<Row>,
+        endpoints: List<EndpointRow>?,
+    ): com.fasterxml.jackson.databind.node.ObjectNode {
+        val unknown = rows.map { it.family }.filter { family -> ARMS.none { it.second == family } }
+        require(unknown.isEmpty()) { "not a built-in family: $unknown" }
+        val families = mapper.createObjectNode()
+        ARMS.forEach { (_, family) ->
+            val fam = families.putObject(family)
+            fam.put("transfer_classification", "portable")
+            fam.putArray("format_versions").add(1)
+            fam.putObject("capabilities")
+            val list = fam.putArray("stored_releases")
+            rows.filter { it.family == family }.forEach { row ->
+                val item = list.addObject()
+                item.putArray("identity").add(row.id)
+                item.put("name", row.name)
+                item.put("version", row.version)
+                item.put("body_hash", row.hash)
+                item.put("format_version", 1)
+                item.put("visibility", "eligible")
+                item.put("current_version", row.version)
+                item.put("pointer_state", "released")
+            }
+        }
+        if (endpoints != null) {
+            val api = families.putObject("api_endpoint")
+            api.put("transfer_classification", "portable")
+            api.putArray("format_versions").add(1)
+            val caps = api.putObject("capabilities")
+            val methods = caps.putArray("methods")
+            listOf("GET", "POST", "PUT", "PATCH", "DELETE").forEach { methods.add(it) }
+            caps.put("exact_pin", true)
+            caps.putArray("request_body_modes").add("json")
+            val list = api.putArray("stored_releases")
+            endpoints.forEach { endpointRow(list, it) }
+        }
+        return families
+    }
+
     /**
-     * `stored_releases` alone: the five arms, every row's members in §A's order; the sixth, `endpoints`, written when
-     * [endpoints] is given (a level-2 target), each row's six members in order.
+     * `stored_releases` helper kept for compatibility with callers inspecting the envelope families map.
      */
     fun storedReleases(
         rows: List<Row>,
         endpoints: List<EndpointRow>? = null,
-    ): String {
-        val unknown = rows.map { it.family }.filter { family -> ARMS.none { it.second == family } }
-        require(unknown.isEmpty()) { "not a level-1 family: $unknown" }
-        val node = mapper.createObjectNode()
-        ARMS.forEach { (arm, family) ->
-            val list = node.putArray(arm)
-            rows.filter { it.family == family }.forEach { row ->
-                list
-                    .addObject()
-                    .put("id", row.id)
-                    .put("name", row.name)
-                    .put("newest_version", row.version)
-                    .put("newest_hash", row.hash)
-                    .put("pointer", "release")
-                    .put("current_version", row.version)
-            }
-        }
-        endpoints?.let { list -> node.putArray("endpoints").also { arm -> list.forEach { endpointRow(arm, it) } } }
-        return mapper.writeValueAsString(node)
-    }
+    ): String = mapper.writeValueAsString(familiesNode(rows, endpoints))
 
-    /** One API row of the `endpoints` arm, its six members in order; a null current number is written as null. */
+    /** One API row of `families.api_endpoint.stored_releases`. */
     private fun endpointRow(
         arm: com.fasterxml.jackson.databind.node.ArrayNode,
         row: EndpointRow,
     ) {
-        val written =
-            arm
-                .addObject()
-                .put("path", row.path)
-                .put("method", row.method)
-                .put("newest_version", row.version)
-                .put("newest_hash", row.hash)
-                .put("pointer", row.pointer)
+        val written = arm.addObject()
+        written.putArray("identity").add(row.path).add(row.method)
+        written.put("name", "${row.method} ${row.path}")
+        written.put("version", row.version)
+        written.put("body_hash", row.hash)
+        written.put("format_version", 1)
+        written.put("visibility", "eligible")
         row.currentVersion?.let { written.put("current_version", it) } ?: written.putNull("current_version")
+        written.put(
+            "pointer_state",
+            when (row.pointer) {
+                "release", "released" -> "released"
+                "draft" -> "draft"
+                else -> "none"
+            },
+        )
     }
 
     /**

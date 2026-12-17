@@ -84,6 +84,8 @@ class PipelineLifecycleDialogModelTest {
                 workspaceId: java.util.UUID,
                 pipelineName: String,
             ) = runBySchedules.toList()
+
+            override fun workspaceVersionPins(workspaceId: java.util.UUID) = error("the dialog asks one pipeline")
         }
 
     private val model =

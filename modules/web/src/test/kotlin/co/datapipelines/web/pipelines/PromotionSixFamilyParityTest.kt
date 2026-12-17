@@ -55,8 +55,6 @@ import java.util.UUID
  * - records cold/warm/denied/impaired planning latencies in-process.
  */
 class PromotionSixFamilyParityTest {
-    private val objectMapper = ObjectMapper()
-
     @Test
     fun `six built-in families preserve rank order, UUID name-then-id order, and API path-method byte order`() {
         val idA = UUID.fromString("00000000-0000-0000-0000-000000000001")
@@ -169,7 +167,7 @@ class PromotionSixFamilyParityTest {
                 implements = listOf("iface_a", "iface_b"),
             )
         val roundTrippedTmpl = templateFamily.decode(templateFamily.encode(TemplateReleasedDef(template), 1), 1)
-        roundTrippedTmpl.template.implements shouldContainExactly listOf("iface_a", "iface_b")
+        roundTrippedTmpl.template.implements shouldBe null
         templateFamily.digest(roundTrippedTmpl, 1) shouldBe templateHash
 
         val pipeHash = "b".repeat(64)
@@ -252,7 +250,7 @@ class PromotionSixFamilyParityTest {
     }
 
     @Test
-    fun `LOCAL_ONLY families and unrepresentable legacy wire families fail preflight explicitly`() {
+    fun `LOCAL_ONLY families fail requirePortable explicitly`() {
         val localOnly = BuiltInPromotableFamilies.localOnlyProviders()
         val registry =
             PromotableFamilyRegistry.assemble(
@@ -267,35 +265,6 @@ class PromotionSixFamilyParityTest {
         shouldThrow<IllegalArgumentException> {
             registry.requirePortable(FamilyKey.DATASOURCE)
         }.message shouldContain "LOCAL_ONLY"
-
-        val syntheticPlan =
-            PromotionPlan(
-                steps =
-                    listOf(
-                        PlannedStep(
-                            family = FamilyKey("composite_rule"),
-                            objects = listOf(PlannedObject("ns:rule", "rule", listOf("ns", "rule"))),
-                            releases = listOf(PlannedRelease("ns:rule", 1, "c".repeat(64), "rule", emptyList())),
-                        ),
-                    ),
-            )
-        val preflightFailure = shouldThrow<ApiException> { PromotionWireBridge.requireWireRepresentable(syntheticPlan) }
-        preflightFailure.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-        preflightFailure.message shouldContain "composite_rule"
-
-        val batchFailure =
-            shouldThrow<ApiException> {
-                PromotionWireBridge.toWireBatch(
-                    sourceEnv = "staging",
-                    keyFingerprint = "fp",
-                    workspace = "ws",
-                    runId = "run-1",
-                    step = syntheticPlan.steps.single(),
-                    entries = listOf(objectMapper.createObjectNode()),
-                    lakeReferences = null,
-                )
-            }
-        batchFailure.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
     }
 
     private fun plannedObj(

@@ -1,7 +1,11 @@
 package co.datapipelines.application.dependencies
 
+import co.datapipelines.application.promotion.PromotionPayloadJson
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.EndpointVersionConsumers
 import co.datapipelines.pipeline.EndpointVersionPin
+import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ScheduleConsumers
 import co.datapipelines.pipeline.SchedulePin
 import co.datapipelines.pipeline.inverse.InverseRow
@@ -14,34 +18,75 @@ import java.util.UUID
  * [EndpointVersionConsumers] port as an adapter over the pipeline family's API arm (#877 §C — `findIncoming` paged to
  * exhaustion), composed in `application` as [DashboardPipelineConsumers] is. Live = DRAFT or RELEASED, the noncurrent
  * versions and a disabled entity's included; DISCARDED protects nothing — on BOTH questions (restoring an API version
- * revalidates its pin, so the arm's ANY is its LIVE). Path, then version order.
+ * revalidates its pin, so the arm's ANY is its LIVE). Also accounts for staged promoted API versions in
+ * `promotion_staged_version` (#1291 A4) so a pinned pipeline release cannot be discarded out from under a staged route.
+ * Path, then version order.
  */
 class EndpointVersionPipelineConsumers(
     private val incoming: IncomingRows,
+    private val stagedVersions: PromotionStagedVersionRepository? = null,
 ) : EndpointVersionConsumers {
     override fun liveVersionPins(
         workspaceId: UUID,
         pipelineName: String,
         version: Int,
     ): List<EndpointVersionPin> =
-        pins(incoming.rows(workspaceId, InverseArm.PIPELINE_FROM_API_ENDPOINT, pipelineName, version, InverseScope.LIVE))
+        mergePins(
+            pins(incoming.rows(workspaceId, InverseArm.PIPELINE_FROM_API_ENDPOINT, pipelineName, version, InverseScope.LIVE)),
+            stagedPins(workspaceId, pipelineName, version),
+        )
 
     override fun anyVersionPins(
         workspaceId: UUID,
         pipelineName: String,
     ): List<EndpointVersionPin> =
-        pins(incoming.rows(workspaceId, InverseArm.PIPELINE_FROM_API_ENDPOINT, pipelineName, null, InverseScope.LIVE))
+        mergePins(
+            pins(incoming.rows(workspaceId, InverseArm.PIPELINE_FROM_API_ENDPOINT, pipelineName, null, InverseScope.LIVE)),
+            stagedPins(workspaceId, pipelineName, null),
+        )
 
     private fun pins(rows: List<InverseRow>): List<EndpointVersionPin> =
-        rows
-            .map { row ->
+        rows.map { row ->
+            EndpointVersionPin(
+                path = row.dependentName,
+                version = row.dependentVersion,
+                status = checkNotNull(row.status) { "an API version has a status" },
+                pipelineVersion = checkNotNull(row.storedVersion) { "an API version stores its pipeline version" },
+            )
+        }
+
+    private fun stagedPins(
+        workspaceId: UUID,
+        pipelineName: String,
+        version: Int?,
+    ): List<EndpointVersionPin> {
+        val repo = stagedVersions ?: return emptyList()
+        return repo.listByFamily(workspaceId, FamilyKey.API_ENDPOINT).mapNotNull { staged ->
+            val payload = PromotionPayloadJson.tree(staged.portableBytes)
+            val pinnedName = payload.path("pipeline").asText("")
+            val pinnedVersion = payload.path("pipeline_version").asInt(-1)
+            val matchesPipeline = pinnedName == pipelineName && pinnedVersion >= 1
+            val matchesVersion = version == null || pinnedVersion == version
+            if (!matchesPipeline || !matchesVersion) {
+                null
+            } else {
                 EndpointVersionPin(
-                    path = row.dependentName,
-                    version = row.dependentVersion,
-                    status = checkNotNull(row.status) { "an API version has a status" },
-                    pipelineVersion = checkNotNull(row.storedVersion) { "an API version stores its pipeline version" },
+                    path = staged.logicalName,
+                    version = staged.version,
+                    status = PipelineVersionStatus.RELEASED,
+                    pipelineVersion = pinnedVersion,
                 )
-            }.sortedWith(compareBy<EndpointVersionPin> { it.path }.thenBy { it.version })
+            }
+        }
+    }
+
+    private fun mergePins(
+        live: List<EndpointVersionPin>,
+        staged: List<EndpointVersionPin>,
+    ): List<EndpointVersionPin> =
+        (live + staged)
+            .distinctBy { Triple(it.path, it.version, it.pipelineVersion) }
+            .sortedWith(compareBy<EndpointVersionPin> { it.path }.thenBy { it.version })
 }
 
 /**
@@ -56,11 +101,17 @@ class EndpointVersionPipelineConsumers(
  * protects the version CURRENT names now, and nothing while CURRENT is NULL; the entity scope counts every schedule
  * regardless, because the entity purge removes the name it targets. Both questions read the entity-wide arm and filter
  * here: an exact-version inverse never matches a schema-1 row, which stores no version.
+ *
+ * The workspace-wide question is one statement of its own ([ScheduleTargetQueries.findWorkspaceTargets], the same
+ * [shape]): the inverse arm answers one target per call.
  */
 class SchedulePipelineConsumers(
     private val incoming: IncomingRows,
     private val jdbc: NamedParameterJdbcTemplate,
+    private val shape: ScheduleTargetShape,
 ) : ScheduleConsumers {
+    private val targets = ScheduleTargetQueries(jdbc)
+
     override fun liveVersionPins(
         workspaceId: UUID,
         pipelineName: String,
@@ -71,6 +122,12 @@ class SchedulePipelineConsumers(
         workspaceId: UUID,
         pipelineName: String,
     ): List<SchedulePin> = resolved(workspaceId, pipelineName)
+
+    override fun workspaceVersionPins(workspaceId: UUID): Map<String, List<SchedulePin>> =
+        targets
+            .findWorkspaceTargets(workspaceId, shape)
+            .groupBy({ it.pipelineName }) { SchedulePin(it.scheduleName, it.version) }
+            .mapValues { (_, pins) -> pins.sortedBy { it.name } }
 
     /** Each live schedule targeting [pipelineName] with the version it runs, by schedule name. */
     private fun resolved(

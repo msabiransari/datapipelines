@@ -9,7 +9,22 @@ import co.datapipelines.application.dependencies.template.TemplateReleaseProvide
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pipeline.ScheduleConsumers
+import co.datapipelines.templates.TemplatesConfiguration
+import co.datapipelines.visualization.DashboardReader
+import co.datapipelines.visualization.VisualizationReader
+import co.datapipelines.web.config.DomainConfiguration
 import co.datapipelines.web.config.EndpointsConfiguration
+import co.datapipelines.web.config.ParametersConfiguration
+import co.datapipelines.web.config.PromotionConfiguration
+import co.datapipelines.web.config.PromotionExposureConfiguration
+import co.datapipelines.web.config.PromotionFamilyConfiguration
+import co.datapipelines.web.config.VisualizationConfiguration
+import co.datapipelines.web.dashboards.runtime.DashboardRuntimeConfiguration
+import co.datapipelines.web.pipelines.PromotionExposureWalk
+import co.datapipelines.web.pipelines.PromotionStepFamilies
+import co.datapipelines.web.schedules.SchedulePinGuardConfiguration
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -18,12 +33,15 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.io.File
 import java.lang.reflect.Modifier
 import java.time.Duration
@@ -117,6 +135,75 @@ class ReleaseStatementCeilingWiringTest {
         withClue("registry() defaults its ceiling to NONE: production assembles the registry from descriptor beans instead") {
             registryCalls.shouldBeEmpty()
         }
+    }
+
+    @Test
+    fun `promotion exposure uses the ceiling's template and the existing shared readers keep theirs`() {
+        context.withUserConfiguration(PromotionExposureConfiguration::class.java, SharedPromotionSchedules::class.java).run { context ->
+            val ceiling = context.getBean(PostgresStatementCeiling::class.java)
+            val sharedJdbc = context.getBean(NamedParameterJdbcTemplate::class.java)
+            val sharedBindings = DashboardRuntimeConfiguration().dashboardKeyBindingRepository(sharedJdbc)
+            val sharedSchedules = context.getBean(ScheduleConsumers::class.java)
+            val walk = context.getBean(PromotionExposureWalk::class.java)
+            val classifier = PromotionConfiguration().promotionExposureClassifier(sharedBindings, walk)
+            classifier.field("exposureWalk") shouldBeSameInstanceAs walk
+            classifier.field("dashboardKeyBindings") shouldBeSameInstanceAs sharedBindings
+            for (name in listOf("dashboardKeyBindings", "scheduleConsumers")) {
+                val reader = checkNotNull(walk.field(name))
+                withClue(name) { assertUsesTemplate(reader, ceiling, ceiling.jdbc) }
+            }
+
+            val builtIns = walk.field("builtInReaders").shouldBeInstanceOf<PromotableFamilyRegistry>()
+            builtIns.portableKeys.toSet() shouldBe PRODUCTION_KEYS
+            builtIns.portable.forEach { family ->
+                withClue(family.descriptor.key) {
+                    family.storage?.isSaveCapable shouldBe false
+                    assertUsesTemplate(family, ceiling, ceiling.jdbc)
+                }
+            }
+            (listOf(sharedBindings, sharedSchedules) + sharedFamilies(sharedJdbc)).forEach { reader ->
+                assertUsesTemplate(reader, ceiling, sharedJdbc)
+            }
+        }
+    }
+
+    private fun sharedFamilies(jdbc: NamedParameterJdbcTemplate): List<Any> {
+        val pipelines = DomainConfiguration().pipelineRepository(jdbc)
+        val templates = TemplatesConfiguration().templateRepository(jdbc)
+        val sets = ParametersConfiguration().parameterSetRepository(jdbc)
+        val visuals = VisualizationConfiguration().visualizationRepository(jdbc)
+        val dashboards = VisualizationConfiguration().dashboardRepository(jdbc)
+        val endpoints = EndpointsConfiguration().publishedEndpointVersionRepository(jdbc)
+        val ports = mockk<ObjectProvider<PromotionStepFamilies>>()
+        val configuration = PromotionFamilyConfiguration()
+        return listOf(
+            configuration.pipelinePromotableFamily(pipelines, templates, ports),
+            configuration.templatePromotableFamily(templates, ports),
+            configuration.parameterSetPromotableFamily(sets, templates, ports),
+            configuration.visualizationPromotableFamily(visuals, templates, VisualizationReader(), ports),
+            configuration.dashboardPromotableFamily(dashboards, templates, sets, pipelines, visuals, DashboardReader(), ports),
+            configuration.endpointPromotableFamily(endpoints, pipelines, ports),
+        )
+    }
+
+    private fun assertUsesTemplate(
+        reader: Any,
+        ceiling: PostgresStatementCeiling,
+        expected: NamedParameterJdbcTemplate,
+    ) {
+        val templates = templatesReachable(reader, ceiling)
+        templates.shouldNotBeEmpty()
+        templates.forEach { it shouldBeSameInstanceAs expected }
+    }
+
+    @Configuration
+    @Suppress("unused") // read by the context runner
+    class SharedPromotionSchedules {
+        @Bean
+        fun scheduleConsumers(
+            graph: ObjectProvider<FamilyRegistry>,
+            jdbc: NamedParameterJdbcTemplate,
+        ): ScheduleConsumers = SchedulePinGuardConfiguration().scheduleConsumers(graph, jdbc)
     }
 
     private fun Any.field(name: String): Any? = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)

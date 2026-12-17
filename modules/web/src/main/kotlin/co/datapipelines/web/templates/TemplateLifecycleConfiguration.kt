@@ -2,9 +2,11 @@ package co.datapipelines.web.templates
 
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateDraftService
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateValidator
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -31,6 +33,7 @@ class TemplateLifecycleConfiguration {
         validator: TemplateValidator,
         transactionManager: org.springframework.transaction.PlatformTransactionManager,
         guard: co.datapipelines.pipeline.release.ReleaseMutationGuard,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): TemplateDraftService =
         TemplateDraftService(
             templates,
@@ -41,6 +44,7 @@ class TemplateLifecycleConfiguration {
                 org.springframework.transaction.support
                     .TransactionTemplate(transactionManager),
             guard = guard,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     @Bean
@@ -79,6 +83,7 @@ class TemplateLifecycleConfiguration {
         // #873 §D.2 — a restore rechecks the stored body's whole import closure (the shared port) and its blocker bound.
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         bounds: co.datapipelines.pipeline.release.ReleaseBounds,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): TemplateReleaseService =
         TemplateReleaseService(
             templates,
@@ -91,5 +96,6 @@ class TemplateLifecycleConfiguration {
                     .coordination { coordinator.getObject() },
             restoreGuard = restoreGuard,
             maxBlockers = bounds.maxBlockers,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 }

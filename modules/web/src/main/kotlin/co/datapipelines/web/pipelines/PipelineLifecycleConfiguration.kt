@@ -19,7 +19,9 @@ import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.pipeline.release.PipelineReleaseCoordination
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.templates.TemplateRepository
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -245,6 +247,7 @@ class PipelineLifecycleConfiguration {
         // #873 §D.3 — the restore recheck walks below every live pin (the shared port, bound in ReleaseConfiguration).
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         resultPolicyGate: co.datapipelines.pipeline.ResultPolicyGate,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): PipelineService =
         PipelineService(
             pipelines,
@@ -263,5 +266,6 @@ class PipelineLifecycleConfiguration {
             maxBlockers = bounds.maxBlockers,
             restoreGuard = restoreGuard,
             resultPolicyGate = resultPolicyGate,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 }

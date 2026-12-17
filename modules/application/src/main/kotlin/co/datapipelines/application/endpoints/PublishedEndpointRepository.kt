@@ -190,6 +190,30 @@ class PublishedEndpointRepository(
     }
 
     /**
+     * Checks path overlap for a staged promoted API release under the registry advisory lock without
+     * mutating `published_endpoints`: an exact match on the same `(workspace, method, pathPattern)` is
+     * allowed (a new staged version of an existing route), while a different overlapping pattern in the
+     * same workspace or any overlapping pattern in another workspace refuses with `endpoint.path_conflict`.
+     */
+    fun checkPathConflictForStaging(
+        workspaceId: UUID,
+        candidate: EndpointPath.Parsed,
+        method: EndpointMethod,
+    ) {
+        jdbc.query("SELECT pg_advisory_xact_lock(:key)", mapOf("key" to REGISTRY_LOCK_KEY), RowCallbackHandler { })
+        val overlapping = findAll().filter { EndpointPath.overlaps(candidate, it.parsed) }
+        val sameWorkspaceDifferentPath =
+            overlapping.firstOrNull {
+                it.workspaceId == workspaceId && it.method == method && it.pathPattern != candidate.pattern
+            }
+        val foreign = overlapping.firstOrNull { it.workspaceId != workspaceId }
+        when {
+            sameWorkspaceDifferentPath != null -> throw pathConflict(candidate.pattern, sameWorkspaceDifferentPath.pathPattern)
+            foreign != null -> throw redactedPathConflict(candidate.pattern)
+        }
+    }
+
+    /**
      * The already-published pattern whose overlap with [candidate] conflicts, and in which shape —
      * or null when every overlap is the legal kind (the same workspace publishing another METHOD
      * at an overlapping pattern, #1037).

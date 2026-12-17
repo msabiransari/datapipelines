@@ -199,13 +199,15 @@ class RoleVisibilityRenderTest {
         promoterMain shouldContain "type=\"checkbox\""
         promoterMain shouldContain ">Send<"
 
-        // #523 (§F) — the fifth table, templates: a promoter ticks a template row inside the same form (its CSRF token);
+        // Descriptor-driven tables: a promoter ticks a template row via uniform selection tokens inside the single form;
         // an author reads the same row in the read-only table, with no box.
-        promoterMain shouldContain "data-promotion-templates=\"send\""
-        promoterMain shouldContain "name=\"template\" value=\"acme/lib/zones.sql\""
-        main shouldContain "data-promotion-plan-templates=\"read-only\""
+        promoterMain shouldContain "data-promotion-family=\"template\""
+        promoterMain shouldContain "data-promotion-mode=\"send\""
+        promoterMain shouldContain "name=\"selection\" value=\"template|acme/lib/zones.sql\""
+        main shouldContain "data-promotion-plan=\"read-only\""
+        main shouldContain "data-promotion-family=\"template\""
         main shouldContain "acme/lib/zones.sql"
-        main shouldNotContain "data-promotion-templates=\"send\""
+        main shouldNotContain "data-promotion-mode=\"send\""
     }
 
     // ------------------------------------------------------------------ workspaces
@@ -875,7 +877,13 @@ class RoleVisibilityRenderTest {
         setVariable("currentPath", "/promotion")
         setVariable("hasTarget", true)
         setVariable("targetBaseUrl", "https://prod.example")
-        setVariable("plan", PROMOTION_PLAN.copy(promotableParameterSets = sets))
+        val sections =
+            listOf(
+                PromotionService.FamilySection("template", "Template", "Templates", PROMOTION_PLAN.promotableTemplates),
+                PromotionService.FamilySection("parameter_set", "Parameter set", "Parameter sets", sets),
+                PromotionService.FamilySection("pipeline", "Pipeline", "Pipelines", PROMOTION_PLAN.promotable),
+            ).filter { it.candidates.isNotEmpty() }
+        setVariable("plan", PROMOTION_PLAN.copy(promotableParameterSets = sets, familySections = sections))
     }
 
     private fun WebContext.workspacesModel(
@@ -1045,7 +1053,7 @@ class RoleVisibilityRenderTest {
                 targetBaseUrl = "https://prod.example",
                 targetDeployment = "prod",
                 targetAuthoringEnabled = false,
-                targetPromotionSteps = 2,
+                targetEnvelopeVersion = 1,
                 workspace = "acme",
                 promotable =
                     listOf(
@@ -1054,6 +1062,7 @@ class RoleVisibilityRenderTest {
                             displayName = "Revenue by borough",
                             localVersion = 2,
                             targetVersion = 1,
+                            selectionToken = "pipeline|nyc/mobility/revenue_by_borough",
                         ),
                     ),
                 promotableParameterSets = PROMOTION_SETS,
@@ -1067,6 +1076,49 @@ class RoleVisibilityRenderTest {
                             displayName = "Zones",
                             localVersion = 3,
                             targetVersion = 0,
+                            selectionToken = "template|acme/lib/zones.sql",
+                        ),
+                    ),
+                familySections =
+                    listOf(
+                        PromotionService.FamilySection(
+                            familyKey = "template",
+                            label = "Template",
+                            pluralLabel = "Templates",
+                            candidates =
+                                listOf(
+                                    PromotionService.Candidate(
+                                        name = "acme/lib/zones.sql",
+                                        displayName = "Zones",
+                                        localVersion = 3,
+                                        targetVersion = 0,
+                                        selectionToken = "template|acme/lib/zones.sql",
+                                    ),
+                                ),
+                        ),
+                        PromotionService.FamilySection(
+                            familyKey = "parameter_set",
+                            label = "Parameter set",
+                            pluralLabel = "Parameter sets",
+                            candidates =
+                                PROMOTION_SETS.map {
+                                    it.copy(selectionToken = "parameter_set|${it.name}")
+                                },
+                        ),
+                        PromotionService.FamilySection(
+                            familyKey = "pipeline",
+                            label = "Pipeline",
+                            pluralLabel = "Pipelines",
+                            candidates =
+                                listOf(
+                                    PromotionService.Candidate(
+                                        name = "nyc/mobility/revenue_by_borough",
+                                        displayName = "Revenue by borough",
+                                        localVersion = 2,
+                                        targetVersion = 1,
+                                        selectionToken = "pipeline|nyc/mobility/revenue_by_borough",
+                                    ),
+                                ),
                         ),
                     ),
             )

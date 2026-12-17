@@ -43,6 +43,7 @@ import co.datapipelines.pipeline.PipelineValidator
 import co.datapipelines.pipeline.ResultReuseGraph
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.VolatileTemplateReads
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.staging.DuckDbStagingFactory
 import co.datapipelines.staging.DuckDbStagingProperties
 import co.datapipelines.staging.EngineDispatchingStagingFactory
@@ -709,6 +710,7 @@ class DomainConfiguration {
         observer: co.datapipelines.pipeline.release.ReleasedVersionObserver,
         // #1287 — local result retention policy evaluated before persistence on import and promotion receipt.
         resultRetentionPolicy: co.datapipelines.executor.ResultRetentionPolicy,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): PipelineImportService =
         PipelineImportService(
             pipelines = pipelines,
@@ -724,6 +726,7 @@ class DomainConfiguration {
             guard = guard,
             observer = observer,
             resultRetentionPolicy = resultRetentionPolicy,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 
     @Bean
@@ -737,6 +740,7 @@ class DomainConfiguration {
         // #517 — one guarded metadata transaction per entry.
         metadataTransactionManager: org.springframework.transaction.PlatformTransactionManager,
         guard: co.datapipelines.pipeline.release.ReleaseMutationGuard,
+        stagedReservation: ObjectProvider<StagedVersionReservation>,
     ): TemplateImportService =
         TemplateImportService(
             templates,
@@ -747,6 +751,7 @@ class DomainConfiguration {
                 org.springframework.transaction.support
                     .TransactionTemplate(metadataTransactionManager),
             guard = guard,
+            stagedReservation = stagedReservation.getIfAvailable { StagedVersionReservation.NONE },
         )
 }
 

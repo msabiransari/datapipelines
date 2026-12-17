@@ -1,9 +1,11 @@
 package co.datapipelines.application.endpoints
 
 import co.datapipelines.pipeline.AuthoringGuard
+import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
@@ -100,10 +102,40 @@ class EndpointPinValidator(
         if (!admitted) throw notEligible(body, detail.status)
         val executable =
             pipelines.findExecutable(workspaceId, ReadLens.Everything, record, body.pipelineVersion) ?: throw versionNotFound(body)
-        if (method == EndpointMethod.GET) requireReadOnly(executable, workspaceId, name)
-        requireBodyDeliverable(method, executable, name)
-        requireDeclaredVariables(parsed, executable, name)
+        if (method == EndpointMethod.GET) requireReadOnly(executable.pipeline, executable.version, workspaceId, name, null)
+        requireBodyDeliverable(method, executable.pipeline, executable.version, name)
+        requireDeclaredVariables(parsed, executable.pipeline, executable.version, name)
         return Resolved(record, detail.status, executable)
+    }
+
+    /**
+     * Promotion-only staging validation: validates [body]'s pin against a live RELEASED pipeline when present,
+     * or falls back to [stagedPipelines] (in `promotion_staged_version`) so staged routes pinning staged pipelines
+     * still undergo read-only, request-body, and declared-variable checks without touching live tables.
+     */
+    fun checkForStaging(
+        workspaceId: UUID,
+        parsed: EndpointPath.Parsed,
+        body: EndpointVersionBody,
+        method: EndpointMethod,
+        stagedPipelines: PipelineResolver? = null,
+    ) {
+        val staged = stagedPipelines?.resolve(workspaceId, body.pipelineName, body.pipelineVersion)?.pipeline
+        val liveRecord = pipelineRepository.findByName(workspaceId, body.pipelineName)
+        val liveDetail = liveRecord?.let { pipelineRepository.findVersionDetail(workspaceId, it.id, body.pipelineVersion) }
+        if (liveDetail != null && liveDetail.status == PipelineVersionStatus.RELEASED) {
+            check(workspaceId, parsed, body, Admission.RELEASED_ONLY, method)
+            return
+        }
+        if (staged != null) {
+            if (method == EndpointMethod.GET) {
+                requireReadOnly(staged, body.pipelineVersion, workspaceId, body.pipelineName, stagedPipelines)
+            }
+            requireBodyDeliverable(method, staged, body.pipelineVersion, body.pipelineName)
+            requireDeclaredVariables(parsed, staged, body.pipelineVersion, body.pipelineName)
+            return
+        }
+        check(workspaceId, parsed, body, Admission.RELEASED_ONLY, method)
     }
 
     /**
@@ -123,17 +155,19 @@ class EndpointPinValidator(
 
     /** §4.2 — the rule that makes serving over GET defensible, re-checked on every serve too. */
     private fun requireReadOnly(
-        version: PipelineService.ExecutablePipeline,
+        pipeline: Pipeline,
+        version: Int,
         workspaceId: UUID,
         pipelineName: String,
+        fallbackResolver: PipelineResolver?,
     ) {
-        val verdict = readOnlyRule.check(version.pipeline, workspaceId)
+        val verdict = readOnlyRule.check(pipeline, workspaceId, fallbackResolver)
         if (verdict.isValid) return
         val first = verdict.failures.first()
         throw DatapipelinesException(
             code = PipelineErrorCodes.Endpoint.PIPELINE_NOT_READONLY,
             message =
-                "'$pipelineName' v${version.version} cannot be served as a GET endpoint: ${first.message} " +
+                "'$pipelineName' v$version cannot be served as a GET endpoint: ${first.message} " +
                     "A published endpoint serves GET, which must be side-effect-free.",
             details = mapOf("pipeline" to pipelineName, "node_id" to first.details["node_id"], "via" to first.details["via"]),
         )
@@ -147,14 +181,15 @@ class EndpointPinValidator(
      */
     private fun requireBodyDeliverable(
         method: EndpointMethod,
-        version: PipelineService.ExecutablePipeline,
+        pipeline: Pipeline,
+        version: Int,
         pipelineName: String,
     ) {
-        if (method != EndpointMethod.GET || version.pipeline.requestBody?.required != true) return
+        if (method != EndpointMethod.GET || pipeline.requestBody?.required != true) return
         throw DatapipelinesException(
             code = PipelineErrorCodes.Endpoint.REQUEST_BODY_INCOMPATIBLE,
             message =
-                "'$pipelineName' v${version.version} requires a request body, which a GET route cannot deliver. " +
+                "'$pipelineName' v$version requires a request body, which a GET route cannot deliver. " +
                     "Publish it under POST, PUT or DELETE, or make its request_body optional.",
             details = mapOf("pipeline" to pipelineName, "method" to method.name),
         )
@@ -163,16 +198,17 @@ class EndpointPinValidator(
     /** §4.2 — every path variable names a declared parameter (a SUBSET check: the rest come from the query string). */
     private fun requireDeclaredVariables(
         parsed: EndpointPath.Parsed,
-        version: PipelineService.ExecutablePipeline,
+        pipeline: Pipeline,
+        version: Int,
         pipelineName: String,
     ) {
-        val undeclared = parsed.variableNames.filterNot { it in version.pipeline.parameters }
+        val undeclared = parsed.variableNames.filterNot { it in pipeline.parameters }
         if (undeclared.isEmpty()) return
         throw DatapipelinesException(
             code = PipelineErrorCodes.Endpoint.PATH_VARIABLE_UNKNOWN,
             message =
                 "The path binds ${undeclared.joinToString(", ") { "{$it}" }}, which '$pipelineName' " +
-                    "v${version.version} does not declare. It declares: ${version.pipeline.parameters.keys.sorted()}.",
+                    "v$version does not declare. It declares: ${pipeline.parameters.keys.sorted()}.",
             details = mapOf("path_pattern" to parsed.pattern, "undeclared" to undeclared),
         )
     }

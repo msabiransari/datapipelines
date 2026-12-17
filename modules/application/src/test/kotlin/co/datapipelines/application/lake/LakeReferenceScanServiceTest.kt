@@ -25,7 +25,10 @@ import co.datapipelines.pipeline.release.ReleasedVersion
 import co.datapipelines.templates.NodeSqlResolution
 import co.datapipelines.templates.NodeSqlResolver
 import co.datapipelines.templates.Template
+import co.datapipelines.templates.TemplateEngine
+import co.datapipelines.templates.TemplateRegistry
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.TemplateVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
@@ -321,6 +324,49 @@ class LakeReferenceScanServiceTest {
         context.captured.containsKey("markets") shouldBe false
         context.captured.keys.containsAll(OrgContext.DEFAULTS.keys) shouldBe true
         verify(exactly = 0) { selectors.render(workspace, TemplateRef("e778/wh.sql", 1), any()) }
+    }
+
+    @Test
+    fun `#1291 a release no row holds scans like a stored one, over the caller's templates, and the index is never written`() {
+        val id = UUID.randomUUID()
+        val version = ScannedVersion(workspace, ReleaseFamily.PIPELINE, id, 1)
+        pipeline(id, "read" to "lake", "warehouse" to "pg")
+        template("e778/read.sql", "SELECT * FROM lk.events")
+        resolves(id, "read", rendered("SELECT * FROM lk.events"))
+        val stored = scanner.scan(version)
+        val overlay = overlayOf("e778/read.sql" to "SELECT * FROM lk.events", "e778/zone.sql" to "SELECT zone FROM lk.events")
+        every { nodeSql.resolveUnstored(any(), any(), "read", overlay.registry, overlay.engine) } returns
+            rendered("SELECT * FROM lk.events")
+
+        val staged =
+            scanner.scanUnstoredPipeline(version, "e778/scanned", checkNotNull(pipelines.findVersionBody(workspace, id, 1)), overlay)
+        val zone = TemplateRef("e778/zone.sql", 1)
+        every { overlay.engine.render(zone, any(), any()) } returns "SELECT zone FROM lk.events"
+        val set =
+            scanner.scanUnstoredParameterSet(
+                ScannedVersion(workspace, ReleaseFamily.PARAMETER_SET, id, 1),
+                "e778/filters",
+                ParameterSetBody("Filters", parameters = listOf(parameter("zone", SelectorSource(template = zone, datasource = "lake")))),
+                overlay,
+            )
+
+        staged shouldBe stored
+        staged.status shouldBe LakeScanStatus.EXACT
+        set.name shouldBe "e778/filters"
+        set.references.map { it.site to it.resolved?.dotted } shouldContainExactly listOf("selector:zone" to "lk.events")
+        verify(exactly = 1) { index.replace(any()) } // the stored scan's, and no other
+        verify(exactly = 0) { selectors.render(any(), any(), any()) }
+    }
+
+    private fun overlayOf(vararg bodies: Pair<String, String>): LakeScanTemplates {
+        val registry = mockk<TemplateRegistry>()
+        bodies.forEach { (id, body) ->
+            val version = mockk<TemplateVersion>()
+            every { version.body } returns body
+            every { version.imports } returns emptyList()
+            every { registry.lookup(id, 1) } returns version
+        }
+        return LakeScanTemplates(registry, mockk<TemplateEngine>())
     }
 
     @Test

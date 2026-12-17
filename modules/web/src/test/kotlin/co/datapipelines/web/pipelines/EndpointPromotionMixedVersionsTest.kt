@@ -18,13 +18,17 @@ class EndpointPromotionMixedVersionsTest {
 
     @Test
     fun `this build's capabilities are exactly methods, exact pin and body modes`() {
-        val written = writer.writeValueAsString(EndpointPromotion.CAPABILITIES)
+        val written =
+            writer.writeValueAsString(
+                co.datapipelines.application.promotion.BuiltInPromotableFamilies.API_ENDPOINT.transportCapabilities,
+            )
 
         writer
             .readTree(written)
             .fieldNames()
             .asSequence()
             .toSet() shouldBe setOf("methods", "exact_pin", "request_body_modes")
-        written shouldBe """{"methods":["POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"]}"""
+        written shouldBe
+            """{"methods":["GET","POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"]}"""
     }
 }

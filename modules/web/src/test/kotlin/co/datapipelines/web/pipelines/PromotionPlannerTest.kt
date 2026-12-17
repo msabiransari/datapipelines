@@ -59,10 +59,10 @@ class PromotionPlannerTest {
 
         shouldThrow<ApiException> { planner.checkPosture(inventory(authoring = true)) }.code shouldBe
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING
-        listOf(null, 0).forEach { reported ->
-            val refusal = shouldThrow<ApiException> { planner.checkPosture(inventory(steps = reported)) }
+        listOf(0, 2).forEach { reported ->
+            val refusal = shouldThrow<ApiException> { planner.checkPosture(inventory(envelopeVersion = reported)) }
             refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
-            refusal.details shouldBe mapOf("required" to 1, "reported" to reported)
+            refusal.details shouldBe mapOf("required" to 1, "reported" to reported.takeIf { it > 0 })
         }
     }
 
@@ -282,7 +282,7 @@ class PromotionPlannerTest {
                 pipeline("acme/child", 1, pointer = StoredReleaseRow.POINTER_OTHER)
                 pipeline("acme/p", 1, pins = mapOf(1 to listOf(pin("acme/child", 1))))
             }
-        val input = input(world, lensed = true, templates = emptyList(), pipelines = listOf("acme/p"))
+        val input = plannerInput(clock, world, lensed = true, templates = emptyList(), pipelines = listOf("acme/p"))
         withClue("the control: the lens hides the child - it is no row of the view, its root is") {
             input.rows.getValue(FamilyKey.PIPELINE).map { it.name } shouldBe listOf("acme/p")
         }
@@ -735,28 +735,14 @@ class PromotionPlannerTest {
 
     private val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
 
-    private fun notReleased(): String = ReleaseFamily.PIPELINE.code(ReleaseRefusal.DEPENDENCY_NOT_RELEASED)
-
-    /** A1 uses B1, B2 uses A1: two tied pipelines (R3, O17). */
-    private fun tiedPair() =
-        World().apply {
-            pipeline("acme/a", 1, pins = mapOf(1 to listOf(pin("acme/b", 1))))
-            pipeline("acme/b", 2, pins = mapOf(2 to listOf(pin("acme/a", 1))))
-        }
-
-    private fun rel(
-        id: String,
-        version: Int,
-        uses: String,
-    ) = PlannedRelease(id, version, "h", id, listOf(PlannedPin(FamilyKey.PIPELINE, uses, 1, uses, "h")))
-
     private fun planOf(
         world: World,
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
         maxVersions: Int = MAX_VERSIONS,
         endpoints: List<String> = emptyList(),
-    ): PromotionPlan = PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, false, templates, pipelines, endpoints))
+    ): PromotionPlan =
+        PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(plannerInput(clock, world, false, templates, pipelines, endpoints))
 
     private fun refused(
         world: World,
@@ -767,410 +753,448 @@ class PromotionPlannerTest {
         endpoints: List<String> = emptyList(),
     ): ApiException =
         shouldThrow<ApiException> {
-            PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, lensed, templates, pipelines, endpoints))
+            PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(plannerInput(clock, world, lensed, templates, pipelines, endpoints))
         }
+}
 
-    private fun input(
-        world: World,
-        lensed: Boolean,
-        templates: List<String>,
-        pipelines: List<String>,
-        endpoints: List<String> = emptyList(),
-    ): PromotionPlanner.Input {
-        // Level 2 whenever the case holds an API (its rows exist only against a level-2 target); level 1 otherwise.
-        val steps = if (world.objects.any { it.family == FamilyKey.API_ENDPOINT } || endpoints.isNotEmpty()) 2 else 1
-        val inventory = inventory(steps = steps, stored = world.targetRows(), datasources = world.datasources)
-        val projection = world.projection()
-        val view = PromotableView.of(projection, inventory)
-        world.reads = 0
-        return PromotionPlanner.Input(
-            workspaceId = WS,
-            lensed = lensed,
-            selection =
-                mapOf(FamilyKey.TEMPLATE to templates, FamilyKey.PIPELINE to pipelines, FamilyKey.API_ENDPOINT to endpoints)
-                    .filterValues { it.isNotEmpty() },
-            rows = PromotionFamilies.ALL.associateWith { view.rows(it) },
-            projection =
-                PromotionFamilies.RANKED.associateWith { projection.of(it) } +
-                    (FamilyKey.API_ENDPOINT to projection.endpoints.filterNot { it.legacy }.map { it.asReleaseRow() }),
-            inventory = inventory,
-            source = world.source(),
-            deadline = Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS.toLong()), clock),
-        )
-    }
+private const val MAX_VERSIONS = 1000
+private const val DEADLINE_SECONDS = 20
+private const val API_X = "/ord/v1/x"
 
-    private fun inventory(
-        authoring: Boolean = false,
-        steps: Int? = 1,
-        stored: PromotionWire.StoredReleases =
-            PromotionWire.StoredReleases(
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-            ),
-        datasources: List<String> = emptyList(),
-    ) = PromotionWire.Inventory("uat", authoring, "acme", datasources = datasources, promotionSteps = steps, storedReleases = stored)
-
-    @Suppress("UNCHECKED_CAST")
-    private fun offenders(refusal: ApiException): List<Map<String, Any?>> = refusal.details["offenders"] as List<Map<String, Any?>>
-
-    private fun bytes(refusal: ApiException): String =
-        PipelineJson.objectMapper().writeValueAsString(
-            mapOf(
-                "code" to refusal.code,
-                "message" to refusal.message,
-                "details" to refusal.details,
-            ),
-        )
-
-    private fun pin(
-        name: String,
-        version: Int,
-        family: FamilyKey = FamilyKey.PIPELINE,
-    ) = Pin(family, name, version)
-
-    /** The source and the target of one case: objects with their releases and pins, and what the target stores. */
-    private inner class World {
-        inner class Obj(
-            val family: FamilyKey,
-            val id: String,
-            val name: String,
-            val newest: Int,
-            val pointer: String,
-            val lifecycle: Lifecycle,
-            val pins: Map<Int, List<Pin>>,
-            val datasources: List<String>,
-            val hashAt: Map<Int, String>,
-            val discarded: Set<Int> = emptySet(),
-        ) {
-            fun hash(version: Int): String = hashAt[version] ?: "h-$name-$version"
-        }
-
-        val objects = ArrayList<Obj>()
-        private val target = HashMap<FamilyKey, MutableList<PromotionWire.StoredRelease>>()
-        private val endpointTarget = ArrayList<PromotionWire.StoredEndpointRelease>()
-        private val hooks = HashMap<String, () -> Unit>()
-        private val diagnostics = HashMap<String, (Node) -> Diagnostic>()
-        val datasources = ArrayList<String>()
-
-        /** Names the source answers UNSUPPORTED (§A rank 3): a pin to one is a node of that resolution. */
-        val unsupported = HashSet<String>()
-        var reads = 0
-
-        fun pipeline(
-            name: String,
-            newest: Int,
-            pins: Map<Int, List<Pin>> = emptyMap(),
-            datasources: List<String> = emptyList(),
-            pointer: String = StoredReleaseRow.POINTER_RELEASE,
-            lifecycle: Lifecycle = Lifecycle.RELEASED,
-            hashAt: Map<Int, String> = emptyMap(),
-            discarded: Set<Int> = emptySet(),
-        ) {
-            objects += Obj(FamilyKey.PIPELINE, "id-$name", name, newest, pointer, lifecycle, pins, datasources, hashAt, discarded)
-        }
-
-        fun template(
-            name: String,
-            newest: Int,
-            pins: Map<Int, List<Pin>> = emptyMap(),
-        ) {
-            objects +=
-                Obj(
-                    FamilyKey.TEMPLATE,
-                    name,
-                    name,
-                    newest,
-                    StoredReleaseRow.POINTER_RELEASE,
-                    Lifecycle.RELEASED,
-                    pins,
-                    emptyList(),
-                    emptyMap(),
-                )
-        }
-
-        /** A level-2 API: its route key is its id and its name (a GET's the bare path, a mutation's `METHOD path`). */
-        fun api(
-            key: String,
-            newest: Int,
-            pins: Map<Int, List<Pin>> = emptyMap(),
-            hashAt: Map<Int, String> = emptyMap(),
-        ) {
-            objects +=
-                Obj(
-                    FamilyKey.API_ENDPOINT,
-                    key,
-                    key,
-                    newest,
-                    StoredReleaseRow.POINTER_RELEASE,
-                    Lifecycle.RELEASED,
-                    pins,
-                    emptyList(),
-                    hashAt,
-                )
-        }
-
-        fun idOf(name: String): String = objects.single { it.name == name }.id
-
-        fun templateUuid(name: String): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
-
-        fun stored(
-            family: FamilyKey,
-            name: String,
-            newest: Int,
-            hash: String? = null,
-        ) {
-            val obj = objects.single { it.family == family && it.name == name }
-            if (family == FamilyKey.API_ENDPOINT) {
-                val route = checkNotNull(EndpointRouteKey.parse(name)) { "an API's name is its route key" }
-                endpointTarget +=
-                    PromotionWire.StoredEndpointRelease(
-                        route.path,
-                        route.method.name,
-                        newest,
-                        hash ?: obj.hash(newest),
-                        PromotionWire.Pointer.RELEASE,
-                        newest,
-                    )
-                return
-            }
-            target.getOrPut(family) { ArrayList() } +=
-                PromotionWire.StoredRelease(obj.id, name, newest, hash ?: obj.hash(newest), PromotionWire.Pointer.RELEASE, newest)
-        }
-
-        fun storedOther(
-            family: FamilyKey,
-            name: String,
-            id: String,
-        ) {
-            target.getOrPut(family) { ArrayList() } += PromotionWire.StoredRelease(id, name, 1, "h-other", PromotionWire.Pointer.RELEASE, 1)
-        }
-
-        fun onSnapshot(
-            name: String,
-            hook: () -> Unit,
-        ) {
-            hooks[name] = hook
-        }
-
-        fun limitOn(name: String) {
-            diagnostics[name] = { root -> Diagnostic(DiagnosticKind.LIMIT, root.nodeId, null, "limit", LimitKind.entries.first(), 3) }
-        }
-
-        fun cycleOn(name: String) {
-            diagnostics[name] =
-                { root -> Diagnostic(DiagnosticKind.CYCLE, root.nodeId, null, "cycle", trail = listOf(root.nodeId, root.nodeId)) }
-        }
-
-        fun targetRows(): PromotionWire.StoredReleases =
-            PromotionWire.StoredReleases(
-                target[FamilyKey.TEMPLATE].orEmpty(),
-                target[FamilyKey.PARAMETER_SET].orEmpty(),
-                target[FamilyKey.PIPELINE].orEmpty(),
-                target[FamilyKey.VISUALIZATION].orEmpty(),
-                target[FamilyKey.DASHBOARD].orEmpty(),
-                endpoints = endpointTarget.toList(),
-            )
-
-        fun projection(): PromotionStoredReleases.Projection {
-            fun rows(family: FamilyKey) =
-                objects.filter { it.family == family && it.lifecycle == Lifecycle.RELEASED }.map {
-                    StoredReleaseRow(
-                        it.id,
-                        it.name,
-                        it.name,
-                        it.newest,
-                        it.hash(it.newest),
-                        it.pointer,
-                        it.newest.takeIf { _ ->
-                            it.pointer ==
-                                StoredReleaseRow.POINTER_RELEASE
-                        },
-                    )
-                }
-            return PromotionStoredReleases.Projection(
-                rows(FamilyKey.TEMPLATE),
-                rows(FamilyKey.PARAMETER_SET),
-                rows(FamilyKey.PIPELINE),
-                rows(FamilyKey.VISUALIZATION),
-                rows(FamilyKey.DASHBOARD),
-                objects.filter { it.family == FamilyKey.API_ENDPOINT }.map {
-                    val route = checkNotNull(EndpointRouteKey.parse(it.name)) { "an API's name is its route key" }
-                    StoredEndpointReleaseRow(route.path, route.method.name, false, it.newest, it.hash(it.newest), it.pointer, it.newest)
-                },
-            )
-        }
-
-        fun source(): PromotionSource =
-            object : PromotionSource {
-                override fun exists(
-                    family: FamilyKey,
-                    name: String,
-                    deadline: Deadline,
-                ): Boolean {
-                    reads++
-                    return objects.any { it.family == family && it.name == name }
-                }
-
-                override fun releases(
-                    family: FamilyKey,
-                    id: String,
-                    deadline: Deadline,
-                    progress: ReadProgress,
-                ): List<SourceRelease> {
-                    reads++
-                    val obj = objects.single { it.family == family && it.id == id }
-                    // The source's RELEASED numbers: a DISCARDED one is not a release (A2's 4).
-                    return (1..obj.newest).filterNot { it in obj.discarded }.map { SourceRelease(it, obj.hash(it), obj.name) }
-                }
-
-                override fun snapshot(
-                    family: FamilyKey,
-                    key: String,
-                    version: Int,
-                    deadline: Deadline,
-                ): GraphSnapshot {
-                    reads++
-                    hooks[key]?.invoke()
-                    return snapshotOf(objects.single { it.family == family && it.name == key }, version)
-                }
-            }
-
-        private fun snapshotOf(
-            obj: Obj,
-            version: Int,
-        ): GraphSnapshot {
-            val root = node("n0", obj.family, obj.name, version, entity(obj), obj.hash(version), Lifecycle.RELEASED)
-            val nodes = arrayListOf(root)
-            val edges = ArrayList<Edge>()
-            obj.pins[version].orEmpty().forEach { pin ->
-                val pinned = objects.singleOrNull { it.family == pin.family && it.name == pin.name }
-                val id = "n${nodes.size}"
-                nodes +=
-                    if (pinned == null) {
-                        unresolvedNode(id, pin)
-                    } else {
-                        node(id, pin.family, pin.name, pin.version, entity(pinned), pinned.hash(pin.version), pinned.lifecycle)
-                    }
-                edges += edge("e${edges.size}", root, nodes.last())
-            }
-            obj.datasources.forEach { name ->
-                nodes += node("n${nodes.size}", FamilyKey.DATASOURCE, name, null, "ds-$name", null, null)
-                edges += edge("e${edges.size}", root, nodes.last())
-            }
-            val found = listOfNotNull(diagnostics[obj.name]?.invoke(root))
-            val complete = found.isEmpty()
-            return GraphSnapshot(
-                1,
-                listOf("n0"),
-                nodes,
-                edges,
-                found,
-                complete,
-                if (complete) true else null,
-                if (complete) emptyList() else null,
-                Instant.EPOCH,
-                "x",
-            )
-        }
-
-        /** A pin the source does not resolve: MISSING, or UNSUPPORTED for a name in [unsupported]. */
-        private fun unresolvedNode(
-            nodeId: String,
-            pin: Pin,
-        ): Node {
-            val missing = node(nodeId, pin.family, pin.name, pin.version, null, null, null)
-            return if (pin.name in unsupported) missing.copy(resolution = Resolution.UNSUPPORTED) else missing
-        }
-
-        private fun entity(obj: Obj): String = if (obj.family == FamilyKey.TEMPLATE) templateUuid(obj.name) else obj.id
-
-        private fun node(
-            nodeId: String,
-            family: FamilyKey,
-            name: String,
-            version: Int?,
-            entity: String?,
-            hash: String?,
-            lifecycle: Lifecycle?,
-        ): Node {
-            val resolved = entity != null
-            return Node(
-                nodeId = nodeId,
-                identity = entity?.let { ResolvedIdentity(family, OwnerScope.Workspace(WS), it, version) },
-                requestedAddress = ObjectAddress(family, LookupScope(WS), name),
-                requestedSelector = version?.let { Selector.ExactVersion(it) } ?: Selector.Entity,
-                name = name,
-                displayName = name,
-                subtype = null,
-                versionInfo = if (!resolved) null else version?.let { VersionInfo.Artifact(it) } ?: VersionInfo.Unversioned,
-                resolution = if (resolved) Resolution.RESOLVED else Resolution.MISSING,
-                lifecycle = lifecycle,
-                operational = null,
-                capabilities = Capabilities.NONE,
-                currentVersion = version,
-                bodyHash = hash,
-                generation = null,
-                observations = emptyList(),
-            )
-        }
-
-        private fun edge(
-            id: String,
-            from: Node,
-            to: Node,
-        ) = Edge(
-            edgeId = id,
-            fromNodeId = from.nodeId,
-            toNodeId = to.nodeId,
-            relationship =
-                Relationship.entries.firstOrNull {
-                    it.from == from.family && it.to == to.family
-                } ?: Relationship.entries.first(),
-            sourcePath = null,
-            requestedSelector = to.requestedSelector,
-            resolvedVersion = to.versionInfo?.number,
-            constraints = emptyList(),
-        )
-    }
-
-    /** A pin as the body writes it: the family, the NAME, the exact number. */
-    private data class Pin(
-        val family: FamilyKey,
-        val name: String,
-        val version: Int,
+private val CYCLE_WAY_ON =
+    listOf(
+        "Releasing a new version does not clear this.",
+        "It clears when a release that ties them is discarded on the source.",
+        "A release that a live release pins can be discarded only after the releases that pin it, so the discarding " +
+            "starts from the top.",
+        "Whether to discard a release is the author's decision.",
     )
 
-    private class MutableClock(
-        private var now: Instant,
-    ) : Clock() {
-        fun advance(by: Duration) {
-            now = now.plus(by)
-        }
+private fun notReleased(): String = ReleaseFamily.PIPELINE.code(ReleaseRefusal.DEPENDENCY_NOT_RELEASED)
 
-        override fun getZone(): ZoneId = ZoneOffset.UTC
-
-        override fun withZone(zone: ZoneId): Clock = this
-
-        override fun instant(): Instant = now
+private fun tiedPair() =
+    World().apply {
+        pipeline("acme/a", 1, pins = mapOf(1 to listOf(pin("acme/b", 1))))
+        pipeline("acme/b", 2, pins = mapOf(2 to listOf(pin("acme/a", 1))))
     }
 
-    private companion object {
-        val WS: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000a1")
-        const val MAX_VERSIONS = 1000
-        const val DEADLINE_SECONDS = 20
-        const val API_X = "/ord/v1/x"
+private fun rel(
+    id: String,
+    version: Int,
+    uses: String,
+) = PlannedRelease(id, version, "h", id, listOf(PlannedPin(FamilyKey.PIPELINE, uses, 1, uses, "h")))
 
-        /** A8's way on, the four sentences of the release-cycle message (record R4.4), word for word. */
-        val CYCLE_WAY_ON =
-            listOf(
-                "Releasing a new version does not clear this.",
-                "It clears when a release that ties them is discarded on the source.",
-                "A release that a live release pins can be discarded only after the releases that pin it, so the discarding " +
-                    "starts from the top.",
-                "Whether to discard a release is the author's decision.",
+private fun plannerInput(
+    clock: MutableClock,
+    world: World,
+    lensed: Boolean,
+    templates: List<String>,
+    pipelines: List<String>,
+    endpoints: List<String> = emptyList(),
+): PromotionPlanner.Input {
+    val inventory = inventory(families = world.targetFamilies(), datasources = world.datasources)
+    val projection = world.projection()
+    val view = PromotableView.of(projection, inventory)
+    world.reads = 0
+    return PromotionPlanner.Input(
+        workspaceId = WS,
+        lensed = lensed,
+        selection =
+            mapOf(FamilyKey.TEMPLATE to templates, FamilyKey.PIPELINE to pipelines, FamilyKey.API_ENDPOINT to endpoints)
+                .filterValues { it.isNotEmpty() },
+        rows = PromotionFamilies.ALL.associateWith { view.rows(it) },
+        projection =
+            PromotionFamilies.RANKED.associateWith { projection.of(it) } +
+                (FamilyKey.API_ENDPOINT to projection.endpoints.filterNot { it.legacy }.map { it.asReleaseRow() }),
+        inventory = inventory,
+        source = world.source(),
+        deadline = Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS.toLong()), clock),
+    )
+}
+
+private fun inventory(
+    authoring: Boolean = false,
+    envelopeVersion: Int = PromotionWire.ENVELOPE_VERSION,
+    families: Map<String, PromotionWire.FamilyInventory> =
+        linkedMapOf(
+            "template" to PromotionWire.FamilyInventory(),
+            "parameter_set" to PromotionWire.FamilyInventory(),
+            "pipeline" to PromotionWire.FamilyInventory(),
+            "visualization" to PromotionWire.FamilyInventory(),
+            "dashboard" to PromotionWire.FamilyInventory(),
+            "api_endpoint" to PromotionWire.FamilyInventory(),
+        ),
+    datasources: List<String> = emptyList(),
+) = PromotionWire.Inventory(
+    envelopeVersion = envelopeVersion,
+    deployment = "uat",
+    authoringEnabled = authoring,
+    workspace = "acme",
+    datasources = datasources,
+    families = families,
+)
+
+@Suppress("UNCHECKED_CAST")
+private fun offenders(refusal: ApiException): List<Map<String, Any?>> = refusal.details["offenders"] as List<Map<String, Any?>>
+
+private fun bytes(refusal: ApiException): String =
+    PipelineJson.objectMapper().writeValueAsString(
+        mapOf(
+            "code" to refusal.code,
+            "message" to refusal.message,
+            "details" to refusal.details,
+        ),
+    )
+
+private fun pin(
+    name: String,
+    version: Int,
+    family: FamilyKey = FamilyKey.PIPELINE,
+) = Pin(family, name, version)
+
+private val WS: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000a1")
+
+/** The source and the target of one case: objects with their releases and pins, and what the target stores. */
+private class World {
+    inner class Obj(
+        val family: FamilyKey,
+        val id: String,
+        val name: String,
+        val newest: Int,
+        val pointer: String,
+        val lifecycle: Lifecycle,
+        val pins: Map<Int, List<Pin>>,
+        val datasources: List<String>,
+        val hashAt: Map<Int, String>,
+        val discarded: Set<Int> = emptySet(),
+    ) {
+        fun hash(version: Int): String = hashAt[version] ?: "h-$name-$version"
+    }
+
+    val objects = ArrayList<Obj>()
+    private val target = HashMap<FamilyKey, MutableList<PromotionWire.StoredRelease>>()
+    private val hooks = HashMap<String, () -> Unit>()
+    private val diagnostics = HashMap<String, (Node) -> Diagnostic>()
+    val datasources = ArrayList<String>()
+
+    /** Names the source answers UNSUPPORTED (§A rank 3): a pin to one is a node of that resolution. */
+    val unsupported = HashSet<String>()
+    var reads = 0
+
+    fun pipeline(
+        name: String,
+        newest: Int,
+        pins: Map<Int, List<Pin>> = emptyMap(),
+        datasources: List<String> = emptyList(),
+        pointer: String = StoredReleaseRow.POINTER_RELEASE,
+        lifecycle: Lifecycle = Lifecycle.RELEASED,
+        hashAt: Map<Int, String> = emptyMap(),
+        discarded: Set<Int> = emptySet(),
+    ) {
+        objects += Obj(FamilyKey.PIPELINE, "id-$name", name, newest, pointer, lifecycle, pins, datasources, hashAt, discarded)
+    }
+
+    fun template(
+        name: String,
+        newest: Int,
+        pins: Map<Int, List<Pin>> = emptyMap(),
+    ) {
+        objects +=
+            Obj(
+                FamilyKey.TEMPLATE,
+                name,
+                name,
+                newest,
+                StoredReleaseRow.POINTER_RELEASE,
+                Lifecycle.RELEASED,
+                pins,
+                emptyList(),
+                emptyMap(),
             )
     }
+
+    /** A level-2 API: its route key is its id and its name (a GET's the bare path, a mutation's `METHOD path`). */
+    fun api(
+        key: String,
+        newest: Int,
+        pins: Map<Int, List<Pin>> = emptyMap(),
+        hashAt: Map<Int, String> = emptyMap(),
+    ) {
+        objects +=
+            Obj(
+                FamilyKey.API_ENDPOINT,
+                key,
+                key,
+                newest,
+                StoredReleaseRow.POINTER_RELEASE,
+                Lifecycle.RELEASED,
+                pins,
+                emptyList(),
+                hashAt,
+            )
+    }
+
+    fun idOf(name: String): String = objects.single { it.name == name }.id
+
+    fun templateUuid(name: String): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
+
+    fun stored(
+        family: FamilyKey,
+        name: String,
+        newest: Int,
+        hash: String? = null,
+    ) {
+        val obj = objects.single { it.family == family && it.name == name }
+        if (family == FamilyKey.API_ENDPOINT) {
+            val route = checkNotNull(EndpointRouteKey.parse(name)) { "an API's name is its route key" }
+            target.getOrPut(family) { ArrayList() } +=
+                PromotionWire.StoredRelease(
+                    identity = listOf(route.path, route.method.name),
+                    name = route.path,
+                    version = newest,
+                    bodyHash = hash ?: obj.hash(newest),
+                    formatVersion = 1,
+                    visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                    currentVersion = newest,
+                    pointerState = PromotionWire.POINTER_RELEASED,
+                )
+            return
+        }
+        target.getOrPut(family) { ArrayList() } +=
+            PromotionWire.StoredRelease(
+                identity = listOf(obj.id),
+                name = name,
+                version = newest,
+                bodyHash = hash ?: obj.hash(newest),
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = newest,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
+    }
+
+    fun storedOther(
+        family: FamilyKey,
+        name: String,
+        id: String,
+    ) {
+        target.getOrPut(family) { ArrayList() } +=
+            PromotionWire.StoredRelease(
+                identity = listOf(id),
+                name = name,
+                version = 1,
+                bodyHash = "h-other",
+                formatVersion = 1,
+                visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                currentVersion = 1,
+                pointerState = PromotionWire.POINTER_RELEASED,
+            )
+    }
+
+    fun onSnapshot(
+        name: String,
+        hook: () -> Unit,
+    ) {
+        hooks[name] = hook
+    }
+
+    fun limitOn(name: String) {
+        diagnostics[name] = { root -> Diagnostic(DiagnosticKind.LIMIT, root.nodeId, null, "limit", LimitKind.entries.first(), 3) }
+    }
+
+    fun cycleOn(name: String) {
+        diagnostics[name] =
+            { root -> Diagnostic(DiagnosticKind.CYCLE, root.nodeId, null, "cycle", trail = listOf(root.nodeId, root.nodeId)) }
+    }
+
+    fun targetFamilies(): Map<String, PromotionWire.FamilyInventory> =
+        linkedMapOf(
+            "template" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.TEMPLATE].orEmpty()),
+            "parameter_set" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.PARAMETER_SET].orEmpty()),
+            "pipeline" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.PIPELINE].orEmpty()),
+            "visualization" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.VISUALIZATION].orEmpty()),
+            "dashboard" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.DASHBOARD].orEmpty()),
+            "api_endpoint" to PromotionWire.FamilyInventory(storedReleases = target[FamilyKey.API_ENDPOINT].orEmpty()),
+        )
+
+    fun projection(): PromotionStoredReleases.Projection {
+        fun rows(family: FamilyKey) =
+            objects.filter { it.family == family && it.lifecycle == Lifecycle.RELEASED }.map {
+                StoredReleaseRow(
+                    it.id,
+                    it.name,
+                    it.name,
+                    it.newest,
+                    it.hash(it.newest),
+                    it.pointer,
+                    it.newest.takeIf { _ ->
+                        it.pointer ==
+                            StoredReleaseRow.POINTER_RELEASE
+                    },
+                )
+            }
+        return PromotionStoredReleases.Projection(
+            rows(FamilyKey.TEMPLATE),
+            rows(FamilyKey.PARAMETER_SET),
+            rows(FamilyKey.PIPELINE),
+            rows(FamilyKey.VISUALIZATION),
+            rows(FamilyKey.DASHBOARD),
+            objects.filter { it.family == FamilyKey.API_ENDPOINT }.map {
+                val route = checkNotNull(EndpointRouteKey.parse(it.name)) { "an API's name is its route key" }
+                StoredEndpointReleaseRow(route.path, route.method.name, false, it.newest, it.hash(it.newest), it.pointer, it.newest)
+            },
+        )
+    }
+
+    fun source(): PromotionSource =
+        object : PromotionSource {
+            override fun exists(
+                family: FamilyKey,
+                name: String,
+                deadline: Deadline,
+            ): Boolean {
+                reads++
+                return objects.any { it.family == family && it.name == name }
+            }
+
+            override fun releases(
+                family: FamilyKey,
+                id: String,
+                deadline: Deadline,
+                progress: ReadProgress,
+            ): List<SourceRelease> {
+                reads++
+                val obj = objects.single { it.family == family && it.id == id }
+                // The source's RELEASED numbers: a DISCARDED one is not a release (A2's 4).
+                return (1..obj.newest).filterNot { it in obj.discarded }.map { SourceRelease(it, obj.hash(it), obj.name) }
+            }
+
+            override fun snapshot(
+                family: FamilyKey,
+                key: String,
+                version: Int,
+                deadline: Deadline,
+            ): GraphSnapshot {
+                reads++
+                hooks[key]?.invoke()
+                return snapshotOf(objects.single { it.family == family && it.name == key }, version)
+            }
+        }
+
+    private fun snapshotOf(
+        obj: Obj,
+        version: Int,
+    ): GraphSnapshot {
+        val root = node("n0", obj.family, obj.name, version, entity(obj), obj.hash(version), Lifecycle.RELEASED)
+        val nodes = arrayListOf(root)
+        val edges = ArrayList<Edge>()
+        obj.pins[version].orEmpty().forEach { pin ->
+            val pinned = objects.singleOrNull { it.family == pin.family && it.name == pin.name }
+            val id = "n${nodes.size}"
+            nodes +=
+                if (pinned == null) {
+                    unresolvedNode(id, pin)
+                } else {
+                    node(id, pin.family, pin.name, pin.version, entity(pinned), pinned.hash(pin.version), pinned.lifecycle)
+                }
+            edges += edge("e${edges.size}", root, nodes.last())
+        }
+        obj.datasources.forEach { name ->
+            nodes += node("n${nodes.size}", FamilyKey.DATASOURCE, name, null, "ds-$name", null, null)
+            edges += edge("e${edges.size}", root, nodes.last())
+        }
+        val found = listOfNotNull(diagnostics[obj.name]?.invoke(root))
+        val complete = found.isEmpty()
+        return GraphSnapshot(
+            1,
+            listOf("n0"),
+            nodes,
+            edges,
+            found,
+            complete,
+            if (complete) true else null,
+            if (complete) emptyList() else null,
+            Instant.EPOCH,
+            "x",
+        )
+    }
+
+    /** A pin the source does not resolve: MISSING, or UNSUPPORTED for a name in [unsupported]. */
+    private fun unresolvedNode(
+        nodeId: String,
+        pin: Pin,
+    ): Node {
+        val missing = node(nodeId, pin.family, pin.name, pin.version, null, null, null)
+        return if (pin.name in unsupported) missing.copy(resolution = Resolution.UNSUPPORTED) else missing
+    }
+
+    private fun entity(obj: Obj): String = if (obj.family == FamilyKey.TEMPLATE) templateUuid(obj.name) else obj.id
+
+    private fun node(
+        nodeId: String,
+        family: FamilyKey,
+        name: String,
+        version: Int?,
+        entity: String?,
+        hash: String?,
+        lifecycle: Lifecycle?,
+    ): Node {
+        val resolved = entity != null
+        return Node(
+            nodeId = nodeId,
+            identity = entity?.let { ResolvedIdentity(family, OwnerScope.Workspace(WS), it, version) },
+            requestedAddress = ObjectAddress(family, LookupScope(WS), name),
+            requestedSelector = version?.let { Selector.ExactVersion(it) } ?: Selector.Entity,
+            name = name,
+            displayName = name,
+            subtype = null,
+            versionInfo = if (!resolved) null else version?.let { VersionInfo.Artifact(it) } ?: VersionInfo.Unversioned,
+            resolution = if (resolved) Resolution.RESOLVED else Resolution.MISSING,
+            lifecycle = lifecycle,
+            operational = null,
+            capabilities = Capabilities.NONE,
+            currentVersion = version,
+            bodyHash = hash,
+            generation = null,
+            observations = emptyList(),
+        )
+    }
+
+    private fun edge(
+        id: String,
+        from: Node,
+        to: Node,
+    ) = Edge(
+        edgeId = id,
+        fromNodeId = from.nodeId,
+        toNodeId = to.nodeId,
+        relationship =
+            Relationship.entries.firstOrNull {
+                it.from == from.family && it.to == to.family
+            } ?: Relationship.entries.first(),
+        sourcePath = null,
+        requestedSelector = to.requestedSelector,
+        resolvedVersion = to.versionInfo?.number,
+        constraints = emptyList(),
+    )
+}
+
+private data class Pin(
+    val family: FamilyKey,
+    val name: String,
+    val version: Int,
+)
+
+private class MutableClock(
+    private var now: Instant,
+) : Clock() {
+    fun advance(by: Duration) {
+        now = now.plus(by)
+    }
+
+    override fun getZone(): ZoneId = ZoneOffset.UTC
+
+    override fun withZone(zone: ZoneId): Clock = this
+
+    override fun instant(): Instant = now
 }

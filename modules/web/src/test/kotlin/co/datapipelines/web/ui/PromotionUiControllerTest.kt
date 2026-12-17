@@ -73,14 +73,11 @@ class PromotionUiControllerTest {
     private fun request(): MockHttpServletRequest = MockHttpServletRequest().also { it.setSession(session) }
 
     private fun press(
-        names: List<String>? = null,
-        sets: List<String>? = null,
-        visualizations: List<String>? = null,
-        dashboards: List<String>? = null,
-        templates: List<String>? = null,
-        endpoints: List<String>? = null,
+        selections: List<String>? = null,
+        submissionId: String? = null,
+        operationId: String? = null,
         request: MockHttpServletRequest = request(),
-    ): String = controller.promote(request, names, sets, visualizations, dashboards, templates, endpoints)
+    ): String = controller.promote(request, selections, submissionId, operationId)
 
     private fun held(): PromotionRunFlash.Entry? = session.getAttribute(PromotionRunFlash.SESSION_KEY) as? PromotionRunFlash.Entry
 
@@ -93,17 +90,28 @@ class PromotionUiControllerTest {
             listOf(PlannedRelease(ID, 3, "h3", "acme/p1", emptyList())),
         )
 
-    private fun answer(warnings: PromotionWire.LakeWarnings? = null) =
-        PromotionWire.Applied(
+    private fun receipt(warnings: PromotionWire.LakeWarnings? = null) =
+        PromotionWire.StepReceipt(
+            operationId = "00000000-0000-4000-8000-000000000001",
+            stepId = 1,
+            planSha256 = "0".repeat(64),
+            payloadSha256 = "0".repeat(64),
             workspace = "acme",
-            sourceEnv = "staging",
-            templates = 0,
-            pipelines = 1,
-            lakeWarnings = warnings,
+            family = "pipeline",
+            formatVersion = 1,
             objects =
                 listOf(
-                    PromotionWire.AppliedObject("pipeline", ID, false, 2, listOf(PromotionWire.AppliedOutcome(3, "added"))),
+                    PromotionWire.ReceiptObject(
+                        identity = listOf(ID),
+                        objectCreated = false,
+                        outcomes =
+                            listOf(
+                                PromotionWire.ReceiptOutcome(3, "h3", PromotionWire.RESULT_ADDED, PromotionWire.VISIBILITY_ELIGIBLE),
+                            ),
+                    ),
                 ),
+            counts = PromotionWire.ReceiptCounts(1, 1, 0, 0),
+            lakeWarnings = warnings ?: PromotionWire.LakeWarnings(true, 0, emptyList()),
         )
 
     private fun run(
@@ -111,39 +119,36 @@ class PromotionUiControllerTest {
         warnings: PromotionWire.LakeWarnings? = null,
     ): PromotionRun {
         val plan = PromotionPlan(listOf(step, step.copy(family = FamilyKey.DASHBOARD)))
-        val applied = listOf(PromotionRun.AppliedStep(step, answer(warnings)))
+        val applied = listOf(PromotionRun.AppliedStep(1, step, receipt(warnings)))
         return when (state) {
             PromotionRun.STATE_COMPLETED -> {
-                PromotionRun(state, "run-1", PromotionPlan(listOf(step)), applied, null, emptyList())
+                PromotionRun(state, "00000000-0000-4000-8000-000000000001", PromotionPlan(listOf(step)), applied, null, emptyList())
             }
 
             PromotionRun.STATE_PAUSED -> {
-                PromotionRun(state, "run-1", plan, applied, null, plan.steps.drop(1))
+                PromotionRun(state, "00000000-0000-4000-8000-000000000001", plan, applied, null, plan.steps.drop(1))
             }
 
             else -> {
                 val stopped =
                     PromotionRun.StoppedStep(
+                        2,
                         plan.steps[1],
                         PromotionTargetClient.Pushed.Unknown(PromotionTargetClient.Pushed.NO_ANSWER),
                     )
-                PromotionRun(state, "run-1", plan, applied, stopped, emptyList())
+                PromotionRun(state, "00000000-0000-4000-8000-000000000001", plan, applied, stopped, emptyList())
             }
         }
     }
 
     private fun promotes(
-        templates: List<String> = emptyList(),
-        sets: List<String> = emptyList(),
-        pipelines: List<String> = emptyList(),
-        visualizations: List<String> = emptyList(),
-        dashboards: List<String> = emptyList(),
-        endpoints: List<String> = emptyList(),
+        selection: Map<FamilyKey, List<String>>,
         lensed: Boolean = false,
+        submissionId: UUID? = null,
         answer: PromotionRun,
     ) {
         every {
-            promotionService.promote(workspaceId, "acme", userId, lensed, templates, sets, pipelines, visualizations, dashboards, endpoints)
+            promotionService.promoteSelection(workspaceId, "acme", userId, lensed, selection, submissionId)
         } returns answer
     }
 
@@ -168,6 +173,7 @@ class PromotionUiControllerTest {
         every { themeResolver.resolve(any()) } returns "saas"
         every { client.hasTarget } returns true
         every { client.targetBaseUrl } returns "https://prod.example"
+        every { promotionService.incompleteOperations(workspaceId, userId) } returns emptyList()
         val plan = mockk<PromotionService.Plan>()
         every { promotionService.plan(workspaceId, "acme") } returns plan
 
@@ -186,6 +192,7 @@ class PromotionUiControllerTest {
         every { themeResolver.resolve(any()) } returns "saas"
         every { client.hasTarget } returns true
         every { client.targetBaseUrl } returns "https://prod.example"
+        every { promotionService.incompleteOperations(workspaceId, userId) } returns emptyList()
         val plan = mockk<PromotionService.Plan>()
         every { promotionService.plan(workspaceId, "acme") } returns plan
 
@@ -204,6 +211,7 @@ class PromotionUiControllerTest {
         every { themeResolver.resolve(any()) } returns "saas"
         every { client.hasTarget } returns true
         every { client.targetBaseUrl } returns "https://prod.example"
+        every { promotionService.incompleteOperations(workspaceId, userId) } returns emptyList()
         every { promotionService.plan(any(), any()) } throws
             DatapipelinesException("promotion.target_unreachable", "connection refused")
 
@@ -217,9 +225,8 @@ class PromotionUiControllerTest {
     @Test
     fun `nothing selected is the nothing_selected flash, with no token and nothing held`() {
         authenticate()
-        press(names = listOf("  ", "")) shouldBe "redirect:/promotion?error=nothing_selected"
-        press(visualizations = listOf(" ", "")) shouldBe "redirect:/promotion?error=nothing_selected"
-        press(templates = listOf(" ")) shouldBe "redirect:/promotion?error=nothing_selected"
+        press(selections = listOf("  ", "")) shouldBe "redirect:/promotion?error=nothing_selected"
+        press(selections = listOf("badtoken")) shouldBe "redirect:/promotion?error=nothing_selected"
         press() shouldBe "redirect:/promotion?error=nothing_selected"
         held().shouldBeNull()
     }
@@ -228,20 +235,20 @@ class PromotionUiControllerTest {
     fun `an api-key principal gets today's session_required answer, holds nothing and never reaches the service`() {
         authenticate(method = AuthMethod.API_KEY)
 
-        press(names = listOf("p1")) shouldBe "redirect:/promotion?error=session_required"
+        press(selections = listOf("pipeline|p1")) shouldBe "redirect:/promotion?error=session_required"
         // The session comes first: even an empty selection answers session_required.
         press() shouldBe "redirect:/promotion?error=session_required"
 
         held().shouldBeNull()
-        verify(exactly = 0) { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { promotionService.promoteSelection(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
     fun `a completed run is held as its tree - ok=promoted with the token and nothing else`() {
         authenticate()
-        promotes(pipelines = listOf("p1", "p2"), answer = run(PromotionRun.STATE_COMPLETED))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1", "p2")), answer = run(PromotionRun.STATE_COMPLETED))
 
-        val redirect = press(names = listOf(" p1 ", "p2"))
+        val redirect = press(selections = listOf(" pipeline|p1 ", "pipeline|p2"))
 
         redirect shouldStartWith "redirect:/promotion?ok=promoted&result="
         redirect shouldNotContain "pipelines="
@@ -255,12 +262,12 @@ class PromotionUiControllerTest {
     @Test
     fun `a paused run is ok=paused and a stopped run is error=stopped, each with its token`() {
         authenticate()
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_PAUSED))
-        val paused = press(names = listOf("p1"))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_PAUSED))
+        val paused = press(selections = listOf("pipeline|p1"))
         paused shouldBe "redirect:/promotion?ok=paused&result=${held()!!.token}"
 
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_STOPPED))
-        val stopped = press(names = listOf("p1"))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_STOPPED))
+        val stopped = press(selections = listOf("pipeline|p1"))
         stopped shouldBe "redirect:/promotion?error=stopped&result=${held()!!.token}"
         (held()!!.content as PromotionRunFlash.Content.Run).tree["stopped"].shouldNotBeNull()
     }
@@ -268,10 +275,10 @@ class PromotionUiControllerTest {
     @Test
     fun `a refusal before the first push is held as a refusal - its code's last segment and the token`() {
         authenticate()
-        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
+        every { promotionService.promoteSelection(any(), any(), any(), any(), any(), any()) } throws
             DatapipelinesException("pipeline.promotion.name_held", "held", mapOf("total" to 1))
 
-        val redirect = press(names = listOf("p1"))
+        val redirect = press(selections = listOf("pipeline|p1"))
 
         redirect shouldBe "redirect:/promotion?error=name_held&result=${held()!!.token}"
         held()!!.content shouldBe PromotionRunFlash.Content.Refusal("pipeline.promotion.name_held", "held", mapOf("total" to 1))
@@ -280,13 +287,13 @@ class PromotionUiControllerTest {
     @Test
     fun `point 9 - the held result's token travels in the redirect alone - random per press, never a log line`() {
         authenticate()
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_COMPLETED))
         val completed = mutableListOf<String>()
-        val first = capturedEverywhere { completed += press(names = listOf("p1")) }
-        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
+        val first = capturedEverywhere { completed += press(selections = listOf("pipeline|p1")) }
+        every { promotionService.promoteSelection(any(), any(), any(), any(), any(), any()) } throws
             DatapipelinesException("pipeline.promotion.name_held", "held", mapOf("total" to 1))
         val refused = mutableListOf<String>()
-        val second = capturedEverywhere { refused += press(names = listOf("p1")) }
+        val second = capturedEverywhere { refused += press(selections = listOf("pipeline|p1")) }
 
         val tokens = (completed + refused).map(::tokenOf)
         val lines = (first + second).map { it.formattedMessage }
@@ -319,100 +326,68 @@ class PromotionUiControllerTest {
     }
 
     @Test
-    fun `the fifth field reaches the service, and a POST with name only is served`() {
+    fun `uniform selection tokens decode every family including extension families and route to promoteSelection`() {
         authenticate()
-        promotes(templates = listOf("acme/sql/t"), answer = run(PromotionRun.STATE_COMPLETED))
-        press(templates = listOf(" acme/sql/t ")) shouldStartWith "redirect:/promotion?ok=promoted&result="
-
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
-        press(names = listOf("p1")) shouldStartWith "redirect:/promotion?ok=promoted&result="
-        verify {
-            promotionService.promote(
-                workspaceId,
-                "acme",
-                userId,
-                false,
-                emptyList(),
-                emptyList(),
-                listOf("p1"),
-                emptyList(),
-                emptyList(),
-                emptyList(),
+        val subId = UUID.randomUUID()
+        val sel =
+            mapOf(
+                FamilyKey.TEMPLATE to listOf("acme/sql/t"),
+                FamilyKey("composite_rule") to listOf("ns/rule"),
             )
-        }
+        promotes(sel, submissionId = subId, answer = run(PromotionRun.STATE_COMPLETED))
+        press(
+            selections = listOf("template|acme/sql/t", "composite_rule|ns/rule"),
+            submissionId = subId.toString(),
+        ) shouldStartWith "redirect:/promotion?ok=promoted&result="
+        verify(exactly = 1) { promotionService.promoteSelection(workspaceId, "acme", userId, false, sel, subId) }
     }
 
     @Test
-    fun `the sixth field reaches the service as its last list, in the submitted order, each route key trimmed`() {
+    fun `operation_id routes to resumeOperation without requiring selection tokens`() {
         authenticate()
-        val routes = listOf("POST /acme/v1/b", "/acme/v1/a", "DELETE /acme/v1/c")
-        promotes(endpoints = routes, answer = run(PromotionRun.STATE_COMPLETED))
-        press(endpoints = listOf(" POST /acme/v1/b", "/acme/v1/a ", "DELETE /acme/v1/c")) shouldStartWith
-            "redirect:/promotion?ok=promoted&result="
-        verify(exactly = 1) {
-            promotionService.promote(
-                workspaceId,
-                "acme",
-                userId,
-                false,
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                routes,
-            )
-        }
+        val opId = UUID.randomUUID()
+        every { promotionService.resumeOperation(workspaceId, "acme", userId, opId) } returns run(PromotionRun.STATE_COMPLETED)
+        press(operationId = opId.toString()) shouldStartWith "redirect:/promotion?ok=promoted&result="
+        verify(exactly = 1) { promotionService.resumeOperation(workspaceId, "acme", userId, opId) }
     }
 
     @Test
     fun `a lensed request parameter on the press changes nothing - the promoter stays lensed, the admin unlensed`() {
-        // The service answers either value of the lens argument, so a press that reached it with the wrong one is told
-        // apart by the two verify lines below, never by a strict stub's missing answer.
+        val sel = mapOf(FamilyKey.PIPELINE to listOf("p1"))
         every {
-            promotionService.promote(
-                workspaceId,
-                "acme",
-                userId,
-                any(),
-                emptyList(),
-                emptyList(),
-                listOf("p1"),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-            )
+            promotionService.promoteSelection(workspaceId, "acme", userId, any(), sel, null)
         } returns run(PromotionRun.STATE_COMPLETED)
 
         authenticate(role = WorkspaceRole.PROMOTER)
-        press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "false") })
-        verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any(), any()) }
+        press(selections = listOf("pipeline|p1"), request = request().also { it.setParameter("lensed", "false") })
+        verify(exactly = 1) { promotionService.promoteSelection(workspaceId, "acme", userId, true, sel, null) }
 
         authenticate(role = WorkspaceRole.WORKSPACE_ADMIN)
-        press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "true") })
-        verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any(), any()) }
+        press(selections = listOf("pipeline|p1"), request = request().also { it.setParameter("lensed", "true") })
+        verify(exactly = 1) { promotionService.promoteSelection(workspaceId, "acme", userId, false, sel, null) }
     }
 
     @Test
     fun `actor and lensed are the session principal's - a promoter is lensed, an admin is not`() {
+        val sel = mapOf(FamilyKey.PIPELINE to listOf("p1"))
         authenticate(role = WorkspaceRole.PROMOTER)
-        promotes(pipelines = listOf("p1"), lensed = true, answer = run(PromotionRun.STATE_COMPLETED))
-        press(names = listOf("p1"))
-        verify { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any(), any()) }
+        promotes(sel, lensed = true, answer = run(PromotionRun.STATE_COMPLETED))
+        press(selections = listOf("pipeline|p1"))
+        verify { promotionService.promoteSelection(workspaceId, "acme", userId, true, sel, null) }
 
         authenticate(role = WorkspaceRole.WORKSPACE_ADMIN)
-        promotes(pipelines = listOf("p1"), lensed = false, answer = run(PromotionRun.STATE_COMPLETED))
-        press(names = listOf("p1"))
-        verify { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any(), any()) }
+        promotes(sel, lensed = false, answer = run(PromotionRun.STATE_COMPLETED))
+        press(selections = listOf("pipeline|p1"))
+        verify { promotionService.promoteSelection(workspaceId, "acme", userId, false, sel, null) }
     }
 
     @Test
     fun `#791 - a completed run's lake warnings ride the held tree, never the URL`() {
         authenticate()
         val warnings = PromotionWire.LakeWarnings(true, 60, List(50) { warning() })
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED, warnings))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_COMPLETED, warnings))
 
-        val redirect = press(names = listOf("p1"))
+        val redirect = press(selections = listOf("pipeline|p1"))
 
         redirect shouldNotContain "lake_warning"
         val tree = (held()!!.content as PromotionRunFlash.Content.Run).tree
@@ -424,12 +399,15 @@ class PromotionUiControllerTest {
     @Test
     fun `#791 - no lake member and total 0 leave the held tree without warnings and the toast a success`() {
         authenticate()
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
-        press(names = listOf("p1"))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_COMPLETED))
+        press(selections = listOf("pipeline|p1"))
         PromotionResultView.of(held()!!.content).toast.variant shouldBe "success"
 
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED, PromotionWire.LakeWarnings(true, 0, emptyList())))
-        press(names = listOf("p1"))
+        promotes(
+            mapOf(FamilyKey.PIPELINE to listOf("p1")),
+            answer = run(PromotionRun.STATE_COMPLETED, PromotionWire.LakeWarnings(true, 0, emptyList())),
+        )
+        press(selections = listOf("pipeline|p1"))
         PromotionResultView.of(held()!!.content).toast.variant shouldBe "success"
     }
 
@@ -439,8 +417,8 @@ class PromotionUiControllerTest {
         every { themeResolver.resolve(any()) } returns "saas"
         every { client.hasTarget } returns false
         every { client.targetBaseUrl } returns ""
-        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
-        val token = tokenOf(press(names = listOf("p1")))
+        promotes(mapOf(FamilyKey.PIPELINE to listOf("p1")), answer = run(PromotionRun.STATE_COMPLETED))
+        val token = tokenOf(press(selections = listOf("pipeline|p1")))
 
         val first = ExtendedModelMap()
         controller.screen(first, request(), token)

@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.255
+**Status:** v1.256
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-17
 ---
 
 ## 1. Purpose
@@ -2053,17 +2053,11 @@ Dashboards and — new, after Dashboards, a copy of the Parameter sets table wit
 `name="template"` — Templates. Each row shows N here and T, the newest release the target stores
 (`absent` when it stores none). The empty state, the promoter's form and the read-only block each
 test all five lists; the empty state reads "Nothing in this workspace is newer than what the target
-stores." One line, outside those wrappers, shows whenever the plan was computed against a level-1
-target: "APIs are not listed: this target does not accept API promotion yet"
-(`data-promotion-apis-note`), and never beside the APIs table. At level 2 a sixth table, **APIs**
-(`data-promotion-endpoints`, read-only `data-promotion-plan-endpoints`), lists the API rows, each
-with its method and path in their own elements; the empty state tests all six lists. In the result
-block an API object shows its method and path, and a route the step CREATED shows exactly one
-sentence from its two numbers (`data-promotion-api-keys`, `data-case`): "N key(s) there can call
-this API now" (or "call at least one of its paths now" for a path with a variable), "No key can call
-it yet: nothing is bound at or above it. An administrator there binds a key.", or "No key can call
-it yet: the folder that decides is bound, but none of its keys is live. An administrator there binds
-a live key.". Beside the Promote button
+stores." A sixth table, **APIs**, lists the API rows, each with its
+method and path in their own elements; the empty state tests every list. (#1291: a target that does
+not speak envelope v1 is refused whole, so there is no line about a target without API promotion, and
+the result says nothing about which keys can call a created API: a new API arrives staged and no key
+can call it.) Beside the Promote button
 (`data-promotion-steps-note`): "Objects are sent one step at a time, each after the objects it
 uses. A step is one object; objects whose releases need each other travel together in one step. If
 a step cannot be saved, nothing of that step is stored, the steps already saved stay on the target,
@@ -2128,6 +2122,21 @@ within a window; a successful Promote invalidates the entry. The third empty sta
 read the target", with the code) is the one place the target's state is shown as an ERROR to a
 promoter — every list screen shows the same sentence as its empty state instead, and no read
 ever answers a 502.
+
+**#1291 — uniform family selection, durable progress, resume, and staged outcomes.**
+The promotion page renders one table per registered portable family from its descriptor metadata
+(including any registered extension family) using uniform checkboxes `name="selection"` with value
+`<family>|<encodedIdentity>`, plus a hidden single-use `submission_id` UUID bound to the signed-in
+actor, workspace, and configured target so double clicks and retries reuse the same `operation_id`
+without duplicating pushes (a changed selection under the same token is refused).
+
+When an incomplete operation exists in `promotion_send` for the current actor, workspace, and
+configured target, `GET /promotion` renders its durable progress banner (`data-promotion-incomplete`)
+even when zero promotable rows remain, with a CSRF-protected **Resume** form posting
+`operation_id` to `POST /promotion/promote` (never carrying step contents from the browser).
+In the result block (`data-promotion-result`), staged outcomes display `staged` visibility and
+staged API routes omit `callable_keys` / `bound_nodes` callability text because staged routes are
+never active on the serve path.
 
 **The `body_invalid` refusal (L1c-c, #523).** The receiver's strict readers refuse
 `visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the per-document ceiling among them;
@@ -3370,6 +3379,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-17 | v1.256 | 1291 (#1291, P01b promotion transport) | **§4.17:** the line about a target without API promotion and the sentences about which keys can call a created API are retired: a target speaks envelope v1 or is refused whole, and a new API arrives staged. The table per registered family, the resume banner and the staged outcomes are the #1291 block. |
 | 2026-12-05 | v1.255 | #1190 one inventory read for a cold-cache press — renumbered at final sync after #1137's v1.248 | **§3.4 Counts:** the promoter lens behind a lensed principal's counts is asked when a view first reads a count, so a redirect asks no lens and a cold Promote press reads the target's inventory once. A lens that fails mid-render omits every count. The shell-model guard list names the redirect arm. |
 | 2026-12-05 | v1.254 | #1191 promotion refusal toasts — renumbered at final sync after #1137's v1.248 | **§4.17:** the full refusal code selects the danger toast. Family absences share one sentence. Promotion owns its flash, so layout toasts cannot duplicate it. |
 | 2026-12-04 | v1.253 | #888 the tree shows what the target holds — renumbered at final sync after #1137's v1.248 | **§4.4, Dependencies:** a holder of `promotion.read` on a deployment with a promotion target sees each eligible node's target mark — the seven list texts, the graph's short third line, the taller boxes of a marked graph (79 model pixels instead of 64), the List view's `Target` column after `Status` (only when a node is marked) and the selection panel's line; a viewer and a deployment with no target see today's pane; the release dialog's graph is unchanged. |

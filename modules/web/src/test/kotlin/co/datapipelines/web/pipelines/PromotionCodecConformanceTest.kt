@@ -96,13 +96,21 @@ class PromotionCodecConformanceTest {
 
     @Test
     fun `a sidecar travels and is outside the digest`() {
-        for ((family, sidecar) in listOf(FamilyKey.TEMPLATE to "implements", FamilyKey.PIPELINE to "caller_output")) {
-            val payload = payloads.first { it.key == family && it.json.path(sidecar).size() > 0 }
-            val without = payload.json.deepCopy().apply { remove(sidecar) }
+        val pipelinePayload = payloads.first { it.key == FamilyKey.PIPELINE && it.json.path("caller_output").size() > 0 }
+        val without = pipelinePayload.json.deepCopy().apply { remove("caller_output") }
+        val definition = pipelinePayload.decode(without.toString())
+        pipelinePayload.family.digest(definition, FORMAT) shouldBe pipelinePayload.hash
 
-            val definition = payload.decode(without.toString())
-
-            payload.family.digest(definition, FORMAT) shouldBe payload.hash
+        // #1291 A4: template citations (`implements`) are omitted on the promotion codec and refused if supplied.
+        val templatePayloads = payloads.filter { it.key == FamilyKey.TEMPLATE }
+        templatePayloads.forEach { tpl ->
+            tpl.json.has("implements") shouldBe false
+            tpl.refuses(
+                tpl.json
+                    .deepCopy()
+                    .apply { putArray("implements").add("local-citation") }
+                    .toString(),
+            ) shouldContain "implements"
         }
     }
 
@@ -192,10 +200,38 @@ class PromotionCodecConformanceTest {
         }
     }
 
-    private fun underAnotherHash(step: JsonNode): JsonNode =
-        step.deepCopy<JsonNode>().also { wrong ->
-            ARMS.keys.flatMap { wrong.path(it) }.forEach { (it as ObjectNode).put("body_hash", "f".repeat(64)) }
+    private fun underAnotherHash(step: JsonNode): JsonNode {
+        val wrong = step.deepCopy<JsonNode>() as ObjectNode
+        wrong.put(
+            "operation_id",
+            java.util.UUID
+                .randomUUID()
+                .toString(),
+        )
+        wrong.put("step_id", 1)
+        wrong.path("entries").forEach { entry ->
+            val obj = entry as ObjectNode
+            obj.put("body_hash", "f".repeat(64))
+            (obj["payload"] as? ObjectNode)?.put("body_hash", "f".repeat(64))
         }
+        val forPlan = wrong.deepCopy()
+        forPlan.remove("plan_sha256")
+        forPlan.remove("payload_sha256")
+        val planArr = PromotionWireParser.EXACT_STRICT_MAPPER.createArrayNode().add(forPlan)
+        wrong.put(
+            "plan_sha256",
+            co.datapipelines.application.promotion.PromotionCanonicalJson
+                .sha256Hex(planArr),
+        )
+        val forPayload = wrong.deepCopy()
+        forPayload.remove("payload_sha256")
+        wrong.put(
+            "payload_sha256",
+            co.datapipelines.application.promotion.PromotionCanonicalJson
+                .sha256Hex(forPayload),
+        )
+        return wrong
+    }
 
     private fun eachPayload(check: (Payload) -> Unit) = payloads.forEach { withClue("${it.key.wire} ${it.text.take(CLUE)}") { check(it) } }
 
@@ -213,11 +249,17 @@ class PromotionCodecConformanceTest {
     private fun stored(server: ParityDeployment): List<Int> =
         ARMS.values.map { table -> checkNotNull(server.jdbc.jdbcTemplate.queryForObject("SELECT count(*) FROM $table", Int::class.java)) }
 
+    @Suppress("UNCHECKED_CAST")
     private fun pushed(steps: List<JsonNode>): List<Payload> =
         steps.flatMap { step ->
-            registry.portable.flatMap { family ->
-                val arm = ARMS.keys.elementAt(registry.portableKeys.indexOf(family.descriptor.key))
-                step.path(arm).map { payloadOf(family, it) }
+            val familyWire = step.path("family").asText()
+            val family = registry.portable.single { it.descriptor.key.wire == familyWire }
+            step.path("entries").map { entry ->
+                Payload(
+                    family as PromotableFamily<Any>,
+                    PromotionPayloadJson.read(PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(entry["payload"])),
+                    entry["body_hash"].asText(),
+                )
             }
         }
 

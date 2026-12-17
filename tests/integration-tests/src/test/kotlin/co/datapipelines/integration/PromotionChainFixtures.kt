@@ -177,6 +177,7 @@ internal class PromotionChainFixtures(
         body: String,
         isLibrary: Boolean = false,
         imports: List<String> = emptyList(),
+        dialect: String = "H2",
     ) {
         val importsJson = imports.joinToString(",") { """{"id": "$it", "version": 1, "alias": "lib"}""" }
         val hash =
@@ -186,7 +187,7 @@ internal class PromotionChainFixtures(
                 .asSession(session())
                 .body(
                     """
-                    {"id": "$id", "dialect": "H2", "display_name": "Promotion chain $id",
+                    {"id": "$id", "dialect": "$dialect", "display_name": "Promotion chain $id",
                      "description": "Promotion chain E2E template", "is_library": $isLibrary,
                      "imports": [$importsJson], "body": ${mapper.writeValueAsString(body)}}
                     """.trimIndent(),
@@ -568,8 +569,8 @@ internal class PromotionChainFixtures(
         val templates: List<Row> = emptyList(),
         /** Level 2: the API rows, each named by its route key. */
         val endpoints: List<Row> = emptyList(),
-        /** The target's `promotion_steps`, as the plan read it. */
-        val targetPromotionSteps: Int = 0,
+        /** The target's `envelope_version`, as the plan read it. */
+        val targetEnvelopeVersion: Int = 0,
     ) {
         val isEmpty: Boolean
             get() =
@@ -606,7 +607,7 @@ internal class PromotionChainFixtures(
                 dashboards = rows(plan, "getPromotableDashboards"),
                 templates = rows(plan, "getPromotableTemplates"),
                 endpoints = rows(plan, "getPromotableEndpoints"),
-                targetPromotionSteps = getter(plan, "getTargetPromotionSteps") as Int,
+                targetEnvelopeVersion = getter(plan, "getTargetEnvelopeVersion") as Int,
             )
         }
 

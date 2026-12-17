@@ -155,11 +155,19 @@ class OverviewDashboardsE2eTest {
         val arms =
             PromotableView.dashboardArms(
                 PromotionWire.Inventory(
+                    envelopeVersion = PromotionWire.ENVELOPE_VERSION,
                     deployment = "prod",
                     authoringEnabled = false,
                     workspace = "boards",
-                    promotionSteps = 1,
-                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                    families =
+                        linkedMapOf(
+                            "template" to PromotionWire.FamilyInventory(),
+                            "parameter_set" to PromotionWire.FamilyInventory(),
+                            "pipeline" to PromotionWire.FamilyInventory(),
+                            "visualization" to PromotionWire.FamilyInventory(),
+                            "dashboard" to PromotionWire.FamilyInventory(),
+                            "api_endpoint" to PromotionWire.FamilyInventory(),
+                        ),
                 ),
                 emptyList(),
                 repository.findStoredReleases(workspace),

@@ -79,6 +79,7 @@ class ReadOnlyPipelineRule(
     fun check(
         pipeline: Pipeline,
         workspaceId: UUID,
+        fallbackResolver: PipelineResolver? = null,
     ): ValidationResult {
         val failures = mutableListOf<ValidationFailure>()
         val expandedAt = HashMap<PipelineNodeRef, Int>()
@@ -89,7 +90,7 @@ class ReadOnlyPipelineRule(
             val current = stack.removeLast()
             for (node in current.pipeline.nodes) {
                 if (node.type == NodeType.PIPELINE) {
-                    expand(node, current, workspaceId, expandedAt, failures)?.let(stack::addLast)
+                    expand(node, current, workspaceId, expandedAt, failures, fallbackResolver)?.let(stack::addLast)
                 } else {
                     judge(node, current.trail)?.let(failures::add)
                 }
@@ -164,13 +165,14 @@ class ReadOnlyPipelineRule(
      * Every "cannot expand" branch RECORDS rather than skips: "I could not read it" must never be
      * reported as "it is safe".
      */
-    @Suppress("ReturnCount") // each "cannot expand" reason is its own refusal, and each names itself
+    @Suppress("ReturnCount", "LongParameterList") // each "cannot expand" reason is its own refusal, and each names itself
     private fun expand(
         node: Node,
         current: Walked,
         workspaceId: UUID,
         expandedAt: MutableMap<PipelineNodeRef, Int>,
         failures: MutableList<ValidationFailure>,
+        fallbackResolver: PipelineResolver? = null,
     ): Walked? {
         val childDepth = current.depth + 1
         val ref = node.pipeline
@@ -182,7 +184,14 @@ class ReadOnlyPipelineRule(
             failures += unreadable(node, current.trail, "is deeper than the composition limit of $maxCompositionDepth")
             return null
         }
-        val child = pipelines.resolve(workspaceId, ref.name, ref.version)?.pipeline
+        val child =
+            (
+                pipelines.resolve(
+                    workspaceId,
+                    ref.name,
+                    ref.version,
+                ) ?: fallbackResolver?.resolve(workspaceId, ref.name, ref.version)
+            )?.pipeline
         if (child == null) {
             failures += unreadable(node, current.trail, "pins '${ref.name}' v${ref.version}, which is not in the registry")
             return null

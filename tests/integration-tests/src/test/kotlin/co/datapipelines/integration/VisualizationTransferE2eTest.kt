@@ -797,22 +797,54 @@ class VisualizationTransferE2eTest {
 
     private fun envelopeText(envelope: JsonNode): String = mapper.writeValueAsString(envelope)
 
-    /** A level-1 step (#523 §A) to [workspace]: every arm written, a canonical `run_id`, the [entries] in [arm] alone. */
+    /** An envelope v1 step to [workspace] carrying [entries] for [arm]. */
     private fun batchOf(
         workspace: String,
         arm: String,
         vararg entries: JsonNode,
-    ): com.fasterxml.jackson.databind.node.ObjectNode =
-        mapper
-            .createObjectNode()
-            .put("source_env", "vt-src")
-            .put("key_fingerprint", "e2e-fingerprint")
-            .put("workspace", workspace)
-            .put("run_id", UUID.randomUUID().toString())
-            .also { batch ->
-                STEP_ARMS.forEach { batch.putArray(it) }
-                entries.forEach { (batch.get(arm) as com.fasterxml.jackson.databind.node.ArrayNode).add(it) }
+    ): com.fasterxml.jackson.databind.node.ObjectNode {
+        val family =
+            when (arm) {
+                TEMPLATES -> "template"
+                PARAMETER_SETS -> "parameter_set"
+                PIPELINES -> "pipeline"
+                VISUALIZATIONS -> "visualization"
+                DASHBOARDS -> "dashboard"
+                else -> arm
             }
+        val wireEntries =
+            entries.map { raw ->
+                val payload = raw.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>()
+                val rawPins = payload.remove("pins")
+                PromotionEnvelopeV1Helper.stripExportMeta(family, payload)
+                val wirePins =
+                    if (rawPins != null && rawPins.isArray) {
+                        rawPins.map { p ->
+                            PromotionEnvelopeV1Helper.buildPin(
+                                p.path("family").asText(),
+                                listOf(p.path("id").asText()),
+                                p.path("version").asInt(),
+                                p.path("body_hash").asText(),
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                PromotionEnvelopeV1Helper.buildEntry(
+                    identity = listOf(payload.path("id").asText()),
+                    version = payload.path("version").asInt(),
+                    bodyHash = payload.path("body_hash").asText(),
+                    payload = payload,
+                    pins = wirePins,
+                )
+            }
+        return PromotionEnvelopeV1Helper.buildStep(
+            workspace = workspace,
+            family = family,
+            entries = wireEntries,
+            sourceEnv = "vt-src",
+        )
+    }
 
     /** [node] (an exported wire node) as a step entry whose hand-written `pins` are [pins], in the order given. */
     private fun withPins(
@@ -895,9 +927,13 @@ class VisualizationTransferE2eTest {
         val objects = applied.path("data").path("objects")
         withClue("the step's answer: $applied") {
             objects.size() shouldBe 1
-            objects.path(0).path("id").asText() shouldBe id
+            objects
+                .path(0)
+                .path("identity")
+                .path(0)
+                .asText() shouldBe id
             objects.path(0).path("object_created").asBoolean() shouldBe true
-            objects.path(0).path("outcomes").map { it.path("outcome").asText() } shouldBe listOf("added")
+            objects.path(0).path("outcomes").map { it.path("result").asText() } shouldBe listOf("added")
         }
     }
 

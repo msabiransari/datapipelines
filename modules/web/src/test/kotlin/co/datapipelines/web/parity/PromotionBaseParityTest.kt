@@ -7,9 +7,14 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * Six-family behaviour against the commit this round started from (#1290 A2). `promotion-parity/base.json` is what
- * [ParityScenario] recorded on that commit's own production sources; here the same scenario runs over this tree and every
- * member must be equal: inventories, listings, refusals, pushed bodies, stored rows, hashes and audit details.
+ * Six-family behaviour against a recorded run. `promotion-parity/base.json` was first recorded on #1290's base commit; #1291
+ * RE-RECORDED it on its own branch, because envelope v1 replaced the wire those bodies, inventories, refusals and audit
+ * details were in. So it proves nothing about the wire before #1291. [ParityScenario] runs over this tree and every member
+ * must be equal: inventories, listings, refusals, pushed bodies, stored rows, hashes and audit details.
+ *
+ * A difference now means that a change moved the envelope v1 behaviour of a built-in family. Where that is meant, the
+ * change re-records the file (`build/promotion-parity/observed.json` of this test) and its review reads the difference;
+ * where it is not, the change is wrong.
  */
 class PromotionBaseParityTest {
     @Test

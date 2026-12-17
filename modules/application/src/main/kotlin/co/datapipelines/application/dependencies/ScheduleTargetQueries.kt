@@ -5,6 +5,7 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseSql
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.util.UUID
 
 /**
  * The schedule → pipeline inverse arm's native bounded query (#877 §B) over `schedules`, read by SQL here — beside
@@ -51,6 +52,48 @@ class ScheduleTargetQueries(
                 "targetVersion" to request.targetVersion,
             )
         return InverseSql.page(jdbc, occurrences, binds, request, FOLLOWS_CURRENT)
+    }
+
+    /** One live schedule of a workspace: the pipeline it targets and the version it runs (null: it names none). */
+    data class WorkspaceTarget(
+        val scheduleName: String,
+        val pipelineName: String,
+        val version: Int?,
+    )
+
+    /**
+     * Every live schedule of [workspaceId] that targets a pipeline, in one statement whatever the number of pipelines or
+     * schedules (#1291 R3-D5). The version is the exact pin under the grammar above; a payload before the exact schema
+     * runs the pipeline's CURRENT, joined here.
+     */
+    fun findWorkspaceTargets(
+        workspaceId: UUID,
+        shape: ScheduleTargetShape,
+    ): List<WorkspaceTarget> {
+        val stored = exactPin("s.payload_json -> CAST(:versionField AS text)")
+        return jdbc.query(
+            """
+            SELECT s.name AS schedule_name, t.pipeline_name,
+                   CASE WHEN s.payload_schema_version < :exactFromSchema THEN p.current_version ELSE $stored END AS version
+              FROM schedules s
+             CROSS JOIN LATERAL (SELECT substr(s.target_ref, length(CAST(:prefix AS text)) + 1) AS pipeline_name) t
+              LEFT JOIN pipelines p ON p.workspace_id = s.workspace_id AND p.name = t.pipeline_name
+             WHERE s.workspace_id = :workspaceId AND s.deleted_at IS NULL AND starts_with(s.target_ref, CAST(:prefix AS text))
+             ORDER BY t.pipeline_name, s.name, s.id
+            """.trimIndent(),
+            mapOf(
+                "workspaceId" to workspaceId,
+                "prefix" to shape.targetRefPrefix,
+                "versionField" to shape.versionField,
+                "exactFromSchema" to shape.exactFromSchema,
+            ),
+        ) { rs, _ ->
+            WorkspaceTarget(
+                scheduleName = rs.getString("schedule_name"),
+                pipelineName = rs.getString("pipeline_name"),
+                version = rs.getInt("version").takeUnless { rs.wasNull() },
+            )
+        }
     }
 
     private companion object {

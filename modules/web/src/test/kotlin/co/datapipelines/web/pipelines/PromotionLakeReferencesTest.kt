@@ -165,10 +165,24 @@ class PromotionLakeReferencesTest {
             listOf(reference(LakeTableIdentity(listOf(" "), "events")))
 
         val rows = reader.rowsFor(workspace, listOf(payload(pipeline, "acme/p", 1)), emptyList())
-        val batch = PromotionWire.Batch(sourceEnv = "dev", keyFingerprint = "fp", workspace = "acme", lakeReferences = rows)
+        val push =
+            PromotionWire.PushStep(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                workspace = "acme",
+                sourceEnv = "dev",
+                operationId = UUID.randomUUID().toString(),
+                stepId = 1,
+                planSha256 = "0".repeat(64),
+                family = "pipeline",
+                formatVersion = 1,
+                entries = emptyList(),
+                lakeReferences = rows,
+                stageRequired = false,
+                payloadSha256 = "0".repeat(64),
+            )
 
         mapper
-            .readTree(mapper.writeValueAsString(batch))
+            .readTree(mapper.writeValueAsString(push))
             .path("lake_references")
             .path(0)
             .path("resolved")

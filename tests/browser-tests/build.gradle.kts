@@ -17,6 +17,8 @@ dependencies {
     // Node's emitted inputs and results the page's own draw must equal (the jsRenderedTestData configuration).
     testImplementation(project(":modules:js-rendered"))
     testImplementation(project(path = ":modules:js-rendered", configuration = "jsRenderedTestData"))
+    // #1291 Gate 2: test-only rank-7 promotion extension fixture discovered on test classpaths via ServiceLoader.
+    testImplementation(project(":modules:promotion-test-family"))
     // #991 (js-rendered F7): the assembled look reference page, a task output of the same module (no new edge);
     // LookReferencePageBrowserTest serves that directory to its own browser (the test task's dp.reference.dir, below).
     lookReference(project(path = ":modules:js-rendered", configuration = "jsRenderedReference"))

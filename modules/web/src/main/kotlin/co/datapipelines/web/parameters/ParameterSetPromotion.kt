@@ -136,7 +136,8 @@ class ParameterSetPromotion(
     fun validateBound(
         bound: List<Bound>,
         workspaceId: UUID,
-    ): List<Validated> = receiveValidation.validate(workspaceId, emptyList(), bound)
+        stagedTemplates: List<JsonNode> = emptyList(),
+    ): List<Validated> = receiveValidation.validate(workspaceId, stagedTemplates, bound)
 
     /**
      * The receiver's LANDING of one validated entry — the transaction body's act (C36): the kept id,
