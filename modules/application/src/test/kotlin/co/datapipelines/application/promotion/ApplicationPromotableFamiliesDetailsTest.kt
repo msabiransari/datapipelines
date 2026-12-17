@@ -30,7 +30,6 @@ import co.datapipelines.visualization.DashboardSource
 import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.RendererKind
 import co.datapipelines.visualization.RendererSpec
-import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationOccurrence
 import co.datapipelines.visualization.VisualizationRepository
@@ -152,13 +151,13 @@ class ApplicationPromotableFamiliesDetailsTest {
     }
 
     @Test
-    fun `parameter_set and visualization declaredPins and pins resolve template hashes and fall back on missing`() {
+    fun `parameter_set declaredPins and pins resolve template hashes and fall back on missing`() {
         val templates = mockk<TemplateRepository>(relaxed = true)
         every { templates.findVersionDetail(wsId, "acme/opts.sql", 2) } returns
             mockk(relaxed = true) { every { bodyHash } returns hashA }
-        every { templates.findVersionDetail(wsId, "acme/missing.py", 3) } returns null
+        every { templates.findVersionDetail(wsId, "acme/missing.sql", 3) } returns null
 
-        val param =
+        val presentParam =
             ParameterDefinition(
                 name = "region",
                 label = "Region",
@@ -166,36 +165,30 @@ class ApplicationPromotableFamiliesDetailsTest {
                 kind = ParameterKind.SELECT,
                 source = SelectorSource(template = TemplateRef("acme/opts.sql", 2), datasource = "pg"),
             )
+        val missingParam =
+            ParameterDefinition(
+                name = "branch",
+                label = "Branch",
+                type = LogicalType.STRING,
+                kind = ParameterKind.SELECT,
+                source = SelectorSource(template = TemplateRef("acme/missing.sql", 3), datasource = "pg"),
+            )
         val psFamily =
             ParameterSetPromotableFamily(
                 mockk<ParameterSetRepository>(relaxed = true),
                 templates,
                 FamilySaveHooks.readOnlyForUnitTest(),
             )
-        val psBody = ParameterSetBody("PS", parameters = listOf(param))
+        val psBody = ParameterSetBody("PS", parameters = listOf(presentParam, missingParam))
         val psDef = ParameterSetReleasedDef(objId, "ps1", "PS", 1, hashA, Instant.EPOCH, psBody)
         psFamily.declaredPins(ws, psDef) shouldContainExactly
-            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/opts.sql", 2, LogicalObjectKey.of("acme/opts.sql")))
-        psFamily.pins(ws, psDef).single().bodyHash shouldBe hashA
-
-        val vizBody =
-            VisualizationBody(
-                displayName = "V",
-                renderer = RendererSpec(RendererKind.TABLE, "1"),
-                inputs = emptyMap(),
-                transform = TransformBinding(ArtifactRef("acme/missing.py", 3), emptyMap()),
-                config = JsonNodeFactory.instance.objectNode(),
+            listOf(
+                DeclaredPin(FamilyKey.TEMPLATE, "acme/opts.sql", 2, LogicalObjectKey.of("acme/opts.sql")),
+                DeclaredPin(FamilyKey.TEMPLATE, "acme/missing.sql", 3, LogicalObjectKey.of("acme/missing.sql")),
             )
-        val vizFamily =
-            VisualizationPromotableFamily(
-                mockk<VisualizationRepository>(relaxed = true),
-                templates,
-                hooks = FamilySaveHooks.readOnlyForUnitTest(),
-            )
-        val vizDef = VisualizationReleasedDef(objId, "viz1", "V", 1, hashA, Instant.EPOCH, vizBody)
-        vizFamily.declaredPins(ws, vizDef) shouldContainExactly
-            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/missing.py", 3, LogicalObjectKey.of("acme/missing.py")))
-        vizFamily.pins(ws, vizDef).single().bodyHash shouldBe PromotionPinResolver.UNRESOLVED_HASH
+        val resolved = psFamily.pins(ws, psDef).associateBy { it.lookupKey }
+        resolved.getValue("acme/opts.sql").bodyHash shouldBe hashA
+        resolved.getValue("acme/missing.sql").bodyHash shouldBe PromotionPinResolver.UNRESOLVED_HASH
     }
 
     @Test
