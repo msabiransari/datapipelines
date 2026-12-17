@@ -6,14 +6,16 @@ import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.web.pipelines.PromotionRun
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionWire
+import co.datapipelines.web.ui.PromotionResultView
+import co.datapipelines.web.ui.PromotionRunFlash
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
@@ -30,7 +32,6 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
-import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -41,9 +42,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * #1291 P01b — Transport durability, receipt replay, human retry, settlement and staging isolation contract test.
@@ -444,6 +443,112 @@ class PromotionTransportContractTest {
         }
     }
 
+    /** The sender's durable row of [operationId], as `status|pending_step|pending_intent`. */
+    private fun sendRow(operationId: String): String =
+        devJdbc.scalar(
+            "SELECT status || '|' || COALESCE(pending_step::text, '-') || '|' || COALESCE(pending_intent, '-') " +
+                "FROM promotion_send WHERE operation_id = '$operationId'",
+        )
+
+    private fun devWorkspaceId(): UUID = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
+
+    private fun promoteTemplate(name: String): PromotionRun =
+        devPromotionService().promoteSelection(
+            workspaceId = devWorkspaceId(),
+            workspaceName = WORKSPACE,
+            actor = ADMIN_USER_ID,
+            lensed = false,
+            selection = mapOf(FamilyKey.TEMPLATE to listOf(name)),
+        )
+
+    private fun resume(operationId: String): PromotionRun =
+        devPromotionService().resumeOperation(devWorkspaceId(), WORKSPACE, ADMIN_USER_ID, UUID.fromString(operationId))
+
+    private fun incompleteIds(): List<String> =
+        devPromotionService().incompleteOperations(devWorkspaceId(), ADMIN_USER_ID).map { it.operationId }
+
+    /** What uat durably holds of [operationId] and of template [name]: audits, receipts and release rows. */
+    private fun uatEffects(
+        operationId: String,
+        name: String,
+    ): String {
+        val audits =
+            uatJdbc.scalar(
+                "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$operationId'",
+            )
+        val receipts = uatJdbc.scalar("SELECT COUNT(*) FROM promotion_receipt WHERE operation_id = '$operationId'")
+        val releases =
+            uatJdbc.scalar(
+                "SELECT COUNT(*) FROM template_versions tv JOIN templates t ON t.id = tv.template_id WHERE t.name = '$name'",
+            )
+        return "audits=$audits receipts=$receipts releases=$releases"
+    }
+
+    /** The one sentence `/promotion` renders for [run]'s totals. */
+    private fun renderedTotals(run: PromotionRun): String =
+        PromotionResultView.of(PromotionRunFlash.Content.Run(run.asTree())).toast.message
+
+    @Test
+    @Order(20)
+    fun `A1a a resend that cannot connect stays unknown, resumable and listed, and a later press completes it once`() {
+        val tpl = "test/tx_resend_unreachable.sql"
+        createAndReleaseTemplateOn(portDev, tpl, "SELECT 201 AS n")
+        relay.reset()
+        relay.holdRequestOnPushNumber.set(1) // the request never reaches uat: the sender cannot know
+        val first = promoteTemplate(tpl)
+        first.state shouldBe PromotionRun.STATE_UNKNOWN
+        sendRow(first.runId) shouldBe "unknown|1|send"
+
+        relay.stopAcceptingAfterLookup.set(true)
+        val unreachable = resume(first.runId)
+        relay.acceptAgain()
+        assertSoftly {
+            withClue("a resend that could not connect is not an outcome of the step") {
+                unreachable.state shouldBe PromotionRun.STATE_UNKNOWN
+            }
+            sendRow(first.runId) shouldBe "unknown|1|send"
+            incompleteIds() shouldContain first.runId
+            relay.dataPushes.size shouldBe 1
+        }
+
+        val completed = resume(first.runId)
+        assertSoftly {
+            completed.state shouldBe PromotionRun.STATE_COMPLETED
+            uatEffects(first.runId, tpl) shouldBe "audits=1 receipts=1 releases=1"
+            incompleteIds() shouldNotContain first.runId
+        }
+    }
+
+    @Test
+    @Order(21)
+    fun `A1b a refused resend settles before it can end, so the original that commits late is counted once`() {
+        val tpl = "test/tx_resend_refused.sql"
+        createAndReleaseTemplateOn(portDev, tpl, "SELECT 202 AS n")
+        relay.reset()
+        relay.holdRequestOnPushNumber.set(1)
+        val first = promoteTemplate(tpl)
+        first.state shouldBe PromotionRun.STATE_UNKNOWN
+
+        val refused = uatJdbc.holdingWorkspaceRow(WORKSPACE) { resume(first.runId) }
+        val rowAfterRefusal = sendRow(first.runId)
+        val (originalStatus, originalBody) = relay.forwardHeld()
+        withClue("the original request commits once the row is free: $originalBody") { originalStatus shouldBe 200 }
+        assertSoftly {
+            withClue("uat stores the release (${uatEffects(first.runId, tpl)}), so the sender must not have ended the step") {
+                refused.state shouldBe PromotionRun.STATE_UNKNOWN
+                rowAfterRefusal shouldBe "unknown|1|settle"
+            }
+        }
+
+        val completed = resume(first.runId)
+        assertSoftly {
+            completed.state shouldBe PromotionRun.STATE_COMPLETED
+            uatEffects(first.runId, tpl) shouldBe "audits=1 receipts=1 releases=1"
+            completed.applied.size shouldBe 1
+            renderedTotals(completed) shouldBe "1 release(s) added, 0 unchanged across 1 step(s)."
+        }
+    }
+
     private fun uatAcceptedCount(): Int = uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()
 
     private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> {
@@ -692,82 +797,6 @@ class PromotionTransportContractTest {
             .statusCode(200)
     }
 
-    private class FaultRelay(
-        @Volatile var targetPort: Int,
-    ) : AutoCloseable {
-        val dropReplyOnPushNumber = AtomicInteger(0)
-        val pushCount = AtomicInteger(0)
-
-        fun reset() {
-            dropReplyOnPushNumber.set(0)
-            pushCount.set(0)
-        }
-
-        private val client =
-            HttpClient
-                .newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build()
-        private val server =
-            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-                executor = Executors.newCachedThreadPool()
-                createContext("/") { exchange -> forward(exchange) }
-                start()
-            }
-        val port: Int get() = server.address.port
-
-        private fun forward(exchange: HttpExchange) {
-            val req = buildUpstreamRequest(exchange)
-            val upstream = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
-            val isPush = exchange.requestMethod == "POST" && exchange.requestURI.rawPath == "/api/v1/promotion/push"
-            if (isPush && pushCount.incrementAndGet() == dropReplyOnPushNumber.get()) {
-                exchange.close()
-                return
-            }
-            copyUpstreamResponse(exchange, upstream)
-        }
-
-        private fun buildUpstreamRequest(exchange: HttpExchange): HttpRequest {
-            val reqBytes = exchange.requestBody.readAllBytes()
-            val query =
-                exchange.requestURI.rawQuery
-                    ?.let { "?$it" }
-                    .orEmpty()
-            val targetUri = URI.create("http://127.0.0.1:$targetPort${exchange.requestURI.rawPath}$query")
-            val builder = HttpRequest.newBuilder(targetUri)
-            val skipHeaders = setOf("host", "content-length", "connection", "upgrade", "http2-settings", "transfer-encoding")
-            exchange.requestHeaders.forEach { (k, values) ->
-                if (k.lowercase() !in skipHeaders) values.forEach { v -> builder.header(k, v) }
-            }
-            val method = exchange.requestMethod
-            val bodyPublisher =
-                if (method == "POST" || method == "PUT") {
-                    HttpRequest.BodyPublishers.ofByteArray(reqBytes)
-                } else {
-                    HttpRequest.BodyPublishers.noBody()
-                }
-            return builder.method(method, bodyPublisher).build()
-        }
-
-        private fun copyUpstreamResponse(
-            exchange: HttpExchange,
-            upstream: HttpResponse<ByteArray>,
-        ) {
-            upstream.headers().map().forEach { (k, values) ->
-                val skip = k.equals("Transfer-Encoding", true) || k.equals("Content-Length", true) || k.startsWith(":")
-                if (!skip) values.forEach { v -> exchange.responseHeaders.add(k, v) }
-            }
-            val respBytes = upstream.body()
-            exchange.sendResponseHeaders(upstream.statusCode(), if (respBytes.isEmpty()) -1L else respBytes.size.toLong())
-            if (respBytes.isNotEmpty()) exchange.responseBody.use { it.write(respBytes) } else exchange.close()
-        }
-
-        override fun close() {
-            server.stop(0)
-        }
-    }
-
     private class Jdbc(
         private val url: String,
         private val user: String,
@@ -788,6 +817,21 @@ class PromotionTransportContractTest {
                 conn.createStatement().use { it.execute(sql) }
             }
         }
+
+        /** Runs [block] while this connection holds [workspace]'s row: every guarded writer of it waits, then is refused busy. */
+        fun <T> holdingWorkspaceRow(
+            workspace: String,
+            block: () -> T,
+        ): T =
+            DriverManager.getConnection(url, user, password).use { conn ->
+                conn.autoCommit = false
+                conn.createStatement().use { it.executeQuery("SELECT id FROM workspaces WHERE name = '$workspace' FOR UPDATE").close() }
+                try {
+                    block()
+                } finally {
+                    conn.rollback()
+                }
+            }
 
         fun seedAdmin() {
             execute(
@@ -833,7 +877,7 @@ class PromotionTransportContractTest {
         private var uat: ConfigurableApplicationContext? = null
         private var portDev: Int = 0
         private var portUat: Int = 0
-        private lateinit var relay: FaultRelay
+        private lateinit var relay: PromotionFaultRelay
         private lateinit var devJdbc: Jdbc
         private lateinit var uatJdbc: Jdbc
 
@@ -849,7 +893,7 @@ class PromotionTransportContractTest {
                     extra = arrayOf("--datapipelines.deployment.promotion.server-key=$SERVER_KEY"),
                 )
             portUat = portOf(uat)
-            relay = FaultRelay(portUat)
+            relay = PromotionFaultRelay(portUat)
             startDev()
             devJdbc = Jdbc(postgresDev.jdbcUrl, postgresDev.username, postgresDev.password)
             uatJdbc = Jdbc(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password)
