@@ -91,8 +91,9 @@ class ConfigValidator(
          * `checkMetadataHostAliases` (§2 / §7 / §3.26 — the metadata database's two logins and its other host names).
          * 57 since #1237 added `AuthOAuthRules.checkOAuthMfaLimit` and `checkOAuthOrigin` (§3.4 / §7).
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
+         * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          */
-        internal const val CHECK_COUNT = 58
+        internal const val CHECK_COUNT = 59
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -187,19 +188,25 @@ class ConfigValidator(
             MailRules.checkMailHardened(snapshot, violations)
             // §3.29 (#442b) — scheduler mail needs the transport and the base URL; its own file too.
             SchedulerNotificationRules.checkSchedulerNotifications(snapshot, violations)
-            // §3.36 (#785) — the managed lake's keys, judged only when the lake is enabled; their own file too.
-            // §3.36 (#804) — EXCEPT the DuckDB staging admission, consumed and judged whether or not it is.
+            // §3.36 (#785/#804/#957/#819) & §3.37 (#1292) — lake, scheduler maintenance, memory admission, and Business switch.
+            validateLakeAndBusiness(snapshot, violations, notices)
+            return ValidationReport(violations, warnings, notices)
+        }
+
+        private fun validateLakeAndBusiness(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+            notices: MutableList<String>,
+        ) {
             LakeRules.checkStagingAdmission(snapshot, violations)
             LakeRules.checkLakeStorage(snapshot, violations)
             LakeRules.checkLakeRetention(snapshot, violations)
             LakeRules.checkLakeAdmission(snapshot, violations)
             LakeRules.checkLakeBounds(snapshot, violations)
             LakeRules.checkLakeReads(snapshot, violations)
-            // §3.29 / §7 (#957) — with the lake and the scheduler on, enough scheduler threads for maintenance; own file.
             SchedulerThreadsRules.checkMaintenanceThreads(snapshot, violations)
-            // §7 / §3.36 (#819) — the process memory sum against the container limit; its breakdown line is a notice.
             ProcessMemoryAdmission.checkProcessMemoryAdmission(snapshot, violations, notices)
-            return ValidationReport(violations, warnings, notices)
+            BusinessRules.checkBusinessEnabled(snapshot, violations)
         }
 
         /** §2 — every required key present, all named in one pass. */
@@ -946,6 +953,7 @@ class ConfigValidator(
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
                 resultRetention = ResultRetentionRules.snapshot(environment),
+                businessEnabledRaw = environment.getProperty(BusinessRules.ENABLED_KEY),
             ).withMetadataDatabase(environment)
 
         /**
@@ -1226,6 +1234,8 @@ internal data class ConfigSnapshot(
     val mail: MailSnapshot = MailSnapshot(),
     /** §3.5 (#1287) — retention durations, extended opt-in, workspace budgets, and retention bindings. */
     val resultRetention: ResultRetentionSnapshot = ResultRetentionSnapshot(),
+    /** §3.37 (#1292) — raw `datapipelines.business.enabled` switch; unset = false. */
+    val businessEnabledRaw: String? = null,
 ) {
     // Render diagnostic fields while keeping credentials and raw locale and currency input out of the log.
     @Suppress("LongMethod")
@@ -1305,7 +1315,8 @@ internal data class ConfigSnapshot(
             "deploymentName=$deploymentName, " +
             "authAllowLocalOnly=$authAllowLocalOnly, " +
             "authoringEnabled=$authoringEnabled, " +
-            "mail=$mail)"
+            "mail=$mail, " +
+            "businessEnabledRaw=$businessEnabledRaw)"
 }
 
 /**

@@ -42,7 +42,12 @@ class AppConfiguration {
     internal fun metadataLoginGuard(
         environment: Environment,
         dataSource: DataSource,
-    ): FlywayMigrationStrategy = MetadataLoginGuard(environment.getRequiredProperty("spring.datasource.username"), dataSource)
+    ): FlywayMigrationStrategy =
+        MetadataLoginGuard(
+            runtimeLogin = environment.getRequiredProperty("spring.datasource.username"),
+            applicationPool = dataSource,
+            businessEnabled = BusinessRules.isBusinessEnabled(environment.getProperty(BusinessRules.ENABLED_KEY)),
+        )
 
     companion object {
         /**
@@ -88,8 +93,10 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
         }
         val lakeProperties =
             beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == LAKE_PROPERTIES_CLASS }
+        val businessProperties =
+            beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == BUSINESS_PROPERTIES_CLASS }
         val flyway = FLYWAY_BEANS.filter(beanFactory::containsBeanDefinition)
-        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties + flyway).forEach { name ->
+        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties + businessProperties + flyway).forEach { name ->
             val definition = beanFactory.getBeanDefinition(name)
             val existing = definition.dependsOn.orEmpty()
             if (VALIDATOR !in existing) definition.setDependsOn(*existing, VALIDATOR)
@@ -111,5 +118,8 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
 
         /** The lake's `@ConfigurationProperties` class (modules/lake), bound only while the lake is enabled. */
         const val LAKE_PROPERTIES_CLASS = "co.datapipelines.lake.LakeProperties"
+
+        /** The Business switch's `@ConfigurationProperties` class (modules/auth), bound when Business metadata runs. */
+        const val BUSINESS_PROPERTIES_CLASS = "co.datapipelines.auth.business.BusinessProperties"
     }
 }
