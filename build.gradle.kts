@@ -335,9 +335,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:app", ":modules:web", ":modules:auth", ":modules:pipeline-contract", ":modules:dependency-contract",
         ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family",
     ),
-    // #987 — test-only `js-rendered` (module-structure §5.12): the page's engine files compared with the module's own bytes,
-    // and Node's emitted results for the identity guard on the page (its `jsRenderedTestData` configuration).
-    ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered"),
+    // #987 — test-only `js-rendered` (module-structure §5.12); #1291 Gate 2 — test-only `promotion-test-family`.
+    ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered", ":modules:promotion-test-family"),
 )
 
 // Kover wires a per-module SELF-edge through its `kover` aggregation bucket —

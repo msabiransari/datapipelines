@@ -145,7 +145,7 @@ layer 1 — typesystem (auth also persistence)
 └──────────────┘
 ┌───────────────────────┐
 │ promotion-test-family │  TEST-ONLY ← dependency-contract; testImplementation of web,
-└───────────────────────┘               tests/integration-tests — never a runtime edge (§5.27)
+└───────────────────────┘               tests/integration-tests, tests/browser-tests — never a runtime edge (§5.27)
 
 layer 2
 ┌───────────────────┐
@@ -201,7 +201,7 @@ layer 10 — the test suites
 │ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
 │                         │ │                     │         dependency-contract, log-capture, authorization,
 │                         │ │                     │         application, promotion-test-family;
-│                         │ │                     │         browser-tests: + js-rendered)
+│                         │ │                     │         browser-tests: + js-rendered, promotion-test-family)
 └─────────────────────────┘ └─────────────────────┘
 ```
 
@@ -239,7 +239,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
 | `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family` |
-| `tests/browser-tests` | `app`, `web`, `js-rendered` |
+| `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |
 
 Notes on the shape (explanatory, not additional rules):
 
@@ -257,7 +257,7 @@ Notes on the shape (explanatory, not additional rules):
 - `application` is where a use case goes when it needs MORE THAN ONE aggregate. The rule, in one sentence: **cross-aggregate use cases live in `application`; single-aggregate ones live with the aggregate that owns them.** `PipelineService` is therefore in `pipeline-contract`, and `ExecutionLauncher` — which needs the pipeline aggregate AND `dag`'s reservation store — is in `application`. Nothing in `application` may import a `web` or `mcp` type; `ArchitectureGuardTest` fails the build on one.
 - `app` lists `web` for its main sources and `log-capture` for its tests. It contains `main()`, configuration (including the single `metadataTransactionManager`, §8.5), logback config, and the Flyway migrations (§3.1) — no domain code. Since #1135 it also lists `datasources` for exactly one thing: the logback configuration's `IdentityStatementLogFilter` reads `IdentityStatementScope`, the thread mark the read-only lease sets while a statement binds an end user's id, so driver and pool diagnostics are refused at the log boundary before they are formatted; `typesystem` supplies the supported presentation locale registry to startup validation and `Dialect` to the boundary test.
 - `log-capture` (#756) is the one **test-only** module: the shared Logback snapshot capture that replaced nine module-local test-source copies. It is listed in the nine rows whose test sources capture logs (`persistence`, `datasources`, `auth`, `dag`, `parameters`, `lake`, `web`, `app`, `tests/integration-tests`), and every one of those edges is a `testImplementation`: `verifyModuleDependencies` fails when any configuration whose name does not start with `test` declares it (its `testOnlyModules` set), so test tooling never reaches a runtime classpath. `persistence`'s row is therefore no longer empty, but its main sources still have no internal dependency. The §4.3 "no `common` module" rule is unchanged: this module holds one fixture and carries its own guard.
-- `promotion-test-family` (#1290) is a second **test-only** module (`verifyModuleDependencies` `testOnlyModules`): it depends only on `dependency-contract` and supplies a synthetic rank-7 composite-key `PromotableFamily` fixture discovered on test classpaths via `ServiceLoader` (`PromotableExtensionTestSpi`). Only `web` and `tests/integration-tests` declare it, strictly via `testImplementation`, and `PromotionFamilyExtensionIntegrationTest` proves it is absent from `bootJar`.
+- `promotion-test-family` (#1290, #1291) is a second **test-only** module (`verifyModuleDependencies` `testOnlyModules`): it depends only on `dependency-contract` and supplies a synthetic rank-7 composite-key `PromotableFamily` fixture discovered on test classpaths via `ServiceLoader` (`PromotableExtensionTestSpi`). Only `web`, `tests/integration-tests` and `tests/browser-tests` declare it, strictly via `testImplementation`, and `PromotionFamilyExtensionIntegrationTest` proves it is absent from `bootJar`.
 - `js-rendered` (#985) has no internal dependencies: the chart engine is JavaScript resources and one Kotlin object that lists them, and it must sit below every module that draws a chart. It is NOT test-only (unlike `log-capture`). `application` declares it from main sources since #986 (F2): `JsRenderedChartEngine`, the `ChartEngine` port's implementation, loads the engine files as the scripting module's trusted-code program (§5.15). Its tests add one `testImplementation` edge to the consumable `jsRenderedTestData` configuration (Node's emitted results and the invariant checker) for the chart guards (§5.24). `web` declares it from main sources since #987 (F3): `ui/JsRenderedAssetConfig` serves the engine's files to the page from this module's resources, in the order `JsRenderedEngineFiles` gives, so the page and the server run the same files. Since #1064 `ui/ClientLibraryConfig` also serves the datapipelines-dashboard client an embedding page loads: `/js/datapipelines.js`, the engine's files in the order `JsRenderedEngineFiles` gives followed by the runtime's five files, and `/css/datapipelines.css`, the product's six stylesheets, joined from the same classpath sources once per process — no generated file and no new edge.
 - `locale` (#1247) lists `typesystem` alone: the supported locale tags (`SupportedPresentationLocales`) and the logical types live there. It is the producer of presentation text, so every surface that shows some sits above it, and it knows none of them. Web, MCP, auth and Spring stay off its row; a consumer adds its own edge to `locale` when it ships.
 - A module may use `api(project(...))` instead of `implementation(...)` only where its own public API exposes the other module's types (e.g. `pipeline-contract` exposes `ColumnSchema` from `typesystem`). The allowed-set is the same either way.
@@ -595,7 +595,7 @@ is a `testImplementation`. A suite that drives the application uses its HTTP and
 
 ### 5.12 `tests/browser-tests`
 
-**Dependencies (internal):** `:modules:app` (full app context, same allowance as §5.11) and `:modules:web` (`testImplementation`, #721: `SiteShotsRailOrderTest` reads `AppNav.ITEMS`; `app` carries `web` as `implementation`, so the edge is declared, not leaked), and `:modules:js-rendered` (`testImplementation`, #987: the page's chart-engine files are compared with `JsRenderedEngineFiles`' bytes, and the module's `jsRenderedTestData` configuration supplies Node's emitted inputs and results that the page's own draw must equal; test scope only). Since #991 the test configuration `lookReference` takes the module's `jsRenderedReference` directory (§5.24, the look reference page), which `LookReferencePageBrowserTest` serves to its own browser by request interception; the edge is the same declared one.
+**Dependencies (internal):** `:modules:app` (full app context, same allowance as §5.11) and `:modules:web` (`testImplementation`, #721: `SiteShotsRailOrderTest` reads `AppNav.ITEMS`; `app` carries `web` as `implementation`, so the edge is declared, not leaked), `:modules:js-rendered` (`testImplementation`, #987: the page's chart-engine files are compared with `JsRenderedEngineFiles`' bytes, and the module's `jsRenderedTestData` configuration supplies Node's emitted inputs and results that the page's own draw must equal; test scope only), and `:modules:promotion-test-family` (`testImplementation`, #1291 Gate 2: test-only rank-7 promotion extension fixture discovered on test classpaths via `ServiceLoader`). Since #991 the test configuration `lookReference` takes the module's `jsRenderedReference` directory (§5.24, the look reference page), which `LookReferencePageBrowserTest` serves to its own browser by request interception; the edge is the same declared one.
 
 **Dependencies (external):**
 - `com.microsoft.playwright:playwright` — pinned in the catalog; the pin covers the
@@ -961,7 +961,7 @@ The integration suite compares the running System application and source invento
 ### 5.27 `promotion-test-family`
 
 **Dependencies (internal):** `dependency-contract` only. TEST-ONLY (`testOnlyModules` in root `build.gradle.kts`):
-consumers (`web`, `tests/integration-tests`) declare it exclusively with `testImplementation`, never on a production
+consumers (`web`, `tests/integration-tests`, `tests/browser-tests`) declare it exclusively with `testImplementation`, never on a production
 configuration. No Flyway migration, Spring bean, JDBC type, or production classpath entry exists for this module.
 
 **Purpose.** Supplies a synthetic rank-7 composite-key `PromotableFamily` fixture exposed via
