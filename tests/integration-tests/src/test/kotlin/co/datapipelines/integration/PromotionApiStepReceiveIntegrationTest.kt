@@ -296,6 +296,30 @@ class PromotionApiStepReceiveIntegrationTest {
         }
     }
 
+    @Test
+    @Order(6)
+    fun `a step whose sender asked for no staging - the receiver stages a new route and a changed pin, not a description`() {
+        val created = "/rcvs/v1/created"
+        val served = "/rcvs/v1/served"
+        seedEligibleRoute(served, "GET", 1)
+
+        fun visibilityOf(entry: ObjectNode): List<Pair<Int, String>> {
+            val (status, answer) = push(apiStep(entry, stageRequired = false))
+            withClue("$answer") { status shouldBe 200 }
+            return visibilities(answer["data"]["objects"].single())
+        }
+
+        withClue("a new route") { visibilityOf(api(created, "GET", 1)) shouldBe listOf(1 to "staged") }
+        withClue("no live route for it") { routeCount(created, "GET") shouldBe 0 }
+        withClue("only the description differs from what is served") {
+            visibilityOf(api(served, "GET", 2, description = "another text")) shouldBe listOf(2 to "eligible")
+        }
+        withClue("another pipeline version") { visibilityOf(api(served, "GET", 3, pipelineVersion = 2)) shouldBe listOf(3 to "staged") }
+        withClue("what is served is the owner's to move") { routeRow(served, "GET").getValue("current_version") shouldBe "1" }
+        storedVersions(served, "GET").map { it.first } shouldBe listOf(1, 2)
+        stagedVersions(served, "GET").map { it.first } shouldBe listOf(3)
+    }
+
     // ---- R7.3 / O11, R8 (a), R8 (c) ----------------------------------------------------------------------------
 
     @Test

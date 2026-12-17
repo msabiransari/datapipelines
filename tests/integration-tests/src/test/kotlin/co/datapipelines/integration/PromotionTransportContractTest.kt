@@ -1269,6 +1269,7 @@ class PromotionTransportContractTest {
                 .newBuilder(URI.create("http://127.0.0.1:$portUat/api/v1/promotion/push"))
                 .header("Content-Type", "application/json")
                 .header("DP-Promotion-Key", SERVER_KEY)
+                .timeout(ANSWER_WAIT)
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build()
         return HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
@@ -1638,6 +1639,9 @@ class PromotionTransportContractTest {
 
         /** The short sender's one wait for an answer: long enough for a real push here, short enough to spend whole. */
         private val CLIENT_WAIT: Duration = Duration.ofSeconds(4)
+
+        /** A push sent by hand fails its test, rather than hang it, once the receiver has been silent this long. */
+        private val ANSWER_WAIT: Duration = Duration.ofSeconds(60)
         private val WAIT_CEILING: Duration = Duration.ofSeconds(30)
         private const val POLL_MILLIS = 20L
 

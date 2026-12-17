@@ -121,8 +121,9 @@ class PromotionExposureWalkTest {
     @Test
     fun `an object two consumers reach at two versions is followed through both`() {
         val rig = rig()
-        val leaf = rig.releasePipeline("stored/leaf", 1, rig.target)
-        rig.releasePipeline("stored/shared", 2, rig.target) { version -> ("stored/leaf" to 1).takeIf { version == 2 } }
+        // Each version has its own child, so whichever the walk meets first, dropping the other loses one.
+        val children = (1..2).map { rig.releasePipeline("stored/leaf_$it", 1, rig.target) }
+        rig.releasePipeline("stored/shared", 2, rig.target) { version -> "stored/leaf_$version" to 1 }
         rig.releasePipeline("stored/first", 1, rig.target) { "stored/shared" to 1 }
         rig.releasePipeline("stored/second", 1, rig.target) { "stored/shared" to 2 }
         rig.schedule("stored/a", "stored/first", 1)
@@ -132,8 +133,10 @@ class PromotionExposureWalkTest {
             PromotionExposureWalk(null, rig.schedules(), PromotionExposureWalk.Bound())
                 .exposedObjects(rig.target, rig.registry, FamilyKey.PIPELINE)
 
-        exposed shouldHaveSize 4
-        (FamilyKey.PIPELINE to PromotionIdentities.logicalKeyOf(FamilyKey.PIPELINE, leaf.toString()) in exposed) shouldBe true
+        exposed shouldHaveSize 5
+        children.forEach { child ->
+            (FamilyKey.PIPELINE to PromotionIdentities.logicalKeyOf(FamilyKey.PIPELINE, child.toString()) in exposed) shouldBe true
+        }
     }
 
     @Test
