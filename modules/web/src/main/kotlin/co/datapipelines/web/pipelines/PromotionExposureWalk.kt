@@ -33,13 +33,16 @@ class PromotionExposureWalk(
     private val scheduleConsumers: ScheduleConsumers?,
     private val bound: Bound,
 ) {
-    /** The walk's one budget, `datapipelines.release.dependencies.metadata-timeout-seconds`, and how a statement obeys it. */
+    /**
+     * The walk's one budget, `datapipelines.release.dependencies.metadata-timeout-seconds`, and the ceiling its statements
+     * obey. Neither has a default: a walk under the workspace lock is never unbounded by omission.
+     */
     class Bound(
-        val budget: Duration? = null,
+        val budget: Duration,
+        val ceiling: StatementCeiling,
         val clock: Clock = Clock.systemUTC(),
-        val ceiling: StatementCeiling = StatementCeiling.NONE,
     ) {
-        fun start(): Deadline = budget?.let { Deadline.after(it, clock) } ?: Deadline.none()
+        fun start(): Deadline = Deadline.after(budget, clock)
     }
 
     private data class Release(

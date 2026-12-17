@@ -71,7 +71,7 @@ class PromotionConfiguration {
         PromotionExposureClassifier(
             dashboardKeyBindings,
             scheduleConsumers,
-            PromotionExposureWalk.Bound(Duration.ofSeconds(releaseDependencies.metadataTimeoutSeconds.toLong()), ceiling = ceiling),
+            PromotionExposureWalk.Bound(Duration.ofSeconds(releaseDependencies.metadataTimeoutSeconds.toLong()), ceiling),
         )
 
     @Bean

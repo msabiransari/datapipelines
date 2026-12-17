@@ -93,6 +93,7 @@ class PromotionReceiveSetsOrderTest {
             // Run the callback directly; the ORDER is what this suite pins.
             TransactionTemplate(NoopTransactionManager(calls)),
             authoringEnabled = false,
+            exposureClassifier = receiverExposure(),
         )
 
     @Test

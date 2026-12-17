@@ -111,6 +111,7 @@ class PromotionReceiveLakeWarningsTest {
             authoringEnabled = false,
             lakeCheck = LakePromotionCheck(index, RegisteredLakeTableAvailability(LakeTableCatalog { lakeRegistry[it].orEmpty() })),
             stagedVersionRepository = stagedVersions,
+            exposureClassifier = receiverExposure(),
             stagedLakeScan =
                 PromotionStagedLakeScan { _, _, landed, _ ->
                     landed.version shouldBe landedVersion

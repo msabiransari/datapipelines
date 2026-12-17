@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.web.pipelines.GenericPromotionStep
 import co.datapipelines.web.pipelines.PromotableView
+import co.datapipelines.web.pipelines.PromotionExposureClassifier
 import co.datapipelines.web.pipelines.PromotionIdentities
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionPlan
@@ -72,6 +73,7 @@ internal class ExtensionPromotionEngine(
             authoringEnabled = false,
             guard = context.getBean(ReleaseMutationGuard::class.java),
             lakeCheck = context.getBean(LakePromotionCheck::class.java),
+            exposureClassifier = context.getBean(PromotionExposureClassifier::class.java),
         )
 
     fun view(): PromotableView = PromotableView.of(storedReleases.projection(source), stored(), registry)

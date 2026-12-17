@@ -133,7 +133,7 @@ internal class PromotionEngineRig(
             guard = JdbcReleaseMutationGuard(JdbcTemplate(dataSource), GUARD_WAIT_SECONDS),
             receiveRepository = exposure?.let { PromotionReceiveRepository(jdbc) },
             stagedVersionRepository = exposure?.let { PromotionStagedVersionRepository(jdbc) },
-            exposureClassifier = exposure?.invoke(this) ?: PromotionExposureClassifier(),
+            exposureClassifier = exposure?.invoke(this) ?: receiverExposure(),
         )
 
     val peer =

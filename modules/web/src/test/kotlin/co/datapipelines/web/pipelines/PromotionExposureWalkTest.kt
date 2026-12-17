@@ -2,6 +2,7 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.dependencies.SchedulePipelineConsumers
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableExtensionTestSpi
 import co.datapipelines.typesystem.DatapipelinesException
@@ -40,7 +41,7 @@ class PromotionExposureWalkTest {
         PromotionEngineRig(ServiceLoader.load(PromotableExtensionTestSpi::class.java).first(), statements) { rig ->
             PromotionExposureClassifier(
                 scheduleConsumers = rig.schedules(),
-                walkBound = PromotionExposureWalk.Bound(BUDGET, clock, rig.ceiling),
+                walkBound = PromotionExposureWalk.Bound(BUDGET, rig.ceiling, clock),
             )
         }
 
@@ -129,7 +130,7 @@ class PromotionExposureWalkTest {
         rig.schedule("stored/b", "stored/second", 1)
 
         val exposed =
-            PromotionExposureWalk(null, rig.schedules(), PromotionExposureWalk.Bound())
+            PromotionExposureWalk(null, rig.schedules(), PromotionExposureWalk.Bound(BUDGET, StatementCeiling.NONE))
                 .exposedObjects(rig.target, rig.registry, FamilyKey.PIPELINE)
 
         exposed shouldHaveSize 5
