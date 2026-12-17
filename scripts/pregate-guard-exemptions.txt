@@ -133,6 +133,11 @@ waived-for-cost co.datapipelines.application.endpoints.PublishedMutationReservat
 waived-for-cost co.datapipelines.application.endpoints.RetirePreRep5RowsMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.lake.LakeReferenceIndexRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.mcp.McpToolLearningsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.promotion.JdbcStagedVersionReservationIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.promotion.PromotionReceiveRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.promotion.PromotionSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.promotion.PromotionStagedVersionRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.promotion.PromotionStagingApplicationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.templates.TemplateImplementsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.visualization.PipelineReleaseFactsReaderRecordIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ApiKeyIssuanceTransactionIntegrationTest  starts a container or context: AnnotationConfigApplicationContext, PostgreSQLContainer
@@ -333,6 +338,8 @@ waived-for-cost co.datapipelines.visualization.DashboardRefreshRepositoryIntegra
 waived-for-cost co.datapipelines.visualization.DashboardServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.PinnedByBatchedStatementsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.RestoreDependenciesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.StagedVersionReservationLifecycleTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.StagingValidationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.TestSessionServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.VisualizationOverviewCatalogIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.VisualizationReleaseEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
