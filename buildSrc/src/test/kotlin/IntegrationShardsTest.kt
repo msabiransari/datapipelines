@@ -340,6 +340,105 @@ class IntegrationShardsTest {
         }
     }
 
+    @Test
+    fun `block-commented and inline-annotated shared-base declarations keep group-map rows and co-locate in partition`() {
+        val base = "SharedOneProviderOidcE2eBase"
+        write("co/x/$base.kt", "package co.x\n\nabstract class $base\n")
+        write("co/x/Marker.kt", "package co.x\n\ninterface Marker\n")
+        write(
+            "co/x/CommentedTest.kt",
+            "package co.x\n\n/* shares the same context */class CommentedTest : $base() { @Test fun runs() {} }\n",
+        )
+        write(
+            "co/x/MemberTest.kt",
+            "package co.x\n\n@DirtiesContext class MemberTest<T : (Int) -> String> : Marker, $base() { @Test fun runs() {} }\n",
+        )
+        write("co/x/PlainATest.kt", "package co.x\n\nclass PlainATest { @Test fun runs() {} }\n")
+        write("co/x/PlainBTest.kt", "package co.x\n\nclass PlainBTest { @Test fun runs() {} }\n")
+
+        assertEquals(
+            mapOf(
+                "co.x.CommentedTest" to BalancedTestForks.GroupMember(base, false),
+                "co.x.MemberTest" to BalancedTestForks.GroupMember(base, true),
+                "co.x.PlainATest" to BalancedTestForks.GroupMember(null, false),
+                "co.x.PlainBTest" to BalancedTestForks.GroupMember(null, false),
+            ),
+            BalancedTestForks.extractGroups(root),
+        )
+        for (shardCount in listOf(3, 2)) {
+            val shards = IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = shardCount)
+            assertEquals(listOf("co.x.CommentedTest", "co.x.MemberTest"), shards[0], "shardCount=$shardCount")
+        }
+
+        val alias = "import org.springframework.test.annotation.DirtiesContext as Dirty\n"
+        val headers =
+            listOf(
+                "class MemberTest\n@DirtiesContext constructor(val f: () -> Unit = {}) : $base()" to false,
+                "class MemberTest : Marker by object : Marker { }, $base() { @Dirty fun runs() {} }" to true,
+                "class MemberTest<T> : Marker by shared, $base() where T : Any { @Dirty fun runs() {} }" to true,
+                "class MemberTest : $base { constructor() : super() }" to false,
+                "class MemberTest : $base()\n@Dirty private class Helper" to false,
+                "object Fixture { @Dirty class MemberTest }\nclass MemberTest : $base()" to false,
+            )
+        for ((header, isDirty) in headers) {
+            write("co/x/MemberTest.kt", "/* header */package co.x\n\n$alias\n$header\n")
+            assertEquals(BalancedTestForks.GroupMember(base, isDirty), BalancedTestForks.extractGroups(root)["co.x.MemberTest"], header)
+        }
+
+        write("co/x/AbstractOnlyTest.kt", "package co.x\n\nabstract class AbstractOnlyTest\n")
+        val error = assertThrows<GradleException> { IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = 3) }
+        assertTrue(
+            error.message.orEmpty().contains("co.x.AbstractOnlyTest has no source-derived group-map row"),
+            error.message,
+        )
+    }
+
+    @Test
+    fun `nested non-inner test class inside object or interface is refused by name even when matching top-level filename`() {
+        val raw = "\"\"\""
+        val visible = "class VisibleTest {\n    @Test fun visible() {}\n}\n"
+        val nested = "class VisibleTest {\n        @Test fun nested() {}\n    }"
+        write("co/x/Helper.kt", "package co.x\n\nclass Helper {\n    val fixture = $raw\${$raw@Test$raw}$raw\n}\n")
+        val refused =
+            listOf(
+                "$visible\nobject Fixture {\n    $nested\n}\n" to "concrete class Fixture.VisibleTest",
+                "$visible\ninterface IFixture {\n    $nested\n}\n" to "concrete class IFixture.VisibleTest",
+                "object Fixture {\n    $nested\n}\n\n$visible" to "concrete class Fixture.VisibleTest",
+                "class VisibleTest {\n    @Test fun visible() {}\n\n    companion object {\n        $nested\n    }\n}\n" to
+                    "concrete class VisibleTest.Companion.VisibleTest",
+                "$visible\nobject Fixture {\n    class BodylessVisibleTest\n}\n" to "nested class Fixture.BodylessVisibleTest",
+                "$visible\nobject Fixture {\n    @Test fun objectTest() {}\n}\n" to "concrete object Fixture",
+                "class VisibleTest : Marker by object : Marker { } {\n    @Test fun visible() {}\n\n    $nested\n}\n" to
+                    "concrete class VisibleTest.VisibleTest",
+                "$visible\nfun build() {\n    $nested\n}\n" to "concrete class <local>.VisibleTest",
+                "$visible\n/* stray */class ElsewhereTest : Base()\n" to "class ElsewhereTest is not in a file of its own name",
+            )
+        for ((body, expected) in refused) {
+            write("co/x/VisibleTest.kt", "package co.x\n\n$body")
+            val findings = BalancedTestForks.unscannableSources(root)
+            assertEquals(1, findings.size, "$expected: $findings")
+            assertTrue(findings.single().startsWith("co/x/VisibleTest.kt: $expected"), "$expected: $findings")
+            assertEquals(findings, IntegrationShards.unshardableSources(root))
+            val error = assertThrows<GradleException> { IntegrationShards.verifyPartition(root, minClasses = 1, shardCount = 1) }
+            assertTrue(error.message.orEmpty().contains(findings.single()), error.message)
+        }
+
+        val accepted =
+            listOf(
+                "$visible\nobject Fixture {\n    const val X = 1\n}\n",
+                "class VisibleTest : Marker by object : Marker { } {\n    @Test fun visible() {}\n\n    inner class Deep {\n" +
+                    "        @Test fun deep() {}\n    }\n\n    sealed class Contract {\n        @Test fun inherited() {}\n    }\n\n" +
+                    "    companion object\n\n    private val x = 1\n}\n",
+            )
+        for (body in accepted) {
+            write("co/x/VisibleTest.kt", "package co.x\n\n$body")
+            assertEquals(emptyList<String>(), BalancedTestForks.unscannableSources(root))
+            assertEquals(emptyList<String>(), IntegrationShards.unshardableSources(root))
+            val shards = IntegrationShards.verifyPartition(root, minClasses = 1, shardCount = 1)
+            assertEquals(listOf(listOf("co.x.VisibleTest")), shards)
+        }
+    }
+
     private fun assertStrayClassRefused(className: String) {
         val finding = "co/x/$className.kt: concrete class $className declares JUnit tests outside a *Test.kt file"
         assertEquals(listOf(finding), IntegrationShards.unshardableSources(root))
