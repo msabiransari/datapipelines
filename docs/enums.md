@@ -1443,6 +1443,30 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 ---
 
+## 64. Business Metadata Enumerations (#1292)
+
+**Source:** [Metadata DB §4B](metadata-db.md#4b-optional-business-schema-business_auth-1292); Kotlin enums live in `modules/authorization` (`BusinessContracts.kt`), matched by `V1__business_metadata.sql` CHECK constraints.
+
+| Enum | Wire values | Meaning |
+|---|---|---|
+| `BusinessServiceState` | `ENABLED`, `DISABLED` | Optional `business_auth.installation.service_state` lifecycle state |
+| `BusinessPrincipalKind` | `human`, `service` | Business principal category (`service` requires a human `owner_principal_id`) |
+| `BusinessPrincipalStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business principal (`REVOKED` is terminal) |
+| `BusinessIdentityLinkStatus` | `PENDING`, `ACTIVE`, `REVOKED`, `QUARANTINED` | Lifecycle status of an `(issuer, subject)` link (`REVOKED` is a terminal tombstone; `QUARANTINED` holds pending links across restore/re-enable) |
+| `BusinessMembershipStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a tenant membership |
+| `BusinessClientKind` | `browser`, `native`, `confidential` | Registered Business OAuth/OIDC client category (`service_mappings` requires `confidential`) |
+| `BusinessClientAdmissionStatus` | `ACTIVE`, `REVOKED` | Per-client principal audience admission status |
+| `BusinessScopeKind` | `tenant`, `business` | Authorization scope of a Business grant or command |
+| `BusinessRoleNamespace` | `standard`, `custom` | Role namespace distinguishing P02-portable standard roles from deployment-local custom roles |
+| `BusinessDefinitionKind` | `permission`, `standard_role`, `policy` | Portable Business definition family kind |
+| `BusinessDefinitionStatus` | `DRAFT`, `RELEASED`, `DISCARDED` | Immutable version lifecycle status for portable and custom role definitions |
+| `BusinessAssignmentStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business role assignment |
+| `BusinessCustomRoleStatus` | `ACTIVE`, `DISABLED`, `RETIRED` | Lifecycle status of a local custom role |
+| `BusinessSessionState` | `ACTIVE`, `PENDING_TRANSITION`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row |
+| `BusinessTenantStatus` | `ACTIVE`, `DISABLED` | Lifecycle status of a Business tenant (built-in default tenant cannot be disabled) |
+
+---
+
 ## Appendix A: Change Log
 
 | Date | Version | Author | Change |

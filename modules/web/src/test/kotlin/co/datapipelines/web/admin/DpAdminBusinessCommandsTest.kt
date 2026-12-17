@@ -2,6 +2,10 @@ package co.datapipelines.web.admin
 
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
+import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.MetadataTargetPolicy
+import co.datapipelines.datasources.MetadataTargetReason
+import co.datapipelines.typesystem.Dialect
 import co.datapipelines.web.config.BusinessWebConfiguration
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -111,5 +115,33 @@ class DpAdminBusinessCommandsTest {
         runner.withPropertyValues("datapipelines.business.enabled=true").run { ctx ->
             ctx.getBeansOfType(BusinessOperatorFacade::class.java).size shouldBe 1
         }
+    }
+
+    @Test
+    fun `MetadataTargetPolicy refuses datasources targeting business_auth on metadata DB or using metadata logins`() {
+        val policy =
+            MetadataTargetPolicy.of(
+                metadataUrl = "jdbc:postgresql://meta.internal:5432/datapipelines",
+                logins = setOf("dp_runtime", "dp_migrator"),
+            )
+        val bySchema =
+            Datasource(
+                name = "probe_biz_schema",
+                displayName = "Probe Business Schema",
+                dialect = Dialect.POSTGRES,
+                jdbcUrl = "jdbc:postgresql://meta.internal:5432/datapipelines?currentSchema=business_auth",
+                username = "external_user",
+            )
+        policy.refusalFor(bySchema) shouldBe MetadataTargetReason.TARGET
+
+        val byLogin =
+            Datasource(
+                name = "probe_biz_login",
+                displayName = "Probe Business Login",
+                dialect = Dialect.POSTGRES,
+                jdbcUrl = "jdbc:postgresql://other.internal:5432/other_db?currentSchema=business_auth",
+                username = "dp_runtime",
+            )
+        policy.refusalFor(byLogin) shouldBe MetadataTargetReason.LOGIN
     }
 }

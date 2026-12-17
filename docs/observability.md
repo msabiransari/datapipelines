@@ -876,6 +876,8 @@ The audit log captures **who did what when** for compliance / forensic purposes.
 
 **What the audit log records, and what it does not (#164).** It records authentication, administration, lifecycle verbs and MCP tool calls (`mcp.tool.called`, and `mcp.tool.write` for the mutating ones). REST reads — `GET` on `/api/v1/*` and on published endpoints — produce NO audit row, by design: an MCP key is refused on every REST route (`endpoint.key_kind_refused`, [Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)), so an agent's reads travel over MCP, where every tool call is a row. "What did the agent see" is answered by the `mcp.tool.called` rows, not by REST. The one write an agent performs over REST, the visualization test screenshot upload (credentialed by the single-use `DP-Upload-Token`, never a key), is audited as `visualization.test.screenshot_uploaded` ([Auth §10.1](auth.md#101-events)), with the run's starter as the actor.
 
+**Optional Business metadata audit log (`business_auth.audit_events`, #1292).** When `datapipelines.business.enabled=true`, Business lifecycle, setup/recovery, fence-closure, and administrative mutations append structured rows to `business_auth.audit_events` inside their metadata transactions (`business.disabled`, `business.reenabled`, `business.bootstrap.issued`, `business.bootstrap.confirmed`, `business.recovery.issued`, `business.recovery.confirmed`, `business.fences.closed`, plus each typed `BusinessAdminCommand.commandKind`). The table is append-only (guarded by `BusinessAuditAppendOnlyTest`), carries `correlation_id`, `before_revision`, `after_revision`, `outcome`, `reason_code`, and `evidence_ref`, and never records raw setup proof tokens or credentials.
+
 ---
 
 ## 8. Error Reporting

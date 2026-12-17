@@ -28,8 +28,8 @@ This spec defines the **complete physical schema** for the app's own metadata Po
 - **String columns** are `TEXT` (Postgres `TEXT` has no length limit; `VARCHAR(n)` is only for enforcing max length, which we don't need for most columns).
 - **Boolean columns** default to `FALSE` unless noted.
 - **Soft deletes** use `is_deleted BOOLEAN DEFAULT FALSE`. Queries filter `WHERE is_deleted = FALSE`.
-- **Schemas.** Every table below is in `public`. `customer_auth` (V70, #1236) is empty: it is the home of the customer sign-in tables later migrations add.
-- **Ownership.** The migration login owns the database and everything in both schemas; the application runs as another login, which may read and write rows and nothing else ([§7.9](#79-the-privilege-split-v70-1236)).
+- **Schemas.** Every System table below is in `public`. `customer_auth` (V70, #1236) stays empty (reserved for customer sign-in tables). Optional `business_auth` (#1292, `db/business-auth/V1__business_metadata.sql`) is created programmatically ONLY when `datapipelines.business.enabled=true`, with its own isolated `business_auth.flyway_schema_history` (public Flyway history is untouched; `business_auth` never FKs to `public.users` or `public.workspace_members`).
+- **Ownership.** The migration login owns the database and everything in `public`, `customer_auth`, and (when present) `business_auth`; the application runs as another login, which may read and write rows and nothing else ([§7.9](#79-the-privilege-split-v70-1236), including `42501` refusal on `SELECT` from `business_auth.flyway_schema_history`).
 - **Encryption** uses `BYTEA` for ciphertext (AES-256-GCM, see [Datasources spec](datasources.md#7-credential-storage)).
 - **Naming**: `snake_case` for all identifiers. Table names are plural (`users`, `pipelines`). Column names are singular (`email`, `created_at`).
 - **Foreign keys** use `ON DELETE CASCADE` for child tables that don't make sense without their parent (e.g., `pipeline_versions` without `pipelines`). Use `ON DELETE RESTRICT` (default) for reference columns (e.g., `owner_id` in `pipelines` — don't delete a user who owns pipelines).
@@ -3124,6 +3124,16 @@ CREATE INDEX idx_promotion_staged_operation
     ON public.promotion_staged_version (workspace_id, source_operation_id, source_step_id);
 ```
 
+### 4B. Optional Business schema (`business_auth`, #1292)
+
+Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
+
+- **Portable definitions (P02-staged):** `business_auth.permissions`, `business_auth.permission_versions`, `business_auth.role_codes` (shared code reservation across standard and custom roles including retired names), `business_auth.standard_roles`, `business_auth.standard_role_versions`, `business_auth.policies`, `business_auth.policy_versions`, `business_auth.role_permissions`, `business_auth.policy_permissions`.
+- **Local installation, selection, custom roles, generations, and bindings:** `business_auth.tenants` (with partial unique default tenant `00000000-0000-4000-8000-00000000b001`), `business_auth.installation` (singleton `singleton_key = 1`, `restore_epoch`, `authorization_revision`, `multi_tenant_enabled`, `setup_completed`, `service_state`), `business_auth.active_manifest` (composite FK to released versions), `business_auth.custom_roles`, `business_auth.custom_role_versions`, `business_auth.custom_role_permissions`, `business_auth.role_generations` (separate `per_role_generation` and `eviction_generation` for R10), `business_auth.datasource_bindings`.
+- **Local identities and grants:** `business_auth.principals` (human and human-owned service principals via composite FK), `business_auth.identity_links` (unique `(issuer, subject)`), `business_auth.memberships`, `business_auth.clients`, `business_auth.client_admissions`, `business_auth.service_mappings` (confidential client to service principal), `business_auth.assignments` (`NULLS NOT DISTINCT` active start index and explicit `custom_role_version` pin), `business_auth.sessions`.
+- **Local decisions, setup proofs, receipts, and append-only audit:** `business_auth.approvals` (distinct initiator/approver, digest and revision pins), `business_auth.setup_proofs` (SHA-256 digest only, never plaintext), `business_auth.command_receipts` (idempotency and pending F02 transition links), `business_auth.audit_events` (append-only).
+- **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3472,6 +3482,42 @@ table and the test's expected-table list in the same commit.
 | `write_recovery_work` | environment-local | WriteRecovery | — | — | Per-deployment recovery queue and leases for admitted decisions (#1286); runtime state, never promoted |
 | `write_restore_holds` | environment-local | WriteRecovery | — | — | Per-deployment holds and `hold_epoch` on restored writer datasources (#1286); a fact about this deployment's own databases, never promoted |
 | `write_hold_permits` | environment-local | WriteRecovery | — | — | Per-deployment decision-linked commit-window permits across irreversible writer commits (#1286); runtime quiescence state, never promoted |
+
+### 5A.1 Business schema (`business_auth`, #1292)
+
+All 29 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+
+| Table | Classification | Resource | Version series | Identity | Notes |
+|---|---|---|---|---|---|
+| `business_auth.permissions` | promotable | BusinessPermission | — (follows `business_auth.permission_versions`) | `(id, code)` | Portable permission header; transfer owned by P02 (#1292) |
+| `business_auth.permission_versions` | promotable | BusinessPermission | `business_auth.permission_versions.version` | `(permission_id, version)` | Immutable portable permission versions; deferred portable to P02 (#1292), released by `BusinessDefinitionService` |
+| `business_auth.standard_roles` | promotable | BusinessStandardRole | — (follows `business_auth.standard_role_versions`) | `(id, code)` | Portable standard role header; transfer owned by P02 (#1292) |
+| `business_auth.standard_role_versions` | promotable | BusinessStandardRole | `business_auth.standard_role_versions.version` | `(role_id, version)` | Immutable portable standard role versions; deferred portable to P02 (#1292), released by `BusinessDefinitionService` |
+| `business_auth.role_permissions` | promotable | BusinessStandardRole | — (follows `business_auth.standard_role_versions`) | `(role_id, role_version, permission_id)` | Exact permission version pins for a standard role version; transfer owned by P02 (#1292) |
+| `business_auth.policies` | promotable | BusinessPolicy | — (follows `business_auth.policy_versions`) | `(id, code)` | Portable policy header; transfer owned by P02 (#1292) |
+| `business_auth.policy_versions` | promotable | BusinessPolicy | `business_auth.policy_versions.version` | `(policy_id, version)` | Immutable portable policy versions; deferred portable to P02 (#1292), released by `BusinessDefinitionService` |
+| `business_auth.policy_permissions` | promotable | BusinessPolicy | — (follows `business_auth.policy_versions`) | `(policy_id, policy_version, permission_id)` | Exact permission version pins for a policy version; transfer owned by P02 (#1292) |
+| `business_auth.role_codes` | environment-local | BusinessRoleCode | — | — | Shared local code reservation across standard and custom roles including retired names (#1292); never promoted |
+| `business_auth.tenants` | environment-local | BusinessTenant | — | — | Local tenant directory including built-in default tenant (#1292); never promoted |
+| `business_auth.installation` | environment-local | BusinessInstallation | — | — | Singleton local installation state, `restore_epoch`, `authorization_revision`, and mode (#1292); never promoted |
+| `business_auth.active_manifest` | environment-local | BusinessManifest | — | — | Local active version selection pointers per deployment (#1292); never promoted |
+| `business_auth.custom_roles` | environment-local | BusinessCustomRole | — | — | Local custom role headers (#1292); never promoted |
+| `business_auth.custom_role_versions` | environment-local | BusinessCustomRole | `business_auth.custom_role_versions.version` | `(custom_role_id, version)` | Authored local custom role versions (`LOCAL_ONLY`, #1292): custom roles are local to one deployment and never promoted |
+| `business_auth.custom_role_permissions` | environment-local | BusinessCustomRole | — | — | Permission pins of local custom role versions (#1292); never promoted |
+| `business_auth.role_generations` | derived | BusinessRoleGeneration | — | — | Per-role and eviction cache generation counters for R10 (#1292); local runtime state, never promoted |
+| `business_auth.datasource_bindings` | environment-local | BusinessDatasourceBinding | — | — | Local mapping from logical datasource aliases to environment datasources (#1292); never promoted |
+| `business_auth.principals` | environment-local | BusinessPrincipal | — | — | Local Business human and human-owned service principals (#1292); never promoted |
+| `business_auth.identity_links` | environment-local | BusinessIdentityLink | — | — | Local `(issuer, subject)` links to Business human principals (#1292); never promoted |
+| `business_auth.memberships` | environment-local | BusinessMembership | — | — | Local tenant memberships and validity intervals (#1292); never promoted |
+| `business_auth.clients` | environment-local | BusinessClient | — | — | Local Business OAuth/OIDC client registrations (#1292); never promoted |
+| `business_auth.client_admissions` | environment-local | BusinessClientAdmission | — | — | Local per-client principal audience admissions (#1292); never promoted |
+| `business_auth.service_mappings` | environment-local | BusinessServiceMapping | — | — | Local confidential-client to service-principal bindings (#1292); never promoted |
+| `business_auth.assignments` | environment-local | BusinessAssignment | — | — | Local role assignments, validity intervals, and revocations (#1292); never promoted |
+| `business_auth.sessions` | environment-local | BusinessSession | — | — | Local Business session rows and epoch pins (#1292); never promoted |
+| `business_auth.approvals` | environment-local | BusinessApproval | — | — | Local single-use dual-control approvals (#1292); never promoted |
+| `business_auth.setup_proofs` | environment-local | BusinessSetupProof | — | — | Local SHA-256 digests of one-time bootstrap and recovery proofs (#1292); never promoted |
+| `business_auth.command_receipts` | environment-local | BusinessCommandReceipt | — | — | Local idempotency receipts and pending F02 transition links (#1292); never promoted |
+| `business_auth.audit_events` | environment-local | BusinessAuditEvent | — | — | Local append-only Business administration and lifecycle audit log (#1292); never promoted |
 
 ---
 
@@ -3892,6 +3938,20 @@ DELETE FROM public.flyway_schema_history WHERE version = '76';
 ```
 
 5. **Apply every later revocation again before anything opens.** A checkpoint holds each authority as it was when the checkpoint was taken, so an API key or membership revoked after it works again on the restored copy. List what was revoked since the checkpoint from the database being replaced, while it can still be read, revoke the same rows on the restored one, and only then start the older binary.
+
+### 7.15 Rolling back optional Business V1 (`business_auth`, #1292)
+
+No down migration is shipped. `business_auth` lives in its own schema and history table (`business_auth.flyway_schema_history`), leaving `public` and `customer_auth` untouched.
+
+1. **Drain Business work before disabling:** ensure zero unsettled Business rows remain in `public.write_admissions` (`state = 'admitted'`), `public.write_transitions` (`state = 'pending'`), or `business_auth.command_receipts` (`state = 'PENDING'`).
+2. **Disable without data loss:** set `DATAPIPELINES_BUSINESS_ENABLED=false` and restart. Startup refuses if unsettled Business work remains; when drained, `MetadataLoginGuard` marks `business_auth.installation.service_state = 'DISABLED'`, preserves all rows and history inert, and loads zero Business beans.
+3. **If restoring a checkpoint or removing `business_auth` on an isolated copy:** never resurrect revoked `identity_links` or `assignments`. On a restored checkpoint, run `RestoreQuarantine` (or re-enable startup, which rotates `restore_epoch`, bumps `authorization_revision`, revokes all active sessions, and quarantines pending links) and replay every later revocation tombstone before admitting traffic. Removing `business_auth` entirely on an isolated rehearsal copy requires only:
+
+```sql
+DROP SCHEMA business_auth CASCADE;
+```
+
+Public Flyway history (`public.flyway_schema_history`) and `customer_auth` require no edits.
 
 ---
 
