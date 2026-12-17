@@ -549,11 +549,20 @@ class PromotionChainE2eTest {
         val error = mapper.readTree(push.answer).path("error")
         push.status shouldBe 409
         error.path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
-        error.path("details").path("unavailable").single().path("table").asText() shouldBe "events"
+        error
+            .path("details")
+            .path("unavailable")
+            .single()
+            .path("table")
+            .asText() shouldBe "events"
         val operation = UUID.fromString(request.path("operation_id").asText())
         val step = request.path("step_id").asInt()
         val committedDependency = relayToProd.pushes(mark).first()
-        mapper.readTree(committedDependency.answer).path("data").path("step_id").asInt() shouldBe step - 1
+        mapper
+            .readTree(committedDependency.answer)
+            .path("data")
+            .path("step_id")
+            .asInt() shouldBe step - 1
         prodJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operation'") shouldBe step.toString()
         prodJdbc.scalar("SELECT count(*) FROM promotion_receipt WHERE operation_id = '$operation' AND step_id = $step") shouldBe "0"
         prodJdbc.scalar("SELECT count(*) ${lakeStepAudit(request)}") shouldBe "0"
@@ -601,8 +610,14 @@ class PromotionChainE2eTest {
         path: String,
         json: String,
     ) {
-        given().port(port).asSession(fixtures.session()).contentType(ContentType.JSON).body(json)
-            .post(path).then().statusCode(201)
+        given()
+            .port(port)
+            .asSession(fixtures.session())
+            .contentType(ContentType.JSON)
+            .body(json)
+            .post(path)
+            .then()
+            .statusCode(201)
     }
 
     private fun pressLakeRoute(
@@ -612,7 +627,12 @@ class PromotionChainE2eTest {
     ) {
         val identity = LogicalObjectKey.of(route, "GET").encode()
         val response =
-            given().port(port).asSession(fixtures.session()).redirects().follow(false).contentType(ContentType.URLENC)
+            given()
+                .port(port)
+                .asSession(fixtures.session())
+                .redirects()
+                .follow(false)
+                .contentType(ContentType.URLENC)
                 .formParam("selection", "api_endpoint|$identity")
                 .formParam("submission_id", UUID.randomUUID().toString())
                 .post("/promotion/promote")

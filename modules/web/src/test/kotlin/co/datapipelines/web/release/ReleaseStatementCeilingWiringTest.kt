@@ -186,7 +186,11 @@ class ReleaseStatementCeilingWiringTest {
         )
     }
 
-    private fun assertUsesTemplate(reader: Any, ceiling: PostgresStatementCeiling, expected: NamedParameterJdbcTemplate) {
+    private fun assertUsesTemplate(
+        reader: Any,
+        ceiling: PostgresStatementCeiling,
+        expected: NamedParameterJdbcTemplate,
+    ) {
         val templates = templatesReachable(reader, ceiling)
         templates.shouldNotBeEmpty()
         templates.forEach { it shouldBeSameInstanceAs expected }

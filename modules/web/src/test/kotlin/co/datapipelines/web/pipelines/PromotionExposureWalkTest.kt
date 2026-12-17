@@ -1,9 +1,9 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
+import co.datapipelines.application.dependencies.PostgresStatementCeiling
 import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.dependencies.SchedulePipelineConsumers
-import co.datapipelines.application.dependencies.PostgresStatementCeiling
 import co.datapipelines.application.dependencies.StatementCancelled
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.promotion.PromotionPayloadJson
@@ -263,11 +263,16 @@ class PromotionExposureWalkTest {
         repo.findReceive(rig.target, operation)?.nextExpectedStep shouldBe 1
 
         slow = false
-        rig.receiver.applyPush(step, rig.peer).path("counts").path("added").asInt() shouldBe 1
+        rig.receiver
+            .applyPush(step, rig.peer)
+            .path("counts")
+            .path("added")
+            .asInt() shouldBe 1
         repo.findReceive(rig.target, operation)?.nextExpectedStep shouldBe 2
-        rig.rows() shouldBe before.mapValues { (table, rows) ->
-            if (table in setOf("promotion_staged_version", "promotion_receive")) rows else rows + 1
-        }
+        rig.rows() shouldBe
+            before.mapValues { (table, rows) ->
+                if (table in setOf("promotion_staged_version", "promotion_receive")) rows else rows + 1
+            }
     }
 
     @Test
@@ -342,7 +347,12 @@ class PromotionExposureWalkTest {
         target: DataSource,
         private val now: () -> Instant,
     ) : DelegatingDataSource(target) {
-        data class Execution(val text: String, val connection: Connection, val at: Instant, val value: String?) {
+        data class Execution(
+            val text: String,
+            val connection: Connection,
+            val at: Instant,
+            val value: String?,
+        ) {
             val isBound: Boolean get() = text.startsWith("SELECT set_config('statement_timeout',")
         }
 
@@ -366,8 +376,14 @@ class PromotionExposureWalkTest {
                         sql += text
                         track(result, PreparedStatement::class.java, proxy as Connection, text)
                     }
-                    method.name == "createStatement" && result is Statement -> track(result, Statement::class.java, proxy as Connection)
-                    else -> result
+
+                    method.name == "createStatement" && result is Statement -> {
+                        track(result, Statement::class.java, proxy as Connection)
+                    }
+
+                    else -> {
+                        result
+                    }
                 }
             } as Connection
         }
@@ -390,7 +406,11 @@ class PromotionExposureWalkTest {
             }
         }
 
-        private fun invoke(method: Method, target: Any, args: Array<out Any?>?): Any? =
+        private fun invoke(
+            method: Method,
+            target: Any,
+            args: Array<out Any?>?,
+        ): Any? =
             try {
                 method.invoke(target, *(args ?: emptyArray()))
             } catch (e: InvocationTargetException) {
