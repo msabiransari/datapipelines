@@ -40,8 +40,14 @@ internal class PromotionFaultRelay(
     /** The push whose REQUEST is kept: the sender's exchange ends without an answer, [forwardHeld] sends it later. */
     val holdRequestOnPushNumber = AtomicInteger(0)
 
+    /** Keeps the exchange of a kept request OPEN until [releaseReplies]: the sender waits, and gives up by its own clock. */
+    val keepHeldExchangeOpen = AtomicBoolean(false)
+
     /** The push whose REPLY is kept back until [releaseReplies], after the target answered. */
     val holdReplyOnPushNumber = AtomicInteger(0)
+
+    /** The pushes whose exchange the relay is holding open right now. */
+    val openHolds = AtomicInteger(0)
 
     /** Sends the kept request to the target just BEFORE this push goes on: the original overtakes what follows it. */
     val forwardHeldBeforePushNumber = AtomicInteger(0)
@@ -82,6 +88,7 @@ internal class PromotionFaultRelay(
     fun reset() {
         dropReplyOnPushNumber.set(0)
         holdRequestOnPushNumber.set(0)
+        keepHeldExchangeOpen.set(false)
         holdReplyOnPushNumber.set(0)
         forwardHeldBeforePushNumber.set(0)
         rewriteInventory = null
@@ -155,18 +162,29 @@ internal class PromotionFaultRelay(
         pushes.add(mapper.readTree(bytes))
         if (number == holdRequestOnPushNumber.get()) {
             held.add(request)
+            if (keepHeldExchangeOpen.get()) awaitRelease()
             return exchange.close()
         }
         if (number == forwardHeldBeforePushNumber.get()) forwardHeld()
         val upstream = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
         if (number == dropReplyOnPushNumber.get()) return exchange.close()
         if (number == holdReplyOnPushNumber.get()) {
-            replies.await(HOLD_CEILING.toSeconds(), TimeUnit.SECONDS)
+            awaitRelease()
             // The sender gave up on this exchange; writing to it may fail and proves nothing either way.
             runCatching { reply(exchange, upstream, upstream.body(), stopBeforeLastByte = false) }
             return
         }
         reply(exchange, upstream, upstream.body(), stopBeforeLastByte = false)
+    }
+
+    private fun awaitRelease() {
+        val release = replies
+        openHolds.incrementAndGet()
+        try {
+            release.await(HOLD_CEILING.toSeconds(), TimeUnit.SECONDS)
+        } finally {
+            openHolds.decrementAndGet()
+        }
     }
 
     private fun upstreamRequest(

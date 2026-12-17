@@ -1,12 +1,14 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.web.pipelines.PromotionIdentities
 import co.datapipelines.web.pipelines.PromotionRun
 import co.datapipelines.web.pipelines.PromotionService
+import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWire
 import co.datapipelines.web.ui.PromotionResultView
 import co.datapipelines.web.ui.PromotionRunFlash
@@ -28,7 +30,9 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
@@ -40,9 +44,11 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.security.SecureRandom
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -869,6 +875,221 @@ class PromotionTransportContractTest {
         }
     }
 
+    /** Every receipt uat stores of [operationId], as its exact bytes: a later push must change none of them. */
+    private fun uatReceipts(operationId: String): String =
+        uatJdbc.scalar(
+            "SELECT COALESCE(string_agg(step_id || ':' || encode(receipt_bytes, 'hex'), ' ' ORDER BY step_id), '-') " +
+                "FROM promotion_receipt WHERE operation_id = '$operationId'",
+        )
+
+    /** Runs [block] against a sender whose one wait for an answer is [CLIENT_WAIT], then boots the ordinary sender again. */
+    private fun withShortClientWait(block: () -> Unit) {
+        restartDev(ShortWait)
+        try {
+            block()
+        } finally {
+            relay.releaseReplies()
+            restartDev()
+        }
+    }
+
+    private fun awaitUntil(
+        what: String,
+        done: () -> Boolean,
+    ) {
+        val giveUp = System.nanoTime() + WAIT_CEILING.toNanos()
+        while (!done()) {
+            check(System.nanoTime() < giveUp) { "gave up waiting for: $what" }
+            Thread.sleep(POLL_MILLIS)
+        }
+    }
+
+    /** A released template and pipeline on dev: one selection of two steps, the template first. */
+    private fun twoStepPlanOnDev(name: String): Pair<String, String> {
+        val template = "test/$name.sql"
+        createAndReleaseTemplateOn(portDev, template, "SELECT 301 AS n")
+        createAndReleasePipelineOn(portDev, "test/${name}_pipe", template)
+        return template to "test/${name}_pipe"
+    }
+
+    @Test
+    @Order(30)
+    fun `A6c a proxy that holds the reply past the client's wait leaves the step unknown, and the next press recovers it`() {
+        withShortClientWait {
+            val (template, pipeline) = twoStepPlanOnDev("tx_proxy_timeout")
+            relay.reset()
+            relay.holdReplyOnPushNumber.set(2)
+
+            val started = System.nanoTime()
+            val first = promotePipeline(pipeline)
+            val waited = Duration.ofNanos(System.nanoTime() - started)
+            assertSoftly {
+                withClue("the sender gave up by its own clock, while the proxy still held the answer") {
+                    relay.openHolds.get() shouldBe 1
+                    (waited >= CLIENT_WAIT) shouldBe true
+                }
+                first.state shouldBe PromotionRun.STATE_UNKNOWN
+                first.applied.map { it.step.family } shouldBe listOf(FamilyKey.TEMPLATE)
+                sendRow(first.runId) shouldBe "unknown|2|send"
+                receiveRow(first.runId) shouldBe "3|-"
+            }
+            val receipts = uatReceipts(first.runId)
+            val rows = uatRows()
+
+            relay.releaseReplies()
+            awaitUntil("the proxy to let go of the late answer") { relay.openHolds.get() == 0 }
+            withClue("an answer that arrives after the sender gave up changes nothing") {
+                sendRow(first.runId) shouldBe "unknown|2|send"
+            }
+
+            val completed = resume(first.runId)
+            assertSoftly {
+                completed.state shouldBe PromotionRun.STATE_COMPLETED
+                renderedTotals(completed) shouldBe "2 release(s) added, 0 unchanged across 2 step(s)."
+                withClue("recovered by its receipt: nothing was sent again") { relay.pushCount.get() shouldBe 2 }
+                uatReceipts(first.runId) shouldBe receipts
+                uatRows() shouldBe rows
+                uatEffects(first.runId, template) shouldBe "audits=2 receipts=2 releases=1"
+            }
+        }
+    }
+
+    @Test
+    @Order(31)
+    fun `A6c a first push delayed until the sender moved on lands as a replay, with one effect and the receipts unchanged`() {
+        withShortClientWait {
+            val (template, pipeline) = twoStepPlanOnDev("tx_delayed_first")
+            relay.reset()
+            relay.holdRequestOnPushNumber.set(1)
+            relay.keepHeldExchangeOpen.set(true)
+
+            val first = promotePipeline(pipeline)
+            assertSoftly {
+                first.state shouldBe PromotionRun.STATE_UNKNOWN
+                first.applied.size shouldBe 0
+                relay.openHolds.get() shouldBe 1
+                sendRow(first.runId) shouldBe "unknown|1|send"
+                uatEffects(first.runId, template) shouldBe "audits=0 receipts=0 releases=0"
+            }
+
+            val completed = resume(first.runId)
+            val receipts = uatReceipts(first.runId)
+            val rows = uatRows()
+            val (lateStatus, lateBody) = relay.forwardHeld()
+            assertSoftly {
+                completed.state shouldBe PromotionRun.STATE_COMPLETED
+                relay.dataPushes.map { it["step_id"].asInt() } shouldBe listOf(1, 1, 2)
+                withClue("the delayed original replays the stored receipt: $lateBody") {
+                    lateStatus shouldBe 200
+                    lateBody["data"]["step_id"].asInt() shouldBe 1
+                    lateBody["data"] shouldBe inventoryLookupOnUat(first.runId, 1)["data"]["receipt"]
+                }
+                uatReceipts(first.runId) shouldBe receipts
+                uatRows() shouldBe rows
+                receiveRow(first.runId) shouldBe "3|-"
+                uatEffects(first.runId, template) shouldBe "audits=2 receipts=2 releases=1"
+                sendRow(first.runId) shouldBe "complete|-|-"
+            }
+        }
+    }
+
+    /** A plan of two template steps on uat whose first has landed, with the settlement request of its second. */
+    private inner class ContendedStep(
+        name: String,
+    ) {
+        val operationId = UUID.randomUUID().toString()
+        val template = "test/${name}_b.sql"
+        private val plan =
+            PromotionEnvelopeV1Helper.signPlan(
+                listOf("test/${name}_a.sql", template).mapIndexed { i, id ->
+                    templatePushStep(id, "SELECT $i AS n", operationId).put("step_id", i + 1)
+                },
+            )
+        val earlier = plan.first()
+        val data = plan.last()
+        val settlement: ObjectNode =
+            PromotionEnvelopeV1Helper
+                .reconcileRequest(WORKSPACE, "dev", operationId, 2, data["plan_sha256"].asText())
+                .put("payload_sha256", data["payload_sha256"].asText())
+        val earlierAnswer: JsonNode = pushRawToUat(earlier).also { it.first shouldBe 200 }.second["data"]
+    }
+
+    /**
+     * Sends [first] then [second] while the workspace row is held: each is seen waiting in `pg_stat_activity`, and the
+     * second queued BEHIND the first, before the row is let go. Answers them in the order they were sent.
+     */
+    private fun contend(
+        first: JsonNode,
+        second: JsonNode,
+    ): List<Pair<Int, JsonNode>> =
+        uatJdbc
+            .holdingWorkspaceRow(WORKSPACE) {
+                val leading = CompletableFuture.supplyAsync { pushRawToUat(first) }
+                awaitUntil("the first request to wait for the workspace row") { uatJdbc.workspaceWaiters().size == 1 }
+                val leader = uatJdbc.workspaceWaiters().single().pid
+                val following = CompletableFuture.supplyAsync { pushRawToUat(second) }
+                awaitUntil("the second request to queue behind the first") {
+                    uatJdbc.workspaceWaiters().any { it.pid != leader && leader in it.blockedBy }
+                }
+                withClue("neither request may have answered while the row was held") {
+                    (leading.isDone || following.isDone) shouldBe false
+                    uatJdbc.workspaceWaiters().size shouldBe 2
+                }
+                listOf(leading, following)
+            }.map { it.get(WAIT_CEILING.toSeconds(), TimeUnit.SECONDS) }
+
+    @Test
+    @Order(32)
+    fun `A6c a settlement queued ahead of its data step stops it, and the earlier receipt stays`() {
+        val step = ContendedStep("tx_contend_settle")
+        val receipts = uatReceipts(step.operationId)
+        val rows = uatRows()
+
+        val (settled, pushed) = contend(step.settlement, step.data)
+
+        assertSoftly {
+            withClue("the settlement: ${settled.second}") {
+                settled.first shouldBe 200
+                settled.second["data"]["result"].asText() shouldBe "stopped"
+            }
+            withClue("the data step behind it: ${pushed.second}") {
+                pushed.first shouldBe 409
+                pushed.second["error"]["code"].asText() shouldBe "pipeline.promotion.target_changed"
+            }
+            receiveRow(step.operationId) shouldBe "2|2"
+            uatReceipts(step.operationId) shouldBe receipts
+            uatRows() shouldBe rows
+            uatEffects(step.operationId, step.template) shouldBe "audits=1 receipts=1 releases=0"
+            pushRawToUat(step.earlier).second["data"] shouldBe step.earlierAnswer
+            withClue("the marker is terminal: the same settlement answers the same") {
+                pushRawToUat(step.settlement).second["data"] shouldBe settled.second["data"]
+            }
+        }
+    }
+
+    @Test
+    @Order(33)
+    fun `A6c a data step queued ahead of its settlement wins, and the settlement answers its receipt`() {
+        val step = ContendedStep("tx_contend_data")
+
+        val (pushed, settled) = contend(step.data, step.settlement)
+
+        assertSoftly {
+            withClue("the data step: ${pushed.second}") { pushed.first shouldBe 200 }
+            withClue("the settlement behind it: ${settled.second}") {
+                settled.first shouldBe 200
+                settled.second["data"] shouldBe pushed.second["data"]
+            }
+            receiveRow(step.operationId) shouldBe "3|-"
+            uatEffects(step.operationId, step.template) shouldBe "audits=2 receipts=2 releases=1"
+            pushRawToUat(step.earlier).second["data"] shouldBe step.earlierAnswer
+            withClue("the receipt is terminal: the same data step replays it") {
+                pushRawToUat(step.data).second["data"] shouldBe pushed.second["data"]
+            }
+            uatEffects(step.operationId, step.template) shouldBe "audits=2 receipts=2 releases=1"
+        }
+    }
+
     private fun assertSettledWithoutResend(
         case: String,
         operationId: String,
@@ -1164,6 +1385,36 @@ class PromotionTransportContractTest {
             .statusCode(200)
     }
 
+    /** One database session that waits for a lock, and the sessions ahead of it. */
+    private data class Waiter(
+        val pid: Int,
+        val blockedBy: List<Int>,
+    )
+
+    /**
+     * Rebuilds the sender's target client with [CLIENT_WAIT] as its one wait for an answer (`PromotionSenderIntegrationTest`'s
+     * `ShortWait`): the wait is a constructor value, not a setting. A context closes the client its factory created, not this
+     * one, so [built] keeps each and [stopPair] closes them.
+     */
+    private object ShortWait : ApplicationContextInitializer<ConfigurableApplicationContext> {
+        val built = CopyOnWriteArrayList<PromotionTargetClient>()
+
+        override fun initialize(context: ConfigurableApplicationContext) {
+            context.beanFactory.addBeanPostProcessor(
+                object : BeanPostProcessor {
+                    override fun postProcessAfterInitialization(
+                        bean: Any,
+                        beanName: String,
+                    ): Any {
+                        if (bean !is PromotionTargetClient) return bean
+                        val properties = context.getBean(PromotionProperties::class.java)
+                        return PromotionTargetClient(properties, requestTimeout = CLIENT_WAIT).also { built += it }
+                    }
+                },
+            )
+        }
+    }
+
     private class Jdbc(
         private val url: String,
         private val user: String,
@@ -1197,6 +1448,24 @@ class PromotionTransportContractTest {
                     block()
                 } finally {
                     conn.rollback()
+                }
+            }
+
+        /** The sessions waiting for a `workspaces` row lock now, read on a connection of its own: never a frozen snapshot. */
+        fun workspaceWaiters(): List<Waiter> =
+            DriverManager.getConnection(url, user, password).use { conn ->
+                conn.createStatement().use { st ->
+                    st
+                        .executeQuery(
+                            "SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity " +
+                                "WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%workspaces%'",
+                        ).use { rs ->
+                            buildList {
+                                while (rs.next()) {
+                                    add(Waiter(rs.getInt(1), (rs.getArray(2).array as Array<*>).map { (it as Number).toInt() }))
+                                }
+                            }
+                        }
                 }
             }
 
@@ -1241,6 +1510,12 @@ class PromotionTransportContractTest {
 
         /** uat's metadata budget: short, so the case that spends it whole ends soon. */
         private const val METADATA_SECONDS = 4
+
+        /** The short sender's one wait for an answer: long enough for a real push here, short enough to spend whole. */
+        private val CLIENT_WAIT: Duration = Duration.ofSeconds(4)
+        private val WAIT_CEILING: Duration = Duration.ofSeconds(30)
+        private const val POLL_MILLIS = 20L
+
         private val UAT_SETTINGS
             get() =
                 arrayOf(
@@ -1299,7 +1574,7 @@ class PromotionTransportContractTest {
             uatJdbc.seedAdmin()
         }
 
-        private fun startDev() {
+        private fun startDev(vararg initializers: ApplicationContextInitializer<ConfigurableApplicationContext>) {
             dev =
                 boot(
                     postgres = postgresDev,
@@ -1312,13 +1587,14 @@ class PromotionTransportContractTest {
                             "--datapipelines.deployment.promotion.target.server-key=$SERVER_KEY",
                             "--datapipelines.deployment.promotion.inventory-cache-ttl-seconds=0",
                         ),
+                    initializers = initializers,
                 )
             portDev = portOf(dev)
         }
 
-        private fun restartDev() {
+        private fun restartDev(vararg initializers: ApplicationContextInitializer<ConfigurableApplicationContext>) {
             dev?.close()
-            startDev()
+            startDev(*initializers)
         }
 
         private fun restartUat() {
@@ -1339,6 +1615,7 @@ class PromotionTransportContractTest {
         @JvmStatic
         fun stopPair() {
             dev?.close()
+            ShortWait.built.forEach { it.close() }
             if (::relay.isInitialized) relay.close()
             uat?.close()
         }
@@ -1349,8 +1626,10 @@ class PromotionTransportContractTest {
             name: String,
             authoring: Boolean,
             extra: Array<String>,
+            initializers: Array<out ApplicationContextInitializer<ConfigurableApplicationContext>> = emptyArray(),
         ): ConfigurableApplicationContext =
             SpringApplicationBuilder(DatapipelinesApplication::class.java)
+                .initializers(*initializers)
                 .run(
                     *
                         arrayOf(
