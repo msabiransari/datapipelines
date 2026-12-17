@@ -643,6 +643,36 @@ class PromotionTransportContractTest {
         }
     }
 
+    @Test
+    @Order(15)
+    fun `A6a a staged release stays staged, and what pins it is staged, whatever a later sender asks for`() {
+        val template = "test/tx_staged_once.sql"
+        val pipeline = "test/tx_staged_parent"
+        setUatCheckRows(1)
+        val staged = PromotionEnvelopeV1Helper.signStep(templatePushStep(template, "SELECT 1 AS n").put("stage_required", true))
+        val hash = staged["entries"][0]["body_hash"].asText()
+
+        val (firstStatus, first) = pushRawToUat(staged)
+        val (againStatus, again) = pushRawToUat(templatePushStep(template, "SELECT 1 AS n"))
+        val (parentStatus, parent) = pushRawToUat(checkedPipelinePushStep(pipeline, template, templateHash = hash))
+
+        fun outcome(answer: JsonNode): String =
+            answer["data"]["objects"][0]["outcomes"][0].let { "${it["result"].asText()} ${it["visibility"].asText()}" }
+        assertSoftly {
+            withClue("asked for staged: $first") { firstStatus to outcome(first) shouldBe (200 to "added staged") }
+            withClue("a new operation that does not ask for it: $again") { againStatus to outcome(again) shouldBe (200 to "unchanged staged") }
+            withClue("the pipeline that pins it, not asked for either: $parent") {
+                parentStatus to outcome(parent) shouldBe (200 to "added staged")
+            }
+            uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$template'") shouldBe "0"
+            uatJdbc.scalar("SELECT COUNT(*) FROM pipelines WHERE name = '$pipeline'") shouldBe "0"
+            uatJdbc.scalar(
+                "SELECT string_agg(family, ',' ORDER BY family) FROM promotion_staged_version " +
+                    "WHERE logical_name IN ('$template', '$pipeline')",
+            ) shouldBe "pipeline,template"
+        }
+    }
+
     private fun uatNextStep(operationId: String): String =
         uatJdbc.scalar("SELECT next_expected_step FROM promotion_receive WHERE operation_id = '$operationId'")
 
@@ -1294,9 +1324,16 @@ class PromotionTransportContractTest {
         return PromotionEnvelopeV1Helper.signStep(base)
     }
 
+    private fun storedTemplateHash(templateId: String): String =
+        uatJdbc.scalar(
+            "SELECT tv.body_hash FROM template_versions tv JOIN templates t ON t.id = tv.template_id " +
+                "WHERE t.name = '$templateId' AND tv.version = 1",
+        )
+
     private fun checkedPipelinePushStep(
         name: String,
         templateId: String,
+        templateHash: String = storedTemplateHash(templateId),
     ): ObjectNode {
         val base = PromotionEnvelopeV1Helper.fromLegacyStepFixture("/promotion-step/pipeline-step.json")
         val entry = base["entries"][0] as ObjectNode
@@ -1341,19 +1378,14 @@ class PromotionTransportContractTest {
         payload.put("body_hash", hash)
         entry.putArray("identity").add(pipeId)
         entry.put("body_hash", hash)
-        val tplHash =
-            uatJdbc.scalar(
-                "SELECT tv.body_hash FROM template_versions tv JOIN templates t ON t.id = tv.template_id " +
-                    "WHERE t.name = '$templateId' AND tv.version = 1",
-            )
         val pins = entry.putArray("pins")
-        pins.add(PromotionEnvelopeV1Helper.buildPin("template", listOf(templateId), 1, tplHash))
+        pins.add(PromotionEnvelopeV1Helper.buildPin("template", listOf(templateId), 1, templateHash))
         (base["entries"] as com.fasterxml.jackson.databind.node.ArrayNode).remove(1)
         return PromotionEnvelopeV1Helper.signStep(base)
     }
 
     private fun setUatCheckRows(count: Int) {
-        val url = "jdbc:h2:mem:promo_tx_${portUat}_$DATASOURCE;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+        val url = "jdbc:h2:mem:promo_tx_${firstPortUat}_$DATASOURCE;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
         DriverManager.getConnection(url, "sa", "sa").use { conn ->
             conn.createStatement().use { st ->
                 st.execute("CREATE TABLE IF NOT EXISTS tx_check_rows (n INTEGER)")
@@ -1643,6 +1675,9 @@ class PromotionTransportContractTest {
         private var uat: ConfigurableApplicationContext? = null
         private var portDev: Int = 0
         private var portUat: Int = 0
+
+        /** uat's port when [DATASOURCE] was registered on it: the name of its database, whatever port a restart gives uat. */
+        private var firstPortUat: Int = 0
         private lateinit var relay: PromotionFaultRelay
         private lateinit var devJdbc: Jdbc
         private lateinit var uatJdbc: Jdbc
@@ -1659,6 +1694,7 @@ class PromotionTransportContractTest {
                     extra = UAT_SETTINGS,
                 )
             portUat = portOf(uat)
+            firstPortUat = portUat
             relay = PromotionFaultRelay(portUat)
             startDev()
             devJdbc = Jdbc(postgresDev.jdbcUrl, postgresDev.username, postgresDev.password)
