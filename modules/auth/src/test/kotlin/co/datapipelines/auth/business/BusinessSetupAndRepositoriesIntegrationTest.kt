@@ -1,0 +1,346 @@
+package co.datapipelines.auth.business
+
+import co.datapipelines.auth.MetadataLogins
+import co.datapipelines.auth.SharedPostgres
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.io.File
+import java.sql.DriverManager
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Real PostgreSQL verification of `modules/auth/business` JDBC repositories and [BusinessSetupService] (#1292),
+ * running under the least-privilege [MetadataLogins.RUNTIME] login against the shipped `V1__business_metadata.sql`.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class BusinessSetupAndRepositoriesIntegrationTest {
+    private val scratch: SharedPostgres.DatabaseRef by lazy { SharedPostgres.scratchDatabase("business_auth_repos") }
+    private lateinit var migratorJdbc: JdbcTemplate
+    private lateinit var runtimeJdbc: JdbcTemplate
+    private lateinit var installationRepo: BusinessInstallationRepository
+    private lateinit var identityRepo: BusinessIdentityRepository
+    private lateinit var customRoleRepo: BusinessCustomRoleRepository
+    private lateinit var definitionRepo: BusinessDefinitionRepository
+    private lateinit var grantRepo: BusinessGrantRepository
+    private lateinit var setupService: BusinessSetupService
+
+    @BeforeAll
+    fun initSchema() {
+        MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
+        migratorJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+        runtimeJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.RUNTIME, scratch.password))
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+        val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
+        val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
+        val bizV1 =
+            MetadataLogins.migration(
+                File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText(),
+            )
+        DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+                stmt.execute(v72)
+                stmt.execute(v73)
+                stmt.execute(bizV1)
+            }
+        }
+        val config = BusinessMetadataConfiguration()
+        installationRepo = config.businessInstallationRepository(runtimeJdbc)
+        identityRepo = config.businessIdentityRepository(runtimeJdbc)
+        customRoleRepo = config.businessCustomRoleRepository(runtimeJdbc)
+        definitionRepo = config.businessDefinitionRepository(runtimeJdbc, customRoleRepo)
+        grantRepo = config.businessGrantRepository(runtimeJdbc, installationRepo, identityRepo, customRoleRepo)
+        setupService = config.businessSetupService(installationRepo, identityRepo, grantRepo)
+    }
+
+    @BeforeEach
+    fun resetMutableTables() {
+        migratorJdbc.execute(
+            """
+            TRUNCATE business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
+                     business_auth.approvals, business_auth.sessions, business_auth.assignments,
+                     business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
+                     business_auth.memberships, business_auth.identity_links, business_auth.principals,
+                     business_auth.datasource_bindings, business_auth.custom_role_permissions,
+                     business_auth.custom_role_versions, business_auth.custom_roles CASCADE
+            """,
+        )
+        migratorJdbc.execute("DELETE FROM business_auth.tenants WHERE NOT is_default")
+        migratorJdbc.execute(
+            "DELETE FROM business_auth.active_manifest WHERE definition_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}' " +
+                "AND kind <> 'permission'",
+        )
+        migratorJdbc.execute(
+            "DELETE FROM business_auth.role_generations WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
+                "INSERT INTO business_auth.role_generations " +
+                "(role_namespace, role_id, per_role_generation, eviction_generation, standard_role_id, custom_role_id) " +
+                "VALUES ('standard', '${BusinessSeedConstants.ADMIN_ROLE_ID}', 1, 1, '${BusinessSeedConstants.ADMIN_ROLE_ID}', NULL) " +
+                "ON CONFLICT (role_namespace, role_id) DO UPDATE SET per_role_generation = 1, eviction_generation = 1;",
+        )
+        migratorJdbc.execute(
+            "DELETE FROM business_auth.policy_permissions; DELETE FROM business_auth.policy_versions; " +
+                "DELETE FROM business_auth.policies;",
+        )
+        migratorJdbc.execute(
+            "DELETE FROM business_auth.role_permissions WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
+                "DELETE FROM business_auth.standard_role_versions WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
+                "DELETE FROM business_auth.standard_roles WHERE id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}';",
+        )
+        migratorJdbc.execute(
+            "DELETE FROM business_auth.role_codes WHERE code <> '${BusinessSeedConstants.ADMIN_ROLE_CODE}'",
+        )
+        migratorJdbc.execute(
+            """
+            UPDATE business_auth.installation
+               SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
+                   setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED'
+             WHERE singleton_key = 1
+            """,
+        )
+    }
+
+    @Test
+    fun `bootstrap and recovery protocols persist digest only, enforce single use and distinct reviewer, and redact tokens`() {
+        val target1 = UUID.randomUUID()
+        val issued1 =
+            setupService.issueBootstrapProof(
+                BusinessSetupIssueRequest(target1, "op-1", null, "ticket-1", "initial_bootstrap"),
+            )
+        issued1.toString() shouldNotContain issued1.proofToken
+        issued1.toString() shouldContain "<redacted>"
+        val storedDigest =
+            runtimeJdbc.queryForObject(
+                "SELECT proof_digest FROM business_auth.setup_proofs WHERE id = ?",
+                String::class.java,
+                issued1.proofId,
+            )
+        storedDigest shouldBe BusinessDigestSupport.sha256Hex(issued1.proofToken)
+        storedDigest shouldNotContain issued1.proofToken
+
+        // Re-issuing supersedes the earlier pending bootstrap proof.
+        val issued2 =
+            setupService.issueBootstrapProof(
+                BusinessSetupIssueRequest(target1, "op-1", null, "ticket-2", "retry_bootstrap"),
+            )
+        val confirmSuperseded =
+            BusinessSetupConfirmRequest(issued1.proofToken, target1, "https://idp.example", "admin-1", "op-1")
+        confirmSuperseded.toString() shouldNotContain issued1.proofToken
+        shouldThrow<BusinessSetupException> { setupService.confirmProof(confirmSuperseded) }.code shouldBe "proof_expired_or_used"
+
+        val confirmed =
+            setupService.confirmProof(
+                BusinessSetupConfirmRequest(issued2.proofToken, target1, "https://idp.example", "admin-1", "op-1"),
+            )
+        confirmed.purpose shouldBe BusinessSetupService.PURPOSE_BOOTSTRAP
+        confirmed.resultingRevision shouldBe 2L
+        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(1)
+
+        // Single-use refusal and already_bootstrapped refusal.
+        shouldThrow<BusinessSetupException> {
+            setupService.confirmProof(
+                BusinessSetupConfirmRequest(issued2.proofToken, target1, "https://idp.example", "admin-1", "op-1"),
+            )
+        }.code shouldBe "proof_expired_or_used"
+        shouldThrow<BusinessSetupException> {
+            setupService.issueBootstrapProof(
+                BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", null, "ticket-3", "second_bootstrap"),
+            )
+        }.code shouldBe "already_bootstrapped"
+
+        // Recovery requires a distinct reviewer and succeeds cleanly.
+        shouldThrow<BusinessSetupException> {
+            setupService.issueRecoveryProof(
+                BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", "op-1", "ticket-4", "self_review"),
+            )
+        }.code shouldBe "invalid_reviewer"
+        val target2 = UUID.randomUUID()
+        val recovery =
+            setupService.issueRecoveryProof(
+                BusinessSetupIssueRequest(target2, "op-1", "rev-2", "ticket-5", "break_glass"),
+            )
+        val recResult =
+            setupService.confirmProof(
+                BusinessSetupConfirmRequest(recovery.proofToken, target2, "https://idp.example", "admin-2", "op-1", "ticket-5"),
+            )
+        recResult.purpose shouldBe BusinessSetupService.PURPOSE_RECOVERY
+        recResult.resultingRevision shouldBe 3L
+        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(2)
+    }
+
+    @Test
+    fun `identity, client, service mapping, and datasource binding repositories round-trip`() {
+        val tenantId = UUID.randomUUID()
+        installationRepo.insertTenant(tenantId, "acme", "Acme Corp").status shouldBe "ACTIVE"
+        installationRepo.findTenant(tenantId)?.code shouldBe "acme"
+        installationRepo.listNonDefaultTenants().map { it.id } shouldContain tenantId
+        installationRepo.updateTenantStatus(tenantId, "DISABLED")?.status shouldBe "DISABLED"
+
+        val humanId = UUID.randomUUID()
+        val serviceId = UUID.randomUUID()
+        identityRepo.insertPrincipal(humanId, "human").status shouldBe "ACTIVE"
+        identityRepo.insertPrincipal(serviceId, "service", ownerPrincipalId = humanId).ownerPrincipalId shouldBe humanId
+        identityRepo.lockPrincipalsForUpdate(listOf(serviceId, humanId)).map { it.id } shouldBe
+            listOf(serviceId, humanId).sortedBy { it.toString() }
+        identityRepo.findOwnedServicePrincipals(humanId).map { it.id } shouldBe listOf(serviceId)
+
+        val linkId = UUID.randomUUID()
+        identityRepo.insertIdentityLink(linkId, humanId, "https://idp.example", "sub-a", status = "PENDING")
+        identityRepo.findIdentityLinkForUpdate(linkId)?.status shouldBe "PENDING"
+        identityRepo.quarantinePendingLinks() shouldBe 1
+        identityRepo.activateIdentityLink(linkId, 2L)?.status shouldBe "ACTIVE"
+        identityRepo.findIdentityLinkByIssuerSubject("https://idp.example", "sub-a")?.status shouldBe "ACTIVE"
+        identityRepo.revokeIdentityLink(linkId, 3L, "left")?.status shouldBe "REVOKED"
+
+        val now = installationRepo.currentDbTime()
+        identityRepo.upsertMembership(UUID.randomUUID(), tenantId, humanId, "ACTIVE", now, null).status shouldBe "ACTIVE"
+        identityRepo.countActiveMembershipsInNonDefaultTenants() shouldBe 1L
+
+        val clientId = UUID.randomUUID()
+        identityRepo.insertClient(clientId, "svc-client", "confidential").enabled.shouldBeTrue()
+        identityRepo.bindServiceClient(clientId, serviceId) shouldBe 1
+        identityRepo.findServiceMappingByClient(clientId)?.servicePrincipalId shouldBe serviceId
+        identityRepo.upsertClientAdmission(UUID.randomUUID(), clientId, humanId, "https://api.example", "ACTIVE").status shouldBe "ACTIVE"
+        identityRepo.upsertDatasourceBinding(UUID.randomUUID(), UUID.randomUUID(), "primary", "pg_main").status shouldBe "ACTIVE"
+    }
+
+    @Test
+    fun `sessions and command receipts round-trip and track unsettled work`() {
+        val humanId = UUID.randomUUID()
+        val clientId = UUID.randomUUID()
+        val now = installationRepo.currentDbTime()
+        identityRepo.insertPrincipal(humanId, "human")
+        identityRepo.insertClient(clientId, "web-1", "browser")
+
+        val sid = UUID.randomUUID()
+        identityRepo.insertSession(sid, clientId, humanId, null, null, 1L, now.plusSeconds(600)).state shouldBe "ACTIVE"
+        identityRepo.listActiveSessionsBySubjectOrActor(humanId).map { it.sid } shouldBe listOf(sid)
+        identityRepo.listActiveSessionsByClient(clientId).map { it.sid } shouldBe listOf(sid)
+        identityRepo.revokeSessionsByIds(listOf(sid)) shouldBe 1
+        identityRepo.findSession(sid)?.state shouldBe "REVOKED"
+
+        val key = BusinessDigestSupport.sha256Hex("cmd-1")
+        val tid = UUID.randomUUID()
+        val receipt =
+            installationRepo.insertCommandReceipt(
+                UUID.randomUUID(),
+                key,
+                humanId,
+                clientId,
+                null,
+                "business",
+                null,
+                "tenant.create",
+                BusinessDigestSupport.sha256Hex("req"),
+                "PENDING",
+                tid,
+                "pending",
+                1L,
+                UUID.randomUUID(),
+            )
+        installationRepo.countUnsettledBusinessWork() shouldBe 1L
+        installationRepo.findCommandReceiptByTransitionForUpdate(tid)?.id shouldBe receipt.id
+        installationRepo.settleCommandReceipt(receipt.id, "APPLIED", "done", 2L) shouldBe 1
+        installationRepo.findCommandReceiptForUpdate(key)?.state shouldBe "APPLIED"
+        installationRepo.countUnsettledBusinessWork() shouldBe 0L
+    }
+
+    @Test
+    fun `definitions, custom roles, generations, approvals, and live grant lookup work cleanly`() {
+        val wsId = UUID.randomUUID()
+        val permId = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+        val policyId = UUID.randomUUID()
+        val customRoleId = UUID.randomUUID()
+        val digest = BusinessDigestSupport.sha256Hex("""{"v":1}""")
+
+        definitionRepo.insertPermissionVersion(permId, "records.read", wsId, 1, "RELEASED", """{"v":1}""", digest, true, false)
+        definitionRepo.findDefinitionOwner("permission", permId) shouldBe wsId
+        definitionRepo.insertStandardRoleVersion(
+            roleId,
+            "records.reader",
+            wsId,
+            1,
+            "RELEASED",
+            """{"v":1}""",
+            digest,
+            setOf(permId to 1),
+        )
+        definitionRepo.insertPolicyVersion(policyId, "records.policy", wsId, 1, "RELEASED", """{"v":1}""", digest, setOf(permId to 1))
+        definitionRepo.upsertActiveManifestEntry("permission", permId, 1, 2L)
+        definitionRepo.upsertActiveManifestEntry("standard_role", roleId, 1, 2L)
+        definitionRepo.upsertActiveManifestEntry("policy", policyId, 1, 2L)
+
+        customRoleRepo.createCustomRole(customRoleId, "custom.reader").status shouldBe "ACTIVE"
+        customRoleRepo.insertCustomRoleVersion(customRoleId, 1, "RELEASED", """{"v":1}""", digest, setOf(permId to 1))
+        customRoleRepo.activateCustomRoleVersion(customRoleId, 1)?.activeVersion shouldBe 1
+        customRoleRepo.findRolePermissionCodes("custom", customRoleId, 1) shouldBe setOf("records.read")
+        customRoleRepo.findRolePermissionCodes("standard", roleId, 1) shouldBe setOf("records.read")
+        customRoleRepo.lockRoleCodesForUpdate(listOf("custom.reader", "records.reader")) shouldBe listOf("custom.reader", "records.reader")
+
+        val refs = definitionRepo.findReverseReferences(permId, 1)
+        refs.standardRoles shouldBe setOf(roleId to 1)
+        refs.policies shouldBe setOf(policyId to 1)
+        refs.customRoles shouldBe setOf(customRoleId to 1)
+        customRoleRepo.bumpPerRoleGeneration("standard", roleId).perRoleGeneration shouldBe 2L
+        customRoleRepo.bumpEvictionGeneration("standard", roleId).evictionGeneration shouldBe 2L
+        definitionRepo.loadPermissionPinDetails(setOf(permId to 1)).single().code shouldBe "records.read"
+        definitionRepo.listAllDefinitionVersions().any { it.definitionId == policyId }.shouldBeTrue()
+        definitionRepo.listActiveManifest().any { it.definitionId == roleId }.shouldBeTrue()
+        definitionRepo.retireDefinition("policy", policyId, "obsolete") shouldBe 1
+        definitionRepo.findDefinitionVersion("policy", policyId, 1)?.retired?.shouldBeTrue()
+        customRoleRepo.updateCustomRoleStatus(customRoleId, "DISABLED")?.status shouldBe "DISABLED"
+    }
+
+    @Test
+    fun `grant snapshot and single-use approval round-trip cleanly`() {
+        val p1 = UUID.randomUUID()
+        val p2 = UUID.randomUUID()
+        val clientId = UUID.randomUUID()
+        val assignmentId = UUID.randomUUID()
+        val digest = BusinessDigestSupport.sha256Hex("""{"v":1}""")
+        val now = installationRepo.currentDbTime()
+        identityRepo.insertPrincipal(p1, "human")
+        identityRepo.insertPrincipal(p2, "human")
+        identityRepo.insertClient(clientId, "web-app", "browser")
+        identityRepo.upsertClientAdmission(UUID.randomUUID(), clientId, p1, "https://api.example", "ACTIVE")
+        grantRepo.insertAssignment(
+            assignmentId,
+            p1,
+            "standard",
+            BusinessSeedConstants.ADMIN_ROLE_ID,
+            null,
+            "business",
+            null,
+            "admin",
+            now,
+            null,
+        )
+        val snap = grantRepo.lookupGrantSnapshot(p1, clientId, "https://api.example", assignmentId).shouldNotBeNull()
+        snap.roleActiveVersion shouldBe 1
+        snap.generations?.perRoleGeneration shouldBe 1L
+        snap.assignment?.id shouldBe assignmentId
+
+        val approvalId = UUID.randomUUID()
+        installationRepo.insertApproval(approvalId, p1, p2, "business", null, digest, "{}", Instant.now().plusSeconds(300))
+        installationRepo.findApprovalForUpdate(approvalId)?.status shouldBe "APPROVED"
+        installationRepo.consumeApproval(approvalId) shouldBe 1
+        installationRepo.consumeApproval(approvalId) shouldBe 0
+        BusinessProperties().enabled.shouldBeFalse()
+        identityRepo.findPrincipal(UUID.randomUUID()).shouldBeNull()
+    }
+}
