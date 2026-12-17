@@ -435,34 +435,10 @@ class PromotionService(
                     ?: throw PromotionRefusals.familyUnsupported(family.wire)
             negotiated[family] = common
             if (family == FamilyKey.API_ENDPOINT) {
-                verifyEndpointCapabilities(step, target.familyInfo(family)?.capabilities.orEmpty())
+                PromotionEndpointCapabilities.refusal(target, step.objects.map { it.keyComponents })?.let { throw it }
             }
         }
         return negotiated
-    }
-
-    private fun verifyEndpointCapabilities(
-        step: PlannedStep,
-        caps: Map<String, Any?>,
-    ) {
-        val methods = (caps["methods"] as? List<*>).orEmpty().mapNotNull { it as? String }.toSet()
-        val exactPin = caps["exact_pin"] == true
-        val bodyModes = (caps["request_body_modes"] as? List<*>).orEmpty().mapNotNull { it as? String }.toSet()
-        if (!exactPin || bodyModes.isEmpty()) {
-            throw PromotionRefusals.familyUnsupported(
-                FamilyKey.API_ENDPOINT.wire,
-                "The promotion target does not declare required API endpoint exact_pin and request_body_modes capabilities.",
-            )
-        }
-        step.objects.forEach { obj ->
-            val method = obj.keyComponents.getOrNull(1)
-            if (method != null && method !in methods) {
-                throw PromotionRefusals.familyUnsupported(
-                    FamilyKey.API_ENDPOINT.wire,
-                    "The promotion target does not support API endpoint method '$method'.",
-                )
-            }
-        }
     }
 
     private fun plannerProjection(

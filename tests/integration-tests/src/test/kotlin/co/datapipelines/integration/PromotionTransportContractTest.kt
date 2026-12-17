@@ -2,7 +2,9 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.web.pipelines.PromotionIdentities
 import co.datapipelines.web.pipelines.PromotionRun
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionWire
@@ -452,14 +454,21 @@ class PromotionTransportContractTest {
 
     private fun devWorkspaceId(): UUID = UUID.fromString(devJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'"))
 
-    private fun promoteTemplate(name: String): PromotionRun =
+    private fun promote(
+        family: FamilyKey,
+        id: String,
+    ): PromotionRun =
         devPromotionService().promoteSelection(
             workspaceId = devWorkspaceId(),
             workspaceName = WORKSPACE,
             actor = ADMIN_USER_ID,
             lensed = false,
-            selection = mapOf(FamilyKey.TEMPLATE to listOf(name)),
+            selection = mapOf(family to listOf(id)),
         )
+
+    private fun promoteTemplate(name: String): PromotionRun = promote(FamilyKey.TEMPLATE, name)
+
+    private fun promotePipeline(name: String): PromotionRun = promote(FamilyKey.PIPELINE, name)
 
     private fun resume(operationId: String): PromotionRun =
         devPromotionService().resumeOperation(devWorkspaceId(), WORKSPACE, ADMIN_USER_ID, UUID.fromString(operationId))
@@ -547,6 +556,256 @@ class PromotionTransportContractTest {
             completed.applied.size shouldBe 1
             renderedTotals(completed) shouldBe "1 release(s) added, 0 unchanged across 1 step(s)."
         }
+    }
+
+    /** Runs [block] while dev's stored body of template [name] differs from the one the saved step was built from. */
+    private fun <T> withSourceBodyChanged(
+        name: String,
+        block: () -> T,
+    ): T = withRowChanged(devJdbc, "body", "'SELECT 0 AS drifted'", name, block)
+
+    /** Sets [column] of template [name]'s one version on [jdbc] for [block], then puts the original back. */
+    private fun <T> withRowChanged(
+        jdbc: Jdbc,
+        column: String,
+        sqlValue: String,
+        name: String,
+        block: () -> T,
+    ): T {
+        val where = "WHERE version = 1 AND template_id = (SELECT id FROM templates WHERE name = '$name')"
+        val original = jdbc.scalar("SELECT $column FROM template_versions $where")
+        jdbc.execute("UPDATE template_versions SET $column = $sqlValue $where")
+        try {
+            return block()
+        } finally {
+            jdbc.execute("UPDATE template_versions SET $column = '${original.replace("'", "''")}' $where")
+        }
+    }
+
+    private fun receiveRow(operationId: String): String =
+        uatJdbc.scalar(
+            "SELECT next_expected_step || '|' || COALESCE(stopped_step::text, '-') FROM promotion_receive WHERE operation_id = '$operationId'",
+        )
+
+    /** Presses [name] and leaves step 1 unanswered, its request kept at the relay. */
+    private fun uncertainTemplateSend(name: String): PromotionRun {
+        createAndReleaseTemplateOn(portDev, name, "SELECT 203 AS n")
+        relay.reset()
+        relay.holdRequestOnPushNumber.set(1)
+        return promoteTemplate(name).also { it.state shouldBe PromotionRun.STATE_UNKNOWN }
+    }
+
+    @Test
+    @Order(22)
+    fun `A1c drift after a null lookup settles, and the settlement's stopped marker ends the step with nothing stored`() {
+        val tpl = "test/tx_settle_stopped.sql"
+        val first = uncertainTemplateSend(tpl)
+        val settled = withSourceBodyChanged(tpl) { resume(first.runId) }
+        val (lateStatus, lateBody) = relay.forwardHeld()
+        assertSoftly {
+            settled.state shouldBe PromotionRun.STATE_STOPPED
+            sendRow(first.runId) shouldBe "stopped|-|-"
+            receiveRow(first.runId) shouldBe "1|1"
+            relay.dataPushes.size shouldBe 1
+            relay.settlements.size shouldBe 1
+            withClue("the original after the settlement: $lateBody") {
+                lateStatus shouldBe 409
+                lateBody["error"]["code"].asText() shouldBe "pipeline.promotion.target_changed"
+            }
+            uatEffects(first.runId, tpl) shouldBe "audits=0 receipts=0 releases=0"
+        }
+    }
+
+    @Test
+    @Order(23)
+    fun `A1c drift after a null lookup settles, and an original that committed first wins and is counted once`() {
+        val tpl = "test/tx_settle_original_wins.sql"
+        val first = uncertainTemplateSend(tpl)
+        relay.forwardHeldBeforePushNumber.set(2) // the settlement is push 2: the original commits just before it
+        val settled = withSourceBodyChanged(tpl) { resume(first.runId) }
+        assertSoftly {
+            settled.state shouldBe PromotionRun.STATE_COMPLETED
+            relay.settlements.size shouldBe 1
+            receiveRow(first.runId) shouldBe "2|-"
+            uatEffects(first.runId, tpl) shouldBe "audits=1 receipts=1 releases=1"
+            renderedTotals(settled) shouldBe "1 release(s) added, 0 unchanged across 1 step(s)."
+        }
+    }
+
+    @Test
+    @Order(24)
+    fun `A1d a lost settlement answer stays unknown and the next press sends the settlement alone`() {
+        val tpl = "test/tx_settle_reply_lost.sql"
+        val first = uncertainTemplateSend(tpl)
+        relay.dropReplyOnPushNumber.set(2)
+        val lost = withSourceBodyChanged(tpl) { resume(first.runId) }
+        assertSoftly {
+            lost.state shouldBe PromotionRun.STATE_UNKNOWN
+            sendRow(first.runId) shouldBe "unknown|1|settle"
+        }
+
+        relay.reset()
+        val settled = resume(first.runId) // the source is whole again: an intent to settle never turns back into a push
+        assertSoftly {
+            relay.settlements.size shouldBe 1
+            relay.dataPushes.size shouldBe 0
+            settled.state shouldBe PromotionRun.STATE_STOPPED
+            sendRow(first.runId) shouldBe "stopped|-|-"
+            uatEffects(first.runId, tpl) shouldBe "audits=0 receipts=0 releases=0"
+        }
+    }
+
+    @Test
+    @Order(25)
+    fun `A1e a failed receipt lookup leaves the send pending and pushes nothing`() {
+        val tpl = "test/tx_lookup_fails.sql"
+        val first = uncertainTemplateSend(tpl)
+        relay.reset()
+        relay.failReceiptLookups.set(true)
+        val failed = resume(first.runId)
+        relay.failReceiptLookups.set(false)
+        assertSoftly {
+            failed.state shouldBe PromotionRun.STATE_UNKNOWN
+            sendRow(first.runId) shouldBe "unknown|1|send"
+            relay.pushCount.get() shouldBe 0
+        }
+        resume(first.runId).state shouldBe PromotionRun.STATE_COMPLETED
+    }
+
+    @Test
+    @Order(26)
+    fun `A1f and A1g a changed source pin settles the step, a fresh operation then completes, and earlier receipts replay`() {
+        val tpl = "test/tx_pin_source.sql"
+        val pipe = "test/tx_pin_source_pipe"
+        createAndReleaseTemplateOn(portDev, tpl, "SELECT 204 AS n")
+        createAndReleasePipelineOn(portDev, pipe, tpl)
+        relay.reset()
+        relay.holdRequestOnPushNumber.set(2)
+        val first = promotePipeline(pipe)
+        first.state shouldBe PromotionRun.STATE_UNKNOWN
+        first.applied.size shouldBe 1
+        val earlier = relay.dataPushes.first()
+
+        val drifted = withRowChanged(devJdbc, "body_hash", "'${"a".repeat(64)}'", tpl) { resume(first.runId) }
+        assertSoftly {
+            withClue("A1g, the saved pin's hash differs from the source's: settled, never sent again") {
+                drifted.state shouldBe PromotionRun.STATE_STOPPED
+                relay.dataPushes.size shouldBe 2
+                relay.settlements.size shouldBe 1
+                receiveRow(first.runId) shouldBe "2|2"
+            }
+        }
+
+        val fresh = promotePipeline(pipe)
+        val (replayStatus, replayBody) = pushRawToUat(earlier)
+        assertSoftly {
+            fresh.state shouldBe PromotionRun.STATE_COMPLETED
+            fresh.runId shouldNotBe first.runId
+            withClue("step 1 of the stopped operation replays: $replayBody") {
+                replayStatus shouldBe 200
+                replayBody["data"]["operation_id"].asText() shouldBe first.runId
+            }
+            uatEffects(first.runId, tpl) shouldBe "audits=1 receipts=1 releases=1"
+        }
+    }
+
+    @Test
+    @Order(27)
+    fun `A1g a pin the target lost or stores with other content settles the step instead of sending it again`() {
+        val cases =
+            mapOf<String, (String) -> Unit>(
+                "test/tx_pin_gone" to { tpl -> uatJdbc.execute("DELETE FROM templates WHERE name = '$tpl'") },
+                "test/tx_pin_other" to { tpl ->
+                    uatJdbc.execute(
+                        "UPDATE template_versions SET body_hash = '${"b".repeat(64)}' " +
+                            "WHERE template_id = (SELECT id FROM templates WHERE name = '$tpl')",
+                    )
+                },
+            )
+        cases.forEach { (name, change) ->
+            val tpl = "$name.sql"
+            createAndReleaseTemplateOn(portDev, tpl, "SELECT 205 AS n")
+            createAndReleasePipelineOn(portDev, "${name}_pipe", tpl)
+            relay.reset()
+            promoteTemplate(tpl).state shouldBe PromotionRun.STATE_COMPLETED // another operation brought the pin
+            relay.reset()
+            relay.holdRequestOnPushNumber.set(1)
+            val first = promotePipeline("${name}_pipe")
+            first.state shouldBe PromotionRun.STATE_UNKNOWN
+            change(tpl)
+            assertSettledWithoutResend(name, first.runId, resume(first.runId))
+        }
+    }
+
+    @Test
+    @Order(28)
+    fun `A1g a target that lost an API capability settles the endpoint step instead of sending it again`() {
+        val tpl = "test/tx_caps.sql"
+        val pipe = "test/tx_caps_pipe"
+        createAndReleaseTemplateOn(portDev, tpl, "SELECT 206 AS n")
+        createAndReleasePipelineOn(portDev, pipe, tpl)
+        relay.reset()
+        promotePipeline(pipe).state shouldBe PromotionRun.STATE_COMPLETED
+        val losses =
+            mapOf<String, (ObjectNode) -> Unit>(
+                "exact_pin" to { it.put("exact_pin", false) },
+                "request_body_modes" to { it.putArray("request_body_modes") },
+                "methods" to { it.putArray("methods").add("POST") },
+            )
+        losses.forEach { (capability, lose) ->
+            val path = "/txcaps/v1/${capability.replace('_', '-')}"
+            publishEndpointOn(portDev, path, pipe)
+            relay.reset()
+            relay.holdRequestOnPushNumber.set(1)
+            val selected = PromotionIdentities.legacyIdOf(FamilyKey.API_ENDPOINT, LogicalObjectKey.of(path, "GET"))
+            val first = promote(FamilyKey.API_ENDPOINT, selected)
+            first.state shouldBe PromotionRun.STATE_UNKNOWN
+            relay.rewriteInventory = { data -> lose(data["families"]["api_endpoint"]["capabilities"] as ObjectNode) }
+            assertSettledWithoutResend(capability, first.runId, resume(first.runId))
+        }
+    }
+
+    private fun assertSettledWithoutResend(
+        case: String,
+        operationId: String,
+        run: PromotionRun,
+    ) = assertSoftly {
+        withClue(case) {
+            run.state shouldBe PromotionRun.STATE_STOPPED
+            relay.dataPushes.size shouldBe 1
+            relay.settlements.size shouldBe 1
+            receiveRow(operationId) shouldBe "1|1"
+        }
+    }
+
+    private fun publishEndpointOn(
+        port: Int,
+        path: String,
+        pipeline: String,
+    ) {
+        val created =
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .body("""{"path": "$path", "method": "GET", "pipeline": "$pipeline", "pipeline_version": 1}""")
+                .post("/api/v1/endpoints")
+        withClue("publish $path: ${created.asString()}") { created.statusCode shouldBe 201 }
+        val id = created.jsonPath().getString("data.id")
+        val hash =
+            given()
+                .port(port)
+                .asSession(adminSession())
+                .get("/api/v1/endpoints/$id/versions/1")
+                .jsonPath()
+                .getString("data.body_hash")
+        given()
+            .port(port)
+            .asSession(adminSession())
+            .header("If-Match", hash)
+            .post("/api/v1/endpoints/$id/release")
+            .then()
+            .statusCode(200)
     }
 
     private fun uatAcceptedCount(): Int = uatJdbc.scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()

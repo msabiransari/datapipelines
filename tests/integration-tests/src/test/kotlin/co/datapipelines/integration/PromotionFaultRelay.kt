@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
@@ -42,6 +43,12 @@ internal class PromotionFaultRelay(
     /** The push whose REPLY is kept back until [releaseReplies], after the target answered. */
     val holdReplyOnPushNumber = AtomicInteger(0)
 
+    /** Sends the kept request to the target just BEFORE this push goes on: the original overtakes what follows it. */
+    val forwardHeldBeforePushNumber = AtomicInteger(0)
+
+    /** Edits the `data` of every inventory answer the sender reads: a capability the target does not declare any more. */
+    @Volatile var rewriteInventory: ((ObjectNode) -> Unit)? = null
+
     /** Ends every receipt lookup without an answer. */
     val failReceiptLookups = AtomicBoolean(false)
 
@@ -76,6 +83,8 @@ internal class PromotionFaultRelay(
         dropReplyOnPushNumber.set(0)
         holdRequestOnPushNumber.set(0)
         holdReplyOnPushNumber.set(0)
+        forwardHeldBeforePushNumber.set(0)
+        rewriteInventory = null
         failReceiptLookups.set(false)
         stopAcceptingAfterLookup.set(false)
         pushCount.set(0)
@@ -123,7 +132,18 @@ internal class PromotionFaultRelay(
         val lookup = path == INVENTORY_PATH && exchange.requestURI.rawQuery.contains("operation_id=")
         if (lookup && failReceiptLookups.get()) return exchange.close()
         val upstream = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
-        reply(exchange, upstream, stopBeforeLastByte = lookup && stopAcceptingAfterLookup.getAndSet(false))
+        val edit = rewriteInventory.takeIf { path == INVENTORY_PATH }
+        val body = if (edit == null) upstream.body() else edited(upstream.body(), edit)
+        reply(exchange, upstream, body, stopBeforeLastByte = lookup && stopAcceptingAfterLookup.getAndSet(false))
+    }
+
+    private fun edited(
+        answer: ByteArray,
+        edit: (ObjectNode) -> Unit,
+    ): ByteArray {
+        val root = mapper.readTree(answer)
+        edit(root["data"] as ObjectNode)
+        return mapper.writeValueAsBytes(root)
     }
 
     private fun forwardPush(
@@ -137,15 +157,16 @@ internal class PromotionFaultRelay(
             held.add(request)
             return exchange.close()
         }
+        if (number == forwardHeldBeforePushNumber.get()) forwardHeld()
         val upstream = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
         if (number == dropReplyOnPushNumber.get()) return exchange.close()
         if (number == holdReplyOnPushNumber.get()) {
             replies.await(HOLD_CEILING.toSeconds(), TimeUnit.SECONDS)
             // The sender gave up on this exchange; writing to it may fail and proves nothing either way.
-            runCatching { reply(exchange, upstream, stopBeforeLastByte = false) }
+            runCatching { reply(exchange, upstream, upstream.body(), stopBeforeLastByte = false) }
             return
         }
-        reply(exchange, upstream, stopBeforeLastByte = false)
+        reply(exchange, upstream, upstream.body(), stopBeforeLastByte = false)
     }
 
     private fun upstreamRequest(
@@ -168,13 +189,13 @@ internal class PromotionFaultRelay(
     private fun reply(
         exchange: HttpExchange,
         upstream: HttpResponse<ByteArray>,
+        bytes: ByteArray,
         stopBeforeLastByte: Boolean,
     ) {
         upstream.headers().map().forEach { (name, values) ->
             if (name.lowercase() !in HOP_HEADERS && !name.startsWith(":")) values.forEach { exchange.responseHeaders.add(name, it) }
         }
         exchange.responseHeaders.set("Connection", "close")
-        val bytes = upstream.body()
         exchange.sendResponseHeaders(upstream.statusCode(), if (bytes.isEmpty()) -1L else bytes.size.toLong())
         if (bytes.isEmpty()) return exchange.close()
         exchange.responseBody.use { out ->

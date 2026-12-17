@@ -123,6 +123,7 @@ internal class PromotionSendRechecks(
         workspaceName: String,
         inventory: PromotionWire.Inventory,
         stepsToCheck: List<PromotionSendState.StoredPush>,
+        acknowledged: Collection<PromotionWire.StepReceipt>,
     ): PromotionStepOutcome.SourceFailed? {
         if (inventory.authoringEnabled) {
             return PromotionStepOutcome.SourceFailed(
@@ -133,8 +134,12 @@ internal class PromotionSendRechecks(
         val target = PromotionIdentities.fromWire(inventory)
         val targetDatasources = inventory.datasources.toSet()
         val scope = OwnerScope.Workspace(workspaceId)
+        val pins = PromotionPinRecheck(target, acknowledged)
         for (saved in stepsToCheck) {
-            recheckSingleStep(workspaceId, scope, target, targetDatasources, saved)?.let { return it }
+            val drift =
+                recheckSingleStep(workspaceId, scope, target, targetDatasources, saved)
+                    ?: pins.missingFrom(saved.step)
+            if (drift != null) return drift
         }
         return recheckLakePrerequisites(workspaceId, workspaceName, inventory, stepsToCheck)
     }
@@ -154,6 +159,11 @@ internal class PromotionSendRechecks(
                 PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED,
                 "The promotion target no longer supports family '${family.wire}' format ${saved.step.formatVersion}.",
             )
+        }
+        if (family == FamilyKey.API_ENDPOINT) {
+            PromotionEndpointCapabilities.refusal(target, saved.step.entries.map { it.identity })?.let { refusal ->
+                return PromotionStepOutcome.SourceFailed(refusal.code, refusal.message.orEmpty())
+            }
         }
         val promotable = registry?.takeIf { it.isPortable(family) }?.requirePortable(family) as? PromotableFamily<Any>
         return saved.step.entries.firstNotNullOfOrNull { entry ->
@@ -179,12 +189,7 @@ internal class PromotionSendRechecks(
                     "Source release ${entry.version} of ${family.wire} is no longer stored.",
                 )
         if (promotable == null) return null
-        if (promotable.digest(def, formatVersion) != entry.bodyHash) {
-            return PromotionStepOutcome.SourceFailed(
-                PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
-                "Source release ${entry.version} of ${family.wire} changed hash since planning.",
-            )
-        }
+        sourceDrift(workspaceId, family, formatVersion, key, entry)?.let { return it }
         val missingDs =
             promotable
                 .requirements(scope, def)
@@ -199,6 +204,35 @@ internal class PromotionSendRechecks(
         } else {
             null
         }
+    }
+
+    /** The saved [entry] against the entry this source would build NOW: the same content hash and the same ordered pins. */
+    private fun sourceDrift(
+        workspaceId: UUID,
+        family: FamilyKey,
+        formatVersion: Int,
+        key: LogicalObjectKey,
+        entry: PromotionWire.StepEntry,
+    ): PromotionStepOutcome.SourceFailed? {
+        val id = PromotionIdentities.legacyIdOf(family, key)
+        // A blank planned hash asks the builder for the digest of what is stored, not for the hash the plan recorded.
+        val unplanned = PlannedRelease(id, entry.version, "", id, emptyList())
+        val rebuilt =
+            try {
+                payloads.stepEntryOf(workspaceId, family, unplanned, formatVersion)
+            } catch (e: DatapipelinesException) {
+                return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
+            }
+        val what =
+            when {
+                rebuilt.bodyHash != entry.bodyHash -> "changed hash"
+                rebuilt.pins != entry.pins -> "resolves other pins"
+                else -> return null
+            }
+        return PromotionStepOutcome.SourceFailed(
+            PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+            "Source release ${entry.version} of ${family.wire} '$id' $what since planning.",
+        )
     }
 
     private fun recheckLakePrerequisites(
