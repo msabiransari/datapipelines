@@ -78,13 +78,18 @@ internal class MetadataLoginGuard(
         }
     }
 
+    /**
+     * Counts the unsettled work and marks the service disabled in one transaction that holds the installation row. An
+     * admission holds that row in share mode until it commits, so none can slip in between the count and the mark.
+     */
     private fun markBusinessDisabledWhenDrained(runtime: Connection) {
-        val unsettled = runtime.rows(UNSETTLED_BUSINESS_WORK).single().toLong()
-        check(unsettled == 0L) {
-            "Refusing to disable Business metadata (datapipelines.business.enabled=false): " +
-                "$unsettled unsettled Business write admissions, transitions, or pending command receipts exist."
-        }
         inTransaction(runtime) { conn ->
+            conn.rows(LOCK_BUSINESS_INSTALLATION)
+            val unsettled = conn.rows(UNSETTLED_BUSINESS_WORK).single().toLong()
+            check(unsettled == 0L) {
+                "Refusing to disable Business metadata (datapipelines.business.enabled=false): " +
+                    "$unsettled unsettled Business write admissions, transitions, or pending command receipts exist."
+            }
             val updated = conn.prepareStatement(MARK_BUSINESS_DISABLED).use { it.executeUpdate() }
             if (updated == 1) {
                 appendLifecycleAudit(conn, "business.disabled", """{"reason":"disabled_startup"}""")
@@ -316,6 +321,8 @@ internal class MetadataLoginGuard(
             """
         private const val BUSINESS_SERVICE_STATE =
             "SELECT service_state FROM $BUSINESS_SCHEMA.installation WHERE singleton_key = 1"
+        private const val LOCK_BUSINESS_INSTALLATION =
+            "SELECT service_state FROM $BUSINESS_SCHEMA.installation WHERE singleton_key = 1 FOR UPDATE"
         private const val PROBE_BUSINESS_HISTORY =
             "SELECT '1' FROM $BUSINESS_SCHEMA.$FLYWAY_HISTORY_TABLE LIMIT 1"
         private const val UNSETTLED_BUSINESS_WORK =

@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.jdbc.datasource.SingleConnectionDataSource
+import java.sql.Connection
 import java.sql.SQLException
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -150,6 +152,50 @@ class BusinessMetadataStartupIntegrationTest {
         auditTypes shouldContain "business.reenabled"
     }
 
+    @Test
+    fun `disable waits for an admission in progress and then refuses because of its unsettled write`() {
+        val url = provisionFresh("business_disable_race")
+        start(url, businessEnabled = true)
+        val observer = adminJdbc(url)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            dataSource(url, MetadataLogins.RUNTIME).connection.use { admission ->
+                admission.autoCommit = false
+                val pid = holdAdmission(admission)
+                val disable = pool.submit(Callable { runCatching { start(url, businessEnabled = false) }.exceptionOrNull() })
+                awaitBlockedBy(observer, pid)
+                admission.commit()
+
+                val refusal = disable.get(30, TimeUnit.SECONDS)
+                (refusal as? IllegalStateException)?.message.orEmpty() shouldContain "1 unsettled Business write admissions"
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+        observer.queryForObject("SELECT service_state FROM business_auth.installation", String::class.java) shouldBe "ENABLED"
+    }
+
+    /** Does what an admission does before it commits: the installation row shared, and one admitted Business write. */
+    private fun holdAdmission(admission: Connection): Int {
+        val jdbc = JdbcTemplate(SingleConnectionDataSource(admission, true))
+        jdbc.queryForList("SELECT service_state FROM business_auth.installation FOR SHARE")
+        jdbc.execute(ADMITTED_BUSINESS_WRITE)
+        return requireNotNull(jdbc.queryForObject("SELECT pg_backend_pid()", Int::class.java))
+    }
+
+    /** Returns once another backend waits for a lock that [blockerPid] holds, seen from an autocommit connection. */
+    private fun awaitBlockedBy(
+        observer: JdbcTemplate,
+        blockerPid: Int,
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        val blocked = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))"
+        while (observer.queryForObject(blocked, Int::class.java, blockerPid) == 0) {
+            check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
+            Thread.sleep(20)
+        }
+    }
+
     private fun seedPendingBusinessState(runtime: JdbcTemplate): Triple<UUID, UUID, UUID> {
         val receiptId = UUID.randomUUID()
         val principalId = UUID.randomUUID()
@@ -239,5 +285,20 @@ class BusinessMetadataStartupIntegrationTest {
         val ex = shouldThrow<DataAccessException> { block() }
         val sqlState = generateSequence<Throwable>(ex) { it.cause }.filterIsInstance<SQLException>().firstOrNull()?.sqlState
         sqlState shouldBe "42501"
+    }
+
+    private companion object {
+        /** One admitted Business write, shaped as the admission store stores it. */
+        const val ADMITTED_BUSINESS_WRITE =
+            """
+            INSERT INTO public.write_admissions
+                (decision_id, command_id, command_digest, deadline_at, caller_kind, caller_id, client_id, subject_id, subject_kind,
+                 channel, audience, scope, resource_workspace_id, datasource_id, operation_id, resource_id, policy_id, role_id,
+                 action, version, resource_version, policy_version, grant_revision)
+            VALUES (gen_random_uuid(), decode(repeat('a1', 32), 'hex'), decode(repeat('b2', 32), 'hex'),
+                    clock_timestamp() + INTERVAL '1 minute', 'service', 'subject', 'client', 'subject', 'service',
+                    'rest', 'audience', 'business', 'workspace', 'datasource', 'operation', 'resource', 'policy', 'role',
+                    'write', 1, 1, 1, 1)
+            """
     }
 }
