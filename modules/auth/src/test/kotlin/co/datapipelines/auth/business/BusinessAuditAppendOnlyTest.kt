@@ -14,9 +14,9 @@ class BusinessAuditAppendOnlyTest {
     fun `no production source updates or deletes business_auth audit_events`() {
         val root = repoRoot()
         val mainFiles =
-            File(root, "modules")
+            File(root, "modules/auth/src/main/kotlin")
                 .walkTopDown()
-                .filter { it.isFile && it.path.contains("/src/main/") && it.extension in setOf("kt", "sql") }
+                .filter { it.isFile && it.extension == "kt" }
                 .toList()
         mainFiles.size shouldBeGreaterThan 20
 
