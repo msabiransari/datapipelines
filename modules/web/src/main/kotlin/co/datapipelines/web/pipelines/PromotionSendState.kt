@@ -12,9 +12,6 @@ import java.util.Base64
 
 /**
  * Pure serialization and state-projection helpers for durable `public.promotion_send` rows (#1291 A2/A3).
- *
- * Intentionally references neither `PromotionRunner` nor `PromotionTargetClient` (preserving
- * `PromotionRunnerReachabilityTest`).
  */
 object PromotionSendState {
     /** Compact view of an incomplete durable operation rendered on `/promotion` for its initiating human. */

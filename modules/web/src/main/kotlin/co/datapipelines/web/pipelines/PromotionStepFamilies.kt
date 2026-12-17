@@ -819,6 +819,17 @@ class DashboardStepPort(
         actor: UUID,
     ): List<StepItem> = absent.map { it.copy(prepared = service.prepareImportLookup(workspaceId, it.document())) }
 
+    /** #1291 A4 — prepares absent dashboard lookups over promotion-only staged dependency overlays. */
+    fun precheckWithStaging(
+        workspaceId: UUID,
+        absent: List<StepItem>,
+        stagingValidation: PromotionStagingValidation,
+        registry: PromotableFamilyRegistry,
+    ): List<StepItem> =
+        absent.map {
+            it.copy(prepared = stagingValidation.prepareDashboardLookup(workspaceId, registry, service, it.export()))
+        }
+
     override fun validated(
         workspaceId: UUID,
         item: StepItem,

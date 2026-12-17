@@ -80,7 +80,7 @@ class DashboardService(
      */
     private val restoreGuard: RestoreDependencyGuard = RestoreDependencyGuard.DIRECT_ONLY,
     private val maxBlockers: Int = ReleaseBounds.DEFAULT_MAX_BLOCKERS,
-    private val lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
+    internal val lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
     stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     /** Repository-owned, lens-filtered navigation metadata only. */
@@ -921,3 +921,21 @@ fun DashboardService.validateForStaging(
         validatorWith(pipelinesOverlay, setsOverlay, visualizationsOverlay),
         lookup,
     )
+
+/** #1291 A4 — prepares an import lookup over promotion-only dependency overlays before the transaction opens. */
+fun DashboardService.prepareImportLookupForStaging(
+    workspaceId: UUID,
+    document: DashboardDocument,
+    pipelinesOverlay: PipelineReleaseFacts,
+    setsOverlay: ParameterSetFacts,
+    visualizationsOverlay: VisualizationPins,
+): LookupPreparation? {
+    val lookup = document.body.endUserLookup ?: return null
+    val active = validatorWith(pipelinesOverlay, setsOverlay, visualizationsOverlay)
+    val failure = active.importFailures(workspaceId, document, emptyList()).firstOrNull()
+    return if (failure == null) {
+        lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
+    } else {
+        LookupPreparation.Refused(failure)
+    }
+}

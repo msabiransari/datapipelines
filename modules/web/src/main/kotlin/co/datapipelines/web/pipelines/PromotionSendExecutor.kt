@@ -29,7 +29,16 @@ internal class PromotionSendExecutor(
     private val lakeReferences: PromotionLakeReferences?,
     private val lakeTablesQuestion: PromotionLakeTablesQuestion?,
     private val clock: Clock,
-    private val runner: PromotionRunner,
+    private val runSteps: (
+        PromotionPlan,
+        String,
+        Deadline,
+        String,
+        List<PromotionRun.AppliedStep>,
+        Int,
+        (Int, PlannedStep) -> PromotionStepOutcome,
+    ) -> PromotionRun,
+    private val pushStep: (PromotionWire.PushStep, ByteArray) -> PromotionTargetClient.Pushed,
     private val registry: PromotableFamilyRegistry?,
     private val sendRepository: PromotionSendRepository?,
     private val targetIdentity: () -> String,
@@ -249,7 +258,7 @@ internal class PromotionSendExecutor(
         allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
         totalSteps: Int,
     ): PendingResult =
-        when (val pushed = client.push(savedPush.step, savedPush.rawBytes)) {
+        when (val pushed = pushStep(savedPush.step, savedPush.rawBytes)) {
             is PromotionTargetClient.Pushed.Applied -> {
                 logLakeWarnings(pushed.receipt.lakeWarnings, workspaceName)
                 val updated = recordCommittedStep(workspaceId, record, savedPush.stepId, pushed.receipt, allReceipts, totalSteps)
@@ -337,7 +346,7 @@ internal class PromotionSendExecutor(
         val allReceipts = LinkedHashMap(retainedReceipts)
         val budget = Deadline.after(Duration.ofSeconds(promotionProperties.runBudgetSeconds.toLong()), clock)
         val run =
-            runner.run(plan, operationId, budget, planSha256, alreadyApplied, startStepIndex) { stepId, step ->
+            runSteps(plan, operationId, budget, planSha256, alreadyApplied, startStepIndex) { stepId, step ->
                 val (nextRec, outcome) =
                     executeSingleStep(
                         workspaceId = workspaceId,
@@ -397,7 +406,7 @@ internal class PromotionSendExecutor(
                     allReceipts,
                 )
             }
-        val pushed = client.push(savedPush.step, savedPush.rawBytes)
+        val pushed = pushStep(savedPush.step, savedPush.rawBytes)
         val updated = persistPushOutcome(workspaceId, workspaceName, stepId, totalSteps, marked, allReceipts, pushed)
         return updated to pushed
     }

@@ -602,13 +602,18 @@ class PromotionReceiveService(
     ): List<DecodedEntry> {
         if (absentIndexes.isEmpty()) return decoded
         val absentItems = absentIndexes.map { decoded[it].item }
-        val stagedTemplates =
-            if (port.family == FamilyKey.PARAMETER_SET) {
-                stagingValidation?.stagedTemplatePayloads(workspaceId).orEmpty()
+        val checked =
+            if (port is DashboardStepPort && stagingValidation != null && families.registry != null) {
+                port.precheckWithStaging(workspaceId, absentItems, stagingValidation, families.registry)
             } else {
-                emptyList()
+                val stagedTemplates =
+                    if (port.family == FamilyKey.PARAMETER_SET) {
+                        stagingValidation?.stagedTemplatePayloads(workspaceId).orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                port.precheckWithStaged(workspaceId, absentItems, actor, stagedTemplates)
             }
-        val checked = port.precheckWithStaged(workspaceId, absentItems, actor, stagedTemplates)
         val result = decoded.toMutableList()
         absentIndexes.zip(checked).forEach { (idx, item) -> result[idx] = result[idx].copy(item = item) }
         return result

@@ -56,6 +56,7 @@ import co.datapipelines.visualization.VisualizationDocument
 import co.datapipelines.visualization.VisualizationPins
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
+import co.datapipelines.visualization.prepareImportLookupForStaging
 import co.datapipelines.visualization.validateForStaging
 import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.databind.JsonNode
@@ -136,6 +137,31 @@ class PromotionStagingValidation(
             )
         }
     }
+
+    fun prepareDashboardLookup(
+        workspaceId: UUID,
+        registry: PromotableFamilyRegistry,
+        service: DashboardService,
+        export: ArtifactExport<DashboardBody>,
+    ): LookupPreparation? =
+        withTemplateOverlay(workspaceId, registry) { overlayRenderer, _ ->
+            val combinedPipelines = combinedPipelineResolver(registry)
+            val pipelineFacts =
+                PipelineReleaseFactsReader(
+                    combinedPipelines,
+                    ReadOnlyPipelineRule(combinedPipelines, maxCompositionDepth),
+                    overlayRenderer::scriptContract,
+                )
+            val setsOverlay = combinedParameterSetFacts(workspaceId, registry, overlayRenderer)
+            val vizOverlay = combinedVisualizationPins(workspaceId, registry)
+            service.prepareImportLookupForStaging(
+                workspaceId,
+                DashboardDocument(export.name, export.body),
+                pipelineFacts,
+                setsOverlay,
+                vizOverlay,
+            )
+        }
 
     fun validateDashboard(
         workspaceId: UUID,

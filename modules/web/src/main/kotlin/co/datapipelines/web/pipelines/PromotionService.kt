@@ -52,7 +52,10 @@ class PromotionService(
             lakeReferences = lakeReferences,
             lakeTablesQuestion = lakeTablesQuestion,
             clock = clock,
-            runner = runner,
+            runSteps = { plan, opId, budget, planSha, already, startIdx, sendStep ->
+                runner.run(plan, opId, budget, planSha, already, startIdx, sendStep)
+            },
+            pushStep = { step, raw -> client.push(step, raw) },
             registry = registry,
             sendRepository = sendRepository,
             targetIdentity = ::targetIdentity,
@@ -261,16 +264,18 @@ class PromotionService(
             }
         val planSha256 = builtPushes.first().step.planSha256
         val persisted =
-            executor.persistInitialSend(
-                workspaceId = workspaceId,
-                operationId = UUID.fromString(operationId),
-                submissionId = submissionId ?: UUID.randomUUID(),
-                actor = actor,
-                selectionJson = normalizedSelectionJson,
-                planSha256 = planSha256,
-                plan = plan,
-                pushes = builtPushes,
-            )
+            sendRepository?.let {
+                executor.persistInitialSend(
+                    workspaceId = workspaceId,
+                    operationId = UUID.fromString(operationId),
+                    submissionId = submissionId ?: UUID.randomUUID(),
+                    actor = actor,
+                    selectionJson = normalizedSelectionJson,
+                    planSha256 = planSha256,
+                    plan = plan,
+                    pushes = builtPushes,
+                )
+            }
         if (persisted != null && persisted.operationId.toString() != operationId) {
             return handleExistingSubmission(persisted, workspaceId, workspaceName, actor, normalizedSelectionJson)
         }

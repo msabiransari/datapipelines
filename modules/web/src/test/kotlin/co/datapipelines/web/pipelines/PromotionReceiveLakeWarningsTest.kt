@@ -129,6 +129,7 @@ class PromotionReceiveLakeWarningsTest {
         every { pipelinePort.missingDependency(any(), any()) } returns null
         every { pipelinePort.storedVersion(WORKSPACE, pipelineId.toString(), 3) } returns null
         every { pipelinePort.precheck(WORKSPACE, any(), WORKSPACE) } answers { secondArg() }
+        every { pipelinePort.precheckWithStaged(WORKSPACE, any(), WORKSPACE, any()) } answers { secondArg() }
         every { pipelinePort.storedObject(WORKSPACE, pipelineId.toString()) } returns null
         every { pipelinePort.prepareRow(WORKSPACE, any(), false, WORKSPACE) } returns true
         every { pipelinePort.land(WORKSPACE, any(), WORKSPACE) } returns Unit
