@@ -73,7 +73,7 @@ import javax.sql.DataSource
  */
 internal class PromotionEngineRig(
     spi: PromotableExtensionTestSpi,
-    private val dataSource: DataSource = SharedPostgres.dataSource(),
+    dataSource: DataSource = SharedPostgres.dataSource(),
     exposure: ((PromotionEngineRig) -> PromotionExposureClassifier)? = null,
 ) {
     val jdbc = NamedParameterJdbcTemplate(dataSource)

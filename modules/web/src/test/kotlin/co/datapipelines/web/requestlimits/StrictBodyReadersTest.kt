@@ -440,6 +440,12 @@ class StrictBodyReadersTest {
         /** #792 — a lake question of workspace `w` with ONE row whose members are [row] (without the braces). */
         fun lakeRows(row: String) = """{"workspace":"w","rows":[{$row}]}"""
 
+        /** The whole push with [member]'s declared [value] replaced by the `%s` a case fills in. */
+        fun pushWithout(
+            member: String,
+            value: String,
+        ) = "{" + PUSH_HEAD.replace("\"$member\":\"$value\"", "\"$member\":%s") + "}"
+
         val STRING_CASES =
             listOf(
                 StringCase(AUTH_KEYS, "name", """{"name":%s,"kind":"mcp"}"""),
@@ -455,10 +461,10 @@ class StrictBodyReadersTest {
                 StringCase(DASHBOARD_BINDINGS, "name_prefix", """{"name_prefix":%s,"api_key_id":"dpk_1"}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_name", """{"name_prefix":"a","api_key_name":%s}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_id", """{"name_prefix":"a","api_key_id":%s}"""),
-                StringCase(PUSH, "source_env", """{${PUSH_HEAD.replace(""""source_env":"s"""", """"source_env":%s""")}}"""),
-                StringCase(PUSH, "workspace", """{${PUSH_HEAD.replace(""""workspace":"w"""", """"workspace":%s""")}}"""),
-                StringCase(PUSH, "operation_id", """{${PUSH_HEAD.replace(""""operation_id":"$RUN_ID"""", """"operation_id":%s""")}}"""),
-                StringCase(PUSH, "family", """{${PUSH_HEAD.replace(""""family":"pipeline"""", """"family":%s""")}}"""),
+                StringCase(PUSH, "source_env", pushWithout("source_env", "s")),
+                StringCase(PUSH, "workspace", pushWithout("workspace", "w")),
+                StringCase(PUSH, "operation_id", pushWithout("operation_id", RUN_ID)),
+                StringCase(PUSH, "family", pushWithout("family", "pipeline")),
                 // #792 — the lake question: a cross-version wire (no unknown-key case), every declared string strict.
                 StringCase(LAKE_TABLE_STATES, "workspace", """{"workspace":%s,"rows":[]}"""),
                 StringCase(LAKE_TABLE_STATES, "rows[0].datasource", lakeRows(""""datasource":%s,"written":{"table":"t"}""")),
