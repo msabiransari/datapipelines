@@ -35,6 +35,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.InputStream
 import java.io.PrintStream
 import java.sql.SQLException
 import java.time.Instant
@@ -87,6 +88,7 @@ object DpAdminMain {
         propertyOverrides: Map<String, Any> = emptyMap(),
         clock: () -> Instant = Instant::now,
         closeContext: (ConfigurableApplicationContext) -> Unit = { it.close() },
+        stdin: InputStream = System.`in`,
     ): Int =
         executeWithSeams(
             args = args,
@@ -97,6 +99,7 @@ object DpAdminMain {
             closeContext = closeContext,
             extraInitializers = emptyList(),
             beforeIssue = {},
+            stdin = stdin,
         )
 
     /**
@@ -114,6 +117,7 @@ object DpAdminMain {
         closeContext: (ConfigurableApplicationContext) -> Unit = { it.close() },
         extraInitializers: List<ApplicationContextInitializer<ConfigurableApplicationContext>> = emptyList(),
         beforeIssue: () -> Unit = {},
+        stdin: InputStream = System.`in`,
     ): Int {
         val command =
             parseCommand(args) ?: run {
@@ -123,9 +127,22 @@ object DpAdminMain {
         val outcome =
             runWithContext(propertyOverrides, err, closeContext, extraInitializers) { ctx ->
                 when (command) {
-                    is Command.BootstrapByMember -> runBootstrapByMember(ctx, command.memberId, err, clock, beforeIssue)
-                    Command.BootstrapAdmin -> runBootstrapAdmin(ctx, err, clock, beforeIssue)
-                    is Command.Rewrap -> runRewrap(ctx, command.batchSize, err, clock)
+                    is Command.BootstrapByMember -> {
+                        runBootstrapByMember(ctx, command.memberId, err, clock, beforeIssue)
+                    }
+
+                    Command.BootstrapAdmin -> {
+                        runBootstrapAdmin(ctx, err, clock, beforeIssue)
+                    }
+
+                    is Command.Rewrap -> {
+                        runRewrap(ctx, command.batchSize, err, clock)
+                    }
+
+                    is Command.Business -> {
+                        val res = DpAdminBusinessCommands.run(ctx, command.business, stdin, err)
+                        Outcome(res.exitCode, res.stdoutLine)
+                    }
                 }
             }
         return deliver(outcome, out, err)
@@ -168,15 +185,31 @@ object DpAdminMain {
         data class Rewrap(
             val batchSize: Int,
         ) : Command
+
+        data class Business(
+            val business: DpAdminBusinessCommands.BusinessCommand,
+        ) : Command
     }
 
     @Suppress("ReturnCount")
     private fun parseCommand(args: Array<String>): Command? {
         if (args.isEmpty()) return null
         return when (args[0]) {
-            "mfa-bootstrap" -> parseBootstrap(args.drop(1))
-            "mfa-rewrap" -> parseRewrap(args.drop(1))
-            else -> null
+            "mfa-bootstrap" -> {
+                parseBootstrap(args.drop(1))
+            }
+
+            "mfa-rewrap" -> {
+                parseRewrap(args.drop(1))
+            }
+
+            "business-bootstrap", "business-recover", "business-confirm" -> {
+                DpAdminBusinessCommands.parse(args[0], args.drop(1))?.let(Command::Business)
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -474,6 +507,7 @@ object DpAdminMain {
         err.println("  dp-admin mfa-bootstrap --member <uuid>")
         err.println("  dp-admin mfa-bootstrap --bootstrap-admin")
         err.println("  dp-admin mfa-rewrap [--batch-size <1..1000>]")
+        DpAdminBusinessCommands.printUsageLines(err)
     }
 
     private class EnvKeyProviderConfig(
