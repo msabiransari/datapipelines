@@ -12,6 +12,7 @@ import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.ActivationConstraints
 import co.datapipelines.dependencies.CodecLimits
+import co.datapipelines.dependencies.DeclaredPin
 import co.datapipelines.dependencies.ExactPin
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.ImpactFacts
@@ -22,6 +23,7 @@ import co.datapipelines.dependencies.PointerState
 import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.PromotionPinResolver
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.dependencies.StoredObjectSummary
 import co.datapipelines.dependencies.StoredPointerState
@@ -34,8 +36,6 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.release.PipelineDependencySource
-import co.datapipelines.pipeline.release.ReleaseFamily
-import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.ScriptContract
 import co.datapipelines.templates.ScriptInvariant
@@ -226,21 +226,33 @@ class TemplatePromotableFamily(
         )
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: TemplateReleasedDef,
+    ): List<DeclaredPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return TemplateReleaseProvider.importsOf(ws, definition.template.imports).map { (target, _) ->
+            DeclaredPin(
+                family = FamilyKey.TEMPLATE,
+                lookupKey = target.entityId,
+                version = target.version,
+                directKey = LogicalObjectKey.of(target.entityId),
+            )
+        }
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: TemplateReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        return TemplateReleaseProvider.importsOf(ws, definition.template.imports).map { (target, _) ->
-            val stored = templates.findVersionDetail(ws, target.entityId, target.version)
-            ExactPin(
-                family = FamilyKey.TEMPLATE,
-                key = ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
-                lookupKey = target.entityId,
-                version = target.version,
-                bodyHash = stored?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH,
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { _, lookupKey, directKey -> ScopedObjectKey(scope, directKey ?: LogicalObjectKey.of(lookupKey)) },
+                lookupHash = { _, key, version -> templates.findVersionDetail(ws, key.key.singleComponent(), version)?.bodyHash },
             )
-        }
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -305,7 +317,6 @@ class TemplatePromotableFamily(
     }
 
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val IMPORT_FIELDS = setOf("id", "version", "alias")
         val ALLOWED_FIELDS =
             setOf(
@@ -456,21 +467,33 @@ class ParameterSetPromotableFamily(
         return parameterSets.computeBodyHash(definition.body)
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: ParameterSetReleasedDef,
+    ): List<DeclaredPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return ParameterSetReleaseProvider.templatePins(ws, definition.body).map { (target, _) ->
+            DeclaredPin(
+                family = FamilyKey.TEMPLATE,
+                lookupKey = target.entityId,
+                version = target.version,
+                directKey = LogicalObjectKey.of(target.entityId),
+            )
+        }
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: ParameterSetReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        return ParameterSetReleaseProvider.templatePins(ws, definition.body).map { (target, _) ->
-            val stored = templates.findVersionDetail(ws, target.entityId, target.version)
-            ExactPin(
-                family = FamilyKey.TEMPLATE,
-                key = ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
-                lookupKey = target.entityId,
-                version = target.version,
-                bodyHash = stored?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH,
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { _, lookupKey, directKey -> ScopedObjectKey(scope, directKey ?: LogicalObjectKey.of(lookupKey)) },
+                lookupHash = { _, key, version -> templates.findVersionDetail(ws, key.key.singleComponent(), version)?.bodyHash },
             )
-        }
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -493,7 +516,6 @@ class ParameterSetPromotableFamily(
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val ALLOWED_FIELDS = ENVELOPE_FIELDS + setOf("display_name", "description", "parameters")
     }
 }
@@ -628,15 +650,67 @@ class PipelinePromotableFamily(
         return pipelines.computeBodyHash(definition.bodyJson)
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: PipelineReleasedDef,
+    ): List<DeclaredPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val pipeline = deserializer.readOrThrow(definition.bodyJson)
+        return PipelineDependencySource.pinsOf(ws, pipeline).map { pin ->
+            val targetFamily = FamilyKey(pin.target.family.wire)
+            DeclaredPin(
+                family = targetFamily,
+                lookupKey = pin.target.entityId,
+                version = pin.target.version,
+                directKey = if (targetFamily == FamilyKey.TEMPLATE) LogicalObjectKey.of(pin.target.entityId) else null,
+            )
+        }
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: PipelineReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        val pipeline = deserializer.readOrThrow(definition.bodyJson)
-        return PipelineDependencySource.pinsOf(ws, pipeline).map { pin ->
-            toExactPin(ws, scope, pin.target)
-        }
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { family, lookupKey, directKey ->
+                    when (family) {
+                        FamilyKey.TEMPLATE -> {
+                            ScopedObjectKey(scope, directKey ?: LogicalObjectKey.of(lookupKey))
+                        }
+
+                        FamilyKey.PIPELINE -> {
+                            pipelines.findByNameAnyStatus(ws, lookupKey)?.id?.let {
+                                ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                            }
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
+                },
+                lookupHash = { family, key, version ->
+                    when (family) {
+                        FamilyKey.TEMPLATE -> {
+                            templates.findVersionDetail(ws, key.key.singleComponent(), version)?.bodyHash
+                        }
+
+                        FamilyKey.PIPELINE -> {
+                            PromotionCodecSupport.uuidOrNull(key)?.let {
+                                pipelines.findVersionDetail(ws, it, version)?.bodyHash
+                            }
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
+                },
+            )
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -662,47 +736,7 @@ class PipelinePromotableFamily(
         definition: PipelineReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
-    private fun toExactPin(
-        ws: UUID,
-        scope: OwnerScope,
-        target: ReleaseNodeIdentity,
-    ): ExactPin =
-        when (target.family) {
-            ReleaseFamily.TEMPLATE -> {
-                val hash =
-                    templates.findVersionDetail(ws, target.entityId, target.version)?.bodyHash?.ifEmpty { UNRESOLVED_HASH }
-                        ?: UNRESOLVED_HASH
-                ExactPin(
-                    FamilyKey.TEMPLATE,
-                    ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
-                    target.entityId,
-                    target.version,
-                    hash,
-                )
-            }
-
-            ReleaseFamily.PIPELINE -> {
-                val record = pipelines.findByNameAnyStatus(ws, target.entityId)
-                val idText = record?.id?.toString() ?: target.entityId
-                val hash =
-                    record?.let { pipelines.findVersionDetail(ws, it.id, target.version)?.bodyHash }?.ifEmpty { UNRESOLVED_HASH }
-                        ?: UNRESOLVED_HASH
-                ExactPin(FamilyKey.PIPELINE, ScopedObjectKey(scope, LogicalObjectKey.of(idText)), target.entityId, target.version, hash)
-            }
-
-            else -> {
-                ExactPin(
-                    FamilyKey(target.family.wire),
-                    ScopedObjectKey(scope, LogicalObjectKey.of(target.entityId)),
-                    target.entityId,
-                    target.version,
-                    UNRESOLVED_HASH,
-                )
-            }
-        }
-
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val ALLOWED_FIELDS =
             ENVELOPE_FIELDS +
                 setOf(
@@ -847,16 +881,34 @@ class VisualizationPromotableFamily(
         return visualizations.computeBodyHash(definition.body)
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: VisualizationReleasedDef,
+    ): List<DeclaredPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        val pin = VisualizationReleaseProvider.scriptPin(ws, definition.body)?.first ?: return emptyList()
+        return listOf(
+            DeclaredPin(
+                family = FamilyKey.TEMPLATE,
+                lookupKey = pin.entityId,
+                version = pin.version,
+                directKey = LogicalObjectKey.of(pin.entityId),
+            ),
+        )
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: VisualizationReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        val pin = VisualizationReleaseProvider.scriptPin(ws, definition.body)?.first ?: return emptyList()
-        val hash = templates.findVersionDetail(ws, pin.entityId, pin.version)?.bodyHash?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH
-        return listOf(
-            ExactPin(FamilyKey.TEMPLATE, ScopedObjectKey(scope, LogicalObjectKey.of(pin.entityId)), pin.entityId, pin.version, hash),
-        )
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { _, lookupKey, directKey -> ScopedObjectKey(scope, directKey ?: LogicalObjectKey.of(lookupKey)) },
+                lookupHash = { _, key, version -> templates.findVersionDetail(ws, key.key.singleComponent(), version)?.bodyHash },
+            )
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -875,7 +927,6 @@ class VisualizationPromotableFamily(
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val ALLOWED_FIELDS = ENVELOPE_FIELDS + VisualizationReader.DOCUMENT_KEYS
     }
 }
@@ -1012,14 +1063,34 @@ class DashboardPromotableFamily(
         return dashboards.computeBodyHash(definition.body)
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: DashboardReleasedDef,
+    ): List<DeclaredPin> {
+        val ws = PromotionCodecSupport.requireWorkspace(scope)
+        return DashboardReleaseProvider.pinsOf(ws, definition.body).map { (target, _) ->
+            val targetFamily = FamilyKey(target.family.wire)
+            DeclaredPin(
+                family = targetFamily,
+                lookupKey = target.entityId,
+                version = target.version,
+                directKey = if (targetFamily == FamilyKey.TEMPLATE) LogicalObjectKey.of(target.entityId) else null,
+            )
+        }
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: DashboardReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        return DashboardReleaseProvider.pinsOf(ws, definition.body).map { (target, _) ->
-            resolveTargetPin(ws, scope, target)
-        }
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { family, lookupKey, directKey -> resolveDashboardPinTarget(ws, scope, family, lookupKey, directKey) },
+                lookupHash = { family, key, version -> lookupDashboardPinHash(ws, family, key, version) },
+            )
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -1038,58 +1109,76 @@ class DashboardPromotableFamily(
         definition: DashboardReleasedDef,
     ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
 
-    private fun resolveTargetPin(
+    private fun resolveDashboardPinTarget(
         ws: UUID,
         scope: OwnerScope,
-        target: ReleaseNodeIdentity,
-    ): ExactPin =
-        when (target.family) {
-            ReleaseFamily.TEMPLATE -> {
-                buildPin(FamilyKey.TEMPLATE, scope, target, target.entityId) {
-                    templates.findVersionDetail(ws, target.entityId, target.version)?.bodyHash
+        family: FamilyKey,
+        lookupKey: String,
+        directKey: LogicalObjectKey?,
+    ): ScopedObjectKey? =
+        when (family) {
+            FamilyKey.TEMPLATE -> {
+                ScopedObjectKey(scope, directKey ?: LogicalObjectKey.of(lookupKey))
+            }
+
+            FamilyKey.PARAMETER_SET -> {
+                parameterSets.findRecordByName(ws, lookupKey)?.id?.let {
+                    ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
                 }
             }
 
-            ReleaseFamily.PARAMETER_SET -> {
-                val rec = parameterSets.findRecordByName(ws, target.entityId)
-                buildPin(FamilyKey.PARAMETER_SET, scope, target, rec?.id?.toString()) {
-                    rec?.let { parameterSets.findVersionDetail(ws, it.id, target.version)?.bodyHash }
+            FamilyKey.PIPELINE -> {
+                pipelines.findByNameAnyStatus(ws, lookupKey)?.id?.let {
+                    ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
                 }
             }
 
-            ReleaseFamily.PIPELINE -> {
-                val rec = pipelines.findByNameAnyStatus(ws, target.entityId)
-                buildPin(FamilyKey.PIPELINE, scope, target, rec?.id?.toString()) {
-                    rec?.let { pipelines.findVersionDetail(ws, it.id, target.version)?.bodyHash }
-                }
-            }
-
-            ReleaseFamily.VISUALIZATION -> {
-                val rec = visualizations.findRecordByName(ws, target.entityId)
-                buildPin(FamilyKey.VISUALIZATION, scope, target, rec?.id?.toString()) {
-                    rec?.let { visualizations.findVersionDetail(ws, it.id, target.version)?.bodyHash }
+            FamilyKey.VISUALIZATION -> {
+                visualizations.findRecordByName(ws, lookupKey)?.id?.let {
+                    ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
                 }
             }
 
             else -> {
-                buildPin(FamilyKey(target.family.wire), scope, target, null) { null }
+                null
             }
         }
 
-    private fun buildPin(
+    private fun lookupDashboardPinHash(
+        ws: UUID,
         family: FamilyKey,
-        scope: OwnerScope,
-        target: ReleaseNodeIdentity,
-        resolvedId: String?,
-        hashLookup: () -> String?,
-    ): ExactPin {
-        val id = resolvedId ?: target.entityId
-        val hash = hashLookup()?.ifEmpty { UNRESOLVED_HASH } ?: UNRESOLVED_HASH
-        return ExactPin(family, ScopedObjectKey(scope, LogicalObjectKey.of(id)), target.entityId, target.version, hash)
-    }
+        key: ScopedObjectKey,
+        version: Int,
+    ): String? =
+        when (family) {
+            FamilyKey.TEMPLATE -> {
+                templates.findVersionDetail(ws, key.key.singleComponent(), version)?.bodyHash
+            }
+
+            FamilyKey.PARAMETER_SET -> {
+                PromotionCodecSupport.uuidOrNull(key)?.let {
+                    parameterSets.findVersionDetail(ws, it, version)?.bodyHash
+                }
+            }
+
+            FamilyKey.PIPELINE -> {
+                PromotionCodecSupport.uuidOrNull(key)?.let {
+                    pipelines.findVersionDetail(ws, it, version)?.bodyHash
+                }
+            }
+
+            FamilyKey.VISUALIZATION -> {
+                PromotionCodecSupport.uuidOrNull(key)?.let {
+                    visualizations.findVersionDetail(ws, it, version)?.bodyHash
+                }
+            }
+
+            else -> {
+                null
+            }
+        }
 
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val ALLOWED_FIELDS = ENVELOPE_FIELDS + DashboardReader.DOCUMENT_KEYS
     }
 }
@@ -1232,25 +1321,39 @@ class EndpointPromotableFamily(
         return endpoints.hashOf(definition.body)
     }
 
+    override fun declaredPins(
+        scope: OwnerScope,
+        definition: EndpointReleasedDef,
+    ): List<DeclaredPin> {
+        PromotionCodecSupport.requireWorkspace(scope)
+        return listOf(
+            DeclaredPin(
+                family = FamilyKey.PIPELINE,
+                lookupKey = definition.body.pipelineName,
+                version = definition.body.pipelineVersion,
+                directKey = null,
+            ),
+        )
+    }
+
     override fun pins(
         scope: OwnerScope,
         definition: EndpointReleasedDef,
     ): List<ExactPin> {
         val ws = PromotionCodecSupport.requireWorkspace(scope)
-        val record = pipelines.findByNameAnyStatus(ws, definition.body.pipelineName)
-        val idText = record?.id?.toString() ?: definition.body.pipelineName
-        val hash =
-            record?.let { pipelines.findVersionDetail(ws, it.id, definition.body.pipelineVersion)?.bodyHash }?.ifEmpty { UNRESOLVED_HASH }
-                ?: UNRESOLVED_HASH
-        return listOf(
-            ExactPin(
-                family = FamilyKey.PIPELINE,
-                key = ScopedObjectKey(scope, LogicalObjectKey.of(idText)),
-                lookupKey = definition.body.pipelineName,
-                version = definition.body.pipelineVersion,
-                bodyHash = hash,
-            ),
-        )
+        val view =
+            SingleRepositoryPinView(
+                scope = scope,
+                resolve = { _, lookupKey, _ ->
+                    pipelines.findByNameAnyStatus(ws, lookupKey)?.id?.let {
+                        ScopedObjectKey(scope, LogicalObjectKey.of(it.toString()))
+                    }
+                },
+                lookupHash = { _, key, version ->
+                    PromotionCodecSupport.uuidOrNull(key)?.let { pipelines.findVersionDetail(ws, it, version)?.bodyHash }
+                },
+            )
+        return PromotionPinResolver.resolveExactPinsWithFallback(view, declaredPins(scope, definition))
     }
 
     override fun requirements(
@@ -1292,7 +1395,6 @@ class EndpointPromotableFamily(
     }
 
     private companion object {
-        const val UNRESOLVED_HASH = "unresolved"
         val ALLOWED_FIELDS =
             setOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
     }

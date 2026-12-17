@@ -192,7 +192,7 @@ class PromotableFamilyStepPort<T : Any>(
         definition: T,
         hash: String,
     ): StepItem {
-        val pins = promotable.pins(OwnerScope.Workspace(workspaceId), definition)
+        val pins = promotable.declaredPins(OwnerScope.Workspace(workspaceId), definition)
         val keys = pins.mapTo(LinkedHashSet()) { StepPinKey(it.family, it.lookupKey, it.version) }
         return StepItem(entry, hash, promotable.name(definition), keys, definition)
     }
