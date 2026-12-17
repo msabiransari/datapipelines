@@ -5,6 +5,7 @@ import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeys
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.typesystem.DatapipelinesException
@@ -65,13 +66,15 @@ class PromotionService(
      * nothing in production.
      */
     planningObserver: PromotionPlanDeadline.Observer = PromotionPlanDeadline.Observer.NONE,
+    /** Unified promotion family registry (P01a #1290); optional for hand-built unit tests. */
+    private val registry: PromotableFamilyRegistry? = null,
     /** The run id of one press: a fresh UUID each time (A18). */
     private val runIds: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
 
     private val planner =
-        PromotionPlanner(promotionProperties.maxPlanVersions, promotionProperties.planDeadlineSeconds, planningObserver)
+        PromotionPlanner(promotionProperties.maxPlanVersions, promotionProperties.planDeadlineSeconds, planningObserver, registry)
 
     /** One listed row: the object's name, N as [localVersion] and T as [targetVersion]. */
     data class Candidate(
@@ -109,6 +112,10 @@ class PromotionService(
         val promotableTemplates: List<Candidate> = emptyList(),
         /** The API rows (level 2): a candidate's name is the route key; in the object key's order, the path then the method. */
         val promotableEndpoints: List<Candidate> = emptyList(),
+        /** Family-keyed candidates for all registered portable families in ascending rank order (P01a #1290 A3). */
+        val promotableByFamily: Map<FamilyKey, List<Candidate>> = emptyMap(),
+        /** Human-readable singular labels keyed by family from the registered descriptors. */
+        val familyLabels: Map<FamilyKey, String> = emptyMap(),
     )
 
     /**
@@ -153,6 +160,8 @@ class PromotionService(
             examined = view.examinedPipelines,
             promotableTemplates = view.templates.listed(),
             promotableEndpoints = view.endpoints.listed(),
+            promotableByFamily = view.byFamily.mapValues { (_, items) -> items.listed() },
+            familyLabels = view.familyLabels,
         )
     }
 
@@ -183,12 +192,26 @@ class PromotionService(
                 FamilyKey.DASHBOARD to dashboards,
                 FamilyKey.API_ENDPOINT to endpoints,
             ).filterValues { it.isNotEmpty() }
-        require(selection.isNotEmpty()) { "promote() needs at least one ticked name" }
+        return promoteSelection(workspaceId, workspaceName, actor, lensed, selection)
+    }
+
+    /** Family-keyed promotion entry point; enforces legacy wire preflight before any push (P01a #1290 A3). */
+    fun promoteSelection(
+        workspaceId: UUID,
+        workspaceName: String,
+        actor: UUID,
+        lensed: Boolean,
+        selection: Map<FamilyKey, List<String>>,
+    ): PromotionRun {
+        require(selection.values.any { it.isNotEmpty() }) { "promote() needs at least one ticked name" }
         try {
             val inventory = client.inventory(workspaceName)
             val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
-            planner.checkPosture(inventory, selection)
+            // The target's posture first, from two values: a refused press converts none of the rows that target chose to send.
+            planner.checkPosture(inventory.authoringEnabled, inventory.promotionSteps, selection)
             val planning = planner.deadlineOf(deadline)
+            val target = planner.withinDeadline(planning) { PromotionWireBridge.fromWire(inventory, planning) }
+            val portableKeys = registry?.portableKeys ?: PromotionFamilies.ALL
             val (sourceRows, rows) =
                 planner.withinDeadline(planning) {
                     val projection =
@@ -197,8 +220,8 @@ class PromotionService(
                             deadline,
                             planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
                         )
-                    val view = PromotableView.of(projection, inventory, planning)
-                    plannerProjection(projection, planning) to PromotionFamilies.ALL.associateWith { view.rows(it, planning) }
+                    val view = PromotableView.of(projection, target, registry, planning)
+                    plannerProjection(projection, planning) to portableKeys.associateWith { view.rows(it, planning) }
                 }
             val plan =
                 planner.plan(
@@ -208,11 +231,12 @@ class PromotionService(
                         selection = selection,
                         rows = rows,
                         projection = sourceRows,
-                        inventory = inventory,
+                        target = target,
                         source = sourceReads.forPress(workspaceId, actor),
                         deadline = deadline,
                     ),
                 )
+            PromotionWireBridge.requireWireRepresentable(plan)
             lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
             val runId = runIds()
             log.info(
@@ -262,27 +286,21 @@ class PromotionService(
         step: PlannedStep,
     ): PromotionWire.Batch {
         val entries: List<JsonNode> = step.releases.map { payloads.entryOf(workspaceId, step.family, it) }
-
-        fun arm(family: FamilyKey): List<JsonNode> = if (step.family == family) entries else emptyList()
         val withoutPins = entries.map { (it.deepCopy() as ObjectNode).apply { remove("pins") } }
-        return PromotionWire.Batch(
+        val lakeRefs =
+            lakeReferences?.rowsFor(
+                workspaceId,
+                if (step.family == FamilyKey.PIPELINE) withoutPins else emptyList(),
+                if (step.family == FamilyKey.PARAMETER_SET) withoutPins else emptyList(),
+            )
+        return PromotionWireBridge.toWireBatch(
             sourceEnv = deploymentName,
             keyFingerprint = PromotionServerKeys.fingerprint(promotionProperties.target.serverKey),
             workspace = workspaceName,
-            templates = arm(FamilyKey.TEMPLATE),
-            parameterSets = arm(FamilyKey.PARAMETER_SET),
-            pipelines = arm(FamilyKey.PIPELINE),
-            visualizations = arm(FamilyKey.VISUALIZATION),
-            dashboards = arm(FamilyKey.DASHBOARD),
-            endpoints = arm(FamilyKey.API_ENDPOINT),
-            // #791 — the rows of the step's own entries, by #791's builder (a step of another family reads none).
-            lakeReferences =
-                lakeReferences?.rowsFor(
-                    workspaceId,
-                    if (step.family == FamilyKey.PIPELINE) withoutPins else emptyList(),
-                    if (step.family == FamilyKey.PARAMETER_SET) withoutPins else emptyList(),
-                ),
             runId = runId,
+            step = step,
+            entries = entries,
+            lakeReferences = lakeRefs,
         )
     }
 
@@ -313,15 +331,21 @@ class PromotionService(
     private fun plannerProjection(
         projection: PromotionStoredReleases.Projection,
         planning: PromotionPlanDeadline,
-    ): Map<FamilyKey, List<StoredReleaseRow>> =
-        PromotionFamilies.RANKED.associateWith(projection::of) +
-            (
-                FamilyKey.API_ENDPOINT to
+    ): Map<FamilyKey, List<StoredReleaseRow>> {
+        val result = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>()
+        projection.byFamily.forEach { (family, rows) ->
+            if (family == FamilyKey.API_ENDPOINT) {
+                result[family] =
                     projection.endpoints.mapNotNull {
                         planning.tick(PromotionPlanDeadline.Phase.ROWS)
                         it.takeUnless { row -> row.legacy }?.asReleaseRow()
                     }
-            )
+            } else {
+                result[family] = rows
+            }
+        }
+        return result
+    }
 
     private companion object {
         val MAPPER =

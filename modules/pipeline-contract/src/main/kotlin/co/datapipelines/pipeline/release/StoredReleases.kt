@@ -21,6 +21,8 @@ data class StoredReleaseRow(
     val newestHash: String,
     val pointer: String,
     val currentVersion: Int?,
+    /** Ordered logical identity components; defaults to the single-element `[id]` for existing callers. */
+    val keyComponents: List<String> = listOf(id),
 ) {
     companion object {
         /** The pointer names a RELEASED version: the object serves a release. */

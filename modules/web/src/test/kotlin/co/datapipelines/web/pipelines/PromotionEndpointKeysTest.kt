@@ -7,6 +7,8 @@ import co.datapipelines.application.endpoints.EndpointPromotionImport
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.PublishedEndpointVersion
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineVersionStatus
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -23,10 +25,10 @@ import java.util.UUID
 /**
  * #1153, level 2 (promotion-tree-walk D5, R9; Security 1 and 5) — nothing about API keys travels in a promotion step.
  *
- * Sender: an API release's entry, written by [EndpointPromotion.entryOf], carries the route (path and method, `GET`
+ * Sender: an API release's entry, written by [PromotionStepPayloads], carries the route (path and method, `GET`
  * included), the release's number and stored hash and its four hashed fields, and no member that names a key — neither
- * `bindings` nor `grants`. The entry is built from the version repository alone; the receiver's key count, the
- * collaborator's third part, is never asked by the sender (it is a strict mock here, so a read would throw).
+ * `bindings` nor `grants`. The entry is built by the API family's storage and codec from the version repository alone; every other
+ * repository is a strict mock here, so a read of anything else would throw.
  *
  * Receiver: the API's step port reads the level-2 members and nothing else; an older sender's key members in an entry
  * reach no write. Who may call a promoted API is the receiver's own bindings (the two-server cases).
@@ -34,15 +36,19 @@ import java.util.UUID
 class PromotionEndpointKeysTest {
     private val versions = mockk<PublishedEndpointVersionRepository>()
     private val importer = mockk<EndpointPromotionImport>(relaxed = true)
-    private val promotion = EndpointPromotion(versions, importer, mockk<EndpointKeyCount>())
+    private val payloads =
+        PromotionStepPayloads(
+            BuiltInPromotableFamilies.readOnlyRegistry(mockk(), mockk(), mockk(), mockk(), mockk(), versions),
+        )
 
     @Test
     fun `the sender's entries for a GET API and a POST route carry the route and the release and no key member`() {
         stored("/lending/v1/home", EndpointMethod.GET, 2, "hash-get")
         stored("/lending/v1/applications", EndpointMethod.POST, 1, "hash-post")
 
-        val get = checkNotNull(promotion.entryOf(WORKSPACE_ID, "/lending/v1/home", 2)) { "the GET release is RELEASED" }
-        val post = checkNotNull(promotion.entryOf(WORKSPACE_ID, "POST /lending/v1/applications", 1)) { "the POST release is RELEASED" }
+        every { versions.hashOf(any()) } returns "recomputed"
+        val get = payloads.entryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("/lending/v1/home", 2, "hash-get"))
+        val post = payloads.entryOf(WORKSPACE_ID, FamilyKey.API_ENDPOINT, release("POST /lending/v1/applications", 1, "hash-post"))
         val written =
             listOf(get, post).map { PipelineJson.objectMapper().readTree(PipelineJson.objectMapper().writeValueAsString(it)) }
 
@@ -99,6 +105,12 @@ class PromotionEndpointKeysTest {
                 )
         }
     }
+
+    private fun release(
+        route: String,
+        version: Int,
+        hash: String,
+    ) = PlannedRelease(route, version, hash, route, emptyList())
 
     private fun stored(
         path: String,

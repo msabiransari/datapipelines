@@ -1,0 +1,228 @@
+{
+  "template": {
+    "schema_version": 1,
+    "id": "test/parity/read.sql",
+    "engine": "freemarker",
+    "type": "sql",
+    "dialect": "H2",
+    "display_name": "test/parity/read.sql",
+    "description": "parity",
+    "body": "SELECT v AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions ORDER BY 1",
+    "is_library": false,
+    "version": 1,
+    "body_hash": "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990",
+    "imports": []
+  },
+  "parameter_set": {
+    "display_name": "Region",
+    "description": "parity",
+    "parameters": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "STRING",
+        "kind": "SELECT",
+        "cardinality": "SINGLE",
+        "required": true,
+        "source": {
+          "constants": [
+            {
+              "value": "EMEA",
+              "display_value": "EMEA",
+              "is_default": true
+            }
+          ]
+        },
+        "depends_on": []
+      }
+    ],
+    "id": "e14a8792-ee9f-35d9-9647-868ea74485cb",
+    "name": "test/parity/region",
+    "version": 1,
+    "body_hash": "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80",
+    "released_at": "2026-12-01T00:00:00Z"
+  },
+  "pipeline": {
+    "name": "test/parity/orders",
+    "nodes": [
+      {
+        "id": "read",
+        "type": "DQL",
+        "output": {
+          "target": "caller"
+        },
+        "source": "parity_ds",
+        "template": {
+          "id": "test/parity/read.sql",
+          "key": "test/parity/read.sql@1",
+          "version": 1
+        },
+        "depends_on": [],
+        "description": ""
+      }
+    ],
+    "settings": {
+      "tempdb": {
+        "config": {},
+        "engine": "H2"
+      }
+    },
+    "parameters": {},
+    "description": "v1",
+    "display_name": "test/parity/orders",
+    "schema_version": 1,
+    "id": "f3196565-8967-3bdb-b894-f0d0e997111a",
+    "version": 1,
+    "body_hash": "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+    "released_at": "2026-12-01T00:00:00Z",
+    "caller_output": [
+      {
+        "name": "month",
+        "type": "DATE"
+      },
+      {
+        "name": "amount",
+        "type": "DECIMAL"
+      }
+    ]
+  },
+  "visualization": {
+    "display_name": "Bars",
+    "description": "parity",
+    "renderer": {
+      "kind": "chart",
+      "version": "1"
+    },
+    "inputs": {
+      "revenue": {
+        "columns": [
+          {
+            "name": "month",
+            "type": "DATE",
+            "nullable": false
+          },
+          {
+            "name": "amount",
+            "type": "DECIMAL",
+            "nullable": false
+          }
+        ]
+      }
+    },
+    "config": {
+      "mark": {
+        "type": "bar"
+      },
+      "title": {
+        "text": "Revenue"
+      },
+      "encoding": {
+        "x": {
+          "sort": "ascending",
+          "type": "temporal",
+          "field": "month"
+        },
+        "y": {
+          "type": "quantitative",
+          "field": "amount",
+          "aggregate": "sum"
+        }
+      }
+    },
+    "bindings": {
+      "month": "month",
+      "amount": "amount"
+    },
+    "tests": {
+      "cases": [
+        {
+          "name": "one",
+          "fixtures": {
+            "revenue": [
+              {
+                "month": "2026-01-01",
+                "amount": 10.5
+              }
+            ]
+          },
+          "assertions": [
+            {
+              "kind": "rendered"
+            }
+          ]
+        }
+      ]
+    },
+    "id": "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+    "name": "test/parity/bars",
+    "version": 1,
+    "body_hash": "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+    "released_at": "2026-12-01T00:00:00Z"
+  },
+  "dashboard": {
+    "display_name": "Board",
+    "description": "parity",
+    "parameter_set": {
+      "name": "test/parity/region",
+      "version": 1
+    },
+    "sources": [
+      {
+        "name": "rows",
+        "pipeline": {
+          "name": "test/parity/orders",
+          "version": 1
+        },
+        "parameters": {}
+      }
+    ],
+    "visualizations": [
+      {
+        "name": "chart",
+        "type": "visualization",
+        "visualization": {
+          "name": "test/parity/bars",
+          "version": 1
+        },
+        "inputs": {
+          "revenue": {
+            "source": "rows"
+          }
+        }
+      }
+    ],
+    "groups": [],
+    "actions": [],
+    "action_controls": [],
+    "parameter_scopes": {},
+    "outgoing_overrides": {},
+    "layout": {
+      "parameter_placements": {},
+      "grid": [
+        {
+          "name": "chart",
+          "x": 0,
+          "y": 0,
+          "w": 6,
+          "h": 4
+        }
+      ],
+      "columns": 12
+    },
+    "id": "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+    "name": "test/parity/board",
+    "version": 1,
+    "body_hash": "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+    "released_at": "2026-12-01T00:00:00Z"
+  },
+  "api_endpoint": {
+    "path": "/parity/v1/orders",
+    "method": "GET",
+    "version": 1,
+    "body_hash": "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+    "pipeline": "test/parity/orders",
+    "pipeline_version": 1,
+    "timeout_seconds": 30,
+    "description": "parity"
+  }
+}

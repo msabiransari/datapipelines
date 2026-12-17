@@ -122,14 +122,26 @@ class FamilyRegistry(
          * that key's §4 capability pair. A synthetic or misdeclared family refuses startup here; tests build a plain
          * [FamilyRegistry] instead.
          */
-        fun production(descriptors: Collection<FamilyDescriptor<*>>): FamilyRegistry {
+        fun production(descriptors: Collection<FamilyDescriptor<*>>): FamilyRegistry =
+            assemble(descriptors, FamilyKey.PRODUCTION, label = "production")
+
+        /**
+         * Explicit declaration-checked assembly: every [FamilyDescriptor] must match an explicitly admitted key in
+         * [admitted] with an equal [Capabilities] pair, and duplicate keys fail before map construction. An explicitly
+         * declared extension is admitted when present in [admitted]; a stray descriptor without a declaration fails.
+         */
+        fun assemble(
+            descriptors: Collection<FamilyDescriptor<*>>,
+            admitted: Map<FamilyKey, Capabilities>,
+            label: String = "declared",
+        ): FamilyRegistry {
             descriptors.forEach { descriptor ->
                 val declared =
-                    requireNotNull(FamilyKey.PRODUCTION[descriptor.key]) {
-                        "family ${descriptor.key} is not a production family (${FamilyKey.PRODUCTION.keys.joinToString { it.wire }})"
+                    requireNotNull(admitted[descriptor.key]) {
+                        "family ${descriptor.key} is not a $label family (${admitted.keys.joinToString { it.wire }})"
                     }
                 require(descriptor.capabilities == declared) {
-                    "family ${descriptor.key} declares ${descriptor.capabilities}, the record's §4 pair is $declared"
+                    "family ${descriptor.key} declares ${descriptor.capabilities}, the $label pair is $declared"
                 }
             }
             return FamilyRegistry(descriptors)

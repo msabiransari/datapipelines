@@ -3,6 +3,8 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.GroupingPolicy
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.JsonNode
@@ -83,6 +85,41 @@ object PromotionStepShape {
         if (arm == ENDPOINTS) checkOneRoute(entries) else checkTied(family, arm, entries)
         checkAscending(arm, entries)
         return Step(family, arm, runId, entries)
+    }
+
+    /**
+     * The same rows for a family-keyed step of any registered family: a canonical run id, at least one entry, one format, no
+     * pin named twice, objects a single-object family never groups and a grouping family ties, versions strictly ascending.
+     * Answers the step's object ids, in the order of each one's first entry.
+     */
+    @Suppress("ThrowsCount") // each row is its own refusal, in the legacy table's order
+    fun checkGeneric(
+        step: GenericPromotionStep,
+        descriptor: PromotableFamilyDescriptor,
+    ): List<String> {
+        val arm = descriptor.key.wire
+        if (!canonicalUuid(step.runId)) throw malformed(REASON_RUN_ID_INVALID)
+        if (step.entries.isEmpty()) throw malformed(REASON_NO_ENTRY)
+        step.entries.forEachIndexed { index, entry ->
+            if (entry.version < 1) throw malformed(REASON_VERSION_MISSING, "arm" to arm, "path" to "$arm[$index].version")
+            val distinct = entry.pins.distinctBy { Triple(it.family, it.key, it.version) }.size
+            if (distinct != entry.pins.size) throw malformed(REASON_PINS_INVALID, "arm" to arm, "path" to "$arm[$index].pins")
+            if (entry.formatVersion != step.formatVersion) {
+                throw malformed(REASON_ENTRY_INVALID, "arm" to arm, "path" to "$arm[$index].format_version")
+            }
+        }
+        val ids = step.entries.map { it.legacyId }.distinct()
+        val tied =
+            descriptor.groupingPolicy != GroupingPolicy.SINGLE_OBJECT &&
+                tied(step.family, step.entries.map { it.legacyId to it.version }.toSet(), step.entries.map { it.legacyId to it.pins })
+        if (ids.size > 1 && !tied) throw malformed(REASON_OBJECTS_NOT_TIED, "arm" to arm)
+        val ascending =
+            step.entries
+                .groupBy { it.legacyId }
+                .values
+                .all { it.zipWithNext().all { (a, b) -> a.version < b.version } }
+        if (!ascending) throw malformed(REASON_VERSIONS_NOT_ASCENDING, "arm" to arm)
+        return ids
     }
 
     /** True when [text] is the canonical text of a UUID (`UUID.fromString(x).toString() == x`). Never throws. */

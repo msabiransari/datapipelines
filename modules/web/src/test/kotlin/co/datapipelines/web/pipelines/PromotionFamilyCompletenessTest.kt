@@ -1,0 +1,428 @@
+package co.datapipelines.web.pipelines
+
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.application.promotion.StandardVersionedAdapter
+import co.datapipelines.dependencies.Deadline
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableExtensionTestSpi
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.release.PromotionProductionWiring
+import co.datapipelines.web.release.PromotionProductionWiring.withExtension
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.mockk.mockk
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.util.ServiceLoader
+import java.util.UUID
+
+/**
+ * Stage-3 completeness guard (#1290 P01a D1, `GUARDS[":modules:web"]` in `scripts/pregate-plan-lib.sh`): every versioned or
+ * graph-registered object type found in the repository's own sources ([PromotionCompletenessScanner]) has a declared state,
+ * and every declared state has a source. The registries compared are the ones the application's own configurations assemble
+ * ([PromotionProductionWiring]); the discovery consults none of them.
+ *
+ * States: active `PORTABLE` (the six System families), `LOCAL_ONLY` (schedule and datasource), and an evidenced
+ * `DEFERRED_PORTABLE` whose evidence must still be true ([DEFERRED_PORTABLE]).
+ */
+class PromotionFamilyCompletenessTest {
+    private val assembled: Pair<PromotableFamilyRegistry, FamilyRegistry> by lazy {
+        lateinit var beans: Pair<PromotableFamilyRegistry, FamilyRegistry>
+        PromotionProductionWiring.context().run { context ->
+            context.startupFailure.shouldBeNull()
+            beans = context.getBean(PromotableFamilyRegistry::class.java) to context.getBean(FamilyRegistry::class.java)
+        }
+        beans
+    }
+    private val registry get() = assembled.first
+
+    @Test
+    fun `every versioned, released or graph-registered type in the repository has a declared state`() {
+        val discovered = PromotionCompletenessScanner(SOURCES).scan()
+
+        // Floors, so a scan that stopped reading cannot pass as a repository with nothing in it.
+        discovered.tables.size shouldBeGreaterThanOrEqual 60
+        discovered.docRows.keys shouldBe discovered.tables.keys
+        discovered.tables.values.count { it.versionColumn != null } shouldBeGreaterThanOrEqual 14
+        discovered.releaseSources.size shouldBeGreaterThanOrEqual 20
+        discovered.releaseSources.keys shouldContainAll listOf("LakeDefinitionService", "PipelineReleaseService", "EndpointReleaseSteps")
+        discovered.graph.beans.values shouldContainExactlyInAnyOrder
+            (PORTABLE + FamilyKey.SCHEDULE + FamilyKey.DATASOURCE).map { it.wire }
+
+        val problems = problems()
+        withClue(problems.joinToString("\n")) { problems.shouldBeEmpty() }
+
+        registry.portableKeys shouldContainExactly PORTABLE
+        registry.portable.map { it.descriptor.rank } shouldContainExactly (1..6).toList()
+        registry.localOnlyKeys shouldBe setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE)
+    }
+
+    @Test
+    fun `every family of the test module is offered by ServiceLoader and starts with the application`() {
+        val discovered = PromotionCompletenessScanner(SOURCES).scan().testModuleFamilies
+        val loaded = ServiceLoader.load(PromotableExtensionTestSpi::class.java).toList()
+        discovered.shouldNotBeEmpty()
+        loaded.shouldNotBeEmpty()
+
+        loaded.fold(PromotionProductionWiring.context()) { runner, spi -> runner.withExtension(spi) }.run { context ->
+            context.startupFailure.shouldBeNull()
+            val extended = context.getBean(PromotableFamilyRegistry::class.java)
+            extended.portableKeys.size shouldBe 6 + loaded.size
+            extended.portableKeys.size shouldBe 7
+            extended.rankOf(extended.portableKeys.last()) shouldBe 7
+            fixtureProblems(discovered, loaded, extended).shouldBeEmpty()
+
+            // Plant 3 — a service file that lost its line, and a family class that never had one.
+            fixtureProblems(discovered, emptyList(), extended) shouldHaveProblem "has no PromotableExtensionTestSpi service"
+            val planted =
+                SOURCES.with(
+                    "${RepositorySources.TEST_FAMILY_MODULE}src/main/kotlin/Rogue.kt",
+                    "class RogueFamily(private val inner: CompositeRuleFamily) : PromotableFamily<String> by inner",
+                )
+            fixtureProblems(PromotionCompletenessScanner(planted).scan().testModuleFamilies, loaded, extended) shouldHaveProblem
+                "test family 'RogueFamily'"
+            fixtureProblems(emptySet(), loaded, extended) shouldHaveProblem "declares no PromotableFamily"
+        }
+    }
+
+    @Test
+    fun `an unclassified graph registration is reported however it is written`() {
+        val literal = """FamilyDescriptor(key = FamilyKey("rogue_widget"), rootSelectors = roots, provider = provider)"""
+        val bean = "@Configuration class Rogue { @Bean fun rogue(): FamilyDescriptor<*> = $literal }"
+        problems(plant("Rogue.kt", bean)) shouldHaveProblem "graph registration 'rogue_widget' is in no assembled FamilyRegistry"
+        problems(plant("Rogue.kt", "object Rogue { fun build() = $literal }")) shouldHaveProblem "graph registration 'rogue_widget'"
+        problems(plant("Rogue.kt", "object Rogue { val KEY = FamilyKey(\"rogue_widget\")\n fun build() = FamilyDescriptor(KEY, roots) }"))
+            .shouldHaveProblem("graph registration 'rogue_widget'")
+        problems(plant("Rogue.kt", "class Rogue { fun build(k: FamilyKey) = FamilyDescriptor(k, roots) }"))
+            .shouldHaveProblem("unresolvable key 'k'")
+        problems(plant("Rogue.kt", "class Rogue { @Bean fun rogue(x: Maker): FamilyDescriptor<*> = x.make() }"))
+            .shouldHaveProblem("graph descriptor bean 'rogue'")
+        // The same words in a comment or a string register nothing.
+        problems(plant("Rogue.kt", "/* $bean */ class Quiet { val text = \"\"\"$literal\"\"\" }")).shouldBeEmpty()
+
+        val endpoints = "modules/web/src/main/kotlin/co/datapipelines/web/config/EndpointsConfiguration.kt"
+        problems(SOURCES.without(endpoints)) shouldHaveProblem "holds 'api_endpoint', which no production bean registers"
+    }
+
+    @Test
+    fun `an unclassified release lifecycle is reported for a participant, a provider and a service`() {
+        val service = "class WidgetService { fun release(workspaceId: UUID, widgetId: UUID): Widget = store.release(widgetId) }"
+        problems(plant("WidgetService.kt", service)) shouldHaveProblem "release lifecycle source 'WidgetService'"
+        problems(plant("W.kt", "class WidgetSteps { fun prepare(id: UUID, actor: UUID) = Unit }")) shouldHaveProblem "'WidgetSteps'"
+        problems(plant("W.kt", "class WidgetParticipant(\n  private val a: A,\n) : ReleaseRoot {\n}")) shouldHaveProblem
+            "'WidgetParticipant'"
+        problems(plant("W.kt", "class WidgetGraph : DependencyProvider<Widget>, CeilingBound")) shouldHaveProblem "'WidgetGraph'"
+        // A lease, a lock or a client is released too; nobody authored it.
+        problems(plant("W.kt", "class WidgetLease { fun release(operationId: UUID) = Unit }")).shouldBeEmpty()
+        problems(plant("W.kt", "// $service")).shouldBeEmpty()
+
+        val stale =
+            CLASSIFICATIONS.copy(
+                releaseSources =
+                    RELEASE_SOURCES + ("GoneService" to ReleaseSourceClassification(FamilyKey.PIPELINE)),
+            )
+        problems(classifications = stale) shouldHaveProblem "classification 'GoneService' matches no class"
+    }
+
+    @Test
+    fun `an unclassified version table is reported in any schema and any db directory`() {
+        val ddl = "CREATE TABLE rogue_versions (widget_id UUID, version INT NOT NULL, PRIMARY KEY (widget_id, version));"
+        problems(plantSql("migration/V999__rogue.sql", ddl)) shouldHaveProblem "version table 'rogue_versions'"
+        problems(plantSql("business-auth/V1__roles.sql", ddl.replace("rogue_versions", "business_auth.permission_versions")))
+            .shouldHaveProblem("version table 'business_auth.permission_versions'")
+        // An ALTER makes a version table of one that was none: environment-local `users`, then with a release state.
+        val evolved = "ALTER TABLE users ADD COLUMN version INT, ADD COLUMN state TEXT CHECK (state IN ('DRAFT', 'RELEASED'));"
+        problems(plantSql("migration/V999__late.sql", evolved)) shouldHaveProblem "authored version table 'users'"
+        problems(plantSql("migration/V999__rogue.sql", "-- $ddl\n/* $ddl */")).shouldBeEmpty()
+
+        val authored = "CREATE TABLE role_versions (id UUID, version INT, status TEXT CHECK (status IN ('DRAFT', 'RELEASED')));"
+        val local = documented("role_versions", "environment-local")
+        val planted = plantSql("migration/V999__roles.sql", authored, local)
+        problems(planted) shouldHaveProblem "authored version table 'role_versions'"
+        val declared = CLASSIFICATIONS.copy(localTables = listOf(LocalOnlyTableDeclaration("Role", "role_versions", "roles stay local")))
+        problems(planted, declared).shouldBeEmpty()
+        problems(classifications = declared) shouldHaveProblem "stale LOCAL_ONLY table 'role_versions'"
+        problems(plantSql("migration/V999__roles.sql", authored, documented("role_versions", "promotable"))) shouldHaveProblem
+            "has no PORTABLE, LOCAL_ONLY or DEFERRED_PORTABLE declaration"
+        val sidecar = documented("role_versions", "promotable", "— (follows `nowhere_versions`)")
+        problems(plantSql("migration/V999__roles.sql", authored, sidecar)) shouldHaveProblem "follows 'nowhere_versions'"
+    }
+
+    @Test
+    fun `the P9 deferral is required, and each piece of its evidence is checked`() {
+        val omitted = problems(classifications = CLASSIFICATIONS.copy(deferred = emptyList()))
+        omitted shouldHaveProblem "version table 'lake_table_definition_versions' (resource=LakeTableDefinition"
+        omitted shouldHaveProblem "release lifecycle source 'LakeDefinitionService'"
+
+        val entry = DEFERRED_PORTABLE.single()
+        val mention = "-- CREATE TABLE ${entry.versionTable} (table_id UUID, version INT);\nSELECT '${entry.versionTable}';"
+        problems(SOURCES.with(entry.migrationPath, mention)) shouldHaveProblem "has no CREATE TABLE ${entry.versionTable}"
+        deferral(entry.copy(migrationPath = "${RepositorySources.DB_RESOURCES}/migration/V999__missing.sql")) shouldHaveProblem
+            "has no CREATE TABLE"
+
+        deferral(entry.copy(releaseSourcePath = "modules/lake/src/main/kotlin/Missing.kt")) shouldHaveProblem
+            "declares no class with an authored release"
+        val commented = "// class LakeDefinitionService { fun release(tableId: UUID, actor: UUID) }\nclass LakeDefinitionService"
+        problems(SOURCES.with(entry.releaseSourcePath, commented)) shouldHaveProblem "declares no class with an authored release"
+
+        deferral(entry.copy(metadataDocAnchor = "| `lake_table_definition_versions` | derived |")) shouldHaveProblem "§5A has no promotable"
+        deferral(entry.copy(owningPackage = "P12")) shouldHaveProblem "row naming P12"
+        val undocumented =
+            SOURCES.metadataDoc
+                .lineSequence()
+                .filterNot { it.startsWith("| `${entry.versionTable}` |") }
+                .joinToString("\n")
+        problems(SOURCES.with(RepositorySources.METADATA_DOC, undocumented)) shouldHaveProblem "§5A has no promotable"
+    }
+
+    @Test
+    fun `a deferral whose family is already registered is stale`() {
+        val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
+        val claimed = DEFERRED_PORTABLE.single().copy(familyKey = spi.declaration().key)
+        PromotionProductionWiring.context().withExtension(spi).run { context ->
+            val problems =
+                PromotionCompletenessReconciler(
+                    SOURCES,
+                    context.getBean(PromotableFamilyRegistry::class.java),
+                    context.getBean(FamilyRegistry::class.java),
+                    CLASSIFICATIONS.copy(deferred = listOf(claimed)),
+                ).problems()
+            problems shouldHaveProblem
+                "stale deferral: 'LakeTableDefinition' (${claimed.familyKey}) is registered in PromotableFamilyRegistry"
+            problems shouldHaveProblem "stale deferral: 'LakeTableDefinition' (${claimed.familyKey}) is registered in FamilyRegistry"
+        }
+    }
+
+    @Test
+    fun `managed lake boundary keeps lake_table_definition unregistered and preserves separate reference-scan path`() {
+        registry[LAKE].shouldBeNull()
+        assembled.second[LAKE].shouldBeNull()
+        shouldThrow<IllegalArgumentException> { registry.requirePortable(LAKE) }.message shouldContain "unregistered family"
+        shouldThrow<IllegalArgumentException> { registry.validatePin(FamilyKey.PIPELINE, LAKE) }
+            .message shouldContain "not a registered family"
+
+        val target =
+            TargetInventoryProjection(
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = "acme",
+                promotionSteps = PromotionWire.PROMOTION_STEPS,
+                datasources = emptyList(),
+                storedByFamily = emptyMap(),
+                supportedFamilies = registry.portableKeys.toSet(),
+            )
+        val input =
+            PromotionPlanner.Input(
+                workspaceId = UUID.randomUUID(),
+                lensed = false,
+                selection = mapOf(LAKE to listOf("ns.tbl")),
+                rows = emptyMap(),
+                projection = emptyMap(),
+                target = target,
+                source = mockk(relaxed = true),
+                deadline = Deadline.none(),
+            )
+        val planner = PromotionPlanner(maxPlanVersions = 100, planDeadlineSeconds = 30, registry = registry)
+        shouldThrow<ApiException> { planner.plan(input) }.message shouldContain "lake_table_definition"
+
+        // The separate lake reference-scan path (#778/#791/#792) is its own and stays.
+        val names = SOURCES.kotlin.values.flatMap { file -> file.types.map { it.name } }
+        names shouldContainAll listOf("LakePromotionCheck", "PromotionLakeReferences", "PromotionLakeTablesQuestion")
+    }
+
+    @Test
+    fun `falsification guards catch invalid registry contracts`() {
+        val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
+        val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(InMemoryExtensionBridge(spi.declaration().key)))
+        val declared = BuiltInPromotableFamilies.ALL
+        val providers = registry.families()
+
+        fun refusal(
+            declarations: List<PromotableFamilyDescriptor>,
+            count: Int = providers.size,
+        ) = shouldThrow<IllegalArgumentException> {
+            PromotableFamilyRegistry.assemble(
+                declarations,
+                providers.take(count) + family,
+            )
+        }.message
+
+        refusal(declared + BuiltInPromotableFamilies.TEMPLATE) shouldContain "duplicate family declaration"
+        refusal(declared + spi.declaration(), count = 1) shouldContain "declared family missing provider"
+        refusal(declared + spi.declaration().copy(rank = 3)) shouldContain "duplicate family rank 3"
+        refusal(declared + spi.declaration().copy(supportedPinTargets = emptySet())) shouldContain "disagrees with its declaration"
+        val astray = spi.declaration().copy(supportedPinTargets = setOf(FamilyKey("unregistered_target")))
+        shouldThrow<IllegalArgumentException> {
+            PromotableFamilyRegistry.assemble(declared + astray, providers + redeclared(family, astray))
+        }.message shouldContain "unregistered pin target"
+        shouldThrow<IllegalArgumentException> { spi.declaration().copy(supportedFormatVersions = setOf(0)) }
+            .message shouldContain "format versions must be positive"
+    }
+
+    private fun <T : Any> redeclared(
+        family: PromotableFamily<T>,
+        declaration: PromotableFamilyDescriptor,
+    ): PromotableFamily<T> =
+        object : PromotableFamily<T> by family {
+            override val descriptor = declaration
+        }
+
+    private fun PromotableFamilyRegistry.families() = keys.map { checkNotNull(this[it]) }
+
+    private fun problems(
+        sources: RepositorySources = SOURCES,
+        classifications: CompletenessClassifications = CLASSIFICATIONS,
+    ): List<String> = PromotionCompletenessReconciler(sources, registry, assembled.second, classifications).problems()
+
+    private fun deferral(entry: DeferredPortableDeclaration) = problems(classifications = CLASSIFICATIONS.copy(deferred = listOf(entry)))
+
+    private fun plant(
+        name: String,
+        text: String,
+    ) = SOURCES.with("modules/web/src/main/kotlin/co/datapipelines/web/$name", text)
+
+    private fun plantSql(
+        name: String,
+        sql: String,
+        doc: String = SOURCES.metadataDoc,
+    ) = SOURCES.with("${RepositorySources.DB_RESOURCES}/$name", sql).with(RepositorySources.METADATA_DOC, doc)
+
+    private fun documented(
+        table: String,
+        classification: String,
+        series: String = "`version`",
+    ): String =
+        SOURCES.metadataDoc.replace("\n| `pipelines` |", "\n| `$table` | $classification | Role | $series | — | planted |\n| `pipelines` |")
+
+    private fun fixtureProblems(
+        discovered: Set<String>,
+        loaded: List<PromotableExtensionTestSpi>,
+        extended: PromotableFamilyRegistry,
+    ) = PromotionCompletenessReconciler.fixtureProblems(
+        discovered,
+        loaded.map { spi ->
+            val bridge = InMemoryExtensionBridge(spi.declaration().key)
+            spi to spi.createFamily(StandardVersionedAdapter.factoryForBridge(bridge))::class.simpleName.orEmpty()
+        },
+        extended,
+    )
+
+    private infix fun List<String>.shouldHaveProblem(text: String) =
+        withClue("expected a problem containing '$text' in $this") { any { text in it } shouldBe true }
+
+    private infix fun Collection<String>.shouldContainAll(expected: List<String>) = (expected - toSet()).shouldBeEmpty()
+
+    companion object {
+        private val LAKE = FamilyKey("lake_table_definition")
+        private val PORTABLE =
+            listOf(
+                FamilyKey.TEMPLATE,
+                FamilyKey.PARAMETER_SET,
+                FamilyKey.PIPELINE,
+                FamilyKey.VISUALIZATION,
+                FamilyKey.DASHBOARD,
+                FamilyKey.API_ENDPOINT,
+            )
+
+        /** Read once: the sources do not change while the tests run. */
+        private val SOURCES: RepositorySources by lazy { RepositorySources.load(repoRoot()) }
+
+        /** Active System portable families mapped to their persisted authored version tables. */
+        internal val ACTIVE_PRODUCTION_VERSION_TABLES: Map<FamilyKey, String> =
+            linkedMapOf(
+                FamilyKey.TEMPLATE to "template_versions",
+                FamilyKey.PARAMETER_SET to "parameter_set_versions",
+                FamilyKey.PIPELINE to "pipeline_versions",
+                FamilyKey.VISUALIZATION to "visualization_versions",
+                FamilyKey.DASHBOARD to "dashboard_versions",
+                FamilyKey.API_ENDPOINT to "published_endpoint_versions",
+            )
+
+        /**
+         * Future-portable definitions owned by later packages (D1). `#1292` adds the Business definitions staged for `P02`
+         * under their schema-qualified table names; `#1297` removes those when their ranks activate.
+         */
+        internal val DEFERRED_PORTABLE: List<DeferredPortableDeclaration> =
+            listOf(
+                DeferredPortableDeclaration(
+                    resourceName = "LakeTableDefinition",
+                    familyKey = LAKE,
+                    versionTable = "lake_table_definition_versions",
+                    owningPackage = "P9",
+                    migrationPath = "modules/app/src/main/resources/db/migration/V54__lake_definitions.sql",
+                    releaseSourcePath = "modules/lake/src/main/kotlin/co/datapipelines/lake/definitions/LakeDefinitionService.kt",
+                    metadataDocAnchor = "| `lake_table_definition_versions` | promotable | LakeTableDefinition |",
+                ),
+            )
+
+        /** Authored version tables that never leave their deployment; `#1292` adds `business_auth.custom_role_versions`. */
+        internal val LOCAL_ONLY_METADATA_TABLES: List<LocalOnlyTableDeclaration> = emptyList()
+
+        private fun serves(
+            family: FamilyKey,
+            vararg classes: String,
+        ) = classes.associateWith { ReleaseSourceClassification(family) }
+
+        private fun everyFamily(
+            name: String,
+            reason: String,
+        ) = mapOf(name to ReleaseSourceClassification(null, reason))
+
+        /** What each class the scan recognises as releasing, or reading a release of, an authored object serves. */
+        private val RELEASE_SOURCES: Map<String, ReleaseSourceClassification> =
+            serves(
+                FamilyKey.TEMPLATE,
+                "TemplateReleaseParticipant",
+                "TemplateReleaseProvider",
+                "TemplateReleaseService",
+                "TemplateDependencySource",
+            ) +
+                serves(FamilyKey.PARAMETER_SET, "ParameterSetReleaseParticipant", "ParameterSetReleaseProvider", "ParameterSetService") +
+                serves(
+                    FamilyKey.PIPELINE,
+                    "PipelineReleaseParticipant",
+                    "PipelineReleaseProvider",
+                    "PipelineReleaseService",
+                    "PipelineService",
+                    "PipelineDependencySource",
+                ) +
+                serves(
+                    FamilyKey.VISUALIZATION,
+                    "VisualizationReleaseParticipant",
+                    "VisualizationReleaseProvider",
+                    "VisualizationService",
+                ) +
+                serves(FamilyKey.DASHBOARD, "DashboardReleaseParticipant", "DashboardReleaseProvider", "DashboardService") +
+                serves(
+                    FamilyKey.API_ENDPOINT,
+                    "EndpointReleaseParticipant",
+                    "EndpointReleaseSteps",
+                    "EndpointDependencySource",
+                    "PublishedEndpointVersionRepository",
+                ) +
+                serves(FamilyKey.SCHEDULE, "ScheduleDependencyProvider") +
+                serves(FamilyKey.DATASOURCE, "DatasourceDependencyProvider") +
+                everyFamily("ReleaseCoordinator", "runs the registered participants of whichever family is released") +
+                everyFamily("ReleaseSourceProvider", "adapts any family's dependency source to the graph") +
+                everyFamily("ReleaseReferences", "narrows any family's provider to its release references for a restore")
+
+        internal val CLASSIFICATIONS =
+            CompletenessClassifications(ACTIVE_PRODUCTION_VERSION_TABLES, RELEASE_SOURCES, DEFERRED_PORTABLE, LOCAL_ONLY_METADATA_TABLES)
+
+        private fun repoRoot(): File =
+            generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+                .first { File(it, "settings.gradle.kts").exists() }
+    }
+}

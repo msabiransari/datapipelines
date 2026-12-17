@@ -5,11 +5,15 @@ import co.datapipelines.application.lake.LakeTableIdentity
 import co.datapipelines.application.lake.PromotionRoutes
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.web.api.ApiException
 import org.slf4j.LoggerFactory
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.UUID
 
 /**
  * The RECEIVER saving one promotion STEP (promotion-tree-walk R7, #523 §D; versioning §10.4, rest-api §18.2).
@@ -56,6 +60,12 @@ class PromotionReceiveService(
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
+    /** The three ordering members of a pin: its family's registered rank, the key as UTF-8 bytes, the version. */
+    private val pinOrder: Comparator<StepPinKey> =
+        compareBy<StepPinKey> { PromotionFamilies.rank(it.family, families.registry) }
+            .thenComparing({ it.key }, PromotionFamilies.BYTES)
+            .thenComparingInt { it.version }
+
     /**
      * Saves the step [batch] as [peer] — the principal `PromotionServerKeyFilter` authenticated. Every received row and
      * the audit row are attributed to [peer]'s user (#215 record C4).
@@ -69,52 +79,148 @@ class PromotionReceiveService(
         // #791 — row 13: the one identity that cannot exist (an empty namespace), in the strict bind's own shape.
         refuseEmptyNamespace(batch.lakeReferences)
         val workspace = inventory.contextFor(batch.workspace)
-        val actor = peer.userId
         val port = families.of(step.family)
-        val read = step.entries.map { port.read(workspace.id, it) }
-        refusePinsMismatch(step, read)
-        objectsOf(read).forEach { (id, items) -> port.checkNames(workspace.id, id, items) }
+        val run = Run(step, port, workspace.id, peer.userId, batch.sourceEnv, batch.workspace, batch.keyFingerprint, batch.lakeReferences)
+        return saved(run, step.entries.map { port.read(workspace.id, it) })
+    }
+
+    /**
+     * Saves one family-keyed [step] as [peer] (#1290 P01a A3): any portable family of the registry, through its own codec and
+     * storage port. The same save as [apply], in the same order and under the same guard, transaction and audit; what differs
+     * is the reading — the codec's bytes are decoded as they arrived, and the step's metadata is compared with them.
+     */
+    fun applyGenericStep(
+        step: GenericPromotionStep,
+        peer: AuthenticatedPrincipal,
+    ): PromotionWire.Applied {
+        refuseIfAuthoring()
+        val family = portableFamily(step)
+        val ids = PromotionStepShape.checkGeneric(step, family.descriptor)
+        refuseEmptyNamespace(step.lakeReferences)
+        val workspace = inventory.contextFor(step.workspace)
+        val port = PromotionStepFamilies.portFor(family)
+        val read = step.entries.mapIndexed { index, entry -> port.read(workspace.id, index, entry) }
+        val shaped = PromotionStepShape.Step(step.family, step.family.wire, step.runId, read.map { it.entry })
+        check(shaped.ids == ids) { "a generic entry keeps its identity" }
+        val run = Run(shaped, port, workspace.id, peer.userId, step.sourceEnv, step.workspace, null, step.lakeReferences)
+        return saved(run, read) { absent -> refuseMissingDatasources(port, workspace.id, absent) }
+    }
+
+    /** The registered portable family of [step]; a family or a format this server does not take is an upgrade refusal. */
+    private fun portableFamily(step: GenericPromotionStep): PromotableFamily<*> {
+        val family = families.registry?.takeIf { it.isPortable(step.family) }?.requirePortable(step.family)
+        if (family != null && step.formatVersion in family.descriptor.supportedFormatVersions) return family
+        throw ApiException(
+            PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED,
+            "This server does not save releases of family '${step.family.wire}' in format ${step.formatVersion}. Nothing was saved.",
+            linkedMapOf("family" to step.family.wire, "format_version" to step.formatVersion),
+        )
+    }
+
+    /** One step being saved: what it is, who saves it and where it came from. */
+    private class Run(
+        val step: PromotionStepShape.Step,
+        val port: PromotionStepPort,
+        val workspaceId: UUID,
+        val actor: UUID,
+        val sourceEnv: String,
+        val workspace: String,
+        /** The sending key's fingerprint; null for a step no server key carried. */
+        val keyFingerprint: String?,
+        val lakeReferences: List<PromotionWire.LakeReference>?,
+    ) {
+        /** How many entries the step sends of [family]: all of them, or none. */
+        fun count(family: FamilyKey): Int = if (step.family == family) step.entries.size else 0
+    }
+
+    /** Points 2 to 5 of the save over the releases [read]; [checkAbsent] runs outside the transaction, for the ABSENT only. */
+    private fun saved(
+        run: Run,
+        read: List<StepItem>,
+        checkAbsent: (List<StepItem>) -> Unit = {},
+    ): PromotionWire.Applied {
+        val port = run.port
+        refusePinsMismatch(run.step, read)
+        objectsOf(read).forEach { (id, items) -> port.checkNames(run.workspaceId, id, items) }
         // R7.3 — the first look, outside any lock; one CONFLICT refuses before any check.
-        val firstLook = read.map { classify(port, workspace.id, it) }
-        read.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw port.conflict(workspace.id, it.first) }
+        val firstLook = read.map { classify(port, run.workspaceId, it) }
+        read.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw port.conflict(run.workspaceId, it.first) }
         val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
-        val checked = port.precheck(workspace.id, absentIndexes.map { read[it] }, actor)
+        val absent = absentIndexes.map { read[it] }
+        checkAbsent(absent)
+        val checked = port.precheck(run.workspaceId, absent, run.actor)
         val items = read.toMutableList().also { list -> absentIndexes.zip(checked).forEach { (index, item) -> list[index] = item } }
 
         val saved =
             checkNotNull(
                 transactionTemplate.execute {
-                    guard.acquire(workspace.id, PromotionFamilies.releaseFamily(step.family))
-                    StepSave(step, port, workspace.id, actor, items, firstLook).save(batch)
+                    acquireGuard(run.workspaceId, run.step.family)
+                    StepSave(run, items, firstLook).save()
                 },
             )
-        log.info(
-            "event=$AUDIT_ACCEPTED source_env={} workspace={} run_id={} objects={} templates={} sets={} pipelines={} " +
-                "visualizations={} dashboards={} actor={}",
-            batch.sourceEnv,
-            batch.workspace,
-            step.runId,
-            saved.objects.joinToString(",") { it.id },
-            batch.templates.size,
-            batch.parameterSets.size,
-            batch.pipelines.size,
-            batch.visualizations.size,
-            batch.dashboards.size,
-            actor,
-        )
+        logAccepted(run, saved)
         return PromotionWire.Applied(
-            workspace = batch.workspace,
-            sourceEnv = batch.sourceEnv,
-            templates = batch.templates.size,
-            pipelines = batch.pipelines.size,
-            endpoints = batch.endpoints.size,
-            parameterSets = batch.parameterSets.size,
-            visualizations = batch.visualizations.size,
-            dashboards = batch.dashboards.size,
+            workspace = run.workspace,
+            sourceEnv = run.sourceEnv,
+            templates = run.count(FamilyKey.TEMPLATE),
+            pipelines = run.count(FamilyKey.PIPELINE),
+            endpoints = run.count(FamilyKey.API_ENDPOINT),
+            parameterSets = run.count(FamilyKey.PARAMETER_SET),
+            visualizations = run.count(FamilyKey.VISUALIZATION),
+            dashboards = run.count(FamilyKey.DASHBOARD),
             lakeWarnings = saved.lakeWarnings,
             objects = saved.objects,
             callableKeys = saved.keyCount?.callableKeys,
             boundNodes = saved.keyCount?.boundNodes,
+        )
+    }
+
+    private fun logAccepted(
+        run: Run,
+        saved: Saved,
+    ) = log.info(
+        "event=$AUDIT_ACCEPTED source_env={} workspace={} run_id={} objects={} templates={} sets={} pipelines={} " +
+            "visualizations={} dashboards={} actor={}",
+        run.sourceEnv,
+        run.workspace,
+        run.step.runId,
+        saved.objects.joinToString(",") { it.id },
+        run.count(FamilyKey.TEMPLATE),
+        run.count(FamilyKey.PARAMETER_SET),
+        run.count(FamilyKey.PIPELINE),
+        run.count(FamilyKey.VISUALIZATION),
+        run.count(FamilyKey.DASHBOARD),
+        run.actor,
+    )
+
+    /** The workspace writer guard, first in the step's transaction: one lock, refused with the family's own `release.busy`. */
+    private fun acquireGuard(
+        workspaceId: UUID,
+        family: FamilyKey,
+    ) {
+        val release = ReleaseFamily.fromWireOrNull(family.wire)
+        if (release != null) {
+            guard.acquire(workspaceId, release)
+        } else {
+            guard.acquireWorkspace(workspaceId, PromotionFamilies.releaseCode(family, ReleaseRefusal.BUSY, families.registry))
+        }
+    }
+
+    /** A release's target-local datasources are never sent: each must exist here already, or nothing of the step is saved. */
+    private fun refuseMissingDatasources(
+        port: PromotableFamilyStepPort<*>,
+        workspaceId: UUID,
+        absent: List<StepItem>,
+    ) {
+        val needed = absent.flatMapTo(sortedSetOf()) { port.datasourcesOf(workspaceId, it) }
+        if (needed.isEmpty()) return
+        val missing = needed - inventory.datasourceNames(workspaceId).toSet()
+        if (missing.isEmpty()) return
+        throw ApiException(
+            PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES,
+            "This server does not have the datasources this step's releases use: ${missing.joinToString()}. Register them here " +
+                "first. Nothing was saved.",
+            linkedMapOf("missing_datasources" to missing.toList()),
         )
     }
 
@@ -123,7 +229,7 @@ class PromotionReceiveService(
 
     private fun classify(
         port: PromotionStepPort,
-        workspaceId: java.util.UUID,
+        workspaceId: UUID,
         item: StepItem,
     ): Look {
         val stored = port.storedVersion(workspaceId, item.id, item.version) ?: return Look.ABSENT
@@ -147,7 +253,7 @@ class PromotionReceiveService(
                     .map { StepPinKey(it.family, it.key, it.version) }
                     .toSet()
             val differing = (sent - item.bodyPins) + (item.bodyPins - sent)
-            val first = differing.minWithOrNull(PIN_ORDER) ?: return@forEach
+            val first = differing.minWithOrNull(pinOrder) ?: return@forEach
             throw PromotionStepShape.malformed(
                 PromotionStepShape.REASON_PINS_MISMATCH,
                 "arm" to step.arm,
@@ -159,16 +265,17 @@ class PromotionReceiveService(
 
     /** One save, inside the step's transaction under the writer guard (R7.4 to R7.7). */
     private inner class StepSave(
-        private val step: PromotionStepShape.Step,
-        private val port: PromotionStepPort,
-        private val workspaceId: java.util.UUID,
-        private val actor: java.util.UUID,
+        private val run: Run,
         private val items: List<StepItem>,
         private val firstLook: List<Look>,
     ) {
+        private val step = run.step
+        private val port = run.port
+        private val workspaceId = run.workspaceId
+        private val actor = run.actor
         private val objects = objectsOf(items)
 
-        fun save(batch: PromotionWire.Batch): Saved {
+        fun save(): Saved {
             // level 2 — the rows the family locks before the second classification (an existing API's route row).
             port.lockForSave(workspaceId, objects.keys)
             // (i) the name.
@@ -212,7 +319,7 @@ class PromotionReceiveService(
                     )
                 }
             // (6) #791's lake check over the releases this step ADDED.
-            val lakeWarnings = lakeCheckOf(batch, absent)
+            val lakeWarnings = lakeCheckOf(absent)
             // level 2 (R9) — the two numbers of an object this step CREATED, read inside the transaction from this server's
             // own rows; a step that created nothing answers none. They never enter the audit row.
             val keyCount =
@@ -220,7 +327,7 @@ class PromotionReceiveService(
                     .singleOrNull { (id, _) -> created.getValue(id) }
                     ?.let { (_, releases) -> port.keyCount(workspaceId, releases.first()) }
             // (7) the accepted audit row, LAST inside the transaction.
-            audit(batch, applied, lakeWarnings)
+            audit(applied, lakeWarnings)
             return Saved(applied, lakeWarnings, keyCount)
         }
 
@@ -294,19 +401,15 @@ class PromotionReceiveService(
             }
         }
 
-        private fun lakeCheckOf(
-            batch: PromotionWire.Batch,
-            added: List<StepItem>,
-        ): PromotionWire.LakeWarnings {
+        private fun lakeCheckOf(added: List<StepItem>): PromotionWire.LakeWarnings {
             val check = lakeCheck ?: return PromotionWire.LakeWarnings.NOT_COMPARED
             val landed = added.mapNotNull { port.landed(workspaceId, it) }
             check.refuseUnavailable(landed, PromotionRoutes.of(mapOf(step.family.wire to step.entries.map { it.body })))
-            val senderRows = batch.lakeReferences ?: return PromotionWire.LakeWarnings.NOT_COMPARED
+            val senderRows = run.lakeReferences ?: return PromotionWire.LakeWarnings.NOT_COMPARED
             return lakeWarningsOf(check.compareResolutions(landed, senderRows.map(::senderResolution)))
         }
 
         private fun audit(
-            batch: PromotionWire.Batch,
             applied: List<PromotionWire.AppliedObject>,
             lakeWarnings: PromotionWire.LakeWarnings,
         ) {
@@ -315,15 +418,15 @@ class PromotionReceiveService(
                 userId = actor,
                 details =
                     mapOf(
-                        "source_env" to batch.sourceEnv,
-                        "key_fingerprint" to batch.keyFingerprint,
-                        "workspace" to batch.workspace,
-                        "templates" to batch.templates.size,
-                        "parameter_sets" to batch.parameterSets.size,
-                        "pipelines" to batch.pipelines.size,
-                        "endpoints" to batch.endpoints.size,
-                        "visualizations" to batch.visualizations.size,
-                        "dashboards" to batch.dashboards.size,
+                        "source_env" to run.sourceEnv,
+                        "key_fingerprint" to run.keyFingerprint,
+                        "workspace" to run.workspace,
+                        "templates" to run.count(FamilyKey.TEMPLATE),
+                        "parameter_sets" to run.count(FamilyKey.PARAMETER_SET),
+                        "pipelines" to run.count(FamilyKey.PIPELINE),
+                        "endpoints" to run.count(FamilyKey.API_ENDPOINT),
+                        "visualizations" to run.count(FamilyKey.VISUALIZATION),
+                        "dashboards" to run.count(FamilyKey.DASHBOARD),
                         // #791 — whether the lake positions were compared and how many differ; never a row of either list.
                         "lake_compared" to lakeWarnings.compared,
                         "lake_warnings" to lakeWarnings.total,
@@ -356,14 +459,14 @@ class PromotionReceiveService(
             )
 
         /**
-         * The pinning family's missing-dependency refusal: `ReleaseFamily`'s `dependency_not_released` of the family of the
-         * entry that pins ([PromotionFamilies.releaseFamily]), naming the pin and the entry.
+         * The pinning family's missing-dependency refusal: the `release.dependency_not_released` of the family of the entry
+         * that pins ([PromotionFamilies.releaseCode]), naming the pin and the entry.
          */
         private fun missingDependency(
             item: StepItem,
             pin: PlannedPin,
         ) = ApiException(
-            PromotionFamilies.releaseFamily(step.family).code(ReleaseRefusal.DEPENDENCY_NOT_RELEASED),
+            PromotionFamilies.releaseCode(step.family, ReleaseRefusal.DEPENDENCY_NOT_RELEASED, families.registry),
             "Release ${item.version} of '${item.name}' pins ${pin.family.wire} '${pin.key}' at version ${pin.version}, " +
                 "which this server does not store as a release. Promote it first. Nothing was saved.",
             linkedMapOf(
@@ -387,7 +490,7 @@ class PromotionReceiveService(
             item: StepItem,
             pin: PlannedPin,
         ) = ApiException(
-            PromotionFamilies.conflictCode(pin.family),
+            PromotionFamilies.conflictCode(pin.family, families.registry),
             "Release ${pin.version} of ${pin.family.wire} '${pin.key}' is stored on this server with other content than " +
                 "the release ${item.version} of '${item.name}' pins. Nothing was saved.",
             linkedMapOf(
@@ -493,11 +596,5 @@ class PromotionReceiveService(
          * CHANNEL's outcomes, recorded beside the credential that gates it.
          */
         const val AUDIT_ACCEPTED = "auth.promotion.accepted"
-
-        /** The three ordering members of a pin: family rank, the key as UTF-8 bytes, the version. */
-        private val PIN_ORDER: Comparator<StepPinKey> =
-            compareBy<StepPinKey> { PromotionFamilies.rank(it.family) }
-                .thenComparing({ it.key }, PromotionFamilies.BYTES)
-                .thenComparingInt { it.version }
     }
 }

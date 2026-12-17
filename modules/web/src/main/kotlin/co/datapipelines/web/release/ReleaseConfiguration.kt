@@ -16,7 +16,11 @@ import co.datapipelines.application.dependencies.visualization.VisualizationRele
 import co.datapipelines.application.endpoints.EndpointReleaseSteps
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.FamilyDescriptor
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyDescriptor
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
 import co.datapipelines.pipeline.PipelineReleaseService
@@ -37,6 +41,7 @@ import co.datapipelines.web.schedules.PipelineGraphTarget
 import co.datapipelines.web.schedules.PipelineJobExecutor
 import co.datapipelines.web.templates.TemplateReleaseService
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -167,9 +172,24 @@ class ReleaseConfiguration {
     fun dashboardDependencyFamily(ceiling: PostgresStatementCeiling): FamilyDescriptor<*> =
         DashboardReleaseProvider(DashboardRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor()
 
-    /** Every descriptor bean, one registry; a duplicate or non-production key fails the context here. */
+    /**
+     * The dependency graph's registry: the projection of the ONE startup-validated [PromotableFamilyRegistry] (#1290 P01a
+     * A1). Only a context that assembles no promotion at all (a slice of this configuration) validates its descriptor beans
+     * here, against the System declarations and the extensions that bring a declaration AND a provider.
+     */
     @Bean
-    fun dependencyFamilyRegistry(descriptors: List<FamilyDescriptor<*>>): FamilyRegistry = FamilyRegistry.production(descriptors)
+    fun dependencyFamilyRegistry(
+        descriptors: List<FamilyDescriptor<*>>,
+        promotableRegistry: ObjectProvider<PromotableFamilyRegistry>,
+        declarationsProvider: ObjectProvider<PromotableFamilyDescriptor>,
+        providersProvider: ObjectProvider<PromotableFamily<*>>,
+    ): FamilyRegistry =
+        promotableRegistry.getIfAvailable()?.toGraphRegistry()
+            ?: GraphSliceRegistry.assemble(
+                descriptors,
+                declarationsProvider.orderedStream().toList(),
+                providersProvider.orderedStream().toList(),
+            )
 
     /**
      * The release planning deadline (#786 §E.3; owner ruling 2026-11-08, 868 review R1-4 option 1): every plan opens a

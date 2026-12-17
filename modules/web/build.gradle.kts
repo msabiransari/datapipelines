@@ -97,6 +97,8 @@ dependencies {
     // --- Tests -------------------------------------------------------------------
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
+    // #1290 — test-only rank-7 promotion extension fixture (module-structure §5.27); testImplementation alone.
+    testImplementation(project(":modules:promotion-test-family"))
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.kotlinx.coroutines.test)
     // Module-local integration tests: a Postgres container running app's real V1

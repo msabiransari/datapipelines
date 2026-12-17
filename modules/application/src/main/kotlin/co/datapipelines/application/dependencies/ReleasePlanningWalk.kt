@@ -161,6 +161,30 @@ class ReleasePlanningWalk(
         actor: UUID,
         deadline: Deadline,
     ): GraphSnapshot =
+        snapshot(
+            workspaceId = root.workspaceId,
+            family = ReleaseDependencyFamilies.keyOf(root.family),
+            lookupKey = root.entityId,
+            version = root.version,
+            errorPrefix = root.family.codePrefix,
+            actor = actor,
+            deadline = deadline,
+        )
+
+    /**
+     * Family-keyed overload of [snapshot] for any registered [FamilyKey] (including extensions without a legacy
+     * [ReleaseFamily] enum value). Emits `<errorPrefix>.release.metadata_unavailable` when the walk's own bound fires.
+     */
+    @Suppress("LongParameterList") // workspace, family key, lookup key, version, error prefix, actor and deadline
+    fun snapshot(
+        workspaceId: UUID,
+        family: co.datapipelines.dependencies.FamilyKey,
+        lookupKey: String,
+        version: Int,
+        errorPrefix: String,
+        actor: UUID,
+        deadline: Deadline,
+    ): GraphSnapshot =
         checkNotNull(
             planningTransactions.execute {
                 val bounded =
@@ -170,31 +194,41 @@ class ReleasePlanningWalk(
                         .withStatementLimit(planning.statementTimeout)
                 val context =
                     ResolveContext(
-                        root.workspaceId,
+                        workspaceId,
                         MetadataSnapshot.SINGLE_REPEATABLE_READ,
                         Purpose.RELEASE_PLANNING,
                         Authority.Member(actor),
                         bounded,
                         speculativeReads,
                     )
-                val work = WorkMeter.reading(bounded, ReleaseDependencyFamilies.keyOf(root.family))
+                val request =
+                    co.datapipelines.dependencies.ObjectRequest(
+                        co.datapipelines.dependencies.ObjectAddress(
+                            family,
+                            co.datapipelines.dependencies.LookupScope(workspaceId),
+                            lookupKey,
+                        ),
+                        co.datapipelines.dependencies.Selector
+                            .ExactVersion(version),
+                    )
+                val work = WorkMeter.reading(bounded, family)
                 val graph =
                     try {
-                        walker.walk(listOf(ReleaseDependencyFamilies.request(root)), context, work)
+                        walker.walk(listOf(request), context, work)
                     } catch (expired: DeadlineExceeded) {
-                        throw timedOut(root, deadline, expired)
+                        throw timedOut(errorPrefix, deadline, expired)
                     }
-                if (bounded.expired()) throw timedOut(root, deadline, expiredAt(root))
+                if (bounded.expired()) throw timedOut(errorPrefix, deadline, DeadlineExceeded(family))
                 graph
             },
         )
 
     /** (3) above: the caller's deadline decides which of the two bounds ended the walk. */
     private fun timedOut(
-        root: ReleaseNodeIdentity,
+        errorPrefix: String,
         caller: Deadline,
         expired: DeadlineExceeded,
-    ): RuntimeException = if (caller.expired()) expired else metadataUnavailable(root, expired)
+    ): RuntimeException = if (caller.expired()) expired else metadataUnavailable(errorPrefix, expired)
 
     private fun walk(
         root: ReleaseNodeIdentity,
@@ -268,9 +302,15 @@ class ReleasePlanningWalk(
         fun metadataUnavailable(
             family: ReleaseFamily,
             cause: DeadlineExceeded,
+        ): DatapipelinesException = metadataUnavailable(family.codePrefix, cause)
+
+        /** Extension-friendly overload formatting `<errorPrefix>.release.metadata_unavailable`. */
+        fun metadataUnavailable(
+            errorPrefix: String,
+            cause: DeadlineExceeded,
         ): DatapipelinesException =
             DatapipelinesException(
-                code = family.code(ReleaseRefusal.METADATA_UNAVAILABLE),
+                code = "$errorPrefix.release.${ReleaseRefusal.METADATA_UNAVAILABLE.wire}",
                 message = "The release plan couldn't be read in time. Nothing was released; try again in a moment.",
                 details = emptyMap(),
                 cause = cause,

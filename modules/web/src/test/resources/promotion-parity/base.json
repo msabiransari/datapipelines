@@ -1,0 +1,6006 @@
+{
+  "source_inventory" : {
+    "deployment" : "dev",
+    "authoring_enabled" : true,
+    "workspace" : "parity",
+    "pipelines" : [ {
+      "name" : "test/parity/lake",
+      "current_version" : 1,
+      "body_hash" : "a1afdba3b43b2f7c80c60581ebff875fa6f1f202e35678b7d5c21353168d7972"
+    }, {
+      "name" : "test/parity/of_renamed",
+      "current_version" : 1,
+      "body_hash" : "8f4cfcceae36b1b2fcca4c8d3cb0533c20b80641fe10ce722b13dcad73d95c3b"
+    }, {
+      "name" : "test/parity/orders",
+      "current_version" : 3,
+      "body_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3"
+    }, {
+      "name" : "test/parity/own_orders",
+      "current_version" : 1,
+      "body_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f"
+    }, {
+      "name" : "test/parity/parent",
+      "current_version" : 1,
+      "body_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e"
+    }, {
+      "name" : "test/parity/renamed",
+      "current_version" : 1,
+      "body_hash" : "b21f0256168207a6ecfed782e22e503682881fd0d11246a37f781f14965ceadb"
+    } ],
+    "templates" : [ {
+      "name" : "test/parity/a.ftl",
+      "current_version" : 1,
+      "body_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0"
+    }, {
+      "name" : "test/parity/b.ftl",
+      "current_version" : 2,
+      "body_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28"
+    }, {
+      "name" : "test/parity/body.jsonata",
+      "current_version" : 1,
+      "body_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d"
+    }, {
+      "name" : "test/parity/broken.sql",
+      "current_version" : 1,
+      "body_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6"
+    }, {
+      "name" : "test/parity/choices.sql",
+      "current_version" : 1,
+      "body_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990"
+    }, {
+      "name" : "test/parity/fraction.jsonata",
+      "current_version" : 1,
+      "body_hash" : "f24314a7b94ac15afb0fb76b103007ce081b42032e21bbc5a504eb37a29de35a"
+    }, {
+      "name" : "test/parity/lib.ftl",
+      "current_version" : 1,
+      "body_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612"
+    }, {
+      "name" : "test/parity/loop_a.ftl",
+      "current_version" : 1,
+      "body_hash" : "eaf6d2aace5958ab86aac8f2024091d633bc8f372c7d191cf2339a41c5f8cde5"
+    }, {
+      "name" : "test/parity/loop_b.ftl",
+      "current_version" : 1,
+      "body_hash" : "2aa7c41ae357f5a6e3026bbf53c17f6a5f023e9b462c026f6190c89e1ee61b51"
+    }, {
+      "name" : "test/parity/match.sql",
+      "current_version" : 1,
+      "body_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe"
+    }, {
+      "name" : "test/parity/people.sql",
+      "current_version" : 1,
+      "body_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05"
+    }, {
+      "name" : "test/parity/read.sql",
+      "current_version" : 2,
+      "body_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9"
+    }, {
+      "name" : "test/parity/scaled.jsonata",
+      "current_version" : 1,
+      "body_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5"
+    }, {
+      "name" : "test/parity/shape.jsonata",
+      "current_version" : 1,
+      "body_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa"
+    } ],
+    "datasources" : [ "parity_ds" ],
+    "parameter_sets" : [ {
+      "name" : "test/parity/region",
+      "current_version" : 2,
+      "body_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126"
+    }, {
+      "name" : "test/parity/unrunnable",
+      "current_version" : 1,
+      "body_hash" : "91f196667271ba20aaa637c3925253d374d4f03cad3a784fce88ec49278729f0"
+    } ],
+    "visualizations" : [ {
+      "name" : "test/parity/bars",
+      "current_version" : 1,
+      "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2"
+    }, {
+      "name" : "test/parity/scaled",
+      "current_version" : 1,
+      "body_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e"
+    } ],
+    "dashboards" : [ {
+      "name" : "test/parity/board",
+      "current_version" : 1,
+      "body_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636"
+    }, {
+      "name" : "test/parity/people_board",
+      "current_version" : 1,
+      "body_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427"
+    } ],
+    "endpoint_capabilities" : {
+      "methods" : [ "POST", "PUT", "DELETE" ],
+      "exact_pin" : true,
+      "request_body_modes" : [ "none", "optional", "required" ]
+    },
+    "promotion_steps" : 2,
+    "stored_releases" : {
+      "templates" : [ {
+        "id" : "test/parity/a.ftl",
+        "name" : "test/parity/a.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/b.ftl",
+        "name" : "test/parity/b.ftl",
+        "newest_version" : 2,
+        "newest_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28",
+        "pointer" : "release",
+        "current_version" : 2
+      }, {
+        "id" : "test/parity/body.jsonata",
+        "name" : "test/parity/body.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/broken.sql",
+        "name" : "test/parity/broken.sql",
+        "newest_version" : 1,
+        "newest_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/choices.sql",
+        "name" : "test/parity/choices.sql",
+        "newest_version" : 1,
+        "newest_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/fraction.jsonata",
+        "name" : "test/parity/fraction.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "f24314a7b94ac15afb0fb76b103007ce081b42032e21bbc5a504eb37a29de35a",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/lib.ftl",
+        "name" : "test/parity/lib.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/loop_a.ftl",
+        "name" : "test/parity/loop_a.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "eaf6d2aace5958ab86aac8f2024091d633bc8f372c7d191cf2339a41c5f8cde5",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/loop_b.ftl",
+        "name" : "test/parity/loop_b.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "2aa7c41ae357f5a6e3026bbf53c17f6a5f023e9b462c026f6190c89e1ee61b51",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/match.sql",
+        "name" : "test/parity/match.sql",
+        "newest_version" : 1,
+        "newest_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/people.sql",
+        "name" : "test/parity/people.sql",
+        "newest_version" : 1,
+        "newest_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/read.sql",
+        "name" : "test/parity/read.sql",
+        "newest_version" : 2,
+        "newest_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9",
+        "pointer" : "release",
+        "current_version" : 2
+      }, {
+        "id" : "test/parity/scaled.jsonata",
+        "name" : "test/parity/scaled.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/shape.jsonata",
+        "name" : "test/parity/shape.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "parameter_sets" : [ {
+        "id" : "adf48aa5-44b9-3dfd-9100-6dc5c4412049",
+        "name" : "test/parity/unrunnable",
+        "newest_version" : 1,
+        "newest_hash" : "91f196667271ba20aaa637c3925253d374d4f03cad3a784fce88ec49278729f0",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "name" : "test/parity/region",
+        "newest_version" : 2,
+        "newest_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126",
+        "pointer" : "release",
+        "current_version" : 2
+      } ],
+      "pipelines" : [ {
+        "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+        "name" : "test/parity/parent",
+        "newest_version" : 1,
+        "newest_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "6085cbf1-a89b-34b2-99ae-6463e5819066",
+        "name" : "test/parity/lake",
+        "newest_version" : 1,
+        "newest_hash" : "a1afdba3b43b2f7c80c60581ebff875fa6f1f202e35678b7d5c21353168d7972",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "name" : "test/parity/own_orders",
+        "newest_version" : 1,
+        "newest_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "91882bb7-010c-3ae0-9d06-f72316420d2e",
+        "name" : "test/parity/renamed",
+        "newest_version" : 1,
+        "newest_hash" : "b21f0256168207a6ecfed782e22e503682881fd0d11246a37f781f14965ceadb",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "c51cb0fd-23b5-3e25-8d8a-8d10a570b308",
+        "name" : "test/parity/of_renamed",
+        "newest_version" : 1,
+        "newest_hash" : "8f4cfcceae36b1b2fcca4c8d3cb0533c20b80641fe10ce722b13dcad73d95c3b",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "name" : "test/parity/orders",
+        "newest_version" : 3,
+        "newest_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3",
+        "pointer" : "release",
+        "current_version" : 3
+      } ],
+      "visualizations" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "name" : "test/parity/bars",
+        "newest_version" : 1,
+        "newest_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+        "name" : "test/parity/scaled",
+        "newest_version" : 1,
+        "newest_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "dashboards" : [ {
+        "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+        "name" : "test/parity/people_board",
+        "newest_version" : 1,
+        "newest_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "name" : "test/parity/board",
+        "newest_version" : 1,
+        "newest_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "endpoints" : [ {
+        "path" : "/legacy",
+        "method" : "GET",
+        "newest_version" : 1,
+        "newest_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "path" : "/parity/v1/orders",
+        "method" : "GET",
+        "newest_version" : 1,
+        "newest_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "path" : "/parity/v1/orders",
+        "method" : "POST",
+        "newest_version" : 1,
+        "newest_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+        "pointer" : "release",
+        "current_version" : 1
+      } ]
+    },
+    "lake_table_states" : true
+  },
+  "target_inventory_before" : {
+    "deployment" : "uat",
+    "authoring_enabled" : false,
+    "workspace" : "parity",
+    "pipelines" : [ ],
+    "templates" : [ ],
+    "datasources" : [ "parity_ds" ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "endpoint_capabilities" : {
+      "methods" : [ "POST", "PUT", "DELETE" ],
+      "exact_pin" : true,
+      "request_body_modes" : [ "none", "optional", "required" ]
+    },
+    "promotion_steps" : 2,
+    "stored_releases" : {
+      "templates" : [ ],
+      "parameter_sets" : [ ],
+      "pipelines" : [ ],
+      "visualizations" : [ ],
+      "dashboards" : [ ],
+      "endpoints" : [ ]
+    },
+    "lake_table_states" : true
+  },
+  "listing_before" : {
+    "deployment" : "uat",
+    "authoring" : false,
+    "steps" : 2,
+    "workspace" : "parity",
+    "examined" : 6,
+    "templates" : [ {
+      "name" : "test/parity/a.ftl",
+      "displayName" : "test/parity/a.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/b.ftl",
+      "displayName" : "test/parity/b.ftl",
+      "localVersion" : 2,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/body.jsonata",
+      "displayName" : "test/parity/body.jsonata",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/broken.sql",
+      "displayName" : "test/parity/broken.sql",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/choices.sql",
+      "displayName" : "test/parity/choices.sql",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/fraction.jsonata",
+      "displayName" : "test/parity/fraction.jsonata",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/lib.ftl",
+      "displayName" : "test/parity/lib.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/loop_a.ftl",
+      "displayName" : "test/parity/loop_a.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/loop_b.ftl",
+      "displayName" : "test/parity/loop_b.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/match.sql",
+      "displayName" : "test/parity/match.sql",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/people.sql",
+      "displayName" : "test/parity/people.sql",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/read.sql",
+      "displayName" : "test/parity/read.sql",
+      "localVersion" : 2,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/scaled.jsonata",
+      "displayName" : "test/parity/scaled.jsonata",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/shape.jsonata",
+      "displayName" : "test/parity/shape.jsonata",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "parameter_sets" : [ {
+      "name" : "test/parity/region",
+      "displayName" : "Region",
+      "localVersion" : 2,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/unrunnable",
+      "displayName" : "Region",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "pipelines" : [ {
+      "name" : "test/parity/lake",
+      "displayName" : "test/parity/lake",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/of_renamed",
+      "displayName" : "test/parity/of_renamed",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/orders",
+      "displayName" : "test/parity/orders",
+      "localVersion" : 3,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/own_orders",
+      "displayName" : "test/parity/own_orders",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/parent",
+      "displayName" : "test/parity/parent",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/renamed",
+      "displayName" : "test/parity/renamed",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "visualizations" : [ {
+      "name" : "test/parity/bars",
+      "displayName" : "Bars",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/scaled",
+      "displayName" : "Bars",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "dashboards" : [ {
+      "name" : "test/parity/board",
+      "displayName" : "Board",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/people_board",
+      "displayName" : "Board",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "endpoints" : [ {
+      "name" : "/parity/v1/orders",
+      "displayName" : "/parity/v1/orders",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : {
+        "path" : "/parity/v1/orders",
+        "method" : "GET"
+      }
+    }, {
+      "name" : "POST /parity/v1/orders",
+      "displayName" : "POST /parity/v1/orders",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : {
+        "path" : "/parity/v1/orders",
+        "method" : "POST"
+      }
+    } ]
+  },
+  "press_cycle" : {
+    "refusal" : {
+      "code" : "template.release.dependency_cycle",
+      "message" : "The dependencies of template 'test/parity/loop_a.ftl' version 1 form a cycle between exact versions.",
+      "details" : {
+        "total" : 3,
+        "listed" : 3,
+        "offenders" : [ {
+          "category" : "cycle",
+          "code" : "template.release.dependency_cycle",
+          "family" : "template",
+          "id" : "test/parity/loop_a.ftl",
+          "name" : "test/parity/loop_a.ftl",
+          "version" : 1,
+          "details" : {
+            "path" : [ {
+              "family" : "template",
+              "name" : "test/parity/loop_a.ftl",
+              "version" : 1
+            }, {
+              "family" : "template",
+              "name" : "test/parity/loop_b.ftl",
+              "version" : 1
+            }, {
+              "family" : "template",
+              "name" : "test/parity/loop_a.ftl",
+              "version" : 1
+            } ]
+          }
+        }, {
+          "category" : "cycle",
+          "code" : "template.release.dependency_cycle",
+          "family" : "template",
+          "id" : "test/parity/loop_b.ftl",
+          "name" : "test/parity/loop_b.ftl",
+          "version" : 1,
+          "details" : {
+            "path" : [ {
+              "family" : "template",
+              "name" : "test/parity/loop_b.ftl",
+              "version" : 1
+            }, {
+              "family" : "template",
+              "name" : "test/parity/loop_a.ftl",
+              "version" : 1
+            }, {
+              "family" : "template",
+              "name" : "test/parity/loop_b.ftl",
+              "version" : 1
+            } ]
+          }
+        }, {
+          "category" : "unorderable",
+          "code" : "pipeline.promotion.cannot_be_ordered",
+          "family" : "template",
+          "id" : "test/parity/loop_a.ftl",
+          "name" : "test/parity/loop_a.ftl",
+          "version" : 1,
+          "details" : {
+            "case" : "release_cycle",
+            "sets" : 1,
+            "releases_total" : 2,
+            "releases" : [ {
+              "family" : "template",
+              "id" : "test/parity/loop_a.ftl",
+              "name" : "test/parity/loop_a.ftl",
+              "version" : 1
+            }, {
+              "family" : "template",
+              "id" : "test/parity/loop_b.ftl",
+              "name" : "test/parity/loop_b.ftl",
+              "version" : 1
+            } ]
+          }
+        } ]
+      }
+    }
+  },
+  "press_historical_pin_name" : {
+    "refusal" : {
+      "code" : "pipeline.promotion.pin_name_unknown",
+      "message" : "pipeline 'test/parity/of_renamed' version 1 pins the pipeline 'test/parity/renamed'. With this selection that pipeline travels up to release 1, and the first release made current on the promotion target would give it the name 'test/parity/before'; the pin needs 'test/parity/renamed', so the selection has to carry the pipeline up to a release that bears 'test/parity/renamed'. One option on the source: a new release of the dependent that pins a release of the pipeline that bears 'test/parity/renamed'.",
+      "details" : {
+        "total" : 1,
+        "listed" : 1,
+        "offenders" : [ {
+          "category" : "pin_name_unknown",
+          "code" : "pipeline.promotion.pin_name_unknown",
+          "family" : "pipeline",
+          "id" : "c51cb0fd-23b5-3e25-8d8a-8d10a570b308",
+          "name" : "test/parity/of_renamed",
+          "version" : 1,
+          "details" : {
+            "case" : "not_yet_named",
+            "pinned_by" : {
+              "family" : "pipeline",
+              "id" : "c51cb0fd-23b5-3e25-8d8a-8d10a570b308",
+              "name" : "test/parity/of_renamed",
+              "version" : 1
+            },
+            "pinned" : {
+              "family" : "pipeline",
+              "id" : "91882bb7-010c-3ae0-9d06-f72316420d2e"
+            },
+            "pinned_name" : "test/parity/renamed",
+            "travels_to" : 1,
+            "predicted_name" : "test/parity/before",
+            "can_tick" : false
+          }
+        } ]
+      }
+    }
+  },
+  "press_not_listed" : {
+    "refusal" : {
+      "code" : "template.not_found",
+      "message" : "Template 'test/parity/nowhere.sql' not found.",
+      "details" : {
+        "total" : 1,
+        "listed" : 1,
+        "offenders" : [ {
+          "category" : "absent",
+          "code" : "template.not_found",
+          "family" : "template",
+          "name" : "test/parity/nowhere.sql"
+        } ]
+      }
+    }
+  },
+  "press_lake_table" : {
+    "state" : "stopped",
+    "run_id" : "<run>",
+    "planned_steps" : 3,
+    "planned_releases" : 4,
+    "applied" : [ ],
+    "stopped" : {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/lib.ftl",
+        "name" : "test/parity/lib.ftl",
+        "versions" : [ 1 ]
+      } ],
+      "kind" : "refused",
+      "refusal" : {
+        "code" : "parity.refused",
+        "message" : "this target takes no step",
+        "details" : { }
+      }
+    },
+    "not_attempted" : [ {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/read.sql",
+        "name" : "test/parity/read.sql",
+        "versions" : [ 1, 2 ]
+      } ]
+    }, {
+      "family" : "pipeline",
+      "objects" : [ {
+        "id" : "6085cbf1-a89b-34b2-99ae-6463e5819066",
+        "name" : "test/parity/lake",
+        "versions" : [ 1 ]
+      } ]
+    } ],
+    "remaining_steps" : 3
+  },
+  "press_lensed" : {
+    "state" : "stopped",
+    "run_id" : "<run>",
+    "planned_steps" : 6,
+    "planned_releases" : 6,
+    "applied" : [ ],
+    "stopped" : {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/lib.ftl",
+        "name" : "test/parity/lib.ftl",
+        "versions" : [ 1 ]
+      } ],
+      "kind" : "refused",
+      "refusal" : {
+        "code" : "parity.refused",
+        "message" : "this target takes no step",
+        "details" : { }
+      }
+    },
+    "not_attempted" : [ {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/read.sql",
+        "name" : "test/parity/read.sql",
+        "versions" : [ 1 ]
+      } ]
+    }, {
+      "family" : "parameter_set",
+      "objects" : [ {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "name" : "test/parity/region",
+        "versions" : [ 1 ]
+      } ]
+    }, {
+      "family" : "pipeline",
+      "objects" : [ {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "name" : "test/parity/orders",
+        "versions" : [ 1 ]
+      } ]
+    }, {
+      "family" : "visualization",
+      "objects" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "name" : "test/parity/bars",
+        "versions" : [ 1 ]
+      } ]
+    }, {
+      "family" : "dashboard",
+      "objects" : [ {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "name" : "test/parity/board",
+        "versions" : [ 1 ]
+      } ]
+    } ],
+    "remaining_steps" : 6
+  },
+  "press_unrunnable_set" : {
+    "state" : "stopped",
+    "run_id" : "<run>",
+    "planned_steps" : 2,
+    "planned_releases" : 2,
+    "applied" : [ {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/broken.sql",
+        "name" : "test/parity/broken.sql",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    } ],
+    "stopped" : {
+      "family" : "parameter_set",
+      "objects" : [ {
+        "id" : "adf48aa5-44b9-3dfd-9100-6dc5c4412049",
+        "name" : "test/parity/unrunnable",
+        "versions" : [ 1 ]
+      } ],
+      "kind" : "refused",
+      "refusal" : {
+        "code" : "parameter.validation.selector_query_failed",
+        "message" : "Parameter set validation failed with 1 error(s): parameter.validation.selector_query_failed",
+        "details" : {
+          "failures" : [ {
+            "code" : "parameter.validation.selector_query_failed",
+            "path" : "parameters[0].source.template",
+            "message" : "The selector's statement failed on 'parity_ds': Column \"NOPE\" not found; SQL statement:�SELECT nope AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions [42122-232]",
+            "details" : {
+              "parameter" : "region",
+              "datasource" : "parity_ds",
+              "datasource_code" : "pipeline.node.query_execution_failed"
+            }
+          } ]
+        }
+      }
+    },
+    "not_attempted" : [ ],
+    "remaining_steps" : 1
+  },
+  "press_exact_fraction" : {
+    "state" : "stopped",
+    "run_id" : "<run>",
+    "planned_steps" : 1,
+    "planned_releases" : 1,
+    "applied" : [ ],
+    "stopped" : {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/fraction.jsonata",
+        "name" : "test/parity/fraction.jsonata",
+        "versions" : [ 1 ]
+      } ],
+      "kind" : "refused",
+      "refusal" : {
+        "code" : "template.version.conflict",
+        "message" : "The import entry's declared body_hash does not match its content.",
+        "details" : {
+          "reason" : "hash_mismatch",
+          "template_id" : "test/parity/fraction.jsonata",
+          "template_version" : 1,
+          "declared_body_hash" : "f24314a7b94ac15afb0fb76b103007ce081b42032e21bbc5a504eb37a29de35a",
+          "recomputed_body_hash" : "46f77f08bfd165651a47dd76da35d39cc96110e3d6b89f6fb97ce18bfcb2fdcd"
+        }
+      }
+    },
+    "not_attempted" : [ ],
+    "remaining_steps" : 1
+  },
+  "stored_after_stopped_press" : {
+    "templates" : [ {
+      "name" : "test/parity/broken.sql",
+      "display_name" : "test/parity/broken.sql",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/broken.sql"
+    } ],
+    "parameter_sets" : [ ],
+    "pipelines" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "published_endpoints" : [ ],
+    "template_versions" : [ {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "SELECT nope AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/broken.sql",
+      "status" : "RELEASED",
+      "body_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    } ],
+    "parameter_set_versions" : [ ],
+    "pipeline_versions" : [ ],
+    "visualization_versions" : [ ],
+    "dashboard_versions" : [ ],
+    "published_endpoint_versions" : [ ],
+    "template_implements" : [ ]
+  },
+  "press_missing_datasource" : {
+    "refusal" : {
+      "code" : "pipeline.promotion.missing_datasources",
+      "message" : "pipeline 'test/parity/orders' version 1 uses the datasource 'parity_ds', which the promotion target does not have. Register it there first.",
+      "details" : {
+        "total" : 1,
+        "listed" : 1,
+        "offenders" : [ {
+          "category" : "missing_datasource",
+          "code" : "pipeline.promotion.missing_datasources",
+          "family" : "pipeline",
+          "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+          "name" : "test/parity/orders",
+          "version" : 1,
+          "details" : {
+            "name" : "parity_ds"
+          }
+        } ]
+      }
+    }
+  },
+  "press" : {
+    "state" : "completed",
+    "run_id" : "<run>",
+    "planned_steps" : 15,
+    "planned_releases" : 21,
+    "applied" : [ {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/b.ftl",
+        "name" : "test/parity/b.ftl",
+        "versions" : [ 1, 2 ],
+        "object_created" : true,
+        "serving_version" : 2,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        }, {
+          "version" : 2,
+          "outcome" : "added"
+        } ]
+      }, {
+        "id" : "test/parity/a.ftl",
+        "name" : "test/parity/a.ftl",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/body.jsonata",
+        "name" : "test/parity/body.jsonata",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/choices.sql",
+        "name" : "test/parity/choices.sql",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/lib.ftl",
+        "name" : "test/parity/lib.ftl",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/read.sql",
+        "name" : "test/parity/read.sql",
+        "versions" : [ 1, 2 ],
+        "object_created" : true,
+        "serving_version" : 2,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        }, {
+          "version" : 2,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/scaled.jsonata",
+        "name" : "test/parity/scaled.jsonata",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/shape.jsonata",
+        "name" : "test/parity/shape.jsonata",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "parameter_set",
+      "objects" : [ {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "name" : "test/parity/region",
+        "versions" : [ 1, 2 ],
+        "object_created" : true,
+        "serving_version" : 2,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        }, {
+          "version" : 2,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "pipeline",
+      "objects" : [ {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "name" : "test/parity/orders",
+        "versions" : [ 1, 2, 3 ],
+        "object_created" : true,
+        "serving_version" : 3,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        }, {
+          "version" : 2,
+          "outcome" : "added"
+        }, {
+          "version" : 3,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "pipeline",
+      "objects" : [ {
+        "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+        "name" : "test/parity/parent",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "visualization",
+      "objects" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "name" : "test/parity/bars",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "visualization",
+      "objects" : [ {
+        "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+        "name" : "test/parity/scaled",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "dashboard",
+      "objects" : [ {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "name" : "test/parity/board",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "api_endpoint",
+      "objects" : [ {
+        "id" : "/parity/v1/orders",
+        "name" : "/parity/v1/orders",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ],
+        "callable_keys" : 0,
+        "bound_nodes" : 0
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "api_endpoint",
+      "objects" : [ {
+        "id" : "POST /parity/v1/orders",
+        "name" : "POST /parity/v1/orders",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ],
+        "callable_keys" : 0,
+        "bound_nodes" : 0
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    } ],
+    "stopped" : null,
+    "not_attempted" : [ ],
+    "remaining_steps" : 0
+  },
+  "press_lookup" : {
+    "state" : "completed",
+    "run_id" : "<run>",
+    "planned_steps" : 4,
+    "planned_releases" : 4,
+    "applied" : [ {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/match.sql",
+        "name" : "test/parity/match.sql",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "template",
+      "objects" : [ {
+        "id" : "test/parity/people.sql",
+        "name" : "test/parity/people.sql",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "pipeline",
+      "objects" : [ {
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "name" : "test/parity/own_orders",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    }, {
+      "family" : "dashboard",
+      "objects" : [ {
+        "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+        "name" : "test/parity/people_board",
+        "versions" : [ 1 ],
+        "object_created" : true,
+        "serving_version" : 1,
+        "outcomes" : [ {
+          "version" : 1,
+          "outcome" : "added"
+        } ]
+      } ],
+      "lake_warnings" : {
+        "compared" : true,
+        "total" : 0,
+        "rows" : [ ]
+      }
+    } ],
+    "stopped" : null,
+    "not_attempted" : [ ],
+    "remaining_steps" : 0
+  },
+  "pushed_steps" : [ {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/b.ftl",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/b.ftl",
+      "description" : "parity",
+      "body" : "<#macro b></#macro>",
+      "is_library" : true,
+      "version" : 1,
+      "body_hash" : "dba03dbb7bddfdb09072d20e636485bdc62b82c039f9042b10216566ea63a1a8",
+      "imports" : [ ],
+      "pins" : [ ]
+    }, {
+      "schema_version" : 1,
+      "id" : "test/parity/a.ftl",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/a.ftl",
+      "description" : "parity",
+      "body" : "<#macro a></#macro>",
+      "is_library" : true,
+      "version" : 1,
+      "body_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0",
+      "imports" : [ {
+        "id" : "test/parity/b.ftl",
+        "version" : 1,
+        "alias" : "lib"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/b.ftl",
+        "version" : 1,
+        "id" : "test/parity/b.ftl",
+        "body_hash" : "dba03dbb7bddfdb09072d20e636485bdc62b82c039f9042b10216566ea63a1a8"
+      } ]
+    }, {
+      "schema_version" : 1,
+      "id" : "test/parity/b.ftl",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/b.ftl",
+      "description" : "parity",
+      "body" : "<#macro b></#macro><#-- 2 -->",
+      "is_library" : true,
+      "version" : 2,
+      "body_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28",
+      "imports" : [ {
+        "id" : "test/parity/a.ftl",
+        "version" : 1,
+        "alias" : "lib"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/a.ftl",
+        "version" : 1,
+        "id" : "test/parity/a.ftl",
+        "body_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0"
+      } ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/body.jsonata",
+      "engine" : "none",
+      "type" : "jsonata",
+      "display_name" : "test/parity/body.jsonata",
+      "description" : "parity",
+      "body" : "$join($keys(inputs.order), ',')",
+      "is_library" : false,
+      "contract" : {
+        "mode" : "value",
+        "inputs" : {
+          "order" : {
+            "kind" : "body"
+          }
+        },
+        "output" : {
+          "type" : "STRING",
+          "precision" : null,
+          "scale" : null,
+          "kind" : "value"
+        },
+        "rejects" : false
+      },
+      "invariants" : [ ],
+      "tests" : [ {
+        "name" : "order",
+        "input" : {
+          "rows" : null,
+          "inputs" : {
+            "order" : {
+              "zeta" : 0.5,
+              "alpha" : [ 3, 2, 1 ],
+              "mid" : {
+                "z" : 1,
+                "b" : 2.25
+              }
+            }
+          },
+          "meta" : null,
+          "now" : null
+        },
+        "expect" : {
+          "output" : "zeta,alpha,mid",
+          "refusal" : null
+        }
+      } ],
+      "implements" : [ ],
+      "version" : 1,
+      "body_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/choices.sql",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/choices.sql",
+      "description" : "parity",
+      "body" : "SELECT v AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions ORDER BY 1",
+      "is_library" : false,
+      "version" : 1,
+      "body_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/lib.ftl",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/lib.ftl",
+      "description" : "parity",
+      "body" : "<#macro noop></#macro>",
+      "is_library" : true,
+      "version" : 1,
+      "body_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/read.sql",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/read.sql",
+      "description" : "parity",
+      "body" : "SELECT 1 AS n",
+      "is_library" : false,
+      "version" : 1,
+      "body_hash" : "fa00a438100d3a508d66ddf700beee472774214d6bc36f21cf8b07ad5ec1c557",
+      "imports" : [ {
+        "id" : "test/parity/lib.ftl",
+        "version" : 1,
+        "alias" : "lib"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/lib.ftl",
+        "version" : 1,
+        "id" : "test/parity/lib.ftl",
+        "body_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612"
+      } ]
+    }, {
+      "schema_version" : 1,
+      "id" : "test/parity/read.sql",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/read.sql",
+      "description" : "parity",
+      "body" : "SELECT 2 AS n",
+      "is_library" : false,
+      "version" : 2,
+      "body_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/scaled.jsonata",
+      "engine" : "none",
+      "type" : "jsonata",
+      "display_name" : "test/parity/scaled.jsonata",
+      "description" : "parity",
+      "body" : "[ inputs.rows.{ \"month\": month, \"amount\": amount * 2 } ]",
+      "is_library" : false,
+      "contract" : {
+        "mode" : "table",
+        "inputs" : {
+          "rows" : {
+            "columns" : [ {
+              "name" : "month",
+              "type" : "DATE",
+              "precision" : null,
+              "scale" : null,
+              "nullable" : false
+            }, {
+              "name" : "amount",
+              "type" : "DECIMAL",
+              "precision" : 12,
+              "scale" : 2,
+              "nullable" : false
+            } ],
+            "kind" : "table"
+          }
+        },
+        "output" : {
+          "columns" : [ {
+            "name" : "month",
+            "type" : "DATE",
+            "precision" : null,
+            "scale" : null,
+            "nullable" : false
+          }, {
+            "name" : "amount",
+            "type" : "DECIMAL",
+            "precision" : 12,
+            "scale" : 2,
+            "nullable" : false
+          } ],
+          "kind" : "table"
+        },
+        "rejects" : false
+      },
+      "invariants" : [ ],
+      "tests" : [ {
+        "name" : "empty",
+        "input" : {
+          "rows" : null,
+          "inputs" : {
+            "rows" : [ ]
+          },
+          "meta" : null,
+          "now" : null
+        },
+        "expect" : {
+          "output" : [ ],
+          "refusal" : null
+        }
+      } ],
+      "implements" : [ ],
+      "version" : 1,
+      "body_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/shape.jsonata",
+      "engine" : "none",
+      "type" : "jsonata",
+      "display_name" : "test/parity/shape.jsonata",
+      "description" : "parity",
+      "body" : "[ inputs.days.{ \"day\": day, \"rainy\": precipitation_mm >= 2.5 } ]",
+      "is_library" : false,
+      "contract" : {
+        "mode" : "table",
+        "inputs" : {
+          "days" : {
+            "columns" : [ {
+              "name" : "day",
+              "type" : "STRING",
+              "precision" : null,
+              "scale" : null,
+              "nullable" : false
+            }, {
+              "name" : "precipitation_mm",
+              "type" : "DECIMAL",
+              "precision" : 6,
+              "scale" : 2,
+              "nullable" : false
+            } ],
+            "kind" : "table"
+          }
+        },
+        "output" : {
+          "columns" : [ {
+            "name" : "day",
+            "type" : "STRING",
+            "precision" : null,
+            "scale" : null,
+            "nullable" : false
+          }, {
+            "name" : "rainy",
+            "type" : "BOOLEAN",
+            "precision" : null,
+            "scale" : null,
+            "nullable" : false
+          } ],
+          "kind" : "table"
+        },
+        "rejects" : false
+      },
+      "invariants" : [ ],
+      "tests" : [ {
+        "name" : "empty",
+        "input" : {
+          "rows" : null,
+          "inputs" : {
+            "days" : [ ]
+          },
+          "meta" : null,
+          "now" : null
+        },
+        "expect" : {
+          "output" : [ ],
+          "refusal" : null
+        }
+      }, {
+        "name" : "wet",
+        "input" : {
+          "rows" : null,
+          "inputs" : {
+            "days" : [ {
+              "day" : "2026-01-02",
+              "precipitation_mm" : 3.5
+            } ]
+          },
+          "meta" : null,
+          "now" : null
+        },
+        "expect" : {
+          "output" : [ {
+            "day" : "2026-01-02",
+            "rainy" : true
+          } ],
+          "refusal" : null
+        }
+      } ],
+      "implements" : [ "00000000-0000-4000-8000-00000000fac7" ],
+      "version" : 1,
+      "body_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ {
+      "display_name" : "Region",
+      "description" : "parity",
+      "parameters" : [ {
+        "name" : "region",
+        "label" : "Region",
+        "type" : "STRING",
+        "kind" : "SELECT",
+        "cardinality" : "SINGLE",
+        "required" : true,
+        "source" : {
+          "constants" : [ {
+            "value" : "EMEA",
+            "display_value" : "EMEA",
+            "is_default" : true
+          } ]
+        },
+        "depends_on" : [ ]
+      } ],
+      "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "name" : "test/parity/region",
+      "version" : 1,
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 2,
+      "status" : "RELEASED",
+      "body_hash" : "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ ]
+    }, {
+      "display_name" : "Region",
+      "description" : "parity",
+      "parameters" : [ {
+        "name" : "region",
+        "label" : "Region",
+        "type" : "STRING",
+        "kind" : "SELECT",
+        "cardinality" : "SINGLE",
+        "required" : true,
+        "source" : {
+          "template" : {
+            "id" : "test/parity/choices.sql",
+            "version" : 1
+          },
+          "datasource" : "parity_ds"
+        },
+        "depends_on" : [ ]
+      } ],
+      "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "name" : "test/parity/region",
+      "version" : 2,
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 2,
+      "status" : "RELEASED",
+      "body_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/choices.sql",
+        "version" : 1,
+        "id" : "test/parity/choices.sql",
+        "body_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990"
+      } ]
+    } ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ {
+      "name" : "test/parity/orders",
+      "nodes" : [ {
+        "id" : "read",
+        "type" : "DQL",
+        "output" : {
+          "target" : "caller"
+        },
+        "source" : "parity_ds",
+        "template" : {
+          "id" : "test/parity/read.sql",
+          "key" : "test/parity/read.sql@1",
+          "version" : 1
+        },
+        "depends_on" : [ ],
+        "description" : ""
+      } ],
+      "settings" : {
+        "tempdb" : {
+          "config" : { },
+          "engine" : "H2"
+        }
+      },
+      "parameters" : { },
+      "description" : "v1",
+      "display_name" : "test/parity/orders",
+      "schema_version" : 1,
+      "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 1,
+      "body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "caller_output" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/read.sql",
+        "version" : 1,
+        "id" : "test/parity/read.sql",
+        "body_hash" : "fa00a438100d3a508d66ddf700beee472774214d6bc36f21cf8b07ad5ec1c557"
+      } ]
+    }, {
+      "name" : "test/parity/orders",
+      "nodes" : [ {
+        "id" : "read",
+        "type" : "DQL",
+        "output" : {
+          "target" : "caller"
+        },
+        "source" : "parity_ds",
+        "template" : {
+          "id" : "test/parity/read.sql",
+          "key" : "test/parity/read.sql@1",
+          "version" : 1
+        },
+        "depends_on" : [ ],
+        "description" : ""
+      } ],
+      "settings" : {
+        "tempdb" : {
+          "config" : { },
+          "engine" : "H2"
+        }
+      },
+      "parameters" : { },
+      "description" : "v2",
+      "display_name" : "test/parity/orders",
+      "schema_version" : 1,
+      "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 2,
+      "body_hash" : "184a27aa11f168b900a2e2c383a6bd952b9c24e0bba0cf8668f74c0f1382bbd6",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "caller_output" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/read.sql",
+        "version" : 1,
+        "id" : "test/parity/read.sql",
+        "body_hash" : "fa00a438100d3a508d66ddf700beee472774214d6bc36f21cf8b07ad5ec1c557"
+      } ]
+    }, {
+      "name" : "test/parity/orders",
+      "nodes" : [ {
+        "id" : "read",
+        "type" : "DQL",
+        "output" : {
+          "target" : "caller"
+        },
+        "source" : "parity_ds",
+        "template" : {
+          "id" : "test/parity/read.sql",
+          "key" : "test/parity/read.sql@2",
+          "version" : 2
+        },
+        "depends_on" : [ ],
+        "description" : ""
+      } ],
+      "settings" : {
+        "tempdb" : {
+          "config" : { },
+          "engine" : "H2"
+        }
+      },
+      "parameters" : { },
+      "description" : "v3",
+      "display_name" : "test/parity/orders",
+      "schema_version" : 1,
+      "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 3,
+      "body_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "caller_output" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/read.sql",
+        "version" : 2,
+        "id" : "test/parity/read.sql",
+        "body_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9"
+      } ]
+    } ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ {
+      "name" : "test/parity/parent",
+      "nodes" : [ {
+        "id" : "child",
+        "type" : "PIPELINE",
+        "output" : {
+          "table" : "stg_child",
+          "target" : "tempdb"
+        },
+        "source" : "",
+        "pipeline" : {
+          "name" : "test/parity/orders",
+          "version" : 2
+        },
+        "template" : {
+          "id" : "",
+          "key" : "@0",
+          "version" : 0
+        },
+        "depends_on" : [ ],
+        "description" : ""
+      } ],
+      "settings" : {
+        "tempdb" : {
+          "config" : { },
+          "engine" : "H2"
+        }
+      },
+      "parameters" : { },
+      "description" : "v1",
+      "display_name" : "test/parity/parent",
+      "schema_version" : 1,
+      "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+      "version" : 1,
+      "body_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ {
+        "family" : "pipeline",
+        "key" : "test/parity/orders",
+        "version" : 2,
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "body_hash" : "184a27aa11f168b900a2e2c383a6bd952b9c24e0bba0cf8668f74c0f1382bbd6"
+      } ]
+    } ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ {
+      "display_name" : "Bars",
+      "description" : "parity",
+      "renderer" : {
+        "kind" : "chart",
+        "version" : "1"
+      },
+      "inputs" : {
+        "revenue" : {
+          "columns" : [ {
+            "name" : "month",
+            "type" : "DATE",
+            "nullable" : false
+          }, {
+            "name" : "amount",
+            "type" : "DECIMAL",
+            "nullable" : false
+          } ]
+        }
+      },
+      "config" : {
+        "mark" : {
+          "type" : "bar"
+        },
+        "title" : {
+          "text" : "Revenue"
+        },
+        "encoding" : {
+          "x" : {
+            "sort" : "ascending",
+            "type" : "temporal",
+            "field" : "month"
+          },
+          "y" : {
+            "type" : "quantitative",
+            "field" : "amount",
+            "aggregate" : "sum"
+          }
+        }
+      },
+      "bindings" : {
+        "month" : "month",
+        "amount" : "amount"
+      },
+      "tests" : {
+        "cases" : [ {
+          "name" : "one",
+          "fixtures" : {
+            "revenue" : [ {
+              "month" : "2026-01-01",
+              "amount" : 10.5
+            } ]
+          },
+          "assertions" : [ {
+            "kind" : "rendered"
+          } ]
+        } ]
+      },
+      "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+      "name" : "test/parity/bars",
+      "version" : 1,
+      "status" : "RELEASED",
+      "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 1,
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ ]
+    } ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ {
+      "display_name" : "Bars",
+      "description" : "parity",
+      "renderer" : {
+        "kind" : "chart",
+        "version" : "1"
+      },
+      "inputs" : {
+        "revenue" : {
+          "columns" : [ {
+            "name" : "month",
+            "type" : "DATE",
+            "nullable" : false
+          }, {
+            "name" : "amount",
+            "type" : "DECIMAL",
+            "nullable" : false
+          } ]
+        }
+      },
+      "transform" : {
+        "template" : {
+          "name" : "test/parity/scaled.jsonata",
+          "version" : 1
+        },
+        "inputs" : {
+          "rows" : "revenue"
+        }
+      },
+      "config" : {
+        "mark" : {
+          "type" : "bar"
+        },
+        "title" : {
+          "text" : "Revenue"
+        },
+        "encoding" : {
+          "x" : {
+            "sort" : "ascending",
+            "type" : "temporal",
+            "field" : "month"
+          },
+          "y" : {
+            "type" : "quantitative",
+            "field" : "amount",
+            "aggregate" : "sum"
+          }
+        }
+      },
+      "bindings" : {
+        "month" : "month",
+        "amount" : "amount"
+      },
+      "tests" : {
+        "cases" : [ {
+          "name" : "one",
+          "fixtures" : {
+            "revenue" : [ {
+              "month" : "2026-01-01",
+              "amount" : 10.5
+            } ]
+          },
+          "assertions" : [ {
+            "kind" : "rendered"
+          } ]
+        } ]
+      },
+      "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+      "name" : "test/parity/scaled",
+      "version" : 1,
+      "status" : "RELEASED",
+      "body_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e",
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 1,
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/scaled.jsonata",
+        "version" : 1,
+        "id" : "test/parity/scaled.jsonata",
+        "body_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5"
+      } ]
+    } ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ {
+      "display_name" : "Board",
+      "description" : "parity",
+      "parameter_set" : {
+        "name" : "test/parity/region",
+        "version" : 1
+      },
+      "sources" : [ {
+        "name" : "rows",
+        "pipeline" : {
+          "name" : "test/parity/orders",
+          "version" : 1
+        },
+        "parameters" : { }
+      } ],
+      "visualizations" : [ {
+        "name" : "chart",
+        "type" : "visualization",
+        "visualization" : {
+          "name" : "test/parity/bars",
+          "version" : 1
+        },
+        "inputs" : {
+          "revenue" : {
+            "source" : "rows"
+          }
+        }
+      } ],
+      "groups" : [ ],
+      "actions" : [ ],
+      "action_controls" : [ ],
+      "parameter_scopes" : { },
+      "outgoing_overrides" : { },
+      "layout" : {
+        "parameter_placements" : { },
+        "grid" : [ {
+          "name" : "chart",
+          "x" : 0,
+          "y" : 0,
+          "w" : 6,
+          "h" : 4
+        } ],
+        "columns" : 12
+      },
+      "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+      "name" : "test/parity/board",
+      "version" : 1,
+      "status" : "RELEASED",
+      "body_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 1,
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ {
+        "family" : "parameter_set",
+        "key" : "test/parity/region",
+        "version" : 1,
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "body_hash" : "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80"
+      }, {
+        "family" : "pipeline",
+        "key" : "test/parity/orders",
+        "version" : 1,
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b"
+      }, {
+        "family" : "visualization",
+        "key" : "test/parity/bars",
+        "version" : 1,
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2"
+      } ]
+    } ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ {
+      "path" : "/parity/v1/orders",
+      "method" : "GET",
+      "version" : 1,
+      "body_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+      "pipeline" : "test/parity/orders",
+      "pipeline_version" : 1,
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "pins" : [ {
+        "family" : "pipeline",
+        "key" : "test/parity/orders",
+        "version" : 1,
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b"
+      } ]
+    } ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ {
+      "path" : "/parity/v1/orders",
+      "method" : "POST",
+      "version" : 1,
+      "body_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+      "pipeline" : "test/parity/orders",
+      "pipeline_version" : 1,
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "pins" : [ {
+        "family" : "pipeline",
+        "key" : "test/parity/orders",
+        "version" : 1,
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b"
+      } ]
+    } ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/match.sql",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/match.sql",
+      "description" : "parity",
+      "body" : "<#macro search>:search</#macro>",
+      "is_library" : true,
+      "version" : 1,
+      "body_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe",
+      "imports" : [ ],
+      "pins" : [ ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ {
+      "schema_version" : 1,
+      "id" : "test/parity/people.sql",
+      "engine" : "freemarker",
+      "type" : "sql",
+      "dialect" : "H2",
+      "display_name" : "test/parity/people.sql",
+      "description" : "parity",
+      "body" : "SELECT v AS \"value\", d AS \"display_value\" FROM regions WHERE <@lib.search/> IS NOT NULL ORDER BY v",
+      "is_library" : false,
+      "version" : 1,
+      "body_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05",
+      "imports" : [ {
+        "id" : "test/parity/match.sql",
+        "version" : 1,
+        "alias" : "lib"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/match.sql",
+        "version" : 1,
+        "id" : "test/parity/match.sql",
+        "body_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe"
+      } ]
+    } ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ {
+      "name" : "test/parity/own_orders",
+      "nodes" : [ {
+        "id" : "read",
+        "type" : "DQL",
+        "output" : {
+          "target" : "caller"
+        },
+        "source" : "parity_ds",
+        "template" : {
+          "id" : "test/parity/read.sql",
+          "key" : "test/parity/read.sql@1",
+          "version" : 1
+        },
+        "depends_on" : [ ],
+        "description" : ""
+      } ],
+      "settings" : {
+        "tempdb" : {
+          "config" : { },
+          "engine" : "H2"
+        }
+      },
+      "parameters" : {
+        "end_user_id" : {
+          "type" : "STRING",
+          "required" : true
+        }
+      },
+      "description" : "v1",
+      "display_name" : "test/parity/own_orders",
+      "schema_version" : 1,
+      "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+      "version" : 1,
+      "body_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "caller_output" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "pins" : [ {
+        "family" : "template",
+        "key" : "test/parity/read.sql",
+        "version" : 1,
+        "id" : "test/parity/read.sql",
+        "body_hash" : "fa00a438100d3a508d66ddf700beee472774214d6bc36f21cf8b07ad5ec1c557"
+      } ]
+    } ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  }, {
+    "source_env" : "dev",
+    "key_fingerprint" : "sha256:27b49f345e5a",
+    "workspace" : "parity",
+    "templates" : [ ],
+    "pipelines" : [ ],
+    "endpoints" : [ ],
+    "parameter_sets" : [ ],
+    "visualizations" : [ ],
+    "dashboards" : [ {
+      "display_name" : "Board",
+      "description" : "parity",
+      "parameter_set" : {
+        "name" : "test/parity/region",
+        "version" : 1
+      },
+      "sources" : [ {
+        "name" : "rows",
+        "pipeline" : {
+          "name" : "test/parity/own_orders",
+          "version" : 1
+        },
+        "parameters" : { }
+      } ],
+      "visualizations" : [ {
+        "name" : "chart",
+        "type" : "visualization",
+        "visualization" : {
+          "name" : "test/parity/bars",
+          "version" : 1
+        },
+        "inputs" : {
+          "revenue" : {
+            "source" : "rows"
+          }
+        }
+      } ],
+      "groups" : [ ],
+      "actions" : [ ],
+      "action_controls" : [ ],
+      "parameter_scopes" : { },
+      "outgoing_overrides" : { },
+      "layout" : {
+        "parameter_placements" : { },
+        "grid" : [ {
+          "name" : "chart",
+          "x" : 0,
+          "y" : 0,
+          "w" : 6,
+          "h" : 4
+        } ],
+        "columns" : 12
+      },
+      "end_user_lookup" : {
+        "template" : {
+          "id" : "test/parity/people.sql",
+          "version" : 1
+        },
+        "datasource" : "parity_ds"
+      },
+      "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+      "name" : "test/parity/people_board",
+      "version" : 1,
+      "status" : "RELEASED",
+      "body_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427",
+      "created_at" : "<clock>",
+      "updated_at" : "<clock>",
+      "current_version" : 1,
+      "released_at" : "2026-12-01T00:00:00Z",
+      "pins" : [ {
+        "family" : "parameter_set",
+        "key" : "test/parity/region",
+        "version" : 1,
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "body_hash" : "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80"
+      }, {
+        "family" : "pipeline",
+        "key" : "test/parity/own_orders",
+        "version" : 1,
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "body_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f"
+      }, {
+        "family" : "template",
+        "key" : "test/parity/people.sql",
+        "version" : 1,
+        "id" : "test/parity/people.sql",
+        "body_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05"
+      }, {
+        "family" : "visualization",
+        "key" : "test/parity/bars",
+        "version" : 1,
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2"
+      } ]
+    } ],
+    "lake_references" : [ ],
+    "run_id" : "<run>"
+  } ],
+  "target_inventory_after" : {
+    "deployment" : "uat",
+    "authoring_enabled" : false,
+    "workspace" : "parity",
+    "pipelines" : [ {
+      "name" : "test/parity/orders",
+      "current_version" : 3,
+      "body_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3"
+    }, {
+      "name" : "test/parity/own_orders",
+      "current_version" : 1,
+      "body_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f"
+    }, {
+      "name" : "test/parity/parent",
+      "current_version" : 1,
+      "body_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e"
+    } ],
+    "templates" : [ {
+      "name" : "test/parity/a.ftl",
+      "current_version" : 1,
+      "body_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0"
+    }, {
+      "name" : "test/parity/b.ftl",
+      "current_version" : 2,
+      "body_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28"
+    }, {
+      "name" : "test/parity/body.jsonata",
+      "current_version" : 1,
+      "body_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d"
+    }, {
+      "name" : "test/parity/broken.sql",
+      "current_version" : 1,
+      "body_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6"
+    }, {
+      "name" : "test/parity/choices.sql",
+      "current_version" : 1,
+      "body_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990"
+    }, {
+      "name" : "test/parity/lib.ftl",
+      "current_version" : 1,
+      "body_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612"
+    }, {
+      "name" : "test/parity/match.sql",
+      "current_version" : 1,
+      "body_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe"
+    }, {
+      "name" : "test/parity/people.sql",
+      "current_version" : 1,
+      "body_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05"
+    }, {
+      "name" : "test/parity/read.sql",
+      "current_version" : 2,
+      "body_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9"
+    }, {
+      "name" : "test/parity/scaled.jsonata",
+      "current_version" : 1,
+      "body_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5"
+    }, {
+      "name" : "test/parity/shape.jsonata",
+      "current_version" : 1,
+      "body_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa"
+    } ],
+    "datasources" : [ "parity_ds" ],
+    "parameter_sets" : [ {
+      "name" : "test/parity/region",
+      "current_version" : 2,
+      "body_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126"
+    } ],
+    "visualizations" : [ {
+      "name" : "test/parity/bars",
+      "current_version" : 1,
+      "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2"
+    }, {
+      "name" : "test/parity/scaled",
+      "current_version" : 1,
+      "body_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e"
+    } ],
+    "dashboards" : [ {
+      "name" : "test/parity/board",
+      "current_version" : 1,
+      "body_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636"
+    }, {
+      "name" : "test/parity/people_board",
+      "current_version" : 1,
+      "body_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427"
+    } ],
+    "endpoint_capabilities" : {
+      "methods" : [ "POST", "PUT", "DELETE" ],
+      "exact_pin" : true,
+      "request_body_modes" : [ "none", "optional", "required" ]
+    },
+    "promotion_steps" : 2,
+    "stored_releases" : {
+      "templates" : [ {
+        "id" : "test/parity/a.ftl",
+        "name" : "test/parity/a.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/b.ftl",
+        "name" : "test/parity/b.ftl",
+        "newest_version" : 2,
+        "newest_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28",
+        "pointer" : "release",
+        "current_version" : 2
+      }, {
+        "id" : "test/parity/body.jsonata",
+        "name" : "test/parity/body.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/broken.sql",
+        "name" : "test/parity/broken.sql",
+        "newest_version" : 1,
+        "newest_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/choices.sql",
+        "name" : "test/parity/choices.sql",
+        "newest_version" : 1,
+        "newest_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/lib.ftl",
+        "name" : "test/parity/lib.ftl",
+        "newest_version" : 1,
+        "newest_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/match.sql",
+        "name" : "test/parity/match.sql",
+        "newest_version" : 1,
+        "newest_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/people.sql",
+        "name" : "test/parity/people.sql",
+        "newest_version" : 1,
+        "newest_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/read.sql",
+        "name" : "test/parity/read.sql",
+        "newest_version" : 2,
+        "newest_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9",
+        "pointer" : "release",
+        "current_version" : 2
+      }, {
+        "id" : "test/parity/scaled.jsonata",
+        "name" : "test/parity/scaled.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "test/parity/shape.jsonata",
+        "name" : "test/parity/shape.jsonata",
+        "newest_version" : 1,
+        "newest_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "parameter_sets" : [ {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "name" : "test/parity/region",
+        "newest_version" : 2,
+        "newest_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126",
+        "pointer" : "release",
+        "current_version" : 2
+      } ],
+      "pipelines" : [ {
+        "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+        "name" : "test/parity/parent",
+        "newest_version" : 1,
+        "newest_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "name" : "test/parity/own_orders",
+        "newest_version" : 1,
+        "newest_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "name" : "test/parity/orders",
+        "newest_version" : 3,
+        "newest_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3",
+        "pointer" : "release",
+        "current_version" : 3
+      } ],
+      "visualizations" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "name" : "test/parity/bars",
+        "newest_version" : 1,
+        "newest_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+        "name" : "test/parity/scaled",
+        "newest_version" : 1,
+        "newest_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "dashboards" : [ {
+        "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+        "name" : "test/parity/people_board",
+        "newest_version" : 1,
+        "newest_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "name" : "test/parity/board",
+        "newest_version" : 1,
+        "newest_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+        "pointer" : "release",
+        "current_version" : 1
+      } ],
+      "endpoints" : [ {
+        "path" : "/parity/v1/orders",
+        "method" : "GET",
+        "newest_version" : 1,
+        "newest_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+        "pointer" : "release",
+        "current_version" : 1
+      }, {
+        "path" : "/parity/v1/orders",
+        "method" : "POST",
+        "newest_version" : 1,
+        "newest_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+        "pointer" : "release",
+        "current_version" : 1
+      } ]
+    },
+    "lake_table_states" : true
+  },
+  "listing_after" : {
+    "deployment" : "uat",
+    "authoring" : false,
+    "steps" : 2,
+    "workspace" : "parity",
+    "examined" : 6,
+    "templates" : [ {
+      "name" : "test/parity/fraction.jsonata",
+      "displayName" : "test/parity/fraction.jsonata",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/loop_a.ftl",
+      "displayName" : "test/parity/loop_a.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/loop_b.ftl",
+      "displayName" : "test/parity/loop_b.ftl",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "parameter_sets" : [ {
+      "name" : "test/parity/unrunnable",
+      "displayName" : "Region",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "pipelines" : [ {
+      "name" : "test/parity/lake",
+      "displayName" : "test/parity/lake",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/of_renamed",
+      "displayName" : "test/parity/of_renamed",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    }, {
+      "name" : "test/parity/renamed",
+      "displayName" : "test/parity/renamed",
+      "localVersion" : 1,
+      "targetVersion" : 0,
+      "route" : null
+    } ],
+    "visualizations" : [ ],
+    "dashboards" : [ ],
+    "endpoints" : [ ]
+  },
+  "stored" : {
+    "templates" : [ {
+      "name" : "test/parity/a.ftl",
+      "display_name" : "test/parity/a.ftl",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/a.ftl"
+    }, {
+      "name" : "test/parity/b.ftl",
+      "display_name" : "test/parity/b.ftl",
+      "description" : "parity",
+      "current_version" : 2,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/b.ftl"
+    }, {
+      "name" : "test/parity/body.jsonata",
+      "display_name" : "test/parity/body.jsonata",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/body.jsonata"
+    }, {
+      "name" : "test/parity/broken.sql",
+      "display_name" : "test/parity/broken.sql",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/broken.sql"
+    }, {
+      "name" : "test/parity/choices.sql",
+      "display_name" : "test/parity/choices.sql",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/choices.sql"
+    }, {
+      "name" : "test/parity/lib.ftl",
+      "display_name" : "test/parity/lib.ftl",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/lib.ftl"
+    }, {
+      "name" : "test/parity/match.sql",
+      "display_name" : "test/parity/match.sql",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/match.sql"
+    }, {
+      "name" : "test/parity/people.sql",
+      "display_name" : "test/parity/people.sql",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/people.sql"
+    }, {
+      "name" : "test/parity/read.sql",
+      "display_name" : "test/parity/read.sql",
+      "description" : "parity",
+      "current_version" : 2,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/read.sql"
+    }, {
+      "name" : "test/parity/scaled.jsonata",
+      "display_name" : "test/parity/scaled.jsonata",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/scaled.jsonata"
+    }, {
+      "name" : "test/parity/shape.jsonata",
+      "display_name" : "test/parity/shape.jsonata",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "id" : "test/parity/shape.jsonata"
+    } ],
+    "parameter_sets" : [ {
+      "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "name" : "test/parity/region",
+      "display_name" : "Region",
+      "description" : "parity",
+      "current_version" : 2,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "pipelines" : [ {
+      "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+      "name" : "test/parity/parent",
+      "display_name" : "test/parity/parent",
+      "description" : "v1",
+      "owner_id" : "00000000-0000-4000-8000-000000001290",
+      "current_version" : 1,
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2"
+    }, {
+      "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+      "name" : "test/parity/own_orders",
+      "display_name" : "test/parity/own_orders",
+      "description" : "v1",
+      "owner_id" : "00000000-0000-4000-8000-000000001290",
+      "current_version" : 1,
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2"
+    }, {
+      "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "name" : "test/parity/orders",
+      "display_name" : "test/parity/orders",
+      "description" : "v3",
+      "owner_id" : "00000000-0000-4000-8000-000000001290",
+      "current_version" : 3,
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2"
+    } ],
+    "visualizations" : [ {
+      "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "name" : "test/parity/bars",
+      "display_name" : "Bars",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "name" : "test/parity/scaled",
+      "display_name" : "Bars",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "dashboards" : [ {
+      "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "name" : "test/parity/people_board",
+      "display_name" : "Board",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "name" : "test/parity/board",
+      "display_name" : "Board",
+      "description" : "parity",
+      "current_version" : 1,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "published_endpoints" : [ {
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "path_pattern" : "/parity/v1/orders",
+      "pipeline_id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "is_enabled" : true,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "retired_reason" : null,
+      "current_version" : 1,
+      "method" : "GET"
+    }, {
+      "workspace_id" : "00000000-0000-4000-8000-0000000000b2",
+      "path_pattern" : "/parity/v1/orders",
+      "pipeline_id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "is_enabled" : true,
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "retired_reason" : null,
+      "current_version" : 1,
+      "method" : "POST"
+    } ],
+    "template_versions" : [ {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "SELECT nope AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/broken.sql",
+      "status" : "RELEASED",
+      "body_hash" : "8c5aefab9fe8447205a4e74f4fda2f94aaa4f9466e270fb248990f9d25b571e6",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "SELECT v AS \"value\", d AS \"display_value\", FALSE AS \"is_default\" FROM regions ORDER BY 1",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/choices.sql",
+      "status" : "RELEASED",
+      "body_hash" : "a7914ef17c83efd2a71fa4ead5fe67a7a95107cccee39c5c53f542e260b1d990",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ {
+        "id" : "test/parity/lib.ftl",
+        "key" : "test/parity/lib.ftl@1",
+        "alias" : "lib",
+        "version" : 1
+      } ],
+      "body" : "SELECT 1 AS n",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/read.sql",
+      "status" : "RELEASED",
+      "body_hash" : "fa00a438100d3a508d66ddf700beee472774214d6bc36f21cf8b07ad5ec1c557",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ {
+        "id" : "test/parity/match.sql",
+        "key" : "test/parity/match.sql@1",
+        "alias" : "lib",
+        "version" : 1
+      } ],
+      "body" : "SELECT v AS \"value\", d AS \"display_value\" FROM regions WHERE <@lib.search/> IS NOT NULL ORDER BY v",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/people.sql",
+      "status" : "RELEASED",
+      "body_hash" : "0a6b1e7879d6b62bfe1fd02fb856b9ebbc570942c9e9628f0ab4b84f73193a05",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : true,
+      "imports_json" : [ ],
+      "body" : "<#macro b></#macro>",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/b.ftl",
+      "status" : "RELEASED",
+      "body_hash" : "dba03dbb7bddfdb09072d20e636485bdc62b82c039f9042b10216566ea63a1a8",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : true,
+      "imports_json" : [ ],
+      "body" : "<#macro noop></#macro>",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/lib.ftl",
+      "status" : "RELEASED",
+      "body_hash" : "efb719c3048c23719caf9ef2d5607840dae3567f102765a671e5baa9a1608612",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : true,
+      "imports_json" : [ ],
+      "body" : "<#macro search>:search</#macro>",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/match.sql",
+      "status" : "RELEASED",
+      "body_hash" : "19184add7b20a6dcc927bd2c78c32cc048348100c153ba2a93e150bc8ed23dbe",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : true,
+      "imports_json" : [ {
+        "id" : "test/parity/b.ftl",
+        "key" : "test/parity/b.ftl@1",
+        "alias" : "lib",
+        "version" : 1
+      } ],
+      "body" : "<#macro a></#macro>",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/a.ftl",
+      "status" : "RELEASED",
+      "body_hash" : "dff89c69f3a85d8ccdab4b2b5aeb8f0dbde62d5be0ae20886f99f21c861f20c0",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 1,
+      "engine" : "none",
+      "dialect" : null,
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "$join($keys(inputs.order), ',')",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/body.jsonata",
+      "status" : "RELEASED",
+      "body_hash" : "2ea4becab4c1204f071d6985d3a58b6dfcf8172c151d4058fde8f994131ef90d",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "jsonata",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : {
+        "mode" : "value",
+        "inputs" : {
+          "order" : {
+            "kind" : "body"
+          }
+        },
+        "output" : {
+          "kind" : "value",
+          "type" : "STRING",
+          "scale" : null,
+          "precision" : null
+        },
+        "rejects" : false
+      },
+      "invariants_json" : [ ],
+      "tests_json" : [ {
+        "name" : "order",
+        "input" : {
+          "now" : null,
+          "meta" : null,
+          "rows" : null,
+          "inputs" : {
+            "order" : {
+              "mid" : {
+                "b" : 2.25,
+                "z" : 1
+              },
+              "zeta" : 0.5,
+              "alpha" : [ 3, 2, 1 ]
+            },
+            "$exact" : {
+              "order" : [ "{\"zeta\":0.5,\"alpha\":[3,2,1],\"mid\":{\"z\":1,\"b\":2.25}}" ]
+            }
+          }
+        },
+        "expect" : {
+          "output" : "zeta,alpha,mid",
+          "refusal" : null
+        }
+      } ]
+    }, {
+      "version" : 1,
+      "engine" : "none",
+      "dialect" : null,
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "[ inputs.days.{ \"day\": day, \"rainy\": precipitation_mm >= 2.5 } ]",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/shape.jsonata",
+      "status" : "RELEASED",
+      "body_hash" : "826fa3a1b4a3970abec388ac2098c37918446439aab7260ec8bc9b1306447afa",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "jsonata",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : {
+        "mode" : "table",
+        "inputs" : {
+          "days" : {
+            "kind" : "table",
+            "columns" : [ {
+              "name" : "day",
+              "type" : "STRING",
+              "scale" : null,
+              "nullable" : false,
+              "precision" : null
+            }, {
+              "name" : "precipitation_mm",
+              "type" : "DECIMAL",
+              "scale" : 2,
+              "nullable" : false,
+              "precision" : 6
+            } ]
+          }
+        },
+        "output" : {
+          "kind" : "table",
+          "columns" : [ {
+            "name" : "day",
+            "type" : "STRING",
+            "scale" : null,
+            "nullable" : false,
+            "precision" : null
+          }, {
+            "name" : "rainy",
+            "type" : "BOOLEAN",
+            "scale" : null,
+            "nullable" : false,
+            "precision" : null
+          } ]
+        },
+        "rejects" : false
+      },
+      "invariants_json" : [ ],
+      "tests_json" : [ {
+        "name" : "empty",
+        "input" : {
+          "now" : null,
+          "meta" : null,
+          "rows" : null,
+          "inputs" : {
+            "days" : [ ]
+          }
+        },
+        "expect" : {
+          "output" : [ ],
+          "refusal" : null
+        }
+      }, {
+        "name" : "wet",
+        "input" : {
+          "now" : null,
+          "meta" : null,
+          "rows" : null,
+          "inputs" : {
+            "days" : [ {
+              "day" : "2026-01-02",
+              "precipitation_mm" : 3.5
+            } ]
+          }
+        },
+        "expect" : {
+          "output" : [ {
+            "day" : "2026-01-02",
+            "rainy" : true
+          } ],
+          "refusal" : null
+        }
+      } ]
+    }, {
+      "version" : 1,
+      "engine" : "none",
+      "dialect" : null,
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "[ inputs.rows.{ \"month\": month, \"amount\": amount * 2 } ]",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/scaled.jsonata",
+      "status" : "RELEASED",
+      "body_hash" : "2781bbd5433372c43aeb9696ba0b1bda8637c76603b80e4b94f61705c0d6acd5",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "jsonata",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : {
+        "mode" : "table",
+        "inputs" : {
+          "rows" : {
+            "kind" : "table",
+            "columns" : [ {
+              "name" : "month",
+              "type" : "DATE",
+              "scale" : null,
+              "nullable" : false,
+              "precision" : null
+            }, {
+              "name" : "amount",
+              "type" : "DECIMAL",
+              "scale" : 2,
+              "nullable" : false,
+              "precision" : 12
+            } ]
+          }
+        },
+        "output" : {
+          "kind" : "table",
+          "columns" : [ {
+            "name" : "month",
+            "type" : "DATE",
+            "scale" : null,
+            "nullable" : false,
+            "precision" : null
+          }, {
+            "name" : "amount",
+            "type" : "DECIMAL",
+            "scale" : 2,
+            "nullable" : false,
+            "precision" : 12
+          } ]
+        },
+        "rejects" : false
+      },
+      "invariants_json" : [ ],
+      "tests_json" : [ {
+        "name" : "empty",
+        "input" : {
+          "now" : null,
+          "meta" : null,
+          "rows" : null,
+          "inputs" : {
+            "rows" : [ ]
+          }
+        },
+        "expect" : {
+          "output" : [ ],
+          "refusal" : null
+        }
+      } ]
+    }, {
+      "version" : 2,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : false,
+      "imports_json" : [ ],
+      "body" : "SELECT 2 AS n",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/read.sql",
+      "status" : "RELEASED",
+      "body_hash" : "8f61bc03e9815b0bfb9c27148e539dfc1f459089277dea3e632eaa692666aec9",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    }, {
+      "version" : 2,
+      "engine" : "freemarker",
+      "dialect" : "H2",
+      "is_library" : true,
+      "imports_json" : [ {
+        "id" : "test/parity/a.ftl",
+        "key" : "test/parity/a.ftl@1",
+        "alias" : "lib",
+        "version" : 1
+      } ],
+      "body" : "<#macro b></#macro><#-- 2 -->",
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "template_id" : "test/parity/b.ftl",
+      "status" : "RELEASED",
+      "body_hash" : "baf42e8c267ff9131d17cc5301f05f1b4e6ddd6559644e9f008a709d7cea4c28",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "type" : "sql",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "contract_json" : null,
+      "invariants_json" : null,
+      "tests_json" : null
+    } ],
+    "parameter_set_versions" : [ {
+      "parameter_set_id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "version" : 1,
+      "body_json" : {
+        "parameters" : [ {
+          "kind" : "SELECT",
+          "name" : "region",
+          "type" : "STRING",
+          "label" : "Region",
+          "source" : {
+            "constants" : [ {
+              "value" : "EMEA",
+              "is_default" : true,
+              "display_value" : "EMEA"
+            } ]
+          },
+          "required" : true,
+          "depends_on" : [ ],
+          "cardinality" : "SINGLE"
+        } ],
+        "description" : "parity",
+        "display_name" : "Region"
+      },
+      "status" : "RELEASED",
+      "body_hash" : "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "parameter_set_id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "version" : 2,
+      "body_json" : {
+        "parameters" : [ {
+          "kind" : "SELECT",
+          "name" : "region",
+          "type" : "STRING",
+          "label" : "Region",
+          "source" : {
+            "template" : {
+              "id" : "test/parity/choices.sql",
+              "version" : 1
+            },
+            "datasource" : "parity_ds"
+          },
+          "required" : true,
+          "depends_on" : [ ],
+          "cardinality" : "SINGLE"
+        } ],
+        "description" : "parity",
+        "display_name" : "Region"
+      },
+      "status" : "RELEASED",
+      "body_hash" : "bf91963b7377781097c8c0efbaa29c61260ee0faef690768351ef028a3e85126",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "pipeline_versions" : [ {
+      "pipeline_id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+      "version" : 1,
+      "body_json" : {
+        "name" : "test/parity/parent",
+        "nodes" : [ {
+          "id" : "child",
+          "type" : "PIPELINE",
+          "output" : {
+            "table" : "stg_child",
+            "target" : "tempdb"
+          },
+          "source" : "",
+          "pipeline" : {
+            "name" : "test/parity/orders",
+            "version" : 2
+          },
+          "template" : {
+            "id" : "",
+            "key" : "@0",
+            "version" : 0
+          },
+          "depends_on" : [ ],
+          "description" : ""
+        } ],
+        "settings" : {
+          "tempdb" : {
+            "config" : { },
+            "engine" : "H2"
+          }
+        },
+        "parameters" : { },
+        "description" : "v1",
+        "display_name" : "test/parity/parent",
+        "schema_version" : 1
+      },
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "status" : "RELEASED",
+      "body_hash" : "a5e46d2154462fe5dde3651e6420285c978345d9186736f496f120b51f00126e",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "caller_output_json" : null,
+      "writes_managed_lake" : false
+    }, {
+      "pipeline_id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+      "version" : 1,
+      "body_json" : {
+        "name" : "test/parity/own_orders",
+        "nodes" : [ {
+          "id" : "read",
+          "type" : "DQL",
+          "output" : {
+            "target" : "caller"
+          },
+          "source" : "parity_ds",
+          "template" : {
+            "id" : "test/parity/read.sql",
+            "key" : "test/parity/read.sql@1",
+            "version" : 1
+          },
+          "depends_on" : [ ],
+          "description" : ""
+        } ],
+        "settings" : {
+          "tempdb" : {
+            "config" : { },
+            "engine" : "H2"
+          }
+        },
+        "parameters" : {
+          "end_user_id" : {
+            "type" : "STRING",
+            "required" : true
+          }
+        },
+        "description" : "v1",
+        "display_name" : "test/parity/own_orders",
+        "schema_version" : 1
+      },
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "status" : "RELEASED",
+      "body_hash" : "691f04b87ee5193318ea201ea468143b1f06e1fa8edad29699e7aa62614b391f",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "caller_output_json" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "writes_managed_lake" : false
+    }, {
+      "pipeline_id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 1,
+      "body_json" : {
+        "name" : "test/parity/orders",
+        "nodes" : [ {
+          "id" : "read",
+          "type" : "DQL",
+          "output" : {
+            "target" : "caller"
+          },
+          "source" : "parity_ds",
+          "template" : {
+            "id" : "test/parity/read.sql",
+            "key" : "test/parity/read.sql@1",
+            "version" : 1
+          },
+          "depends_on" : [ ],
+          "description" : ""
+        } ],
+        "settings" : {
+          "tempdb" : {
+            "config" : { },
+            "engine" : "H2"
+          }
+        },
+        "parameters" : { },
+        "description" : "v1",
+        "display_name" : "test/parity/orders",
+        "schema_version" : 1
+      },
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "status" : "RELEASED",
+      "body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "caller_output_json" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "writes_managed_lake" : false
+    }, {
+      "pipeline_id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 2,
+      "body_json" : {
+        "name" : "test/parity/orders",
+        "nodes" : [ {
+          "id" : "read",
+          "type" : "DQL",
+          "output" : {
+            "target" : "caller"
+          },
+          "source" : "parity_ds",
+          "template" : {
+            "id" : "test/parity/read.sql",
+            "key" : "test/parity/read.sql@1",
+            "version" : 1
+          },
+          "depends_on" : [ ],
+          "description" : ""
+        } ],
+        "settings" : {
+          "tempdb" : {
+            "config" : { },
+            "engine" : "H2"
+          }
+        },
+        "parameters" : { },
+        "description" : "v2",
+        "display_name" : "test/parity/orders",
+        "schema_version" : 1
+      },
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "status" : "RELEASED",
+      "body_hash" : "184a27aa11f168b900a2e2c383a6bd952b9c24e0bba0cf8668f74c0f1382bbd6",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "caller_output_json" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "writes_managed_lake" : false
+    }, {
+      "pipeline_id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "version" : 3,
+      "body_json" : {
+        "name" : "test/parity/orders",
+        "nodes" : [ {
+          "id" : "read",
+          "type" : "DQL",
+          "output" : {
+            "target" : "caller"
+          },
+          "source" : "parity_ds",
+          "template" : {
+            "id" : "test/parity/read.sql",
+            "key" : "test/parity/read.sql@2",
+            "version" : 2
+          },
+          "depends_on" : [ ],
+          "description" : ""
+        } ],
+        "settings" : {
+          "tempdb" : {
+            "config" : { },
+            "engine" : "H2"
+          }
+        },
+        "parameters" : { },
+        "description" : "v3",
+        "display_name" : "test/parity/orders",
+        "schema_version" : 1
+      },
+      "created_by" : "00000000-0000-4000-8000-000000001290",
+      "status" : "RELEASED",
+      "body_hash" : "de77a186498e836185855c2b0841836232ad557895b1a30788acfbbbfbe255e3",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "updated_by" : null,
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "caller_output_json" : [ {
+        "name" : "month",
+        "type" : "DATE"
+      }, {
+        "name" : "amount",
+        "type" : "DECIMAL"
+      } ],
+      "writes_managed_lake" : false
+    } ],
+    "visualization_versions" : [ {
+      "visualization_id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+      "version" : 1,
+      "body_json" : {
+        "tests" : {
+          "cases" : [ {
+            "name" : "one",
+            "fixtures" : {
+              "revenue" : [ {
+                "month" : "2026-01-01",
+                "amount" : 10.5
+              } ]
+            },
+            "assertions" : [ {
+              "kind" : "rendered"
+            } ]
+          } ]
+        },
+        "config" : {
+          "mark" : {
+            "type" : "bar"
+          },
+          "title" : {
+            "text" : "Revenue"
+          },
+          "encoding" : {
+            "x" : {
+              "sort" : "ascending",
+              "type" : "temporal",
+              "field" : "month"
+            },
+            "y" : {
+              "type" : "quantitative",
+              "field" : "amount",
+              "aggregate" : "sum"
+            }
+          }
+        },
+        "inputs" : {
+          "revenue" : {
+            "columns" : [ {
+              "name" : "month",
+              "type" : "DATE",
+              "nullable" : false
+            }, {
+              "name" : "amount",
+              "type" : "DECIMAL",
+              "nullable" : false
+            } ]
+          }
+        },
+        "bindings" : {
+          "month" : "month",
+          "amount" : "amount"
+        },
+        "renderer" : {
+          "kind" : "chart",
+          "version" : "1"
+        },
+        "description" : "parity",
+        "display_name" : "Bars"
+      },
+      "status" : "RELEASED",
+      "body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "visualization_id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+      "version" : 1,
+      "body_json" : {
+        "tests" : {
+          "cases" : [ {
+            "name" : "one",
+            "fixtures" : {
+              "revenue" : [ {
+                "month" : "2026-01-01",
+                "amount" : 10.5
+              } ]
+            },
+            "assertions" : [ {
+              "kind" : "rendered"
+            } ]
+          } ]
+        },
+        "config" : {
+          "mark" : {
+            "type" : "bar"
+          },
+          "title" : {
+            "text" : "Revenue"
+          },
+          "encoding" : {
+            "x" : {
+              "sort" : "ascending",
+              "type" : "temporal",
+              "field" : "month"
+            },
+            "y" : {
+              "type" : "quantitative",
+              "field" : "amount",
+              "aggregate" : "sum"
+            }
+          }
+        },
+        "inputs" : {
+          "revenue" : {
+            "columns" : [ {
+              "name" : "month",
+              "type" : "DATE",
+              "nullable" : false
+            }, {
+              "name" : "amount",
+              "type" : "DECIMAL",
+              "nullable" : false
+            } ]
+          }
+        },
+        "bindings" : {
+          "month" : "month",
+          "amount" : "amount"
+        },
+        "renderer" : {
+          "kind" : "chart",
+          "version" : "1"
+        },
+        "transform" : {
+          "inputs" : {
+            "rows" : "revenue"
+          },
+          "template" : {
+            "name" : "test/parity/scaled.jsonata",
+            "version" : 1
+          }
+        },
+        "description" : "parity",
+        "display_name" : "Bars"
+      },
+      "status" : "RELEASED",
+      "body_hash" : "1035bf6266c00089d0568df192c7ed060105b0214c0b3ff17d7aba5aaeb9228e",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "dashboard_versions" : [ {
+      "dashboard_id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+      "version" : 1,
+      "body_json" : {
+        "groups" : [ ],
+        "layout" : {
+          "grid" : [ {
+            "h" : 4,
+            "w" : 6,
+            "x" : 0,
+            "y" : 0,
+            "name" : "chart"
+          } ],
+          "columns" : 12,
+          "parameter_placements" : { }
+        },
+        "actions" : [ ],
+        "sources" : [ {
+          "name" : "rows",
+          "pipeline" : {
+            "name" : "test/parity/own_orders",
+            "version" : 1
+          },
+          "parameters" : { }
+        } ],
+        "description" : "parity",
+        "display_name" : "Board",
+        "parameter_set" : {
+          "name" : "test/parity/region",
+          "version" : 1
+        },
+        "visualizations" : [ {
+          "name" : "chart",
+          "type" : "visualization",
+          "inputs" : {
+            "revenue" : {
+              "source" : "rows"
+            }
+          },
+          "visualization" : {
+            "name" : "test/parity/bars",
+            "version" : 1
+          }
+        } ],
+        "action_controls" : [ ],
+        "end_user_lookup" : {
+          "template" : {
+            "id" : "test/parity/people.sql",
+            "version" : 1
+          },
+          "datasource" : "parity_ds"
+        },
+        "parameter_scopes" : { },
+        "outgoing_overrides" : { }
+      },
+      "status" : "RELEASED",
+      "body_hash" : "d60a93df2f7f7b04080fd48ad60186a5b4f3a0346ef1c612f2d085b1c2f34427",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "dashboard_id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+      "version" : 1,
+      "body_json" : {
+        "groups" : [ ],
+        "layout" : {
+          "grid" : [ {
+            "h" : 4,
+            "w" : 6,
+            "x" : 0,
+            "y" : 0,
+            "name" : "chart"
+          } ],
+          "columns" : 12,
+          "parameter_placements" : { }
+        },
+        "actions" : [ ],
+        "sources" : [ {
+          "name" : "rows",
+          "pipeline" : {
+            "name" : "test/parity/orders",
+            "version" : 1
+          },
+          "parameters" : { }
+        } ],
+        "description" : "parity",
+        "display_name" : "Board",
+        "parameter_set" : {
+          "name" : "test/parity/region",
+          "version" : 1
+        },
+        "visualizations" : [ {
+          "name" : "chart",
+          "type" : "visualization",
+          "inputs" : {
+            "revenue" : {
+              "source" : "rows"
+            }
+          },
+          "visualization" : {
+            "name" : "test/parity/bars",
+            "version" : 1
+          }
+        } ],
+        "action_controls" : [ ],
+        "parameter_scopes" : { },
+        "outgoing_overrides" : { }
+      },
+      "status" : "RELEASED",
+      "body_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+      "released_at" : "2026-12-01T00:00:00Z",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_via" : "session",
+      "updated_via" : "session",
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "published_endpoint_versions" : [ {
+      "version" : 1,
+      "status" : "RELEASED",
+      "pipeline_name" : "test/parity/orders",
+      "pipeline_version" : 1,
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "body_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    }, {
+      "version" : 1,
+      "status" : "RELEASED",
+      "pipeline_name" : "test/parity/orders",
+      "pipeline_version" : 1,
+      "timeout_seconds" : 30,
+      "description" : "parity",
+      "body_hash" : "6768a0efd3dc0d749f6a6c3eed4e1a32843f871dc9bb276395e7c6fd108ca461",
+      "released_at" : "<target clock>",
+      "released_by" : "00000000-0000-4000-8000-000000001290",
+      "discarded_at" : null,
+      "discarded_by" : null,
+      "updated_by" : null,
+      "created_by" : "00000000-0000-4000-8000-000000001290"
+    } ],
+    "template_implements" : [ ]
+  },
+  "replayed_steps" : [ {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 3,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/b.ftl",
+      "object_created" : false,
+      "serving_version" : 2,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      }, {
+        "version" : 2,
+        "outcome" : "unchanged"
+      } ]
+    }, {
+      "family" : "template",
+      "id" : "test/parity/a.ftl",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/body.jsonata",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/choices.sql",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/lib.ftl",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 2,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/read.sql",
+      "object_created" : false,
+      "serving_version" : 2,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      }, {
+        "version" : 2,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/scaled.jsonata",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/shape.jsonata",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 2,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "parameter_set",
+      "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+      "object_created" : false,
+      "serving_version" : 2,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      }, {
+        "version" : 2,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 3,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "pipeline",
+      "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+      "object_created" : false,
+      "serving_version" : 3,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      }, {
+        "version" : 2,
+        "outcome" : "unchanged"
+      }, {
+        "version" : 3,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 1,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "pipeline",
+      "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 1,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "visualization",
+      "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 1,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "visualization",
+      "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 1,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "dashboard",
+      "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 1,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "api_endpoint",
+      "id" : "/parity/v1/orders",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 1,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "api_endpoint",
+      "id" : "POST /parity/v1/orders",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/match.sql",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 1,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "template",
+      "id" : "test/parity/people.sql",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 1,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 0,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "pipeline",
+      "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  }, {
+    "workspace" : "parity",
+    "source_env" : "dev",
+    "templates" : 0,
+    "pipelines" : 0,
+    "endpoints" : 0,
+    "parameter_sets" : 0,
+    "visualizations" : 0,
+    "dashboards" : 1,
+    "lake_warnings" : {
+      "compared" : true,
+      "total" : 0,
+      "rows" : [ ]
+    },
+    "objects" : [ {
+      "family" : "dashboard",
+      "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+      "object_created" : false,
+      "serving_version" : 1,
+      "outcomes" : [ {
+        "version" : 1,
+        "outcome" : "unchanged"
+      } ]
+    } ]
+  } ],
+  "stored_after_replay_equal" : true,
+  "refused_hash_mismatch_templates" : {
+    "refusal" : {
+      "code" : "template.version.conflict",
+      "message" : "The import entry's declared body_hash does not match its content.",
+      "details" : {
+        "reason" : "hash_mismatch",
+        "template_id" : "test/parity/b.ftl",
+        "template_version" : 1,
+        "declared_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "recomputed_body_hash" : "dba03dbb7bddfdb09072d20e636485bdc62b82c039f9042b10216566ea63a1a8"
+      }
+    }
+  },
+  "refused_conflict_templates" : {
+    "refusal" : {
+      "code" : "template.version.conflict",
+      "message" : "Version 1 of 'test/parity/b.ftl' exists with different content; never overwrite.",
+      "details" : {
+        "template_id" : "test/parity/b.ftl",
+        "template_version" : 1,
+        "declared_body_hash" : "dba03dbb7bddfdb09072d20e636485bdc62b82c039f9042b10216566ea63a1a8",
+        "target_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "target_status" : "RELEASED"
+      }
+    }
+  },
+  "refused_hash_mismatch_parameter_sets" : {
+    "refusal" : {
+      "code" : "parameter.version.conflict",
+      "message" : "The export's body_hash does not prove its body (hash mismatch).",
+      "details" : {
+        "reason" : "hash_mismatch",
+        "declared_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "computed_body_hash" : "3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80"
+      }
+    }
+  },
+  "refused_conflict_parameter_sets" : {
+    "refusal" : {
+      "code" : "parameter.version.conflict",
+      "message" : "Version 1 is already taken here by different content or a RELEASED row; it is never overwritten.",
+      "details" : {
+        "current_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff-3c83d92b3b778d92444265b882ec0222d8cd8e03551101e5439ca2f2df322d80",
+        "current_status" : "RELEASED",
+        "updated_by" : "",
+        "updated_at" : "<clock>",
+        "reason" : "version_taken",
+        "version" : 1
+      }
+    }
+  },
+  "refused_taken_name_parameter_sets" : {
+    "refusal" : {
+      "code" : "parameter.validation.duplicate_name",
+      "message" : "A parameter set named 'test/parity/region' already exists here.",
+      "details" : {
+        "name" : "test/parity/region"
+      }
+    }
+  },
+  "refused_rename_parameter_sets" : {
+    "refusal" : {
+      "code" : "parameter.validation.name_invalid",
+      "message" : "Parameter set validation failed with 1 error(s): parameter.validation.name_invalid",
+      "details" : {
+        "failures" : [ {
+          "code" : "parameter.validation.name_invalid",
+          "path" : "name",
+          "message" : "A parameter set is never renamed: this set is 'test/parity/region', the document names 'test/parity/another'.",
+          "details" : {
+            "reason" : "immutable",
+            "name" : "test/parity/another"
+          }
+        } ]
+      }
+    }
+  },
+  "refused_hash_mismatch_pipelines" : {
+    "refusal" : {
+      "code" : "pipeline.import.hash_mismatch",
+      "message" : "The import payload's declared body_hash does not match its body.",
+      "details" : {
+        "declared_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "recomputed_body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+        "pipeline_version" : 1
+      }
+    }
+  },
+  "refused_conflict_pipelines" : {
+    "refusal" : {
+      "code" : "pipeline.import.version_conflict",
+      "message" : "Version 1 exists with different content; never overwrite.",
+      "details" : {
+        "pipeline_version" : 1,
+        "declared_body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+        "target_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "target_status" : "RELEASED"
+      }
+    }
+  },
+  "refused_taken_name_pipelines" : {
+    "refusal" : {
+      "code" : "pipeline.validation.duplicate_name",
+      "message" : "A pipeline named 'test/parity/orders' already exists.",
+      "details" : {
+        "name" : "test/parity/orders"
+      }
+    }
+  },
+  "refused_rename_pipelines" : {
+    "refusal" : {
+      "code" : "pipeline.import.hash_mismatch",
+      "message" : "The import payload's declared body_hash does not match its body.",
+      "details" : {
+        "declared_body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
+        "recomputed_body_hash" : "b7c75202f113316751b87126b634b00c02b5dc9c360f6f18137371fa8aac49f6",
+        "pipeline_version" : 1
+      }
+    }
+  },
+  "refused_hash_mismatch_visualizations" : {
+    "refusal" : {
+      "code" : "visualization.version.conflict",
+      "message" : "The export's body_hash does not prove its body (hash mismatch).",
+      "details" : {
+        "reason" : "hash_mismatch",
+        "declared_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "computed_body_hash" : "0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2"
+      }
+    }
+  },
+  "refused_conflict_visualizations" : {
+    "refusal" : {
+      "code" : "visualization.version.conflict",
+      "message" : "Version 1 is already taken here by different content or a RELEASED row; it is never overwritten.",
+      "details" : {
+        "current_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff-0c06ea448f5e6ec19ccc91572379c3baaf63f267d652ab8a3994161cec097db2",
+        "current_status" : "RELEASED",
+        "updated_by" : "",
+        "updated_at" : "<clock>",
+        "reason" : "version_taken",
+        "version" : 1
+      }
+    }
+  },
+  "refused_taken_name_visualizations" : {
+    "refusal" : {
+      "code" : "visualization.validation.name_taken",
+      "message" : "A visualization named 'test/parity/bars' already exists here.",
+      "details" : {
+        "name" : "test/parity/bars"
+      }
+    }
+  },
+  "refused_rename_visualizations" : {
+    "refusal" : {
+      "code" : "visualization.validation.name_invalid",
+      "message" : "Validation failed with 1 error(s): visualization.validation.name_invalid",
+      "details" : {
+        "failures" : [ {
+          "code" : "visualization.validation.name_invalid",
+          "path" : "name",
+          "message" : "A visualization is never renamed: this one is 'test/parity/bars', the document names 'test/parity/another'.",
+          "details" : {
+            "reason" : "immutable",
+            "name" : "test/parity/another"
+          }
+        } ]
+      }
+    }
+  },
+  "refused_hash_mismatch_dashboards" : {
+    "refusal" : {
+      "code" : "dashboard.version.conflict",
+      "message" : "The export's body_hash does not prove its body (hash mismatch).",
+      "details" : {
+        "reason" : "hash_mismatch",
+        "declared_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "computed_body_hash" : "0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636"
+      }
+    }
+  },
+  "refused_conflict_dashboards" : {
+    "refusal" : {
+      "code" : "dashboard.version.conflict",
+      "message" : "Version 1 is already taken here by different content or a RELEASED row; it is never overwritten.",
+      "details" : {
+        "current_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff-0c16f2f69d57ad837af036384498dc05f65579843d1022767d1587a155c2b636",
+        "current_status" : "RELEASED",
+        "updated_by" : "",
+        "updated_at" : "<clock>",
+        "reason" : "version_taken",
+        "version" : 1
+      }
+    }
+  },
+  "refused_taken_name_dashboards" : {
+    "refusal" : {
+      "code" : "dashboard.validation.name_taken",
+      "message" : "A dashboard named 'test/parity/board' already exists here.",
+      "details" : {
+        "name" : "test/parity/board"
+      }
+    }
+  },
+  "refused_rename_dashboards" : {
+    "refusal" : {
+      "code" : "dashboard.validation.name_invalid",
+      "message" : "Validation failed with 1 error(s): dashboard.validation.name_invalid",
+      "details" : {
+        "failures" : [ {
+          "code" : "dashboard.validation.name_invalid",
+          "path" : "name",
+          "message" : "A dashboard is never renamed: this one is 'test/parity/board', the document names 'test/parity/another'.",
+          "details" : {
+            "reason" : "immutable",
+            "name" : "test/parity/another"
+          }
+        } ]
+      }
+    }
+  },
+  "refused_hash_mismatch_endpoints" : {
+    "refusal" : {
+      "code" : "endpoint.promotion.hash_mismatch",
+      "message" : "Release 1 of the API GET /parity/v1/orders does not match its hash: its content changed after the hash was taken. Promote it again from the source. Nothing was saved.",
+      "details" : {
+        "path" : "/parity/v1/orders",
+        "method" : "GET",
+        "version" : 1
+      }
+    }
+  },
+  "refused_conflict_endpoints" : {
+    "refusal" : {
+      "code" : "endpoint.version.conflict",
+      "message" : "Version 1 of the API GET /parity/v1/orders is stored on the target with other content, so this API cannot be promoted to that target. Two ways on: publish the API at a new path on the source and promote that one (its numbers start fresh); or, where the target is a test server, rebuild the target empty. Nothing was saved.",
+      "details" : {
+        "reason" : "version_taken",
+        "path" : "/parity/v1/orders",
+        "method" : "GET",
+        "version" : 1
+      }
+    }
+  },
+  "refused_timeout_endpoints" : {
+    "refusal" : {
+      "code" : "endpoint.promotion.timeout_out_of_bounds",
+      "message" : "Release 1 of the API GET /parity/v1/slow has a timeout of 100000 seconds; this server allows 1 to 300. It was not stored, and nothing was saved.",
+      "details" : {
+        "path" : "/parity/v1/slow",
+        "method" : "GET",
+        "version" : 1,
+        "timeout_seconds" : 100000,
+        "minimum" : 1,
+        "maximum" : 300
+      }
+    }
+  },
+  "stored_after_refusals_equal" : true,
+  "audit" : [ {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/broken.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/b.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        }, {
+          "outcome" : "added",
+          "version" : 2
+        } ],
+        "object_created" : true,
+        "serving_version" : 2
+      }, {
+        "id" : "test/parity/a.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 3,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/body.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/choices.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/lib.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/read.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        }, {
+          "outcome" : "added",
+          "version" : 2
+        } ],
+        "object_created" : true,
+        "serving_version" : 2
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 2,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/scaled.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/shape.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "family" : "parameter_set",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        }, {
+          "outcome" : "added",
+          "version" : 2
+        } ],
+        "object_created" : true,
+        "serving_version" : 2
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 2,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        }, {
+          "outcome" : "added",
+          "version" : 2
+        }, {
+          "outcome" : "added",
+          "version" : 3
+        } ],
+        "object_created" : true,
+        "serving_version" : 3
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 3,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 1,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "family" : "visualization",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 1,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+        "family" : "visualization",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 1,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "family" : "dashboard",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 1,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "/parity/v1/orders",
+        "family" : "api_endpoint",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 1,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "POST /parity/v1/orders",
+        "family" : "api_endpoint",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 1,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/match.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/people.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 1,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+        "family" : "dashboard",
+        "outcomes" : [ {
+          "outcome" : "added",
+          "version" : 1
+        } ],
+        "object_created" : true,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 1,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/b.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        }, {
+          "outcome" : "unchanged",
+          "version" : 2
+        } ],
+        "object_created" : false,
+        "serving_version" : 2
+      }, {
+        "id" : "test/parity/a.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 3,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/body.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/choices.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/lib.ftl",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/read.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        }, {
+          "outcome" : "unchanged",
+          "version" : 2
+        } ],
+        "object_created" : false,
+        "serving_version" : 2
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 2,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/scaled.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/shape.jsonata",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "e14a8792-ee9f-35d9-9647-868ea74485cb",
+        "family" : "parameter_set",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        }, {
+          "outcome" : "unchanged",
+          "version" : 2
+        } ],
+        "object_created" : false,
+        "serving_version" : 2
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 2,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "f3196565-8967-3bdb-b894-f0d0e997111a",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        }, {
+          "outcome" : "unchanged",
+          "version" : 2
+        }, {
+          "outcome" : "unchanged",
+          "version" : 3
+        } ],
+        "object_created" : false,
+        "serving_version" : 3
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 3,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "3e8ed48e-1352-321e-b22f-6788c3b2ac0a",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 1,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "f96fa6f1-9314-3c7c-aafa-e22ddb318566",
+        "family" : "visualization",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 1,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "fc9ebcc0-ad07-3b32-ac5f-850615099dab",
+        "family" : "visualization",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 1,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "426718e5-bb46-37dd-a69a-bc6694b12a6c",
+        "family" : "dashboard",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 1,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "/parity/v1/orders",
+        "family" : "api_endpoint",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 1,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "POST /parity/v1/orders",
+        "family" : "api_endpoint",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 1,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/match.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "test/parity/people.sql",
+        "family" : "template",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 1,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "7071759b-bbbb-30cf-8bce-3c848088a5e0",
+        "family" : "pipeline",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 1,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 0,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  }, {
+    "event" : "auth.promotion.accepted",
+    "user_id" : "00000000-0000-4000-8000-000000001290",
+    "key_id" : null,
+    "details_json" : {
+      "run_id" : "<run>",
+      "objects" : [ {
+        "id" : "3b110aef-eee3-3883-828f-ecf43141a7f3",
+        "family" : "dashboard",
+        "outcomes" : [ {
+          "outcome" : "unchanged",
+          "version" : 1
+        } ],
+        "object_created" : false,
+        "serving_version" : 1
+      } ],
+      "endpoints" : 0,
+      "pipelines" : 0,
+      "templates" : 0,
+      "workspace" : "parity",
+      "dashboards" : 1,
+      "source_env" : "dev",
+      "lake_compared" : true,
+      "lake_warnings" : 0,
+      "parameter_sets" : 0,
+      "visualizations" : 0,
+      "key_fingerprint" : "sha256:27b49f345e5a"
+    }
+  } ]
+}

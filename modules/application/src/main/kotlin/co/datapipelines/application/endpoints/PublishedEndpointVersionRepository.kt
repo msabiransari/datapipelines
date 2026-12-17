@@ -607,5 +607,15 @@ data class StoredEndpointReleaseRow(
      * The row as the five families' projection row: the route key as its id and its name (an API's id and name are the
      * same string), no display name. For a canonical route only: a legacy row is never a promotion row.
      */
-    fun asReleaseRow(): StoredReleaseRow = StoredReleaseRow(routeKey, routeKey, null, newestVersion, newestHash, pointer, currentVersion)
+    fun asReleaseRow(): StoredReleaseRow =
+        StoredReleaseRow(
+            routeKey,
+            routeKey,
+            null,
+            newestVersion,
+            newestHash,
+            pointer,
+            currentVersion,
+            keyComponents = listOf(path, method),
+        )
 }

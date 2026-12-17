@@ -8,6 +8,8 @@ import co.datapipelines.application.dependencies.visualization.VisualizationRele
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.ScannedVersion
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.parameters.ParameterSetExport
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
@@ -37,6 +39,7 @@ import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.parameters.ParameterSetPromotion
 import co.datapipelines.web.templates.TemplateImportService
+import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
 
 /** One pin as a body names it and as a `pins` row's three ordering members name it (§A, R7.2). */
@@ -180,21 +183,52 @@ data class KeyCount(
     val boundNodes: Int,
 )
 
-/** The six ports, by family: the five of level 1 and level 2's API. */
+/** Step ports keyed by registered portable family; admits built-in and explicitly declared extension ports alike. */
 class PromotionStepFamilies(
     ports: List<PromotionStepPort>,
+    expectedFamilies: Set<FamilyKey> = PromotionFamilies.ALL.toSet(),
+    /** The families these ports were validated against; null only in a directly built test over the six built-in ports. */
+    val registry: PromotableFamilyRegistry? = null,
 ) {
-    private val byFamily: Map<FamilyKey, PromotionStepPort> = ports.associateBy { it.family }
+    private val byFamily: Map<FamilyKey, PromotionStepPort>
 
     init {
-        require(byFamily.keys == PromotionFamilies.ALL.toSet()) { "one port per promotion family: ${byFamily.keys}" }
+        val duplicates = ports.groupBy { it.family }.filterValues { it.size > 1 }.keys
+        require(duplicates.isEmpty()) { "duplicate promotion step port: ${duplicates.joinToString { it.wire }}" }
+        byFamily = ports.associateBy { it.family }
+        require(byFamily.keys == expectedFamilies) {
+            "one port per portable promotion family: expected $expectedFamilies, got ${byFamily.keys}"
+        }
     }
+
+    val families: Set<FamilyKey> get() = byFamily.keys
 
     fun of(family: FamilyKey): PromotionStepPort = byFamily.getValue(family)
 
     companion object {
+        /**
+         * The receiver's ports for exactly [registry]'s portable families: each of [adapters] is one family's own, a family
+         * without one is served by its storage port ([PromotableFamilyStepPort]). An adapter for a family the registry does
+         * not hold, and a legacy-wire family without its adapter, refuse startup.
+         */
+        fun assemble(
+            adapters: List<PromotionWebFamilyAdapter>,
+            registry: PromotableFamilyRegistry,
+        ): PromotionStepFamilies {
+            val adapted = adapters.mapTo(LinkedHashSet()) { it.family }
+            val stray = adapted.filterNot(registry::isPortable)
+            require(stray.isEmpty()) { "web adapter for an unregistered portable family: ${stray.joinToString { it.wire }}" }
+            val missing = PromotionWireBridge.LEGACY_WIRE_FAMILIES.filter { registry.isPortable(it) && it !in adapted }
+            require(missing.isEmpty()) { "legacy-wire family missing its web adapter: ${missing.joinToString { it.wire }}" }
+            val generic = registry.portable.filter { it.descriptor.key !in adapted }.map { portFor(it) }
+            return PromotionStepFamilies(adapters.map { it.port } + generic, registry.portableKeys.toSet(), registry)
+        }
+
+        /** Builds a generic [PromotionStepPort] over any [PromotableFamily] backed by `StandardVersionedAdapter`. */
+        fun <T : Any> portFor(promotable: PromotableFamily<T>): PromotableFamilyStepPort<T> = PromotableFamilyStepPort(promotable)
+
         /** The level-1 family of a [ReleaseFamily] a body pins. */
-        fun familyOf(family: ReleaseFamily): FamilyKey = PromotionFamilies.RANKED.single { it.wire == family.wire }
+        fun familyOf(family: ReleaseFamily): FamilyKey = PromotionFamilies.ALL.single { it.wire == family.wire }
 
         /** §M.1's identities as the receiver compares them with a step's `pins` rows. */
         fun keysOf(identities: List<ReleaseNodeIdentity>): Set<StepPinKey> =
@@ -203,6 +237,17 @@ class PromotionStepFamilies(
         /** A canonical UUID, or null: an id no UUID family minted is stored nowhere here. */
         fun uuidOf(id: String): UUID? = id.takeIf(PromotionStepShape::canonicalUuid)?.let(UUID::fromString)
     }
+}
+
+/**
+ * One built-in family's contribution to the web layer (#1290 P01a A3): its receiver [port], and the members its LEGACY wire
+ * entry carries beside the codec document ([legacyEntry]; null where the document is the whole entry).
+ */
+class PromotionWebFamilyAdapter(
+    val port: PromotionStepPort,
+    val legacyEntry: (workspaceId: UUID, release: PlannedRelease) -> JsonNode? = { _, _ -> null },
+) {
+    val family: FamilyKey get() = port.family
 }
 
 /** The template family's step: id = the template's NAME. */

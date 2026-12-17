@@ -2,7 +2,14 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.ScopedObjectKey
+import co.datapipelines.dependencies.StoredObjectSummary
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.release.ReadProgress
@@ -14,165 +21,159 @@ import co.datapipelines.visualization.VisualizationRepository
 import java.util.UUID
 
 /**
- * #523 (promotion-tree-walk R10, §A, §E) — the stored-release read of the five level-1 families, in ONE place for both of
- * its roles. On a TARGET it fills the inventory's `stored_releases`; on a SOURCE it is the source projection the listing
- * rule (R2a), the lens and the planner read: N, the current name, the identity and the pointer word. Five statements,
- * one per family, whatever the number of objects.
- *
- * It also lists the RELEASED numbers of one object (the planner's reader, §B): one statement per object asked.
- *
- * level 2 — the API family is the sixth grouped read ([endpointRows]): its rows carry the route as STORED (path and
- * method), not an id, so they are their own type ([StoredEndpointReleaseRow]) in their own list of the [Projection].
+ * #523 / #1290 (P01a A3) — the stored-release reads of every registered portable family, each through its own
+ * `PromotableFamily.storage`: one grouped statement per family, the caller's [ReadProgress] handed into it. No family is
+ * named here; a family the registry does not hold is refused by the registry.
  */
 class PromotionStoredReleases(
-    private val pipelines: PipelineRepository,
-    private val templates: TemplateRepository,
-    private val parameterSets: ParameterSetRepository,
-    private val visualizations: VisualizationRepository,
-    private val dashboards: DashboardRepository,
-    /** level 2 — the API family's stored-release read (the sixth grouped read) and its RELEASED numbers. */
-    private val endpoints: PublishedEndpointVersionRepository,
+    /** The one authority on which families exist; the sender's other reads dispatch through it too. */
+    val registry: PromotableFamilyRegistry,
 ) {
-    /**
-     * The six grouped reads, in family rank: each of the five lists ordered by id as UTF-8 bytes, the API list by the
-     * route's path and then its method, as UTF-8 bytes.
-     */
-    fun projection(workspaceId: UUID): Projection =
-        Projection(
-            templates = rowsOf(workspaceId, FamilyKey.TEMPLATE),
-            parameterSets = rowsOf(workspaceId, FamilyKey.PARAMETER_SET),
-            pipelines = rowsOf(workspaceId, FamilyKey.PIPELINE),
-            visualizations = rowsOf(workspaceId, FamilyKey.VISUALIZATION),
-            dashboards = rowsOf(workspaceId, FamilyKey.DASHBOARD),
-            endpoints = endpointRows(workspaceId),
-        )
+    /** Over the six built-in repositories alone: reads only, through the same registry dispatch (directly built callers). */
+    @Suppress("LongParameterList") // the six families' repositories
+    constructor(
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        parameterSets: ParameterSetRepository,
+        visualizations: VisualizationRepository,
+        dashboards: DashboardRepository,
+        endpoints: PublishedEndpointVersionRepository,
+    ) : this(
+        BuiltInPromotableFamilies.readOnlyRegistry(pipelines, templates, parameterSets, visualizations, dashboards, endpoints),
+    )
 
-    /**
-     * Whether the SUBMITTED [routeKey] names a route of the workspace in any state (R4.2, a caller who is not lensed):
-     * false for a string [co.datapipelines.application.endpoints.EndpointRouteKey.parse] does not read, for a path that is
-     * not the grammar's ONE canonical spelling, and for a legacy row. One statement at most.
-     */
-    fun endpointExists(
+    /** Every registered portable family's grouped read, in ascending rank order; [read] bounds one family's read. */
+    fun projection(
         workspaceId: UUID,
-        routeKey: String,
-    ): Boolean {
-        val route =
-            co.datapipelines.application.endpoints.EndpointRouteKey
-                .parse(routeKey) ?: return false
-        val canonical =
-            co.datapipelines.application.endpoints.EndpointPath
-                .parse(route.path)
-                .getOrNull()
-                ?.pattern == route.path
-        return canonical && endpoints.findEntity(workspaceId, route.method, route.path) != null
+        progress: ReadProgress = ReadProgress.NONE,
+        read: (FamilyKey, () -> List<StoredObjectSummary>) -> List<StoredObjectSummary> = { _, body -> body() },
+    ): Projection {
+        val byFamily = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>(registry.portableKeys.size)
+        val legacyRoutes = ArrayList<StoredEndpointReleaseRow>()
+        for (family in registry.portableKeys) {
+            val summaries = read(family) { summariesOf(workspaceId, family, progress) }
+            byFamily[family] = rowsFrom(summaries)
+            legacyRoutes += PromotionWireBridge.endpointRowsOf(family, summaries)
+        }
+        return Projection(byFamily = byFamily, endpoints = legacyRoutes)
     }
 
-    /** level 2 — the API family's grouped read: one row per route with a RELEASED version, legacy rows included. */
+    /** Whether the workspace holds an object of [family] submitted as [name], in any lifecycle state. */
+    fun exists(
+        workspaceId: UUID,
+        family: FamilyKey,
+        name: String,
+    ): Boolean = storageOf(family).existsByName(OwnerScope.Workspace(workspaceId), name)
+
+    /** level 2 — the API family's rows as the legacy wire carries them: the legacy (not promotable) routes included. */
     fun endpointRows(
         workspaceId: UUID,
         progress: ReadProgress = ReadProgress.NONE,
-    ): List<StoredEndpointReleaseRow> = endpoints.findStoredReleases(workspaceId, progress)
+    ): List<StoredEndpointReleaseRow> =
+        PromotionWireBridge.endpointRowsOf(FamilyKey.API_ENDPOINT, summariesOf(workspaceId, FamilyKey.API_ENDPOINT, progress))
 
-    /**
-     * ONE family's grouped read (the lens reads the two artifact families lazily, §E). #523 r11: the press passes its
-     * [progress] (each row mapped and each comparison of the id sort one unit); every other caller keeps [ReadProgress.NONE].
-     */
+    /** ONE portable family's grouped read; an object the family marks legacy is never a promotion row. */
     fun rowsOf(
         workspaceId: UUID,
         family: FamilyKey,
         progress: ReadProgress = ReadProgress.NONE,
-    ): List<StoredReleaseRow> =
-        when (family) {
-            FamilyKey.TEMPLATE -> templates.findStoredReleases(workspaceId, progress)
-            FamilyKey.PARAMETER_SET -> parameterSets.findStoredReleases(workspaceId, progress)
-            FamilyKey.PIPELINE -> pipelines.findStoredReleases(workspaceId, progress)
-            FamilyKey.VISUALIZATION -> visualizations.findStoredReleases(workspaceId, progress)
-            FamilyKey.DASHBOARD -> dashboards.findStoredReleases(workspaceId, progress)
-            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
-        }
+    ): List<StoredReleaseRow> = rowsFrom(summariesOf(workspaceId, family, progress))
 
-    /**
-     * The RELEASED numbers of the object [id] of [family], ascending, each with its stored hash and the name it bears. An
-     * id that is not a UUID in a UUID family has no releases (an id the source never minted). #523 r11: each row mapped is
-     * one unit of [progress].
-     */
-    @Suppress("ReturnCount") // a template by name, an API by route key, an unminted id: each answers before the UUID families
+    /** The RELEASED numbers of the object [id] of [family], ascending, each with its stored hash and the name it bears. */
     fun releases(
         workspaceId: UUID,
         family: FamilyKey,
         id: String,
         progress: ReadProgress = ReadProgress.NONE,
     ): List<StoredReleaseVersion> {
-        if (family == FamilyKey.TEMPLATE) return templates.findReleasedVersions(workspaceId, id, progress)
-        if (family == FamilyKey.API_ENDPOINT) {
-            // level 2 — an API's id is its route key; a string that names no route has no releases.
-            val route =
-                co.datapipelines.application.endpoints.EndpointRouteKey
-                    .parse(id) ?: return emptyList()
-            return endpoints.findReleasedNumbers(workspaceId, route.method, route.path, progress)
-        }
-        val uuid = runCatching { UUID.fromString(id) }.getOrNull()?.takeIf { it.toString() == id } ?: return emptyList()
-        return when (family) {
-            FamilyKey.PARAMETER_SET -> parameterSets.findReleasedVersions(workspaceId, uuid, progress)
-            FamilyKey.PIPELINE -> pipelines.findReleasedVersions(workspaceId, uuid, progress)
-            FamilyKey.VISUALIZATION -> visualizations.findReleasedVersions(workspaceId, uuid, progress)
-            FamilyKey.DASHBOARD -> dashboards.findReleasedVersions(workspaceId, uuid, progress)
-            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
-        }
+        val storage = storageOf(family)
+        if (id.isEmpty()) return emptyList()
+        val scope = OwnerScope.Workspace(workspaceId)
+        return storage
+            .listReleasedVersions(scope, ScopedObjectKey(scope, PromotionWireBridge.logicalKeyOf(id)), progress.meter())
+            .map { StoredReleaseVersion(it.version, it.bodyHash, it.name) }
     }
 
+    private fun storageOf(family: FamilyKey): PromotableStoragePort<*> = checkNotNull(registry.requirePortable(family).storage)
+
+    private fun summariesOf(
+        workspaceId: UUID,
+        family: FamilyKey,
+        progress: ReadProgress,
+    ): List<StoredObjectSummary> = storageOf(family).listStoredObjects(OwnerScope.Workspace(workspaceId), progress.meter())
+
+    private fun rowsFrom(summaries: List<StoredObjectSummary>): List<StoredReleaseRow> =
+        summaries.filterNot { it.legacy }.map(PromotionWireBridge::releaseRowOf)
+
     /**
-     * The five families' rows, and level 2's API rows ([endpoints]: every stored route with a RELEASED version, legacy rows
-     * included — the inventory reports them). [of] reads one of the five lists by its key; a SOURCE that lists, lenses or
-     * plans an API leaves the legacy rows out by the repository's own parse verdict (`legacy`), in its own counted pass.
+     * Family-keyed stored-release projection (`byFamily`) retaining compatibility accessors for existing six-family
+     * callers and the legacy `PromotionWire.StoredReleases` bridge.
      */
     data class Projection(
-        val templates: List<StoredReleaseRow>,
-        val parameterSets: List<StoredReleaseRow>,
-        val pipelines: List<StoredReleaseRow>,
-        val visualizations: List<StoredReleaseRow>,
-        val dashboards: List<StoredReleaseRow>,
+        val byFamily: Map<FamilyKey, List<StoredReleaseRow>>,
         val endpoints: List<StoredEndpointReleaseRow> = emptyList(),
     ) {
-        fun of(family: FamilyKey): List<StoredReleaseRow> =
-            when (family) {
-                FamilyKey.TEMPLATE -> templates
-                FamilyKey.PARAMETER_SET -> parameterSets
-                FamilyKey.PIPELINE -> pipelines
-                FamilyKey.VISUALIZATION -> visualizations
-                FamilyKey.DASHBOARD -> dashboards
-                else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
-            }
+        constructor(
+            templates: List<StoredReleaseRow>,
+            parameterSets: List<StoredReleaseRow>,
+            pipelines: List<StoredReleaseRow>,
+            visualizations: List<StoredReleaseRow>,
+            dashboards: List<StoredReleaseRow>,
+            endpoints: List<StoredEndpointReleaseRow> = emptyList(),
+        ) : this(
+            byFamily =
+                linkedMapOf(
+                    FamilyKey.TEMPLATE to templates,
+                    FamilyKey.PARAMETER_SET to parameterSets,
+                    FamilyKey.PIPELINE to pipelines,
+                    FamilyKey.VISUALIZATION to visualizations,
+                    FamilyKey.DASHBOARD to dashboards,
+                    FamilyKey.API_ENDPOINT to endpoints.filterNot { it.legacy }.map { it.asReleaseRow() },
+                ),
+            endpoints = endpoints,
+        )
 
-        /** The wire member: exactly the five lists, each written when empty; the display name does not travel. */
-        fun toWire(): PromotionWire.StoredReleases =
-            PromotionWire.StoredReleases(
-                templates = templates.map(::wireRow),
-                parameterSets = parameterSets.map(::wireRow),
-                pipelines = pipelines.map(::wireRow),
-                visualizations = visualizations.map(::wireRow),
-                dashboards = dashboards.map(::wireRow),
-                endpoints = endpoints.map(::endpointWireRow),
+        val templates: List<StoredReleaseRow> get() = byFamily[FamilyKey.TEMPLATE].orEmpty()
+        val parameterSets: List<StoredReleaseRow> get() = byFamily[FamilyKey.PARAMETER_SET].orEmpty()
+        val pipelines: List<StoredReleaseRow> get() = byFamily[FamilyKey.PIPELINE].orEmpty()
+        val visualizations: List<StoredReleaseRow> get() = byFamily[FamilyKey.VISUALIZATION].orEmpty()
+        val dashboards: List<StoredReleaseRow> get() = byFamily[FamilyKey.DASHBOARD].orEmpty()
+
+        /** Returns the stored-release rows for any registered portable [family]. */
+        fun of(family: FamilyKey): List<StoredReleaseRow> = byFamily[family].orEmpty()
+
+        /** Compatibility copy helper preserving named-arm copies for existing tests and callers. */
+        fun copy(
+            templates: List<StoredReleaseRow> = this.templates,
+            parameterSets: List<StoredReleaseRow> = this.parameterSets,
+            pipelines: List<StoredReleaseRow> = this.pipelines,
+            visualizations: List<StoredReleaseRow> = this.visualizations,
+            dashboards: List<StoredReleaseRow> = this.dashboards,
+            endpoints: List<StoredEndpointReleaseRow> = this.endpoints,
+        ): Projection =
+            Projection(
+                byFamily =
+                    LinkedHashMap(byFamily).apply {
+                        put(FamilyKey.TEMPLATE, templates)
+                        put(FamilyKey.PARAMETER_SET, parameterSets)
+                        put(FamilyKey.PIPELINE, pipelines)
+                        put(FamilyKey.VISUALIZATION, visualizations)
+                        put(FamilyKey.DASHBOARD, dashboards)
+                        put(FamilyKey.API_ENDPOINT, endpoints.filterNot { it.legacy }.map { it.asReleaseRow() })
+                    },
+                endpoints = endpoints,
             )
 
-        /** level 2 — exactly the six members of an API row, the route as stored. */
-        private fun endpointWireRow(row: StoredEndpointReleaseRow): PromotionWire.StoredEndpointRelease =
-            PromotionWire.StoredEndpointRelease(row.path, row.method, row.newestVersion, row.newestHash, row.pointer, row.currentVersion)
-
-        private fun wireRow(row: StoredReleaseRow): PromotionWire.StoredRelease =
-            PromotionWire.StoredRelease(row.id, row.name, row.newestVersion, row.newestHash, row.pointer, row.currentVersion)
+        /** Legacy six-field wire bridge projection; fails if an unrepresentable extension family is present. */
+        fun toWire(): PromotionWire.StoredReleases = PromotionWireBridge.toWireStoredReleases(this)
 
         companion object {
-            /** An empty projection: a target that stores nothing. */
             val EMPTY = Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         }
     }
 
     companion object {
-        /**
-         * The target's rows of [family] from an inventory, or null when the inventory cannot give them: no
-         * `stored_releases`, or the family's list missing. A missing list is never read as an empty one (§A).
-         */
+        /** Legacy wire helper: target rows of a level-1 family, or null when missing. */
         fun targetRows(
             inventory: PromotionWire.Inventory,
             family: FamilyKey,
@@ -188,19 +189,9 @@ class PromotionStoredReleases(
             }
         }
 
-        /**
-         * level 2 — the target's API rows, or null when the inventory cannot give them: a level-1 answer (no `endpoints`
-         * list), or a level-2 answer that lost it. A caller reads null at level 2 as an answer it cannot decode.
-         */
         fun targetEndpointRows(inventory: PromotionWire.Inventory): List<PromotionWire.StoredEndpointRelease>? =
             inventory.storedReleases?.endpoints
 
-        /**
-         * True when [inventory] is an answer the planner can read: steps reported AND all five lists present, and at level 2
-         * or more the API list too. Since #523 r9 the client refuses a step-capable answer without its lists
-         * (`malformed_response`), so through the client this is the level test; the list test stays for an inventory built
-         * by hand.
-         */
         fun readable(inventory: PromotionWire.Inventory): Boolean {
             val level = inventory.promotionSteps ?: 0
             return level >= 1 &&
@@ -209,3 +200,15 @@ class PromotionStoredReleases(
         }
     }
 }
+
+/** [this] read's progress as the storage ports' meter: the same units and the same clock reads, [WorkMeter.NONE] for none. */
+internal fun ReadProgress.meter(): WorkMeter =
+    if (this === ReadProgress.NONE) {
+        WorkMeter.NONE
+    } else {
+        object : WorkMeter {
+            override fun unit() = this@meter.unit()
+
+            override fun check() = this@meter.check()
+        }
+    }

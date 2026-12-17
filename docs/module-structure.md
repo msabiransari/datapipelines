@@ -46,6 +46,7 @@ datapipelines/
 │   ├── typesystem/                      # [Type System spec]
 │   ├── graph/                           # the generic Dag<T> primitive, layer 0 (§5.17)
 │   ├── dependency-contract/             # the neutral business-object dependency contract, layer 0, #868 (§5.22)
+│   ├── promotion-test-family/           # synthetic rank-7 promotion family fixture — TEST-ONLY, layer 1, #1290 (§5.27)
 │   ├── authorization/                   # versioned authorization contracts, layer 0, #1284 (§5.26)
 │   ├── persistence/                     # the generic batching writer — ordered group commit, layer 0 (§5.19)
 │   ├── log-capture/                     # the shared test log capture — TEST-ONLY, layer 0, #756 (§5.23)
@@ -80,6 +81,7 @@ datapipelines/
 | `typesystem` | [type-system.md](type-system.md) | The 11 canonical types, per-dialect mappers, H2 mapping, schema envelope. Foundation. | — (no persistence) |
 | `graph` | [dag-executor.md §3](dag-executor.md#3-dag-data-structure) (this spec, §5.17) | The generic DAG primitive — `Dag<T>`, `DagBuilder<T>` (topological order, cycle detection, reverse index). Stdlib only, no internal dependencies: moved out of `dag` (#194) so a module below the executor can build a graph without inheriting the executor's dependency set. Package `co.datapipelines.dag`, kept on purpose. | — (no persistence) |
 | `dependency-contract` | (this spec, §5.22; the dependency-graph design record) | The neutral business-object dependency contract (#868 G1): immutable graph types (`ObjectRequest`, `Node`, `Edge`, `GraphSnapshot`), the closed §11.1 vocabularies, the provider contract and its conformance harness, the DI-assembled `FamilyRegistry`, the bounded `DependencyWalker` and its internal fingerprint, `GraphLimits` and `Deadline`; the §11.1 wire schema and payload goldens as main resources. Kotlin/JDK only, no internal dependencies. | — (no persistence; providers read through their families' repositories in `application/dependencies`) |
+| `promotion-test-family` | (this spec, §5.27) | TEST-ONLY (#1290 P01a): synthetic rank-7 composite-key promotion extension fixture proving a new `PromotableFamily` plugs into the registry, planner, adapter and PostgreSQL test harness without editing shared promotion core. Consumed by `testImplementation` alone; `verifyModuleDependencies` refuses any non-test edge and integration tests assert exclusion from `bootJar`. Depends only on `dependency-contract`. | — (test harness provisions scratch schema outside product Flyway) |
 | `authorization` | (this spec, §5.26) | Versioned authorization contracts, fixture validation and the frozen System surface inventory (#1284). Kotlin/JDK only, no internal dependencies. | — (no persistence) |
 | `persistence` | [DAG Executor §10](dag-executor.md#10-sse-event-integration), [Auth §10](auth.md) (this spec, §5.19) | The generic batching writer (#266) — `BatchingWriter<T>`: an ordered, bounded, partitioned group commit in front of ONE store, with a bounded wait that falls back to the caller's own write, a singles retry that isolates a poison row, and a bounded shutdown drain. Knows no store: each supplies a `BatchSink`. Stdlib, coroutines and slf4j only. | — (writes whatever its sinks write; owns no table) |
 | `log-capture` | (this spec, §5.23) | TEST-ONLY (#756): the one shared Logback snapshot capture — `SnapshotListAppender` (appends and snapshot reads under the list's own monitor, #362/#391), `capturingLogEvents(logger, …)` and the root-logger `capturingLogs(…)`. Consumed by `testImplementation` alone; `verifyModuleDependencies` refuses any other edge into it. Logback only, no internal dependencies. | — (no persistence) |
@@ -141,6 +143,9 @@ layer 1 — typesystem (auth also persistence)
 ┌──────────────┐
 │    locale    │  ← typesystem (the presentation message packs, §5.25)
 └──────────────┘
+┌───────────────────────┐
+│ promotion-test-family │  TEST-ONLY ← dependency-contract; testImplementation of web,
+└───────────────────────┘               tests/integration-tests — never a runtime edge (§5.27)
 
 layer 2
 ┌───────────────────┐
@@ -183,7 +188,7 @@ layer 8
 │     web      │  ← typesystem, calculators, scripting, pipeline-contract, templates,
 │              │    datasources, staging, dag, auth, application, mcp-server, scheduler,
 │              │    parameters, persistence, visualization, lake, dependency-contract,
-│              │    js-rendered (declared explicitly, not transitively)
+│              │    js-rendered, log-capture (test), promotion-test-family (test)
 └──────────────┘
 
 layer 9
@@ -193,8 +198,10 @@ layer 9
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
-│ tests/integration-tests │ │ tests/browser-tests │  ← app (integration-tests: + log-capture, authorization,
-│                         │ │                     │         application; browser-tests: + web, js-rendered)
+│ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
+│                         │ │                     │         dependency-contract, log-capture, authorization,
+│                         │ │                     │         application, promotion-test-family;
+│                         │ │                     │         browser-tests: + js-rendered)
 └─────────────────────────┘ └─────────────────────┘
 ```
 
@@ -209,6 +216,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `typesystem` | *(none)* |
 | `graph` | *(none)* |
 | `dependency-contract` | *(none)* |
+| `promotion-test-family` | `dependency-contract` |
 | `authorization` | *(none)* |
 | `log-capture` | *(none)* |
 | `js-rendered` | *(none)* |
@@ -228,9 +236,9 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
 | `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
-| `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture` |
+| `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `log-capture`, `authorization`, `application` |
+| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered` |
 
 Notes on the shape (explanatory, not additional rules):
@@ -249,6 +257,7 @@ Notes on the shape (explanatory, not additional rules):
 - `application` is where a use case goes when it needs MORE THAN ONE aggregate. The rule, in one sentence: **cross-aggregate use cases live in `application`; single-aggregate ones live with the aggregate that owns them.** `PipelineService` is therefore in `pipeline-contract`, and `ExecutionLauncher` — which needs the pipeline aggregate AND `dag`'s reservation store — is in `application`. Nothing in `application` may import a `web` or `mcp` type; `ArchitectureGuardTest` fails the build on one.
 - `app` lists `web` for its main sources and `log-capture` for its tests. It contains `main()`, configuration (including the single `metadataTransactionManager`, §8.5), logback config, and the Flyway migrations (§3.1) — no domain code. Since #1135 it also lists `datasources` for exactly one thing: the logback configuration's `IdentityStatementLogFilter` reads `IdentityStatementScope`, the thread mark the read-only lease sets while a statement binds an end user's id, so driver and pool diagnostics are refused at the log boundary before they are formatted; `typesystem` supplies the supported presentation locale registry to startup validation and `Dialect` to the boundary test.
 - `log-capture` (#756) is the one **test-only** module: the shared Logback snapshot capture that replaced nine module-local test-source copies. It is listed in the nine rows whose test sources capture logs (`persistence`, `datasources`, `auth`, `dag`, `parameters`, `lake`, `web`, `app`, `tests/integration-tests`), and every one of those edges is a `testImplementation`: `verifyModuleDependencies` fails when any configuration whose name does not start with `test` declares it (its `testOnlyModules` set), so test tooling never reaches a runtime classpath. `persistence`'s row is therefore no longer empty, but its main sources still have no internal dependency. The §4.3 "no `common` module" rule is unchanged: this module holds one fixture and carries its own guard.
+- `promotion-test-family` (#1290) is a second **test-only** module (`verifyModuleDependencies` `testOnlyModules`): it depends only on `dependency-contract` and supplies a synthetic rank-7 composite-key `PromotableFamily` fixture discovered on test classpaths via `ServiceLoader` (`PromotableExtensionTestSpi`). Only `web` and `tests/integration-tests` declare it, strictly via `testImplementation`, and `PromotionFamilyExtensionIntegrationTest` proves it is absent from `bootJar`.
 - `js-rendered` (#985) has no internal dependencies: the chart engine is JavaScript resources and one Kotlin object that lists them, and it must sit below every module that draws a chart. It is NOT test-only (unlike `log-capture`). `application` declares it from main sources since #986 (F2): `JsRenderedChartEngine`, the `ChartEngine` port's implementation, loads the engine files as the scripting module's trusted-code program (§5.15). Its tests add one `testImplementation` edge to the consumable `jsRenderedTestData` configuration (Node's emitted results and the invariant checker) for the chart guards (§5.24). `web` declares it from main sources since #987 (F3): `ui/JsRenderedAssetConfig` serves the engine's files to the page from this module's resources, in the order `JsRenderedEngineFiles` gives, so the page and the server run the same files. Since #1064 `ui/ClientLibraryConfig` also serves the datapipelines-dashboard client an embedding page loads: `/js/datapipelines.js`, the engine's files in the order `JsRenderedEngineFiles` gives followed by the runtime's five files, and `/css/datapipelines.css`, the product's six stylesheets, joined from the same classpath sources once per process — no generated file and no new edge.
 - `locale` (#1247) lists `typesystem` alone: the supported locale tags (`SupportedPresentationLocales`) and the logical types live there. It is the producer of presentation text, so every surface that shows some sits above it, and it knows none of them. Web, MCP, auth and Spring stay off its row; a consumer adds its own edge to `locale` when it ships.
 - A module may use `api(project(...))` instead of `implementation(...)` only where its own public API exposes the other module's types (e.g. `pipeline-contract` exposes `ColumnSchema` from `typesystem`). The allowed-set is the same either way.
@@ -571,7 +580,10 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 ### 5.11 `tests/integration-tests`
 
 **Dependencies (internal):** `app` (full app context for end-to-end tests), `log-capture` (log assertions),
-and `authorization` (the frozen System inventory).
+`authorization` (the frozen System inventory), `application` (the write-admission and promotion-adapter contracts),
+`promotion-test-family` (the rank-7 extension fixture, §5.27), and `web` with the `auth`, `pipeline-contract` and
+`dependency-contract` types its constructors name (#1290: the extension proof composes the booted application's own promotion planner and receiver). Every edge
+is a `testImplementation`. A suite that drives the application uses its HTTP and MCP surfaces, not these types.
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter-test`
@@ -945,6 +957,20 @@ live route, grants authority, or configures an installation.
 
 **Tests.** The unit suite validates fixtures with the catalog-pinned JSON Schema validator and Jackson BOM.
 The integration suite compares the running System application and source inventory with the frozen baseline.
+
+### 5.27 `promotion-test-family`
+
+**Dependencies (internal):** `dependency-contract` only. TEST-ONLY (`testOnlyModules` in root `build.gradle.kts`):
+consumers (`web`, `tests/integration-tests`) declare it exclusively with `testImplementation`, never on a production
+configuration. No Flyway migration, Spring bean, JDBC type, or production classpath entry exists for this module.
+
+**Purpose.** Supplies a synthetic rank-7 composite-key `PromotableFamily` fixture exposed via
+`META-INF/services/co.datapipelines.dependencies.PromotableExtensionTestSpi` for generic unit and PostgreSQL
+extension-harness proofs (#1290 P01a A4).
+
+**Tests.** Unit tests verify composite-key separation, allowlisted bounded codec, digest, exact pins, local
+requirements, and conservative impact/activation facts; integration tests verify PostgreSQL `StandardVersionedAdapter`
+semantics and absence from `bootJar`.
 
 ## 6. Version Catalog
 
@@ -1454,6 +1480,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.NEXT | #1290 | **§§3, 3.1, 4.1, 4.2 and 5.27.** Add the test-only `promotion-test-family` module (`dependency-contract` only, `testOnlyModules`) consumed by `testImplementation` in `web` and `tests/integration-tests` for the rank-7 promotion extension proof. §§4.1, 4.2 and 5.11: `tests/integration-tests` also declares `web`, `auth`, `pipeline-contract` and `dependency-contract`, test-only. |
 | 2026-12-15 | v1.NEXT | #1286 | **§5.13:** `application/transition` — the transition service, final revalidation and bounded write recovery worker; `web` wires only the `WriteRecoveryRuntime` façade. No module edge. |
 | 2026-12-15 | v1.NEXT | #1284 | **§§3, 3.1, 4.1, 4.2, 5.11 and 5.26.** Add the layer-zero `authorization` module with offline contracts and a test-only System inventory consumer. |
 | 2026-12-12 | v1.37 | 1237 (#1237, management member MFA, round 6) | **§7.8:** document the ZXing Core test-only dependency for independent MFA QR decoding. |

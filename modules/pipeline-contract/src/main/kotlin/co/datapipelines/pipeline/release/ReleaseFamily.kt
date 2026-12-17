@@ -23,6 +23,11 @@ enum class ReleaseFamily(
 
     /** The family-prefixed code for [refusal] — the ROOT's family, never the blocker's (record §14). */
     fun code(refusal: ReleaseRefusal): String = "$codePrefix.release.${refusal.wire}"
+
+    companion object {
+        /** Compatibility projection from a wire family key to a legacy built-in [ReleaseFamily], or null for extensions. */
+        fun fromWireOrNull(wire: String): ReleaseFamily? = entries.firstOrNull { it.wire == wire }
+    }
 }
 
 /**

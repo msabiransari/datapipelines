@@ -605,6 +605,8 @@ class CommonConventionsPlugin : Plugin<Project> {
                 ":modules:js-rendered" to 98,
                 // #868 G1: measured 98.46% line (2026-11-10, lane 868) minus 2, rounded down.
                 ":modules:dependency-contract" to 96,
+                // #1290 P01a: measured 285/295 lines (96.61%) on the module's first full Kover run, minus 2, floored.
+                ":modules:promotion-test-family" to 94,
                 // #1284: measured 297/306 lines (97.05%), minus two points and rounded down.
                 ":modules:authorization" to 95,
                 // #266: measured baseline 97.27 on the module's first Kover run (30 tests), minus 2, floored.

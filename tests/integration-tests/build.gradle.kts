@@ -1,4 +1,5 @@
-// module-structure.md §5.11 — test-only edges: app (full context), log-capture and authorization (System inventory).
+// module-structure.md §5.11 — test-only edges: app (full context), log-capture, authorization (System inventory), and the
+// modules whose types a contract suite composes directly.
 plugins { id("datapipelines.common-conventions") }
 
 dependencies {
@@ -8,6 +9,14 @@ dependencies {
     testImplementation(project(":modules:authorization"))
     // #1285 (F02a) — isolated write admission and settlement contract tests over application types.
     testImplementation(project(":modules:application"))
+    // #1290 (P01a) — test-only rank-7 promotion extension fixture (module-structure §5.27); testImplementation alone.
+    testImplementation(project(":modules:promotion-test-family"))
+    // #1290 (P01a) — the same proof composes the booted application's own promotion planner and receiver with that family:
+    // `web` holds them, and their constructors name the other three modules' types (module-structure §5.11).
+    testImplementation(project(":modules:web"))
+    testImplementation(project(":modules:auth"))
+    testImplementation(project(":modules:pipeline-contract"))
+    testImplementation(project(":modules:dependency-contract"))
 
     // The tracer-bullet E2E seeds API keys via SQL, and the stored hash must be a real
     // Argon2id of the full key (auth.md §7.2). The P7 brief asked for auth's
@@ -127,6 +136,9 @@ tasks.named<Test>("test") {
     // silently never reach the test (the shared conventions' own warning). A Gradle property is a
     // tracked input, so a changed trial count invalidates the task instead of riding a cached run.
     providers.gradleProperty("sse157.trials").orNull?.let { systemProperty("sse157.trials", it) }
+    // #1290 (P01a): pass the built bootJar path so PromotionFamilyExtensionIntegrationTest verifies test-module exclusion
+    // without walking up to the repository root.
+    systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
 }
 
 // #345 — the gate's security-assurance classes run in THEIR OWN task, never as a filtered

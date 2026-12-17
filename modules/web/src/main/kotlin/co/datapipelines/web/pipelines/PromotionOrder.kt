@@ -2,6 +2,8 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.GroupingPolicy
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 import java.util.PriorityQueue
 
@@ -31,8 +33,10 @@ object PromotionOrder {
         val releases: List<PlannedRelease>,
         /** An API's typed route, the one its object key orders by; null for the five families. */
         val route: ApiRoute? = null,
+        val rank: Int = PromotionFamilies.rankOrDefault(family),
+        val keyComponents: List<String> = route?.let { listOf(it.path, it.method) } ?: listOf(id),
     ) {
-        val key: PromotionObjectKey get() = PromotionObjectKey(family, name, id, route)
+        val key: PromotionObjectKey get() = PromotionObjectKey(family, name, id, route, rank, keyComponents)
     }
 
     /** What R3 refuses before any push (§A `cannot_be_ordered`): the case and its details, built by [describe]. */
@@ -161,9 +165,10 @@ object PromotionOrder {
     fun unorderable(
         objects: List<PlannedObjectReleases>,
         clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        registry: PromotableFamilyRegistry? = null,
     ): Unorderable? {
         val graph = Graph(objects, clock, Phase.CHECK_GRAPH)
-        return releaseCycle(graph) ?: mixedFamilies(graph)
+        return releaseCycle(graph) ?: mixedFamilies(graph, registry)
     }
 
     /** A version-graph cycle, the first one in key order described; null when the version graph has none. */
@@ -237,8 +242,11 @@ object PromotionOrder {
             }
     }
 
-    /** A group of more than one family, the first in key order described; null when every group is one family. */
-    private fun mixedFamilies(graph: Graph): Unorderable? {
+    /** A group of more than one family, or a tied group in a family whose grouping policy forbids ties; null when orderable. */
+    private fun mixedFamilies(
+        graph: Graph,
+        registry: PromotableFamilyRegistry? = null,
+    ): Unorderable? {
         val clock = graph.clock
         val phase = Phase.CHECK_TRAVERSAL
         val byKey = compareBy<Int, PromotionObjectKey>(PromotionObjectKey.ORDER) { graph.objects[it].key }
@@ -247,10 +255,16 @@ object PromotionOrder {
                 .filter { group ->
                     clock.tick(phase)
                     val family = graph.objects[group.first()].family
-                    group.any {
-                        clock.tick(phase)
-                        graph.objects[it].family != family
-                    }
+                    val hasOtherFamily =
+                        group.any {
+                            clock.tick(phase)
+                            graph.objects[it].family != family
+                        }
+                    val disallowedTie =
+                        registry != null &&
+                            group.size > 1 &&
+                            registry.descriptor(family)?.groupingPolicy != GroupingPolicy.SAME_FAMILY_TIED
+                    hasOtherFamily || disallowedTie
                 }.map { group ->
                     clock.tick(phase)
                     clock.whole { group.sortedWith(clock.ticking(phase, byKey)) }
@@ -298,11 +312,12 @@ object PromotionOrder {
     fun steps(
         objects: List<PlannedObjectReleases>,
         clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        registry: PromotableFamilyRegistry? = null,
     ): List<PlannedStep> {
         if (objects.isEmpty()) return emptyList()
         val graph = Graph(objects, clock, Phase.STEPS_GRAPH)
         val groups = groups(graph, Phase.STEPS_GRAPH)
-        val groupOf = groupOf(graph, groups, clock)
+        val groupOf = groupOf(graph, groups, clock, registry)
         // What each group waits for, and who waits for it: the groups its objects use, each once.
         val waiting = clock.whole { IntArray(groups.size) }
         val waitedBy =
@@ -354,11 +369,12 @@ object PromotionOrder {
         return steps
     }
 
-    /** Each object's group, every group of one family ([Phase.STEPS_GRAPH]). */
+    /** Each object's group, every group of one permitted family ([Phase.STEPS_GRAPH]). */
     private fun groupOf(
         graph: Graph,
         groups: List<List<Int>>,
         clock: PromotionPlanDeadline,
+        registry: PromotableFamilyRegistry? = null,
     ): IntArray {
         val groupOf = clock.whole { IntArray(graph.objects.size) }
         groups.forEachIndexed { g, members ->
@@ -368,6 +384,11 @@ object PromotionOrder {
                 clock.tick(Phase.STEPS_GRAPH)
                 check(graph.objects[it].family == family) { "a group of more than one family cannot be a step" }
                 groupOf[it] = g
+            }
+            if (registry != null && members.size > 1) {
+                check(registry.descriptor(family)?.groupingPolicy == GroupingPolicy.SAME_FAMILY_TIED) {
+                    "family $family does not permit multi-object tied steps"
+                }
             }
         }
         return groupOf
@@ -427,7 +448,8 @@ object PromotionOrder {
             objects =
                 members.map {
                     clock.tick(phase)
-                    PlannedObject(graph.objects[it].id, graph.objects[it].name)
+                    val obj = graph.objects[it]
+                    PlannedObject(obj.id, obj.name, obj.keyComponents)
                 },
             releases =
                 sent.map {

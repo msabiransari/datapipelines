@@ -146,7 +146,7 @@ GUARDS[":modules:app"]="co.datapipelines.config.OrgConfigKeysSpecDriftTest co.da
 # 242a's merge gate went red on the datasources doc-drift guard its pregate never ran (the lane
 # had repointed paths the checklist parses); 242b adds it so a docs lane sees it here.
 GUARDS[":modules:datasources"]="co.datapipelines.datasources.DialectChecklistDriftTest"
-GUARDS[":modules:web"]="co.datapipelines.web.api.ApiErrorCatalogSpecDriftTest co.datapipelines.web.api.RequiredScopeCoverageTest co.datapipelines.web.api.RequiredScopeKonsistTest co.datapipelines.web.api.MutatingHandlerScopeFloorTest co.datapipelines.web.api.PublicRouteWalkerTest co.datapipelines.web.api.MatrixRowReachabilityTest co.datapipelines.web.api.ReadFloorTest co.datapipelines.web.ui.site.SiteRouteFloorTest co.datapipelines.web.ui.site.SiteSeoMetaTest co.datapipelines.web.ui.site.SiteKeywordCoverageTest co.datapipelines.web.ui.site.SiteHandTypedCountsGuardTest co.datapipelines.web.ui.site.SiteClaimCitationTest co.datapipelines.web.ui.DocsLinkRewriteTest"
+GUARDS[":modules:web"]="co.datapipelines.web.api.ApiErrorCatalogSpecDriftTest co.datapipelines.web.api.RequiredScopeCoverageTest co.datapipelines.web.api.RequiredScopeKonsistTest co.datapipelines.web.api.MutatingHandlerScopeFloorTest co.datapipelines.web.api.PublicRouteWalkerTest co.datapipelines.web.api.MatrixRowReachabilityTest co.datapipelines.web.api.ReadFloorTest co.datapipelines.web.ui.site.SiteRouteFloorTest co.datapipelines.web.ui.site.SiteSeoMetaTest co.datapipelines.web.ui.site.SiteKeywordCoverageTest co.datapipelines.web.ui.site.SiteHandTypedCountsGuardTest co.datapipelines.web.ui.site.SiteClaimCitationTest co.datapipelines.web.ui.DocsLinkRewriteTest co.datapipelines.web.pipelines.PromotionFamilyCompletenessTest"
 # 217a's architecture rule lives in the integration module and a lane rarely touches it, so the
 # changed-classes stage never runs it; a new transport→repository pair then surfaces at the merge
 # gate (7d, 2026-09-25). A source scan: no containers, seconds.
@@ -267,7 +267,10 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.dependencies.DependencyTreeProjec
 GUARDS[":modules:web"]+=" co.datapipelines.web.endpoints.EndpointAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.endpoints.ExecutionCaptureAuditEventsSpecDriftTest"  # #1043: reads docs/enums.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.parameters.ParameterSetAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
+GUARDS[":modules:web"]+=" co.datapipelines.web.parity.PromotionBaseParityTest"  # #1290: reads modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionCodecConformanceTest"  # #1290: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.EndpointPromotionImportReachabilityTest"  # inventory 995: walks the tree (git ls-files)
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionExtensionHarnessTest"  # #1290: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionInventoryServiceTest"  # #879: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionProviderExpiryPressTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionRunnerReachabilityTest"  # #523: walks the tree (git ls-files)

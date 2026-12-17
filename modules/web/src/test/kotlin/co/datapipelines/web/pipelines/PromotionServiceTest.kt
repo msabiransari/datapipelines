@@ -64,7 +64,7 @@ class PromotionServiceTest {
             promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
             deploymentName = "dev",
             views = views,
-            sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+            sourceReads = PromotionSourceReads(stored, walk, StatementCeiling.NONE),
             payloads = payloads,
             runIds = { "run-1" },
         )
@@ -364,11 +364,6 @@ class PromotionServiceTest {
                     PromotionSourceReads(
                         stored,
                         walk,
-                        pipelines,
-                        templates,
-                        sets,
-                        visualizations,
-                        dashboards,
                         StatementCeiling.NONE,
                     ),
                 payloads = payloads,
@@ -484,7 +479,7 @@ class PromotionServiceTest {
                 deploymentName = "dev",
                 views = realViews,
                 sourceReads =
-                    PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+                    PromotionSourceReads(stored, walk, StatementCeiling.NONE),
                 payloads = payloads,
                 runIds = { "run-1" },
             )
@@ -625,11 +620,6 @@ class PromotionServiceTest {
                     PromotionSourceReads(
                         stored,
                         walk,
-                        pipelines,
-                        templates,
-                        sets,
-                        visualizations,
-                        dashboards,
                         StatementCeiling.NONE,
                     ),
                 payloads = payloads,
@@ -862,7 +852,7 @@ class PromotionServiceTest {
                 deploymentName = "dev",
                 views = views,
                 sourceReads =
-                    PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+                    PromotionSourceReads(stored, walk, StatementCeiling.NONE),
                 payloads = payloads,
                 lakeTablesQuestion = question,
                 clock = clock,
@@ -1329,7 +1319,7 @@ class PromotionServiceTest {
         promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
         deploymentName = "dev",
         views = views,
-        sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+        sourceReads = PromotionSourceReads(stored, walk, StatementCeiling.NONE),
         payloads = payloads,
         clock = clock,
         runIds = runIds,
