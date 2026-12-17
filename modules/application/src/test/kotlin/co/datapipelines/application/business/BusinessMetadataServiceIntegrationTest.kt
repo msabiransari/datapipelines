@@ -404,23 +404,7 @@ class BusinessMetadataServiceIntegrationTest {
             .reason shouldBe "service_owner_inactive"
 
         val resolver = BusinessTransitionTargetResolver(identityRepo, installationRepo)
-        val ctx =
-            VerifiedTransitionContext(
-                audience = TransitionAudience.BUSINESS,
-                callerKind = WriteCallerKind.HUMAN,
-                callerId = admin.toString(),
-                clientId = clientId.toString(),
-                subjectId = admin.toString(),
-                actorId = null,
-                sid = null,
-                namespace = "business",
-                scope = WriteScopeKind.BUSINESS,
-                tenantId = null,
-                workspaceId = null,
-                activeTargetRef = "business",
-                activeRevision = rev,
-                verifiedProofDigest = Digest32.of(ByteArray(32) { 0x0a }),
-            )
+        val ctx = transitionCtx(admin, clientId, rev)
         resolver
             .resolveAuthority(ClosureScope.Authority("business", AuthorityKind.PRINCIPAL, owner.toString()), ctx, false)
             .shouldBeInstanceOf<AuthorityScopeResolution.Resolved>()
@@ -428,6 +412,28 @@ class BusinessMetadataServiceIntegrationTest {
             .resolveAuthority(ClosureScope.Authority("system", AuthorityKind.PRINCIPAL, owner.toString()), ctx, false)
             .shouldBeInstanceOf<AuthorityScopeResolution.Unverified>()
     }
+
+    private fun transitionCtx(
+        admin: UUID,
+        clientId: UUID,
+        rev: Long,
+    ): VerifiedTransitionContext =
+        VerifiedTransitionContext(
+            audience = TransitionAudience.BUSINESS,
+            callerKind = WriteCallerKind.HUMAN,
+            callerId = admin.toString(),
+            clientId = clientId.toString(),
+            subjectId = admin.toString(),
+            actorId = null,
+            sid = null,
+            namespace = "business",
+            scope = WriteScopeKind.BUSINESS,
+            tenantId = null,
+            workspaceId = null,
+            activeTargetRef = "business",
+            activeRevision = rev,
+            verifiedProofDigest = Digest32.of(ByteArray(32) { 0x0a }),
+        )
 
     @Test
     fun `restore quarantine rotates restore_epoch and revokes active sessions`() {
