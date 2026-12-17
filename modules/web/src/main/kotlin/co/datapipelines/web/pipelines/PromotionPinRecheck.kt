@@ -38,7 +38,10 @@ internal class PromotionPinRecheck(
     /** The first pin of [step] nothing satisfies, as definitive drift; else null, and [step]'s releases count for later steps. */
     fun missingFrom(step: PromotionWire.PushStep): PromotionStepOutcome.SourceFailed? {
         step.entries.forEach { bring(step.family, it.identity, it.version, it.bodyHash) }
-        return step.entries.asSequence().flatMap { it.pins }.firstNotNullOfOrNull(::unsatisfied)
+        return step.entries
+            .asSequence()
+            .flatMap { it.pins }
+            .firstNotNullOfOrNull(::unsatisfied)
     }
 
     private fun bring(

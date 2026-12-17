@@ -111,8 +111,7 @@ class PromotionExposureWalkTest {
 
             rig.receiver.applyGenericStep(steps.single().copy(entries = second, runId = UUID.randomUUID().toString()), rig.peer)
 
-            fun count(table: String) =
-                rig.jdbc.jdbcTemplate.queryForObject("SELECT COUNT(*) FROM $table", Int::class.java)
+            fun count(table: String) = rig.jdbc.jdbcTemplate.queryForObject("SELECT COUNT(*) FROM $table", Int::class.java)
             count("pipeline_versions WHERE pipeline_id = '$id'") shouldBe if (scheduled) 1 else 2
             count("promotion_staged_version WHERE logical_name = '$PUSHED' AND version = 2") shouldBe if (scheduled) 1 else 0
         }

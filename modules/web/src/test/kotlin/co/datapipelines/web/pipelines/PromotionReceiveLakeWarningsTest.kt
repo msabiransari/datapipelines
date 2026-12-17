@@ -381,7 +381,9 @@ class PromotionReceiveLakeWarningsTest {
 
     @ParameterizedTest(name = "stage_required {0}")
     @ValueSource(booleans = [false, true])
-    fun `whitespace is not a defect - an absent table named with a space refuses 409 the same with and without references`(staged: Boolean) {
+    fun `whitespace is not a defect - an absent table named with a space refuses 409 the same with and without references`(
+        staged: Boolean,
+    ) {
         val space = LakeTableIdentity(listOf(" "), "events")
         val spaceTable = LakeTableIdentity(listOf("north"), " ")
         listOf(

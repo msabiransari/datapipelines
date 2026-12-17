@@ -335,7 +335,8 @@ class LakeReferenceScanServiceTest {
         resolves(id, "read", rendered("SELECT * FROM lk.events"))
         val stored = scanner.scan(version)
         val overlay = overlayOf("e778/read.sql" to "SELECT * FROM lk.events", "e778/zone.sql" to "SELECT zone FROM lk.events")
-        every { nodeSql.resolveUnstored(any(), any(), "read", overlay.registry, overlay.engine) } returns rendered("SELECT * FROM lk.events")
+        every { nodeSql.resolveUnstored(any(), any(), "read", overlay.registry, overlay.engine) } returns
+            rendered("SELECT * FROM lk.events")
 
         val staged =
             scanner.scanUnstoredPipeline(version, "e778/scanned", checkNotNull(pipelines.findVersionBody(workspace, id, 1)), overlay)

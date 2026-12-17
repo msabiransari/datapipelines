@@ -94,7 +94,12 @@ class PromotionExposureClassifier(
         if (family == FamilyKey.API_ENDPOINT) {
             return absent.any { !isPresentationOnlyAgainstLive(scope, promotable, it) }
         }
-        val exposed = PromotionExposureWalk(dashboardKeyBindings, scheduleConsumers, walkBound).exposedObjects(workspaceId, registry, family)
+        val exposed =
+            PromotionExposureWalk(
+                dashboardKeyBindings,
+                scheduleConsumers,
+                walkBound,
+            ).exposedObjects(workspaceId, registry, family)
         return absent.any { release ->
             val directlyExposed =
                 (family to release.key) in exposed ||

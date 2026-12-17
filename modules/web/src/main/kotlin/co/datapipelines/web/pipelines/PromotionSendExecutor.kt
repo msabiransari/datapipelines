@@ -114,7 +114,14 @@ internal class PromotionSendExecutor(
         applied: List<PromotionRun.AppliedStep>,
     ): PromotionRun {
         val freshInventory = client.inventory(workspaceName)
-        val drift = rechecks.recheckStepPrerequisites(workspaceId, workspaceName, freshInventory, pushes.drop(current.nextStep - 1), allReceipts.values)
+        val drift =
+            rechecks.recheckStepPrerequisites(
+                workspaceId,
+                workspaceName,
+                freshInventory,
+                pushes.drop(current.nextStep - 1),
+                allReceipts.values,
+            )
         if (drift != null) {
             val failedStepId = current.nextStep
             progress.update(

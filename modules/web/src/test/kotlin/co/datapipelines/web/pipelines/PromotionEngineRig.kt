@@ -215,7 +215,8 @@ internal class PromotionEngineRig(
                     ?.let { (pinned, at) -> """{"id":"c","type":"PIPELINE","pipeline":{"name":"$pinned","version":$at},"depends_on":[]}""" }
                     .orEmpty()
             val parameters = if (parameterised) """"parameters":{"p$version":{"type":"INTEGER"}},""" else ""
-            val body = """{"schema_version":1,"name":"$name","display_name":"Orders","description":"v$version",$parameters"nodes":[$nodes]}"""
+            val head = """"schema_version":1,"name":"$name","display_name":"Orders","description":"v$version",$parameters"""
+            val body = """{$head"nodes":[$nodes]}"""
             val pipeline = PipelineDeserializer().readOrThrow(body)
             if (version == 1) pipelines.createStepPipeline(workspace, NewPipeline.from(pipeline, ownerId = actor, id = id))
             val canonical = PipelineSerializer().write(pipeline)

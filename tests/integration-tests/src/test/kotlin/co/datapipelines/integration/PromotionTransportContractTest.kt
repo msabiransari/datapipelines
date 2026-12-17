@@ -63,6 +63,7 @@ import java.util.concurrent.TimeUnit
  */
 @Testcontainers
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@Suppress("LargeClass") // one transport contract over one pair of booted servers; a split re-boots both per part
 class PromotionTransportContractTest {
     private val mapper = ObjectMapper()
 
@@ -660,7 +661,10 @@ class PromotionTransportContractTest {
             answer["data"]["objects"][0]["outcomes"][0].let { "${it["result"].asText()} ${it["visibility"].asText()}" }
         assertSoftly {
             withClue("asked for staged: $first") { firstStatus to outcome(first) shouldBe (200 to "added staged") }
-            withClue("a new operation that does not ask for it: $again") { againStatus to outcome(again) shouldBe (200 to "unchanged staged") }
+            withClue("a new operation that does not ask for it: $again") {
+                againStatus to outcome(again) shouldBe
+                    (200 to "unchanged staged")
+            }
             withClue("the pipeline that pins it, not asked for either: $parent") {
                 parentStatus to outcome(parent) shouldBe (200 to "added staged")
             }
@@ -820,7 +824,8 @@ class PromotionTransportContractTest {
 
     private fun receiveRow(operationId: String): String =
         uatJdbc.scalar(
-            "SELECT next_expected_step || '|' || COALESCE(stopped_step::text, '-') FROM promotion_receive WHERE operation_id = '$operationId'",
+            "SELECT next_expected_step || '|' || COALESCE(stopped_step::text, '-') FROM promotion_receive " +
+                "WHERE operation_id = '$operationId'",
         )
 
     /** Presses [name] and leaves step 1 unanswered, its request kept at the relay. */
@@ -1260,8 +1265,7 @@ class PromotionTransportContractTest {
 
     private fun pushRawToUat(body: JsonNode): Pair<Int, JsonNode> = pushTextToUat(mapper.writeValueAsString(body))
 
-    private fun pushTextToUat(body: String): Pair<Int, JsonNode> =
-        postToUat(body).let { it.statusCode() to mapper.readTree(it.body()) }
+    private fun pushTextToUat(body: String): Pair<Int, JsonNode> = postToUat(body).let { it.statusCode() to mapper.readTree(it.body()) }
 
     private fun postToUat(body: String): HttpResponse<String> {
         val req =

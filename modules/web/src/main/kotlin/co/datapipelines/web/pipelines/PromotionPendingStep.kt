@@ -69,7 +69,14 @@ internal class PromotionPendingStep(
         if (foundReceipt != null && !foundReceipt.isNull) {
             return acceptFoundReceipt(workspaceId, workspaceName, record, savedPush, foundReceipt, allReceipts, totalSteps)
         }
-        val drift = rechecks.recheckStepPrerequisites(workspaceId, workspaceName, lookup.toInventory(), listOf(savedPush), allReceipts.values)
+        val drift =
+            rechecks.recheckStepPrerequisites(
+                workspaceId,
+                workspaceName,
+                lookup.toInventory(),
+                listOf(savedPush),
+                allReceipts.values,
+            )
         if (drift == null) {
             return resubmitUnansweredStep(workspaceId, workspaceName, record, savedPush, allReceipts, totalSteps)
         }

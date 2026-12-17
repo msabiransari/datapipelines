@@ -1022,7 +1022,12 @@ class LakeReferenceIndexE2eTest {
         withClue("the staged step must be refused: $body") {
             status shouldBe 409
             body.path("error").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
-            val row = body.path("error").path("details").path("unavailable").single()
+            val row =
+                body
+                    .path("error")
+                    .path("details")
+                    .path("unavailable")
+                    .single()
             row.path("family").asText() shouldBe family
             row.path("name").asText() shouldBe name
             row.path("table").asText() shouldBe "north.events"

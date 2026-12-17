@@ -18,6 +18,16 @@ import java.nio.charset.StandardCharsets
  */
 class PromotionCanonicalJsonTest {
     @Test
+    fun `a control character is written by its short escape where JSON has one, else by its number, whatever the sender wrote`() {
+        val escapes = """{"v":"\b\t\n\f\r\u0000\u001f\"\\"}"""
+        val numbers = """{"v":"\u0008\u0009\u000A\u000c\u000d\u0000\u001F\u0022\u005c"}"""
+
+        listOf(escapes, numbers).forEach { sent ->
+            PromotionCanonicalJson.encode(PromotionPayloadJson.read(sent.toByteArray())).decodeToString() shouldBe escapes
+        }
+    }
+
+    @Test
     fun `canonical encoding matches golden vectors for Unicode, decimals and composite keys`() {
         val unicodeNode =
             PromotionPayloadJson.read(
@@ -118,7 +128,11 @@ class PromotionCanonicalJsonTest {
             "a0bfc7d6666deb4f40906e2888a1e685295cc61a95600b519cb96ac2a4522961"
         PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(2))) shouldBe
             "fe95b0c8c4f205a31eb768864b8e6aa6c7b0cdc4dd86b1a820b7e60df1731259"
-        val array = PromotionCodecSupport.MAPPER.createArrayNode().add(goldenStep(1)).add(goldenStep(2))
+        val array =
+            PromotionCodecSupport.MAPPER
+                .createArrayNode()
+                .add(goldenStep(1))
+                .add(goldenStep(2))
         PromotionCanonicalJson.sha256Hex(array) shouldBe PromotionCanonicalJson.planSha256(listOf(goldenStep(1), goldenStep(2)))
     }
 

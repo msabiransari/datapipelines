@@ -207,38 +207,8 @@ object PromotionCanonicalJson {
         while (i < value.length) {
             val ch = value[i]
             when {
-                ch == '"' -> {
-                    out.writeAscii("\\\"")
-                    i++
-                }
-
-                ch == '\\' -> {
-                    out.writeAscii("\\\\")
-                    i++
-                }
-
-                ch == '\b' -> {
-                    out.writeAscii("\\b")
-                    i++
-                }
-
-                ch == '\u000C' -> {
-                    out.writeAscii("\\f")
-                    i++
-                }
-
-                ch == '\n' -> {
-                    out.writeAscii("\\n")
-                    i++
-                }
-
-                ch == '\r' -> {
-                    out.writeAscii("\\r")
-                    i++
-                }
-
-                ch == '\t' -> {
-                    out.writeAscii("\\t")
+                ch in SHORT_ESCAPES -> {
+                    out.writeAscii(SHORT_ESCAPES.getValue(ch))
                     i++
                 }
 
@@ -298,6 +268,18 @@ object PromotionCanonicalJson {
     }
 
     private const val CONTROL_LIMIT = 0x20
+
+    /** The characters RFC 8785 writes with a two-character escape; every other control character is written by its number. */
+    private val SHORT_ESCAPES =
+        mapOf(
+            '"' to "\\\"",
+            '\\' to "\\\\",
+            '\b' to "\\b",
+            '\u000C' to "\\f",
+            '\n' to "\\n",
+            '\r' to "\\r",
+            '\t' to "\\t",
+        )
     private const val FIELD_PLAN_SHA256 = "plan_sha256"
     private const val FIELD_PAYLOAD_SHA256 = "payload_sha256"
 }
