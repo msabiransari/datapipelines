@@ -3,50 +3,38 @@ package co.datapipelines.browser
 import java.sql.Connection
 
 /**
- * #523 (§H, "Every test that plays a target") — the level-1 inventory document a STUB target answers. It keeps the
- * older lists as the calling test writes them, and adds `"promotion_steps": 1` and `stored_releases` with its five
- * arms, each written even when empty.
+ * Envelope v1 inventory document builder for browser stub targets (#1291 Gate 3).
  *
- * A [Row] is what the stub target STORES of one source object. Under R2a an object is hidden by its OWN row and by
- * nothing else, so a test writes a row for every object it expects a promoter NOT to see. The row is read from the
- * SOURCE after the fixture exists ([rowOf]): its real id (a template's name), its name, its highest RELEASED number
- * and that release's hash, pointer `release`. N = T, so the object is not listed. An object the test expects to be
- * ADMITTED has no row (T = 0).
- *
- * A copy of `tests/integration-tests`' `PromotionStubInventory`: the two test modules share no source set, and this one
- * has no JSON library, so the arms are written as text.
+ * Pure string JSON builder (no Jackson compile dependency in `tests/browser-tests`).
+ * Supports envelope v1 (`envelope_version: 1`, `families` map), legacy level-1 peer mode
+ * (`legacyWithoutEnvelope = true`), and optional receipt lookup (`includeReceiptField = true`).
  */
 internal object PromotionStubInventory {
-    /** One stored object: [family] is the wire word (`template`, `parameter_set`, `pipeline`, `visualization`, `dashboard`). */
     data class Row(
         val family: String,
         val id: String,
         val name: String,
         val version: Int,
         val hash: String,
+        val visibility: String = "eligible",
+        val pointer: String = "released",
+        val currentVersion: Int? = version,
     )
 
-    /**
-     * One API the stub target stores (level 2): the route as stored ([path], [method]), its highest RELEASED number and
-     * that release's hash, its pointer word and its current number.
-     */
     data class EndpointRow(
         val path: String,
         val method: String,
         val version: Int,
         val hash: String,
-        val pointer: String = "release",
-        val currentVersion: Int? = version,
+        val pointer: String = "none",
+        val currentVersion: Int? = null,
+        val visibility: String = "staged",
     )
 
-    /** The lowest level whose `stored_releases` holds the API arm. */
     private const val API_LEVEL = 2
-
-    /** A control character's escape: `\u` and four hex digits. */
     private const val HEX = 16
     private const val UNICODE_DIGITS = 4
 
-    /** The five arms of `stored_releases`, in the wire's order, with the family word of each. */
     private val ARMS =
         listOf(
             "templates" to "template",
@@ -56,7 +44,6 @@ internal object PromotionStubInventory {
             "dashboards" to "dashboard",
         )
 
-    /** Each family's object table, the foreign key of its version table, and whether its identity is the NAME. */
     private val TABLES =
         mapOf(
             "template" to Triple("templates", "template_id", true),
@@ -66,56 +53,89 @@ internal object PromotionStubInventory {
             "dashboard" to Triple("dashboards", "dashboard_id", false),
         )
 
-    /**
-     * The whole envelope a stub answers: `data` holds [olderLists] (the members a test wrote before #523, a JSON
-     * object's members WITHOUT braces, e.g. `"pipelines":[],"templates":[]`), the [deployment], the posture
-     * ([authoringEnabled]), `promotion_steps` [promotionSteps] (1 unless a test plays a level-2 target) and the
-     * `stored_releases` built from [rows] — with the API arm built from [endpoints] at level 2 or more.
-     */
-    @Suppress("LongParameterList") // the envelope's members, each defaulted to the level-1 stub every older test plays
+    @Suppress("LongParameterList")
     fun document(
         workspace: String,
         olderLists: String,
         rows: List<Row>,
         deployment: String = "uat",
         authoringEnabled: Boolean = false,
-        promotionSteps: Int = 1,
+        promotionSteps: Int = API_LEVEL,
         endpoints: List<EndpointRow> = emptyList(),
+        legacyWithoutEnvelope: Boolean = false,
+        includeReceiptField: Boolean = false,
+        receiptJson: String? = null,
     ): String {
-        val members = if (olderLists.isBlank()) "" else "$olderLists,"
-        val stored = storedReleases(rows, endpoints.takeIf { promotionSteps >= API_LEVEL })
-        return """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"$deployment","authoring_enabled":$authoringEnabled,""" +
-            """"workspace":"$workspace",$members"promotion_steps":$promotionSteps,"stored_releases":$stored}}"""
+        val datasourcesJson = extractArray(olderLists, "datasources") ?: "[]"
+        val lakeStatesJson = extractBoolean(olderLists, "lake_table_states") ?: "false"
+        val receiptPart =
+            if (includeReceiptField) {
+                ""","receipt":${receiptJson ?: "null"}"""
+            } else {
+                ""
+            }
+        val bodyPart =
+            if (legacyWithoutEnvelope) {
+                val emptyArms = ARMS.joinToString(",", "{", "}") { (arm, _) -> "\"$arm\":[]" }
+                """"promotion_steps":$promotionSteps,"stored_releases":$emptyArms"""
+            } else {
+                val families = familiesJson(rows, endpoints.takeIf { promotionSteps >= API_LEVEL || endpoints.isNotEmpty() })
+                """"envelope_version":1,"families":$families"""
+            }
+        return """{"schema_version":1,"correlation_id":"stub","data":{"deployment":${quoted(deployment)},""" +
+            """"authoring_enabled":$authoringEnabled,"business_enabled":false,"workspace":${quoted(workspace)},""" +
+            """"datasources":$datasourcesJson,"lake_table_states":$lakeStatesJson,$bodyPart$receiptPart}}"""
     }
 
-    /**
-     * `stored_releases` alone: the five arms, every row's members in §A's order; the sixth, `endpoints`, written when
-     * [endpoints] is given (a level-2 target), each row's six members in order.
-     */
-    fun storedReleases(
+    private fun extractArray(
+        raw: String,
+        key: String,
+    ): String? = Regex(""""$key"\s*:\s*(\[[^\]]*\])""").find(raw)?.groupValues?.get(1)
+
+    private fun extractBoolean(
+        raw: String,
+        key: String,
+    ): String? = Regex(""""$key"\s*:\s*(true|false)""").find(raw)?.groupValues?.get(1)
+
+    private fun familiesJson(
         rows: List<Row>,
-        endpoints: List<EndpointRow>? = null,
+        endpoints: List<EndpointRow>?,
     ): String {
         val unknown = rows.map { it.family }.filter { family -> ARMS.none { it.second == family } }
-        require(unknown.isEmpty()) { "not a level-1 family: $unknown" }
-        val arms =
-            ARMS.map { (arm, family) ->
-                rows.filter { it.family == family }.joinToString(",", "\"$arm\":[", "]") { row ->
-                    """{"id":${quoted(row.id)},"name":${quoted(row.name)},"newest_version":${row.version},""" +
-                        """"newest_hash":${quoted(row.hash)},"pointer":"release","current_version":${row.version}}"""
-                }
+        require(unknown.isEmpty()) { "not a built-in family: $unknown" }
+        val builtIns =
+            ARMS.map { (_, family) ->
+                val list =
+                    rows.filter { it.family == family }.joinToString(",", "[", "]") { row ->
+                        """{"identity":[${quoted(row.id)}],"name":${quoted(row.name)},"version":${row.version},""" +
+                            """"body_hash":${quoted(row.hash)},"format_version":1,"visibility":${quoted(row.visibility)},""" +
+                            """"current_version":${row.currentVersion ?: "null"},"pointer_state":${quoted(row.pointer)}}"""
+                    }
+                """${quoted(family)}:{"transfer_classification":"portable","format_versions":[1],""" +
+                    """"capabilities":{},"stored_releases":$list}"""
             }
-        val apis =
+        val api =
             endpoints?.let { list ->
-                list.joinToString(",", "\"endpoints\":[", "]") { row ->
-                    """{"path":${quoted(row.path)},"method":${quoted(row.method)},"newest_version":${row.version},""" +
-                        """"newest_hash":${quoted(row.hash)},"pointer":${quoted(row.pointer)},"current_version":${row.currentVersion}}"""
-                }
+                val rowsJson =
+                    list.joinToString(",", "[", "]") { row ->
+                        val pointer =
+                            when (row.pointer) {
+                                "release", "released" -> "released"
+                                "draft" -> "draft"
+                                else -> "none"
+                            }
+                        """{"identity":[${quoted(row.path)},${quoted(row.method)}],"name":${quoted("${row.method} ${row.path}")},""" +
+                            """"version":${row.version},"body_hash":${quoted(row.hash)},"format_version":1,""" +
+                            """"visibility":${quoted(row.visibility)},"current_version":${row.currentVersion ?: "null"},""" +
+                            """"pointer_state":${quoted(pointer)}}"""
+                    }
+                """"api_endpoint":{"transfer_classification":"portable","format_versions":[1],""" +
+                    """"capabilities":{"methods":["GET","POST","PUT","PATCH","DELETE"],"exact_pin":true,"request_body_modes":["json"]},""" +
+                    """"stored_releases":$rowsJson}"""
             }
-        return (arms + listOfNotNull(apis)).joinToString(",", "{", "}")
+        return (builtIns + listOfNotNull(api)).joinToString(",", "{", "}")
     }
 
-    /** [text] as a JSON string literal (this module has no JSON library: quote, backslash and control characters escaped). */
     private fun quoted(text: String): String =
         text
             .fold(StringBuilder("\"")) { out, c ->
@@ -127,17 +147,13 @@ internal object PromotionStubInventory {
             }.append('"')
             .toString()
 
-    /**
-     * The row at N = T for the source object [name] of [family] in [workspace]: its highest RELEASED version and that
-     * version's stored hash, read through [connect] (the source's database). Fails when the object has no release.
-     */
     fun rowOf(
         connect: () -> Connection,
         workspace: String,
         family: String,
         name: String,
     ): Row {
-        val (table, foreignKey, byName) = TABLES[family] ?: throw IllegalArgumentException("not a level-1 family: $family")
+        val (table, foreignKey, byName) = TABLES[family] ?: throw IllegalArgumentException("not a built-in family: $family")
         val versions = table.removeSuffix("s") + "_versions"
         val sql =
             "SELECT o.id::text AS id, v.version, v.body_hash FROM $table o JOIN workspaces w ON w.id = o.workspace_id " +
