@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.io.File
 import java.sql.DriverManager
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -367,5 +368,202 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         installationRepo.consumeApproval(approvalId) shouldBe 0
         BusinessProperties().enabled.shouldBeFalse()
         identityRepo.findPrincipal(UUID.randomUUID()).shouldBeNull()
+    }
+
+    @Test
+    fun `identity lookups and session ends answer from the stored rows`() {
+        val tenantId = UUID.randomUUID()
+        installationRepo.insertTenant(tenantId, "north", "North")
+        val human = UUID.randomUUID()
+        val service = UUID.randomUUID()
+        identityRepo.insertPrincipal(human, "human")
+        identityRepo.insertPrincipal(service, "service", ownerPrincipalId = human)
+        identityRepo.findOwnerIds(listOf(service, human)) shouldBe setOf(human)
+        identityRepo.findOwnerIds(emptyList()) shouldBe emptySet()
+
+        val now = installationRepo.currentDbTime()
+        identityRepo.upsertMembership(UUID.randomUUID(), tenantId, human, "ACTIVE", now, null)
+        identityRepo.findMembership(tenantId, human)?.status shouldBe "ACTIVE"
+        identityRepo.findMembership(tenantId, service).shouldBeNull()
+
+        val clientId = UUID.randomUUID()
+        identityRepo.insertClient(clientId, "portal", "browser", enabled = true)
+        identityRepo.findClient(clientId)?.enabled?.shouldBeTrue()
+        identityRepo.upsertClientAdmission(UUID.randomUUID(), clientId, human, "https://api.example", "ACTIVE")
+        identityRepo.findClientAdmission(clientId, human, "https://api.example")?.status shouldBe "ACTIVE"
+        identityRepo.hasActiveClientAdmission(clientId, human).shouldBeTrue()
+        identityRepo.hasActiveClientAdmission(clientId, service).shouldBeFalse()
+
+        val linkId = UUID.randomUUID()
+        identityRepo.insertIdentityLink(linkId, human, "https://idp.example", "sub-b", sourceRevision = 4L)
+        identityRepo.findIdentityLink(linkId)?.sourceRevision shouldBe 4L
+
+        val tenantGrant = assign(human, scope = "tenant", tenantId = tenantId)
+        val wideGrant = assign(human)
+        val sessions = (1..5).map { UUID.randomUUID() }
+        val selected = listOf(tenantGrant, wideGrant, wideGrant, null, null)
+        sessions.zip(selected).forEach { (sid, grant) ->
+            identityRepo.insertSession(sid, clientId, human, null, grant, 1L, now.plusSeconds(600))
+        }
+        identityRepo.endSessionsOfPrincipalInTenant(human, tenantId) shouldBe 1
+        identityRepo.endSessionsOfAssignment(wideGrant) shouldBe 2
+        identityRepo.endSessionsInTenant(tenantId) shouldBe 0
+        identityRepo.endSessionsOfRole("standard", BusinessSeedConstants.ADMIN_ROLE_ID) shouldBe 0
+        identityRepo.endSessionsOfPrincipalOnClient(human, clientId) shouldBe 2
+        identityRepo.insertSession(UUID.randomUUID(), clientId, human, null, null, 1L, now.plusSeconds(600))
+        identityRepo.revokeAllActiveSessions() shouldBe 1
+
+        identityRepo.isReduced(BusinessReductionTarget.PRINCIPAL, human).shouldBeFalse()
+        identityRepo.updatePrincipalStatus(human, "DISABLED")?.status shouldBe "DISABLED"
+        identityRepo.isReduced(BusinessReductionTarget.PRINCIPAL, human).shouldBeTrue()
+        identityRepo.updateClientEnabled(clientId, false)?.enabled?.shouldBeFalse()
+        identityRepo.isReduced(BusinessReductionTarget.CLIENT, clientId).shouldBeTrue()
+        identityRepo.isReduced(BusinessReductionTarget.CLIENT, UUID.randomUUID()).shouldBeFalse()
+    }
+
+    @Test
+    fun `grant lookups read validity scope and the conferring permission at database time`() {
+        val tenantId = UUID.randomUUID()
+        installationRepo.insertTenant(tenantId, "south", "South")
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        val wide = assign(holder)
+        val inTenant = assign(holder, scope = "tenant", tenantId = tenantId)
+
+        grantRepo.findConferringAssignments(holder, "assignments.manage").map { it.id } shouldBe listOf(wide)
+        grantRepo.findConferringAssignments(holder, "no.such.permission") shouldHaveSize 0
+        grantRepo.listBuiltInAssignments().map { it.id } shouldContain wide
+        grantRepo.listUsableAdministrators().map { it.id } shouldBe listOf(wide)
+        grantRepo.countActiveAssignmentsInNonDefaultTenants() shouldBe 1L
+        grantRepo.listActiveAssignmentsByRole("standard", BusinessSeedConstants.ADMIN_ROLE_ID) shouldHaveSize 2
+        grantRepo
+            .listActiveAssignmentsForPrincipalRoleScope(holder, "standard", BusinessSeedConstants.ADMIN_ROLE_ID, "tenant", tenantId)
+            .map { it.id } shouldBe listOf(inTenant)
+
+        val usable = grantRepo.findAssignmentUsability(inTenant).shouldNotBeNull()
+        usable.started.shouldBeTrue()
+        usable.ended.shouldBeFalse()
+        usable.tenantActive.shouldBeTrue()
+        usable.membershipCurrent.shouldBeFalse()
+        usable.roleUsable.shouldBeTrue()
+        grantRepo.findAssignmentUsability(UUID.randomUUID()).shouldBeNull()
+
+        grantRepo.updateAssignmentStatus(inTenant, "REVOKED", 5L, "moved")?.status shouldBe "REVOKED"
+        grantRepo.findAssignment(inTenant)?.sourceRevision shouldBe 5L
+        grantRepo.findAssignmentForUpdate(inTenant)?.revokedAt.shouldNotBeNull()
+        grantRepo
+            .findHighestEndedSourceRevision(holder, "standard", BusinessSeedConstants.ADMIN_ROLE_ID, "tenant", tenantId)
+            .shouldBe(5L)
+        grantRepo
+            .findHighestEndedSourceRevision(holder, "standard", BusinessSeedConstants.ADMIN_ROLE_ID, "business", null)
+            .shouldBeNull()
+        identityRepo.isReduced(BusinessReductionTarget.ASSIGNMENT, inTenant).shouldBeTrue()
+    }
+
+    @Test
+    fun `installation approvals audit and drafts answer what they stored`() {
+        installationRepo.findInstallation()?.authorizationRevision shouldBe 1L
+        installationRepo.lockInstallationForShare()?.serviceState shouldBe "ENABLED"
+        installationRepo.findTransitionId("business:none").shouldBeNull()
+        installationRepo.transitionHasPendingWrites(UUID.randomUUID()).shouldBeFalse()
+        installationRepo.findCommandReceipt("unknown").shouldBeNull()
+
+        val initiator = UUID.randomUUID()
+        val approver = UUID.randomUUID()
+        identityRepo.insertPrincipal(initiator, "human")
+        identityRepo.insertPrincipal(approver, "human")
+        val approvalId = UUID.randomUUID()
+        val digest = BusinessDigestSupport.sha256Hex("change")
+        val expires = installationRepo.currentDbTime().plusSeconds(300)
+        installationRepo.insertApproval(approvalId, initiator, approver, "business", null, digest, REVISIONS, expires)
+        installationRepo.findApproval(approvalId)?.expectedRevisionsJson.shouldNotBeNull() shouldContain "authorization_revision"
+        installationRepo.findApproval(UUID.randomUUID()).shouldBeNull()
+
+        val correlation = UUID.randomUUID()
+        installationRepo.appendAuditEvent(
+            correlationId = correlation,
+            action = "tenant.create",
+            scope = "business",
+            outcome = "DENIED",
+            reasonCode = "caller_not_authorized",
+            callerId = initiator.toString(),
+            beforeRevision = 1L,
+        )
+        runtimeJdbc.queryForObject(
+            "SELECT reason_code FROM business_auth.audit_events WHERE correlation_id = ?",
+            String::class.java,
+            correlation,
+        ) shouldBe "caller_not_authorized"
+
+        val target = UUID.randomUUID()
+        installationRepo.findLatestSetupOperator(target).shouldBeNull()
+        setupService.issueBootstrapProof(BusinessSetupIssueRequest(target, "op-9", null, "ticket-9", "initial_bootstrap"))
+        installationRepo.findLatestSetupOperator(target) shouldBe "op-9"
+
+        val permId = UUID.randomUUID()
+        val content = """{"v":2}"""
+        val contentDigest = BusinessDigestSupport.sha256Hex(content)
+        definitionRepo.insertPermissionVersion(permId, "reports.read", UUID.randomUUID(), 1, "DRAFT", content, contentDigest, true, false)
+        definitionRepo.findCodeOwners("reports.read").map { it.ownerId } shouldBe listOf(permId)
+        definitionRepo.releaseDraft("permission", permId, 1) shouldBe 1
+        definitionRepo.releaseDraft("permission", permId, 1) shouldBe 0
+        definitionRepo.findDefinitionVersion("permission", permId, 1)?.status shouldBe "RELEASED"
+        definitionRepo.findSelectedVersion("permission", permId).shouldBeNull()
+        definitionRepo.upsertActiveManifestEntry("permission", permId, 1, 2L)
+        definitionRepo.findSelectedVersion("permission", permId) shouldBe 1
+
+        val customRoleId = UUID.randomUUID()
+        customRoleRepo.createCustomRole(customRoleId, "custom.reports")
+        customRoleRepo.findCustomRole(customRoleId)?.status shouldBe "ACTIVE"
+        customRoleRepo.insertCustomRoleVersion(customRoleId, 1, "DRAFT", content, contentDigest, setOf(permId to 1))
+        customRoleRepo.releaseCustomRoleVersion(customRoleId, 1) shouldBe 1
+        customRoleRepo.findCustomRoleVersion(customRoleId, 1)?.status shouldBe "RELEASED"
+    }
+
+    @Test
+    fun `setup refuses a target that is not an active human or already administers`() {
+        val disabled = UUID.randomUUID()
+        identityRepo.insertPrincipal(disabled, "human")
+        identityRepo.updatePrincipalStatus(disabled, "DISABLED")
+        val service = UUID.randomUUID()
+        val owner = UUID.randomUUID()
+        identityRepo.insertPrincipal(owner, "human")
+        identityRepo.insertPrincipal(service, "service", ownerPrincipalId = owner)
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        // Not usable before tomorrow, so bootstrap is still open and only the target's own interval refuses it.
+        assign(holder, startsIn = Duration.ofDays(1))
+
+        val refusals = listOf(disabled to "principal_ineligible", service to "principal_ineligible", holder to "principal_conflict")
+        refusals.forEach { (target, code) ->
+            val request = BusinessSetupIssueRequest(target, "op-x", null, "ticket-$target", "initial_bootstrap")
+            shouldThrow<BusinessSetupException> { setupService.issueBootstrapProof(request) }.code shouldBe code
+        }
+        val confirm = BusinessSetupConfirmRequest(proofToken = "secret-marker", targetPrincipalId = holder)
+        confirm.toString() shouldNotContain "secret-marker"
+    }
+
+    private fun assign(
+        principalId: UUID,
+        scope: String = "business",
+        tenantId: UUID? = null,
+        startsIn: Duration = Duration.ZERO,
+    ): UUID =
+        grantRepo
+            .insertAssignment(
+                UUID.randomUUID(),
+                principalId,
+                "standard",
+                BusinessSeedConstants.ADMIN_ROLE_ID,
+                null,
+                scope,
+                tenantId,
+                "test",
+                installationRepo.currentDbTime().plus(startsIn),
+                null,
+            ).id
+
+    private companion object {
+        const val REVISIONS = """{"authorization_revision":1}"""
     }
 }
