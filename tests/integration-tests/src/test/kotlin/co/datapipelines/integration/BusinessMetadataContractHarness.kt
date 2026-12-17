@@ -1,79 +1,37 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
-import co.datapipelines.application.admission.WriteAdmissionRepository
-import co.datapipelines.application.admission.WriteAdmissionStore
-import co.datapipelines.application.business.BusinessAdminExecutor
-import co.datapipelines.application.business.BusinessDefinitionService
-import co.datapipelines.application.business.BusinessLiveWriteAuthority
-import co.datapipelines.application.business.BusinessOperatorFacade
-import co.datapipelines.application.business.JdbcBusinessDefinitions
-import co.datapipelines.application.business.JdbcBusinessDirectory
-import co.datapipelines.application.business.JdbcBusinessGrantStore
-import co.datapipelines.auth.business.BusinessCustomRoleRepository
-import co.datapipelines.auth.business.BusinessDefinitionRepository
-import co.datapipelines.auth.business.BusinessGrantRepository
-import co.datapipelines.auth.business.BusinessIdentityRepository
-import co.datapipelines.auth.business.BusinessInstallationRepository
-import co.datapipelines.auth.business.BusinessSeedConstants
-import co.datapipelines.auth.business.BusinessSetupService
-import co.datapipelines.authorization.BusinessAdminCommand
-import co.datapipelines.authorization.BusinessDomainOccupancy
-import co.datapipelines.authorization.BusinessRoleNamespace
-import co.datapipelines.authorization.BusinessScope
-import co.datapipelines.authorization.BusinessSeedPins
-import co.datapipelines.authorization.CanonicalValue
-import co.datapipelines.authorization.ValidityInterval
-import co.datapipelines.authorization.WriteAdmissionCommand
-import co.datapipelines.authorization.WriteAuthorityContext
-import co.datapipelines.authorization.WriteCallerKind
-import co.datapipelines.authorization.WriteChannel
-import co.datapipelines.authorization.WriteFenceTargets
-import co.datapipelines.authorization.WriteScopeKind
-import co.datapipelines.authorization.WriteSubjectKind
-import com.zaxxer.hikari.HikariConfig
-import com.zaxxer.hikari.HikariDataSource
-import org.springframework.context.annotation.AnnotationConfigApplicationContext
-import org.springframework.context.annotation.Bean
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
-import org.springframework.transaction.PlatformTransactionManager
-import org.springframework.transaction.annotation.EnableTransactionManagement
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
-import java.time.Instant
-import java.util.UUID
-import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
-import javax.sql.DataSource
 
 /**
- * Plain-JUnit, real-transaction-proxy harness for [BusinessMetadataContractTest] (#1292).
- *
- * Uses separate `dp_migrator` and `dp_runtime` logins on PostgreSQL 16, explicit Spring
- * `@EnableTransactionManagement` contexts with `metadataTransactionManager` (zero `@SpringBootTest`),
- * independent replica pools, autocommit `pg_stat_activity`/`pg_locks` observers, and packaged `bootJar`
- * `dp-admin` subprocess runner with child temp directory isolation.
+ * The database side of the Business contract suites (#1292): PostgreSQL 16 with separate `dp_migrator` and `dp_runtime`
+ * logins, the shipped migrations, replicas with a pool of their own, races held open by a row lock, and the packaged
+ * `dp-admin` as a child process. No `@SpringBootTest`.
  */
-internal class BusinessMetadataContractHarness {
-    val db: SharedE2e.SharedPostgresRef by lazy { SharedE2e.scratchDatabase("business_contract_1292") }
+internal class BusinessMetadataContractHarness(
+    val db: SharedE2e.SharedPostgresRef,
+) {
     val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
     val digests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() })
 
-    fun provisionAndMigrate(enableBusiness: Boolean = true) {
+    /** Owns the schema: for reading rows and for planting states no port can produce. */
+    val migrator = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password))
+
+    /** Autocommit, and the administrator's: it sees the wait state of every login. */
+    private val observer = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, db.username, db.password))
+
+    fun provisionAndMigrate() {
         DpAdminCli.migrateWithSplitLogins(db)
-        if (enableBusiness) {
-            migrateBusiness(db)
-        }
+        migrateBusiness(db)
     }
 
     fun migrateBusiness(targetDb: SharedE2e.SharedPostgresRef) {
@@ -107,101 +65,63 @@ internal class BusinessMetadataContractHarness {
         flyway.javaClass.getMethod("migrate").invoke(flyway)
     }
 
-    fun resetMutableData() {
-        val migrator = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password))
-        migrator.execute(
-            """
-            TRUNCATE public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
-                     public.write_admission_fences, public.write_admissions, public.write_fences,
-                     business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
-                     business_auth.approvals, business_auth.sessions, business_auth.assignments,
-                     business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
-                     business_auth.memberships, business_auth.identity_links, business_auth.principals,
-                     business_auth.datasource_bindings, business_auth.custom_role_permissions,
-                     business_auth.custom_role_versions, business_auth.custom_roles CASCADE
-            """,
-        )
-        migrator.execute("DELETE FROM business_auth.tenants WHERE NOT is_default")
-        migrator.execute(
-            "DELETE FROM business_auth.active_manifest WHERE definition_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}' " +
-                "AND kind <> 'permission'",
-        )
-        migrator.execute(
-            "DELETE FROM business_auth.role_generations WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
-                "INSERT INTO business_auth.role_generations " +
-                "(role_namespace, role_id, per_role_generation, eviction_generation, standard_role_id, custom_role_id) " +
-                "VALUES ('standard', '${BusinessSeedConstants.ADMIN_ROLE_ID}', 1, 1, '${BusinessSeedConstants.ADMIN_ROLE_ID}', NULL) " +
-                "ON CONFLICT (role_namespace, role_id) DO UPDATE SET per_role_generation = 1, eviction_generation = 1;",
-        )
-        migrator.execute(
-            "DELETE FROM business_auth.policy_permissions; DELETE FROM business_auth.policy_versions; " +
-                "DELETE FROM business_auth.policies;",
-        )
-        migrator.execute(
-            "DELETE FROM business_auth.role_permissions WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
-                "DELETE FROM business_auth.standard_role_versions WHERE role_id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}'; " +
-                "DELETE FROM business_auth.standard_roles WHERE id <> '${BusinessSeedConstants.ADMIN_ROLE_ID}';",
-        )
-        migrator.execute("DELETE FROM business_auth.role_codes WHERE code <> '${BusinessSeedConstants.ADMIN_ROLE_CODE}'")
-        migrator.execute(
-            """
-            UPDATE business_auth.installation
-               SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
-                   setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED'
-             WHERE singleton_key = 1
-            """,
-        )
+    /** Back to the state right after the migration. */
+    fun reset() {
+        migrator.execute(BUSINESS_RESET_SQL)
     }
 
+    /** [controlled] is one per deployment: every replica of it asks the same later service. */
     fun openReplica(
         poolSize: Int = 4,
-        occupancy: BusinessDomainOccupancy = BusinessDomainOccupancy.FAIL_CLOSED,
-        assignmentResolver: (WriteAuthorityContext) -> Pair<UUID, UUID?>? = { null },
-    ): BusinessReplica {
-        val ds =
-            HikariDataSource(
-                HikariConfig().apply {
-                    jdbcUrl = db.jdbcUrl
-                    username = MetadataLogins.RUNTIME
-                    password = db.password
-                    maximumPoolSize = poolSize
-                    connectionTimeout = 5_000L
-                },
-            )
-        val occupancyRef = AtomicReference(occupancy)
-        val ctx = AnnotationConfigApplicationContext()
-        ctx.beanFactory.registerSingleton("dataSource", ds)
-        ctx.beanFactory.registerSingleton("writeAdmissionDigests", digests)
-        ctx.beanFactory.registerSingleton(
-            "businessDomainOccupancy",
-            BusinessDomainOccupancy { ids -> occupancyRef.get().checkNonDefaultTenants(ids) },
-        )
-        ctx.beanFactory.registerSingleton("assignmentResolver", assignmentResolver)
-        ctx.register(ReplicaTxConfig::class.java)
-        ctx.refresh()
-        return BusinessReplica(ctx, ds, occupancyRef)
+        controlled: ContractControlledAuthority = ContractControlledAuthority(),
+    ): BusinessContractReplica = BusinessContractReplica(db, digests, poolSize, controlled)
+
+    /** Runs [block] with two independent replicas of one deployment. */
+    fun <T> onTwoReplicas(block: (BusinessContractReplica, BusinessContractReplica) -> T): T {
+        val controlled = ContractControlledAuthority()
+        return openReplica(controlled = controlled).use { first ->
+            openReplica(controlled = controlled).use { second -> block(first, second) }
+        }
     }
 
-    /** Independent autocommit lock/activity observer (never shares a pool with replicas). */
-    fun countActiveBusinessLocks(): Int =
-        DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { conn ->
-            conn.autoCommit = true
-            conn.createStatement().use { st ->
-                st
-                    .executeQuery(
-                        """
-                        SELECT count(*)
-                          FROM pg_locks l
-                          JOIN pg_class c ON c.oid = l.relation
-                          JOIN pg_namespace n ON n.oid = c.relnamespace
-                         WHERE n.nspname = 'business_auth' AND l.granted
-                        """,
-                    ).use { rs ->
-                        rs.next()
-                        rs.getInt(1)
-                    }
-            }
+    /**
+     * [first] is held inside its transaction by a row that a connection of the test locks with [holdSql]; [second] starts
+     * after that and is seen waiting for [first]. Then the row is released, so [second] decides on what [first] committed.
+     */
+    fun <A, B> race(
+        holdSql: String,
+        first: () -> A,
+        second: () -> B,
+    ): Pair<A, B> =
+        DriverManager.getConnection(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val leader = CompletableFuture.supplyAsync(first)
+            val leaderPid = awaitBlockedBy(holderPid)
+            val follower = CompletableFuture.supplyAsync(second)
+            awaitBlockedBy(leaderPid)
+            holder.rollback()
+            leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
         }
+
+    private fun firstText(
+        connection: Connection,
+        sql: String,
+    ): String? =
+        connection.prepareStatement(sql).use { statement ->
+            statement.executeQuery().use { if (it.next()) it.getString(1) else null }
+        }
+
+    /** The backend that waits for a lock of [blockerPid], once the autocommit observer sees one. */
+    private fun awaitBlockedBy(blockerPid: Int): Int {
+        val deadline = System.nanoTime() + Duration.ofSeconds(RACE_SECONDS).toNanos()
+        while (true) {
+            observer.queryForList(BLOCKED_BY, Int::class.java, blockerPid).firstOrNull()?.let { return it }
+            check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
+            Thread.sleep(OBSERVER_PAUSE_MS)
+        }
+    }
 
     fun runPackagedDpAdmin(
         targetDb: SharedE2e.SharedPostgresRef,
@@ -247,6 +167,25 @@ internal class BusinessMetadataContractHarness {
         }
     }
 
+    /** Writes the whole database to a file inside the PostgreSQL container, as an operator's backup would. */
+    fun checkpoint(): String {
+        val file = "/tmp/${databaseName()}.dump"
+        inContainer("pg_dump", "-U", db.username, "-Fc", "-f", file, databaseName())
+        return file
+    }
+
+    /** Drops the database and creates it again from [checkpoint]. Every replica must be closed. */
+    fun restore(checkpoint: String) {
+        inContainer("pg_restore", "-U", db.username, "--clean", "--if-exists", "--create", "-d", "postgres", checkpoint)
+    }
+
+    private fun databaseName(): String = db.jdbcUrl.substringAfterLast('/').substringBefore('?')
+
+    private fun inContainer(vararg command: String) {
+        val result = SharedE2e.postgres.execInContainer(*command)
+        check(result.exitCode == 0) { "${command.first()} failed with ${result.exitCode}: ${result.stderr.take(ERROR_CHARS)}" }
+    }
+
     private fun jarFile(): File {
         val libsDir = File(root, "modules/app/build/libs")
         val jars =
@@ -279,232 +218,46 @@ internal class BusinessMetadataContractHarness {
         return tokens.drop(1).dropLast(1).map { if (it == "/app/datapipelines.jar") jarPath else it }
     }
 
-    class BusinessReplica(
-        private val ctx: AnnotationConfigApplicationContext,
-        private val ds: HikariDataSource,
-        val occupancy: AtomicReference<BusinessDomainOccupancy>,
-    ) : AutoCloseable {
-        val installationRepo: BusinessInstallationRepository get() = ctx.getBean(BusinessInstallationRepository::class.java)
-        val identityRepo: BusinessIdentityRepository get() = ctx.getBean(BusinessIdentityRepository::class.java)
-        val customRoleRepo: BusinessCustomRoleRepository get() = ctx.getBean(BusinessCustomRoleRepository::class.java)
-        val grantRepo: BusinessGrantRepository get() = ctx.getBean(BusinessGrantRepository::class.java)
-        val setupService: BusinessSetupService get() = ctx.getBean(BusinessSetupService::class.java)
-        val operatorFacade: BusinessOperatorFacade get() = ctx.getBean(BusinessOperatorFacade::class.java)
-        val directory: JdbcBusinessDirectory get() = ctx.getBean(JdbcBusinessDirectory::class.java)
-        val grantStore: JdbcBusinessGrantStore get() = ctx.getBean(JdbcBusinessGrantStore::class.java)
-        val definitions: JdbcBusinessDefinitions get() = ctx.getBean(JdbcBusinessDefinitions::class.java)
-        val definitionService: BusinessDefinitionService get() = ctx.getBean(BusinessDefinitionService::class.java)
-        val admin: BusinessAdminExecutor get() = ctx.getBean(BusinessAdminExecutor::class.java)
-        val admissionStore: WriteAdmissionStore get() = ctx.getBean(WriteAdmissionStore::class.java)
-
-        override fun close() {
-            ctx.close()
-            ds.close()
-        }
-    }
-
-    @EnableTransactionManagement(proxyTargetClass = true)
-    internal open class ReplicaTxConfig {
-        @Bean(name = ["metadataTransactionManager"])
-        open fun metadataTransactionManager(dataSource: DataSource): PlatformTransactionManager = DataSourceTransactionManager(dataSource)
-
-        @Bean
-        open fun jdbcTemplate(dataSource: DataSource): JdbcTemplate = JdbcTemplate(dataSource)
-
-        @Bean
-        open fun namedJdbc(dataSource: DataSource): NamedParameterJdbcTemplate = NamedParameterJdbcTemplate(dataSource)
-
-        @Bean
-        open fun installationRepo(jdbc: JdbcTemplate): BusinessInstallationRepository = BusinessInstallationRepository(jdbc)
-
-        @Bean
-        open fun identityRepo(jdbc: JdbcTemplate): BusinessIdentityRepository = BusinessIdentityRepository(jdbc)
-
-        @Bean
-        open fun customRoleRepo(jdbc: JdbcTemplate): BusinessCustomRoleRepository = BusinessCustomRoleRepository(jdbc)
-
-        @Bean
-        open fun definitionRepo(
-            jdbc: JdbcTemplate,
-            customRoleRepo: BusinessCustomRoleRepository,
-        ): BusinessDefinitionRepository = BusinessDefinitionRepository(jdbc, customRoleRepo)
-
-        @Bean
-        open fun grantRepo(
-            jdbc: JdbcTemplate,
-            installationRepo: BusinessInstallationRepository,
-            identityRepo: BusinessIdentityRepository,
-            customRoleRepo: BusinessCustomRoleRepository,
-        ): BusinessGrantRepository = BusinessGrantRepository(jdbc, installationRepo, identityRepo, customRoleRepo)
-
-        @Bean
-        open fun setupService(
-            installationRepo: BusinessInstallationRepository,
-            identityRepo: BusinessIdentityRepository,
-            grantRepo: BusinessGrantRepository,
-        ): BusinessSetupService = BusinessSetupService(installationRepo, identityRepo, grantRepo)
-
-        @Bean
-        open fun operatorFacade(
-            setupService: BusinessSetupService,
-            installationRepo: BusinessInstallationRepository,
-        ): BusinessOperatorFacade = BusinessOperatorFacade(setupService, installationRepo)
-
-        @Bean
-        open fun directory(identityRepo: BusinessIdentityRepository): JdbcBusinessDirectory = JdbcBusinessDirectory(identityRepo)
-
-        @Bean
-        open fun grantStore(
-            grantRepo: BusinessGrantRepository,
-            identityRepo: BusinessIdentityRepository,
-        ): JdbcBusinessGrantStore = JdbcBusinessGrantStore(grantRepo, identityRepo)
-
-        @Bean
-        open fun definitions(
-            installationRepo: BusinessInstallationRepository,
-            definitionRepo: BusinessDefinitionRepository,
-            customRoleRepo: BusinessCustomRoleRepository,
-        ): JdbcBusinessDefinitions = JdbcBusinessDefinitions(installationRepo, definitionRepo, customRoleRepo)
-
-        @Bean
-        open fun definitionService(definitions: JdbcBusinessDefinitions): BusinessDefinitionService = BusinessDefinitionService(definitions)
-
-        @Bean
-        open fun adminExecutor(
-            installationRepo: BusinessInstallationRepository,
-            identityRepo: BusinessIdentityRepository,
-            definitionRepo: BusinessDefinitionRepository,
-            customRoleRepo: BusinessCustomRoleRepository,
-            grantRepo: BusinessGrantRepository,
-            occupancy: BusinessDomainOccupancy,
-        ): BusinessAdminExecutor =
-            BusinessAdminExecutor(installationRepo, identityRepo, definitionRepo, customRoleRepo, grantRepo, occupancy)
-
-        @Suppress("UNCHECKED_CAST")
-        @Bean
-        open fun writeAdmissionStore(
-            namedJdbc: NamedParameterJdbcTemplate,
-            digests: WriteAdmissionDigests,
-            grantStore: JdbcBusinessGrantStore,
-            identityRepo: BusinessIdentityRepository,
-            installationRepo: BusinessInstallationRepository,
-            assignmentResolver: Function1<*, *>,
-        ): WriteAdmissionStore =
-            WriteAdmissionStore(
-                repository = WriteAdmissionRepository(namedJdbc),
-                digests = digests,
-                liveAuthority =
-                    BusinessLiveWriteAuthority(
-                        grantStore = grantStore,
-                        identityRepo = identityRepo,
-                        installationRepo = installationRepo,
-                        assignmentResolver = assignmentResolver as (WriteAuthorityContext) -> Pair<UUID, UUID?>?,
-                    ),
-            )
-    }
-
     private companion object {
         const val DIGEST_KEY_BYTES = 32
         const val CHILD_TIMEOUT_SECONDS = 60L
+        const val ERROR_CHARS = 2_000
+        const val RACE_SECONDS = 20L
+        const val OBSERVER_PAUSE_MS = 10L
+        const val BLOCKED_BY = "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))"
     }
 }
 
-internal fun adminGrantCmd(
-    assignmentId: UUID,
-    principalId: UUID,
-    validity: ValidityInterval,
-    provenance: String,
-): BusinessAdminCommand.GrantAssignment =
-    BusinessAdminCommand.GrantAssignment(
-        assignmentId = assignmentId,
-        principalId = principalId,
-        roleNamespace = BusinessRoleNamespace.STANDARD,
-        roleId = BusinessSeedPins.BUSINESS_ADMIN_ROLE_ID,
-        targetScope = BusinessScope.BUSINESS,
-        provenance = provenance,
-        validity = validity,
-    )
+private const val SEEDED_ROLE = "'00000000-0000-4000-8000-00000000b100'"
+private const val SEEDED_PERMISSIONS = "(SELECT permission_id FROM business_auth.role_permissions WHERE role_id = $SEEDED_ROLE)"
 
-internal fun businessWriteAuthority(
-    principalId: UUID,
-    clientId: UUID,
-    sid: UUID,
-): WriteAuthorityContext =
-    WriteAuthorityContext(
-        callerKind = WriteCallerKind.HUMAN,
-        callerId = principalId.toString(),
-        clientId = clientId.toString(),
-        subjectId = principalId.toString(),
-        subjectKind = WriteSubjectKind.HUMAN,
-        acting = false,
-        actorId = null,
-        channel = WriteChannel.REST,
-        audience = "aud",
-        scope = WriteScopeKind.BUSINESS,
-        tenantId = null,
-        workspaceId = null,
-        resourceWorkspaceId = BusinessSeedPins.BUILT_IN_OWNER_WORKSPACE_ID.toString(),
-        datasourceId = "ds-1",
-        operationId = "op.write",
-        version = 1,
-        resourceId = "res-1",
-        resourceVersion = 1,
-        policyId = "pol-1",
-        policyVersion = 1,
-        roleId = BusinessSeedPins.BUSINESS_ADMIN_ROLE_ID.toString(),
-        action = "write",
-        grantRevision = 1L,
-        sid = sid,
-        sessionRevision = 1L,
-        contextRevision = 1L,
-    )
-
-internal fun writeCommand(
-    authority: WriteAuthorityContext,
-    key: String,
-    now: Instant,
-): WriteAdmissionCommand =
-    WriteAdmissionCommand(
-        authority = authority,
-        retryKey = key,
-        method = "POST",
-        concreteTarget = "/api/business/v1/write",
-        inputs = CanonicalValue.Obj(mapOf("k" to CanonicalValue.Text(key))),
-        deadline = now.plusSeconds(30),
-        fenceTargets = WriteFenceTargets.forAdmission("business", authority),
-    )
-
-internal fun <T> raceTwo(
-    first: () -> T,
-    second: () -> T,
-): List<T> {
-    val ready = CountDownLatch(2)
-    val go = CountDownLatch(1)
-    val pool = Executors.newFixedThreadPool(2)
-    return try {
-        val f1 =
-            pool.submit(
-                Callable {
-                    ready.countDown()
-                    go.await(10, TimeUnit.SECONDS)
-                    first()
-                },
-            )
-        val f2 =
-            pool.submit(
-                Callable {
-                    ready.countDown()
-                    go.await(10, TimeUnit.SECONDS)
-                    second()
-                },
-            )
-        check(ready.await(10, TimeUnit.SECONDS)) { "Workers failed to reach barrier" }
-        go.countDown()
-        listOf(f1.get(30, TimeUnit.SECONDS), f2.get(30, TimeUnit.SECONDS))
-    } finally {
-        pool.shutdownNow()
-    }
-}
+/** The seeded manifest stays: a `TRUNCATE … CASCADE` from a definition table would empty it. */
+private const val BUSINESS_RESET_SQL =
+    """
+    TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
+             public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
+             public.write_admission_fences, public.write_admissions, public.write_fences,
+             business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
+             business_auth.approvals, business_auth.sessions, business_auth.assignments,
+             business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
+             business_auth.memberships, business_auth.identity_links, business_auth.principals,
+             business_auth.datasource_bindings, business_auth.custom_role_permissions,
+             business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
+    DELETE FROM business_auth.tenants WHERE NOT is_default;
+    DELETE FROM business_auth.active_manifest
+     WHERE kind = 'policy' OR (definition_id <> $SEEDED_ROLE AND definition_id NOT IN $SEEDED_PERMISSIONS);
+    DELETE FROM business_auth.role_generations WHERE role_id <> $SEEDED_ROLE;
+    UPDATE business_auth.role_generations SET per_role_generation = 1, eviction_generation = 1;
+    DELETE FROM business_auth.role_permissions WHERE role_id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.standard_role_versions WHERE role_id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.standard_roles WHERE id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.permission_versions WHERE permission_id NOT IN $SEEDED_PERMISSIONS;
+    DELETE FROM business_auth.permissions WHERE id NOT IN $SEEDED_PERMISSIONS;
+    DELETE FROM business_auth.role_codes WHERE code <> 'business.admin';
+    UPDATE business_auth.installation
+       SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
+           setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED';
+    """
 
 internal fun queryList(
     conn: Connection,
