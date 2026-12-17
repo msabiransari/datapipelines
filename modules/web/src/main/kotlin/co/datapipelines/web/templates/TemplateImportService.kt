@@ -316,8 +316,7 @@ class TemplateImportService(
         release: StepRelease,
     ): ApiException {
         val preserved = Preserved(release.version, release.bodyHash, release.releasedAt)
-        val target = templates.findVersionDetail(workspaceId, release.id, release.version) ?: throw ApiErrors.templateNotFound(release.id)
-        return versionConflict(release.id, target, preserved)
+        return versionConflict(release.id, templates.findVersionDetail(workspaceId, release.id, release.version), preserved)
     }
 
     /** #523 (O13) — the step's pointer: [highest] served, when the template has none. */
@@ -512,12 +511,12 @@ class TemplateImportService(
 
     private fun versionConflict(
         id: String,
-        target: co.datapipelines.templates.TemplateVersionDetail,
+        target: co.datapipelines.templates.TemplateVersionDetail?,
         preserved: Preserved,
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Template.VERSION_CONFLICT,
-            when (target.status) {
+            when (target?.status) {
                 PipelineVersionStatus.DRAFT -> {
                     "Version ${preserved.version} of '$id' exists as a local draft; a local draft is never clobbered."
                 }
@@ -526,7 +525,7 @@ class TemplateImportService(
                     "Version ${preserved.version} of '$id' was discarded here; consumed version numbers are never reused."
                 }
 
-                PipelineVersionStatus.RELEASED -> {
+                PipelineVersionStatus.RELEASED, null -> {
                     "Version ${preserved.version} of '$id' exists with different content; never overwrite."
                 }
             },
@@ -534,8 +533,8 @@ class TemplateImportService(
                 "template_id" to id,
                 "template_version" to preserved.version,
                 "declared_body_hash" to (preserved.bodyHash?.take(MAX_ECHOED_VALUE_CHARS) ?: ""),
-                "target_body_hash" to target.bodyHash.take(MAX_ECHOED_VALUE_CHARS),
-                "target_status" to target.status.name,
+                "target_body_hash" to (target?.bodyHash?.take(MAX_ECHOED_VALUE_CHARS) ?: ""),
+                "target_status" to (target?.status?.name ?: "ABSENT"),
             ),
         )
 

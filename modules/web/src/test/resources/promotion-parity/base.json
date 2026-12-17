@@ -5983,8 +5983,9 @@
       "details" : {
         "pipeline_version" : 1,
         "declared_body_hash" : "e0c4fcc265d862c738a92e7f9fd51283bf6be13613802caad4dde9a763be9e6b",
-        "target_body_hash" : "",
-        "target_status" : "ABSENT"
+        "target_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "target_status" : "RELEASED",
+        "target_visibility" : "staged"
       }
     }
   },
@@ -6077,12 +6078,13 @@
       "code" : "dashboard.version.conflict",
       "message" : "Version 1 is already taken here by different content or a concurrent row; it is never overwritten.",
       "details" : {
-        "current_body_hash" : "",
-        "current_status" : "UNKNOWN",
+        "current_body_hash" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "current_status" : "RELEASED",
         "updated_by" : "",
         "updated_at" : "<clock>",
         "reason" : "version_taken",
-        "version" : 1
+        "version" : 1,
+        "current_visibility" : "staged"
       }
     }
   },
@@ -6133,7 +6135,8 @@
         "reason" : "version_taken",
         "path" : "/parity/v1/orders",
         "method" : "GET",
-        "version" : 1
+        "version" : 1,
+        "target_visibility" : "staged"
       }
     }
   },

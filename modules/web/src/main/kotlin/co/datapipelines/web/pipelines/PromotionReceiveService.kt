@@ -99,7 +99,7 @@ class PromotionReceiveService(
 
         // A2 step 2: first look across live + staged outside transaction; run customer prechecks for ABSENT only.
         val firstLook = decoded.map { classify(workspace.id, familyKey, port, it) }
-        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw port.conflict(workspace.id, it.first.item) }
+        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw conflictOf(workspace.id, familyKey, port, it.first) }
         val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
         val absentDecoded = absentIndexes.map { decoded[it] }
         refuseMissingDatasources(workspace.id, promotable, absentDecoded)
@@ -522,6 +522,19 @@ class PromotionReceiveService(
         return Look.ABSENT
     }
 
+    /** The family's conflict over the row [classify] judged: the eligible one when there is one, else the staged one. */
+    private fun conflictOf(
+        workspaceId: UUID,
+        family: FamilyKey,
+        port: PromotionStepPort,
+        decoded: DecodedEntry,
+    ): RuntimeException {
+        val conflict = port.conflict(workspaceId, decoded.item)
+        if (port.storedVersion(workspaceId, decoded.entry.id, decoded.entry.version) != null) return conflict
+        val staged = stagedVersionRepository?.findExact(workspaceId, family, decoded.entry.key, decoded.entry.version)
+        return if (staged == null) conflict else StagedConflict.over(conflict, staged.bodyHash)
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun refuseMissingDatasources(
         workspaceId: UUID,
@@ -728,7 +741,7 @@ class PromotionReceiveService(
                 Look.DUPLICATE_ELIGIBLE -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.ELIGIBLE)
                 Look.DUPLICATE_STAGED -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.STAGED)
                 Look.ABSENT -> persistAbsentEntry(scope, dec, lockedView, effectiveStage, preparedRows, added)
-                Look.CONFLICT -> throw port.conflict(workspaceId, dec.item)
+                Look.CONFLICT -> throw conflictOf(workspaceId, family, port, dec)
             }
 
         private fun recordDuplicate(
@@ -906,7 +919,7 @@ class PromotionReceiveService(
             first: Look,
         ): Look {
             val now = classify(workspaceId, family, port, dec)
-            if (now == Look.CONFLICT) throw port.conflict(workspaceId, dec.item)
+            if (now == Look.CONFLICT) throw conflictOf(workspaceId, family, port, dec)
             if ((first == Look.DUPLICATE_ELIGIBLE || first == Look.DUPLICATE_STAGED) && now == Look.ABSENT) {
                 throw PromotionReceiveHelpers.targetChanged(
                     "The target changed while this step was being checked: release ${dec.entry.version} of '${dec.name}' disappeared.",
