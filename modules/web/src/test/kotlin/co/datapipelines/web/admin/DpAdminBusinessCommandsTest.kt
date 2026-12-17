@@ -29,7 +29,7 @@ class DpAdminBusinessCommandsTest {
         val boot =
             DpAdminBusinessCommands.parse(
                 "business-bootstrap",
-                listOf("--target", target.toString(), "--operator", "op-1", "--evidence", "ev-1", "--reason", "init"),
+                listOf("--target", target.toString(), "--operator", "op-1", "--evidence", "ev-1", "--reason", "init", "--revision", "1"),
             )
         boot.shouldNotBeNull()
 
@@ -47,6 +47,8 @@ class DpAdminBusinessCommandsTest {
                     "ev-2",
                     "--reason",
                     "lost",
+                    "--revision",
+                    "2",
                 ),
             )
         rec.shouldNotBeNull()
@@ -54,27 +56,19 @@ class DpAdminBusinessCommandsTest {
         val confirm =
             DpAdminBusinessCommands.parse(
                 "business-confirm",
-                listOf("--target", target.toString(), "--issuer", "https://idp.example", "--subject", "sub-1", "--operator", "op-1"),
+                listOf("--target", target.toString(), "--revision", "1"),
             )
         confirm.shouldNotBeNull()
 
-        // Never accept proof or token in argv.
+        // Never accept proof or token in argv, or zero/non-positive revision.
         DpAdminBusinessCommands
             .parse(
                 "business-confirm",
-                listOf(
-                    "--target",
-                    target.toString(),
-                    "--issuer",
-                    "https://idp.example",
-                    "--subject",
-                    "sub-1",
-                    "--operator",
-                    "op-1",
-                    "--proof",
-                    "secret-proof",
-                ),
+                listOf("--target", target.toString(), "--revision", "1", "--proof", "secret-proof"),
             ).shouldBeNull()
+        DpAdminBusinessCommands
+            .parse("business-confirm", listOf("--target", target.toString(), "--revision", "0"))
+            .shouldBeNull()
         DpAdminBusinessCommands.parse("business-bootstrap", listOf("--target", "not-a-uuid")).shouldBeNull()
         DpAdminBusinessCommands.parse("unknown", emptyList()).shouldBeNull()
 

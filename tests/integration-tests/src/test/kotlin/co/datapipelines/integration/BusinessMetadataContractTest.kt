@@ -225,6 +225,8 @@ class BusinessMetadataContractTest {
                 "ev-boot-cli",
                 "--reason",
                 "initial",
+                "--revision",
+                "1",
             )
         boot.exitCode shouldBe 0
         val token = boot.stdout.trim()
@@ -237,15 +239,11 @@ class BusinessMetadataContractTest {
                 "business-confirm",
                 "--target",
                 admin1.toString(),
-                "--issuer",
-                "https://idp.example",
-                "--subject",
-                "sub-cli-1",
-                "--operator",
-                "op-1",
+                "--revision",
+                "1",
             )
         confirm.exitCode shouldBe 0
-        confirm.stdout shouldContain "purpose=bootstrap"
+        confirm.stdout.trim() shouldBe "OK"
         confirm.stdout shouldNotContain token
         confirm.stderr shouldNotContain token
 
@@ -349,6 +347,8 @@ class BusinessMetadataContractTest {
                 "ev-disabled",
                 "--reason",
                 "test",
+                "--revision",
+                "1",
             )
         disabled.exitCode shouldBe 1
         disabled.stdout.trim() shouldBe ""
@@ -360,12 +360,8 @@ class BusinessMetadataContractTest {
                 "business-confirm",
                 "--target",
                 admin1.toString(),
-                "--issuer",
-                "https://idp.example",
-                "--subject",
-                "sub-1",
-                "--operator",
-                "op-1",
+                "--revision",
+                "1",
                 "--proof",
                 "SYNTHETIC_PROOF_MARKER_1292",
             )
@@ -374,10 +370,8 @@ class BusinessMetadataContractTest {
     }
 
     private fun verifyPackagedRecovery(admin2: UUID) {
-        val rec =
-            runCli(
-                true,
-                null,
+        val baseArgs =
+            arrayOf(
                 "business-recover",
                 "--target",
                 admin2.toString(),
@@ -385,31 +379,28 @@ class BusinessMetadataContractTest {
                 "op-1",
                 "--reviewer",
                 "rev-2",
-                "--evidence",
-                "ev-rec-cli",
-                "--reason",
-                "break_glass",
+                "--revision",
+                "2",
             )
+        val blocked = runCli(true, null, *baseArgs, "--evidence", "ev-rec-blocked", "--reason", "not_lost")
+        blocked.exitCode shouldBe 1
+        blocked.stdout.trim() shouldBe ""
+
+        // Simulate total admin loss; verify packaged recovery restores administration without linking an identity.
+        DriverManager.getConnection(cliDb.jdbcUrl, MetadataLogins.MIGRATOR, cliDb.password).use { conn ->
+            conn.createStatement().use { it.executeUpdate("UPDATE business_auth.assignments SET status = 'REVOKED', revoked_at = NOW()") }
+        }
+        val rec = runCli(true, null, *baseArgs, "--evidence", "ev-rec-cli", "--reason", "break_glass")
         rec.exitCode shouldBe 0
         val recToken = rec.stdout.trim()
-        val recConfirm =
-            runCli(
-                true,
-                "$recToken\n",
-                "business-confirm",
-                "--target",
-                admin2.toString(),
-                "--issuer",
-                "https://idp.example",
-                "--subject",
-                "sub-cli-2",
-                "--operator",
-                "op-1",
-            )
+        val recConfirm = runCli(true, "$recToken\n", "business-confirm", "--target", admin2.toString(), "--revision", "2")
         recConfirm.exitCode shouldBe 0
-        recConfirm.stdout shouldContain "purpose=recovery"
+        recConfirm.stdout.trim() shouldBe "OK"
         recConfirm.stdout shouldNotContain recToken
         recConfirm.stderr shouldNotContain recToken
+        DriverManager.getConnection(cliDb.jdbcUrl, MetadataLogins.RUNTIME, cliDb.password).use { conn ->
+            queryList(conn, "SELECT id::text FROM business_auth.identity_links").shouldBeEmpty()
+        }
     }
 
     private fun runCli(

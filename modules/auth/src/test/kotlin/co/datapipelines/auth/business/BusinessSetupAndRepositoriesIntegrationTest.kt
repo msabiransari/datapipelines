@@ -161,25 +161,42 @@ class BusinessSetupAndRepositoriesIntegrationTest {
                 BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", null, "ticket-3", "second_bootstrap"),
             )
         }.code shouldBe "already_bootstrapped"
+        verifyRecoveryFlowAfterTotalAdminLoss()
+    }
 
-        // Recovery requires a distinct reviewer and succeeds cleanly.
+    private fun verifyRecoveryFlowAfterTotalAdminLoss() {
+        // Recovery requires a distinct reviewer, completed setup, and zero usable admins.
         shouldThrow<BusinessSetupException> {
             setupService.issueRecoveryProof(
-                BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", "op-1", "ticket-4", "self_review"),
+                BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", "op-1", "ticket-4", "self_review", expectedRevision = 2L),
             )
         }.code shouldBe "invalid_reviewer"
+        shouldThrow<BusinessSetupException> {
+            setupService.issueRecoveryProof(
+                BusinessSetupIssueRequest(UUID.randomUUID(), "op-1", "rev-2", "ticket-4b", "still_has_admin", expectedRevision = 2L),
+            )
+        }.code shouldBe "recovery_not_eligible"
+
+        // Simulate total admin loss via break-glass condition; verify revision check + identity-free confirmation.
+        migratorJdbc.execute("UPDATE business_auth.assignments SET status = 'REVOKED', revoked_at = NOW()")
         val target2 = UUID.randomUUID()
+        shouldThrow<BusinessSetupException> {
+            setupService.issueRecoveryProof(
+                BusinessSetupIssueRequest(target2, "op-1", "rev-2", "ticket-5a", "bad_rev", expectedRevision = 99L),
+            )
+        }.code shouldBe "revision_mismatch"
         val recovery =
             setupService.issueRecoveryProof(
-                BusinessSetupIssueRequest(target2, "op-1", "rev-2", "ticket-5", "break_glass"),
+                BusinessSetupIssueRequest(target2, "op-1", "rev-2", "ticket-5", "break_glass", expectedRevision = 2L),
             )
         val recResult =
             setupService.confirmProof(
-                BusinessSetupConfirmRequest(recovery.proofToken, target2, "https://idp.example", "admin-2", "op-1", "ticket-5"),
+                BusinessSetupConfirmRequest(recovery.proofToken, target2, expectedRevision = 2L),
             )
         recResult.purpose shouldBe BusinessSetupService.PURPOSE_RECOVERY
+        recResult.identityLinkId shouldBe null
         recResult.resultingRevision shouldBe 3L
-        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(2)
+        grantRepo.listActiveBusinessAdminAssignments().shouldHaveSize(1)
     }
 
     @Test

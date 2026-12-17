@@ -31,6 +31,13 @@ open class BusinessSetupService(
     open fun issueRecoveryProof(request: BusinessSetupIssueRequest): BusinessSetupIssueResult {
         validateIssueRequest(request, requireReviewer = true)
         val installation = requireEnabledInstallation()
+        val activeAdmins = grantRepo.listActiveBusinessAdminAssignments()
+        if (!installation.setupCompleted || activeAdmins.isNotEmpty()) {
+            throw BusinessSetupException(
+                "recovery_not_eligible",
+                "Recovery requires completed setup and zero usable administrators.",
+            )
+        }
         return persistSetupProof(request, PURPOSE_RECOVERY, installation)
     }
 
@@ -46,7 +53,12 @@ open class BusinessSetupService(
         verifyProofUsable(proof, digest, request, installation, now)
 
         val principal = ensureHumanPrincipal(request.targetPrincipalId)
-        val link = ensureActiveIdentityLink(principal.id, request.issuer.trim(), request.subject.trim())
+        val link =
+            if (!request.issuer.isNullOrBlank() && !request.subject.isNullOrBlank()) {
+                ensureActiveIdentityLink(principal.id, request.issuer.trim(), request.subject.trim())
+            } else {
+                null
+            }
         val assignment = ensureBusinessAdminAssignment(principal.id, proof.purpose, now)
 
         val consumed = installationRepo.consumeSetupProof(proof.id)
@@ -61,7 +73,7 @@ open class BusinessSetupService(
             outcome = "ALLOWED",
             reasonCode = proof.reasonCode,
             subjectPrincipalId = principal.id,
-            operatorId = request.operatorId.trim(),
+            operatorId = request.operatorId?.trim()?.takeIf { it.isNotEmpty() } ?: proof.operatorId,
             reviewerId = proof.reviewerId,
             beforeRevision = installation.authorizationRevision,
             afterRevision = updated.authorizationRevision,
@@ -71,7 +83,7 @@ open class BusinessSetupService(
         return BusinessSetupConfirmResult(
             purpose = proof.purpose,
             principalId = principal.id,
-            identityLinkId = link.id,
+            identityLinkId = link?.id,
             assignmentId = assignment.id,
             resultingRevision = updated.authorizationRevision,
             correlationId = request.correlationId,
@@ -91,6 +103,7 @@ open class BusinessSetupService(
         purpose: String,
         installation: BusinessInstallationRow,
     ): BusinessSetupIssueResult {
+        verifyIssueTargetAndRevision(request, installation)
         val now = installationRepo.currentDbTime()
         val expiresAt = now.plus(Duration.ofMinutes(BusinessSeedConstants.PROOF_TTL_MINUTES))
         val token = BusinessDigestSupport.generateProofToken()
@@ -163,14 +176,26 @@ open class BusinessSetupService(
         }
     }
 
+    private fun verifyIssueTargetAndRevision(
+        request: BusinessSetupIssueRequest,
+        installation: BusinessInstallationRow,
+    ) {
+        if (request.expectedRevision != null && request.expectedRevision != installation.authorizationRevision) {
+            throw BusinessSetupException("revision_mismatch", "Expected revision does not match current installation revision.")
+        }
+        val existing = identityRepo.findPrincipal(request.targetPrincipalId)
+        if (existing != null && (existing.kind != "human" || existing.status != "ACTIVE")) {
+            throw BusinessSetupException("principal_ineligible", "Target principal must be absent or an active human.")
+        }
+    }
+
     private fun validateConfirmInput(request: BusinessSetupConfirmRequest) {
-        val blank =
-            request.proofToken.isBlank() ||
-                request.issuer.isBlank() ||
-                request.subject.isBlank() ||
-                request.operatorId.isBlank()
-        if (blank || request.operatorId.trim() == request.targetPrincipalId.toString()) {
-            throw BusinessSetupException("invalid_input", "proofToken, issuer, subject, and distinct operatorId are required.")
+        val issuerSet = !request.issuer.isNullOrBlank()
+        val subjectSet = !request.subject.isNullOrBlank()
+        val badOptional = (issuerSet != subjectSet) || (request.expectedRevision != null && request.expectedRevision < 1L)
+        val badOperator = request.operatorId != null && request.operatorId.trim() == request.targetPrincipalId.toString()
+        if (request.proofToken.isBlank() || badOptional || badOperator) {
+            throw BusinessSetupException("invalid_input", "proofToken must be non-blank and optional fields valid.")
         }
     }
 
@@ -191,8 +216,8 @@ open class BusinessSetupService(
                     "proof_binding_mismatch" to "Setup proof binding does not match target, revision, or epoch."
                 }
 
-                isBootstrapAlreadyComplete(proof, installation) -> {
-                    "already_bootstrapped" to "Bootstrap proof cannot complete after an administrator exists."
+                !matchesAdminPredicate(proof, installation) -> {
+                    "admin_predicate_failed" to "Administrator predicate no longer permits ${proof.purpose} confirmation."
                 }
 
                 else -> {
@@ -221,15 +246,21 @@ open class BusinessSetupService(
     ): Boolean =
         proof.targetPrincipalId == request.targetPrincipalId &&
             proof.expectedRevision == installation.authorizationRevision &&
+            (request.expectedRevision == null || request.expectedRevision == installation.authorizationRevision) &&
             proof.restoreEpoch == installation.restoreEpoch &&
             (request.evidenceRef == null || proof.evidenceRef == request.evidenceRef.trim())
 
-    private fun isBootstrapAlreadyComplete(
+    private fun matchesAdminPredicate(
         proof: BusinessSetupProofRow,
         installation: BusinessInstallationRow,
-    ): Boolean =
-        proof.purpose == PURPOSE_BOOTSTRAP &&
-            (installation.setupCompleted || grantRepo.listActiveBusinessAdminAssignments().isNotEmpty())
+    ): Boolean {
+        val activeAdmins = grantRepo.listActiveBusinessAdminAssignments()
+        return when (proof.purpose) {
+            PURPOSE_BOOTSTRAP -> !installation.setupCompleted && activeAdmins.isEmpty()
+            PURPOSE_RECOVERY -> installation.setupCompleted && activeAdmins.isEmpty()
+            else -> false
+        }
+    }
 
     private fun ensureHumanPrincipal(targetPrincipalId: UUID): BusinessPrincipalRow {
         val locked = identityRepo.lockPrincipalsForUpdate(listOf(targetPrincipalId)).singleOrNull()

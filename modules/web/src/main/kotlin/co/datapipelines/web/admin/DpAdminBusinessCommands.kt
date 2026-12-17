@@ -40,6 +40,7 @@ internal object DpAdminBusinessCommands {
             val operatorId: String,
             val evidenceRef: String,
             val reasonCode: String,
+            val expectedRevision: Long,
         ) : BusinessCommand
 
         data class Recover(
@@ -48,14 +49,12 @@ internal object DpAdminBusinessCommands {
             val reviewerId: String,
             val evidenceRef: String,
             val reasonCode: String,
+            val expectedRevision: Long,
         ) : BusinessCommand
 
         data class Confirm(
             val targetPrincipalId: UUID,
-            val issuer: String,
-            val subject: String,
-            val operatorId: String,
-            val evidenceRef: String?,
+            val expectedRevision: Long,
         ) : BusinessCommand
     }
 
@@ -109,14 +108,15 @@ internal object DpAdminBusinessCommands {
 
     fun printUsageLines(err: PrintStream) {
         err.println(
-            "  dp-admin business-bootstrap --target <uuid> --operator <id> --evidence <ref> --reason <code>",
+            "  dp-admin business-bootstrap --target <uuid> --operator <id> --evidence <ref> " +
+                "--reason <code> --revision <positive-int>",
         )
         err.println(
-            "  dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> --reason <code>",
+            "  dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> " +
+                "--reason <code> --revision <positive-int>",
         )
         err.println(
-            "  dp-admin business-confirm --target <uuid> --issuer <uri> --subject <sub-id> " +
-                "--operator <id> [--evidence <ref>]  (proof on stdin)",
+            "  dp-admin business-confirm --target <uuid> --revision <positive-int>  (proof on stdin)",
         )
     }
 
@@ -154,6 +154,7 @@ internal object DpAdminBusinessCommands {
                             reviewerId = null,
                             evidenceRef = cmd.evidenceRef,
                             reasonCode = cmd.reasonCode,
+                            expectedRevision = cmd.expectedRevision,
                         ),
                     )
                 },
@@ -181,6 +182,7 @@ internal object DpAdminBusinessCommands {
                             reviewerId = cmd.reviewerId,
                             evidenceRef = cmd.evidenceRef,
                             reasonCode = cmd.reasonCode,
+                            expectedRevision = cmd.expectedRevision,
                         ),
                     )
                 },
@@ -211,19 +213,16 @@ internal object DpAdminBusinessCommands {
                         BusinessSetupConfirmRequest(
                             proofToken = token,
                             targetPrincipalId = cmd.targetPrincipalId,
-                            issuer = cmd.issuer,
-                            subject = cmd.subject,
-                            operatorId = cmd.operatorId,
-                            evidenceRef = cmd.evidenceRef,
+                            expectedRevision = cmd.expectedRevision,
                         ),
                     )
                 },
             )
-        err.println("dp-admin: confirmed Business ${result.purpose} for principal=${result.principalId}")
-        val summary =
-            "purpose=${result.purpose} principal=${result.principalId} " +
-                "identity_link=${result.identityLinkId} assignment=${result.assignmentId} revision=${result.resultingRevision}"
-        return BusinessOutcome(EXIT_OK, summary)
+        err.println(
+            "dp-admin: confirmed Business ${result.purpose} for principal=${result.principalId} " +
+                "assignment=${result.assignmentId} revision=${result.resultingRevision}",
+        )
+        return BusinessOutcome(EXIT_OK, "OK")
     }
 
     private fun readProofFromStdin(stdin: InputStream): String? {
@@ -247,38 +246,43 @@ internal object DpAdminBusinessCommands {
     }
 
     private fun parseBootstrap(flags: Map<String, String>): BusinessCommand.Bootstrap? {
-        val allowed = setOf("--target", "--operator", "--evidence", "--reason")
+        val allowed = setOf("--target", "--operator", "--evidence", "--reason", "--revision")
         if (flags.keys != allowed) return null
         val target = parseUuid(flags.getValue("--target")) ?: return null
-        return BusinessCommand.Bootstrap(target, flags.getValue("--operator"), flags.getValue("--evidence"), flags.getValue("--reason"))
+        val revision = parsePositiveLong(flags.getValue("--revision")) ?: return null
+        return BusinessCommand.Bootstrap(
+            targetPrincipalId = target,
+            operatorId = flags.getValue("--operator"),
+            evidenceRef = flags.getValue("--evidence"),
+            reasonCode = flags.getValue("--reason"),
+            expectedRevision = revision,
+        )
     }
 
     private fun parseRecover(flags: Map<String, String>): BusinessCommand.Recover? {
-        val allowed = setOf("--target", "--operator", "--reviewer", "--evidence", "--reason")
+        val allowed = setOf("--target", "--operator", "--reviewer", "--evidence", "--reason", "--revision")
         if (flags.keys != allowed) return null
         val target = parseUuid(flags.getValue("--target")) ?: return null
+        val revision = parsePositiveLong(flags.getValue("--revision")) ?: return null
         return BusinessCommand.Recover(
             targetPrincipalId = target,
             operatorId = flags.getValue("--operator"),
             reviewerId = flags.getValue("--reviewer"),
             evidenceRef = flags.getValue("--evidence"),
             reasonCode = flags.getValue("--reason"),
+            expectedRevision = revision,
         )
     }
 
     private fun parseConfirm(flags: Map<String, String>): BusinessCommand.Confirm? {
-        val required = setOf("--target", "--issuer", "--subject", "--operator")
-        val optional = setOf("--evidence")
-        if (!flags.keys.containsAll(required) || !flags.keys.all { it in required || it in optional }) return null
+        val allowed = setOf("--target", "--revision")
+        if (flags.keys != allowed) return null
         val target = parseUuid(flags.getValue("--target")) ?: return null
-        return BusinessCommand.Confirm(
-            targetPrincipalId = target,
-            issuer = flags.getValue("--issuer"),
-            subject = flags.getValue("--subject"),
-            operatorId = flags.getValue("--operator"),
-            evidenceRef = flags["--evidence"],
-        )
+        val revision = parsePositiveLong(flags.getValue("--revision")) ?: return null
+        return BusinessCommand.Confirm(targetPrincipalId = target, expectedRevision = revision)
     }
 
     private fun parseUuid(raw: String): UUID? = runCatching { UUID.fromString(raw) }.getOrNull()
+
+    private fun parsePositiveLong(raw: String): Long? = raw.toLongOrNull()?.takeIf { it >= 1L }
 }

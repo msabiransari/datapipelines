@@ -262,6 +262,7 @@ data class BusinessSetupIssueRequest(
     val reviewerId: String? = null,
     val evidenceRef: String,
     val reasonCode: String,
+    val expectedRevision: Long? = null,
     val correlationId: UUID = UUID.randomUUID(),
 )
 
@@ -285,21 +286,22 @@ data class BusinessSetupIssueResult(
 data class BusinessSetupConfirmRequest(
     val proofToken: String,
     val targetPrincipalId: UUID,
-    val issuer: String,
-    val subject: String,
-    val operatorId: String,
+    val issuer: String? = null,
+    val subject: String? = null,
+    val operatorId: String? = null,
     val evidenceRef: String? = null,
+    val expectedRevision: Long? = null,
     val correlationId: UUID = UUID.randomUUID(),
 ) {
     override fun toString(): String =
         "BusinessSetupConfirmRequest(proofToken=<redacted>, targetPrincipalId=$targetPrincipalId, " +
-            "issuer=$issuer, operatorId=$operatorId, correlationId=$correlationId)"
+            "expectedRevision=$expectedRevision, operatorId=$operatorId, correlationId=$correlationId)"
 }
 
 data class BusinessSetupConfirmResult(
     val purpose: String,
     val principalId: UUID,
-    val identityLinkId: UUID,
+    val identityLinkId: UUID?,
     val assignmentId: UUID,
     val resultingRevision: Long,
     val correlationId: UUID,
