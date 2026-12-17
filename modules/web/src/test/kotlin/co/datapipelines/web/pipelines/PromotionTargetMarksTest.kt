@@ -255,8 +255,7 @@ class PromotionTargetMarksTest {
     // ---- D4: envelope v1 without its families ----
 
     @Test
-    fun `case 9a - D4 envelope v1 with families removed`() =
-        assertAllUnknown(OK to envelope(document().apply { remove("families") }))
+    fun `case 9a - D4 envelope v1 with families removed`() = assertAllUnknown(OK to envelope(document().apply { remove("families") }))
 
     @Test
     fun `case 9b - D4 envelope v1 with pipeline family removed`() {
@@ -326,7 +325,8 @@ class PromotionTargetMarksTest {
 
     @Test
     fun `case 13b - R-c one pipeline id in two rows with different versions - highest version wins`() {
-        respond = { _, _ -> OK to envelope(document(pipelines = listOf(pipelineRow(newest = OWN), pipelineRow(newest = OWN + 1), otherRow()))) }
+        respond =
+            { _, _ -> OK to envelope(document(pipelines = listOf(pipelineRow(newest = OWN), pipelineRow(newest = OWN + 1), otherRow()))) }
         val marks = authorMarks()
         marks.markOf(PIPELINE) shouldBe TargetMark(TargetState.AHEAD, OWN + 1)
         marks.markOf(OTHER_PIPELINE) shouldBe TargetMark(TargetState.SAME, OWN)

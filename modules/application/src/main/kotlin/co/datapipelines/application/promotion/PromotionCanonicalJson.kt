@@ -220,7 +220,7 @@ object PromotionCanonicalJson {
                 }
 
                 ch.code < CONTROL_LIMIT -> {
-                    out.writeAscii(String.format("\\u%04x", ch.code))
+                    out.writeAscii(String.format(java.util.Locale.ROOT, "\\u%04x", ch.code))
                     i++
                 }
 

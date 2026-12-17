@@ -1,6 +1,7 @@
 package co.datapipelines.application.promotion
 
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.LayeredPromotionPinView
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OverlayPinEntry
 import co.datapipelines.dependencies.OwnerScope
@@ -9,7 +10,6 @@ import co.datapipelines.dependencies.PromotionPinView
 import co.datapipelines.dependencies.ReleaseVisibility
 import co.datapipelines.dependencies.ResolvedPinRelease
 import co.datapipelines.dependencies.ScopedObjectKey
-import co.datapipelines.dependencies.LayeredPromotionPinView
 
 /**
  * Promotion-only [PromotionPinView] over the ordinary eligible `RELEASED` storage ports of [registry] (#1291 D1).

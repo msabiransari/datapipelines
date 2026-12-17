@@ -108,7 +108,7 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(1)
-    fun `created GET - 200, both added staged, no key counts, rows in staging table, and WARM registry refuses new route with opaque 404`() {
+    fun `created GET - 200, added staged, no key counts, and WARM registry refuses new route with opaque 404`() {
         val older = "/rcv/v1/older"
         val route = "/rcv/v1/orders/east"
         // The registry is made WARM first: an older eligible route is seeded, a key is bound at the folder,
@@ -239,7 +239,7 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(4)
-    fun `an existing route - disabled with bindings, and an active route serving 1 - receives changed-pin 2 in staging, keeps switch, bindings, pointer and prior service`() {
+    fun `existing route receives changed-pin v2 in staging while keeping switch, bindings, pointer and prior service`() {
         val route = "/rcve/v1/existing"
         seedEligibleRoute(route, "GET", 1, enabled = false)
         val (first, _) = mintKey("rcve-one")
@@ -929,14 +929,15 @@ class PromotionApiStepReceiveIntegrationTest {
                 val obj = raw.deepCopy()
                 val rawPins = obj.remove("pins")
                 val wirePins =
-                    rawPins?.map { p ->
-                        PromotionEnvelopeV1Helper.buildPin(
-                            p["family"].asText(),
-                            listOf(p["id"].asText()),
-                            p["version"].asInt(),
-                            p["body_hash"].asText(),
-                        )
-                    }.orEmpty()
+                    rawPins
+                        ?.map { p ->
+                            PromotionEnvelopeV1Helper.buildPin(
+                                p["family"].asText(),
+                                listOf(p["id"].asText()),
+                                p["version"].asInt(),
+                                p["body_hash"].asText(),
+                            )
+                        }.orEmpty()
                 PromotionEnvelopeV1Helper.buildEntry(
                     identity = listOf(obj["id"].asText()),
                     version = obj["version"].asInt(),
@@ -1340,8 +1341,7 @@ class PromotionApiStepReceiveIntegrationTest {
         return response.statusCode() to mapper.readTree(response.body())
     }
 
-    private fun outcomes(row: JsonNode): List<Pair<Int, String>> =
-        row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
+    private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
 
     private fun visibilities(row: JsonNode): List<Pair<Int, String>> =
         row["outcomes"].map { it["version"].asInt() to it["visibility"].asText() }
@@ -1416,23 +1416,6 @@ class PromotionApiStepReceiveIntegrationTest {
             .contentType(ContentType.JSON)
             .asSession(adminSession())
             .body("""{"api_key_id": "$keyId", "path_prefix": "$path"}""")
-            .`when`()
-            .post("/api/v1/endpoints/bindings")
-            .then()
-            .statusCode(201)
-    }
-
-    /** The administrator's grant of [method] on the exact route [path]. */
-    private fun grant(
-        keyId: String,
-        path: String,
-        method: String,
-    ) {
-        given()
-            .port(port)
-            .contentType(ContentType.JSON)
-            .asSession(adminSession())
-            .body("""{"api_key_id": "$keyId", "path_prefix": "$path", "method": "$method"}""")
             .`when`()
             .post("/api/v1/endpoints/bindings")
             .then()

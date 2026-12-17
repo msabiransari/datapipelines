@@ -927,7 +927,11 @@ class VisualizationTransferE2eTest {
         val objects = applied.path("data").path("objects")
         withClue("the step's answer: $applied") {
             objects.size() shouldBe 1
-            objects.path(0).path("identity").path(0).asText() shouldBe id
+            objects
+                .path(0)
+                .path("identity")
+                .path(0)
+                .asText() shouldBe id
             objects.path(0).path("object_created").asBoolean() shouldBe true
             objects.path(0).path("outcomes").map { it.path("result").asText() } shouldBe listOf("added")
         }

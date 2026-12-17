@@ -22,64 +22,69 @@ class PromotionWireVersionsTest {
 
     @Test
     fun `envelope v1 inventory round-trips all registered families, visibility and capabilities`() {
-        val inventory =
-            PromotionWire.Inventory(
-                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
-                deployment = "uat",
-                authoringEnabled = false,
-                businessEnabled = false,
-                workspace = "acme",
-                datasources = listOf("warehouse"),
-                lakeTableStates = true,
-                families =
-                    linkedMapOf(
-                        "pipeline" to
-                            PromotionWire.FamilyInventory(
-                                transferClassification = "portable",
-                                formatVersions = listOf(1),
-                                storedReleases =
-                                    listOf(
-                                        PromotionWire.StoredRelease(
-                                            identity = listOf("11111111-1111-4111-8111-111111111111"),
-                                            name = "acme/orders",
-                                            version = 3,
-                                            bodyHash = HASH,
-                                            formatVersion = 1,
-                                            visibility = PromotionWire.VISIBILITY_ELIGIBLE,
-                                            currentVersion = 2,
-                                            pointerState = PromotionWire.POINTER_RELEASED,
-                                        ),
-                                    ),
-                            ),
-                        "api_endpoint" to
-                            PromotionWire.FamilyInventory(
-                                transferClassification = "portable",
-                                formatVersions = listOf(1),
-                                capabilities = mapOf("methods" to listOf("POST", "PUT", "DELETE"), "exact_pin" to true),
-                                storedReleases =
-                                    listOf(
-                                        PromotionWire.StoredRelease(
-                                            identity = listOf("/acme/v1/orders", "GET"),
-                                            name = "/acme/v1/orders",
-                                            version = 1,
-                                            bodyHash = HASH,
-                                            formatVersion = 1,
-                                            visibility = PromotionWire.VISIBILITY_STAGED,
-                                            currentVersion = null,
-                                            pointerState = PromotionWire.POINTER_NONE,
-                                        ),
-                                    ),
-                            ),
-                    ),
-            )
-
+        val inventory = sampleEnvelopeV1Inventory()
         val bytes = mapper.writeValueAsBytes(inventory)
         val decoded = mapper.readValue(bytes, PromotionWire.Inventory::class.java)
 
         decoded shouldBe inventory
         decoded.canAnswerLakeTableStates() shouldBe true
-        decoded.families.getValue("api_endpoint").storedReleases.single().visibility shouldBe PromotionWire.VISIBILITY_STAGED
+        decoded.families
+            .getValue("api_endpoint")
+            .storedReleases
+            .single()
+            .visibility shouldBe PromotionWire.VISIBILITY_STAGED
     }
+
+    private fun sampleEnvelopeV1Inventory(): PromotionWire.Inventory =
+        PromotionWire.Inventory(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            deployment = "uat",
+            authoringEnabled = false,
+            businessEnabled = false,
+            workspace = "acme",
+            datasources = listOf("warehouse"),
+            lakeTableStates = true,
+            families =
+                linkedMapOf(
+                    "pipeline" to
+                        PromotionWire.FamilyInventory(
+                            transferClassification = "portable",
+                            formatVersions = listOf(1),
+                            storedReleases =
+                                listOf(
+                                    PromotionWire.StoredRelease(
+                                        identity = listOf("11111111-1111-4111-8111-111111111111"),
+                                        name = "acme/orders",
+                                        version = 3,
+                                        bodyHash = HASH,
+                                        formatVersion = 1,
+                                        visibility = PromotionWire.VISIBILITY_ELIGIBLE,
+                                        currentVersion = 2,
+                                        pointerState = PromotionWire.POINTER_RELEASED,
+                                    ),
+                                ),
+                        ),
+                    "api_endpoint" to
+                        PromotionWire.FamilyInventory(
+                            transferClassification = "portable",
+                            formatVersions = listOf(1),
+                            capabilities = mapOf("methods" to listOf("POST", "PUT", "DELETE"), "exact_pin" to true),
+                            storedReleases =
+                                listOf(
+                                    PromotionWire.StoredRelease(
+                                        identity = listOf("/acme/v1/orders", "GET"),
+                                        name = "/acme/v1/orders",
+                                        version = 1,
+                                        bodyHash = HASH,
+                                        formatVersion = 1,
+                                        visibility = PromotionWire.VISIBILITY_STAGED,
+                                        currentVersion = null,
+                                        pointerState = PromotionWire.POINTER_NONE,
+                                    ),
+                                ),
+                        ),
+                ),
+        )
 
     @Test
     fun `legacy inventory with promotion_steps is rejected by strict decode and scalar coercions fail`() {
@@ -88,7 +93,9 @@ class PromotionWireVersionsTest {
             mapper.readValue(legacyJson, PromotionWire.Inventory::class.java)
         }
 
-        val badBool = """{"envelope_version":1,"deployment":"uat","authoring_enabled":false,"workspace":"acme","lake_table_states":"true"}"""
+        val badBool =
+            """{"envelope_version":1,"deployment":"uat","authoring_enabled":false,""" +
+                """"workspace":"acme","lake_table_states":"true"}"""
         val badVer = """{"envelope_version":"1","deployment":"uat","authoring_enabled":false,"workspace":"acme"}"""
         listOf(badBool, badVer).forEach { doc ->
             shouldThrow<com.fasterxml.jackson.databind.exc.MismatchedInputException> {

@@ -41,10 +41,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * #1291 Gate 3 — The single promotion transfer browser suite.
@@ -518,10 +518,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
     @Test
     fun `real two-context pair with fault relay covers all families, dropped reply, reload, and resume`() {
-        // Gate 2/3 proof: rank-7 extension SPI is discoverable on browser-tests test classpath via ServiceLoader.
         val spiClass = Class.forName("co.datapipelines.dependencies.PromotableExtensionTestSpi")
-        val spis = ServiceLoader.load(spiClass).toList()
-        spis.size shouldBe 1
+        ServiceLoader.load(spiClass).toList().size shouldBe 1
 
         val pgDev = PostgreSQLContainer("postgres:16-alpine")
         val pgUat = PostgreSQLContainer("postgres:16-alpine")
@@ -539,7 +537,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
             val secret = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
             val serverKey = "dp-browser-pair-${UUID.randomUUID()}"
-
             uatCtx =
                 bootStandaloneApp(
                     pg = pgUat,
@@ -551,7 +548,6 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 )
             val uatPort = Integer.parseInt(checkNotNull(uatCtx.environment.getProperty("local.server.port")))
             relay = FaultHttpRelay("http://127.0.0.1:$uatPort")
-
             devCtx =
                 bootStandaloneApp(
                     pg = pgDev,
@@ -566,154 +562,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                             "--datapipelines.deployment.promotion.inventory-cache-ttl-seconds=0",
                         ),
                 )
-            val devPort = Integer.parseInt(checkNotNull(devCtx.environment.getProperty("local.server.port")))
-            val devBaseUrl = "http://127.0.0.1:$devPort"
-
-            val email = "pair-admin@datapipelines.test"
-            val password = "PairAdmin!${UUID.randomUUID().toString().take(8)}"
-            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-            val rng = SecureRandom()
-            val totpSecret = (1..32).map { alphabet[rng.nextInt(alphabet.length)] }.joinToString("")
-            val adminId = seedStandaloneAdmin(pgDev, email, password, secret, totpSecret)
-            seedStandaloneAdmin(pgUat, email, password, secret, totpSecret)
-
-            val pairPage = newSession().page
-            loginAt(pairPage, devBaseUrl, email, password, totpSecret)
-            val devAuth = sessionAuthFor(pairPage)
-
-            val ds = "pair_ds"
-            val dsBody =
-                """{"name": "$ds", "display_name": "Pair H2", "dialect": "H2",
-                    "jdbc_url": "jdbc:h2:mem:pair_h2;DB_CLOSE_DELAY=-1", "username": "sa", "password": "sa"}"""
-            postForBodyAt(devBaseUrl, devAuth, "/api/v1/datasources", dsBody, expected = 201)
-            val uatPage = newSession().page
-            loginAt(uatPage, "http://127.0.0.1:$uatPort", email, password, totpSecret)
-            postForBodyAt("http://127.0.0.1:$uatPort", sessionAuthFor(uatPage), "/api/v1/datasources", dsBody, expected = 201)
-
-            // Create and release all 6 built-in families on dev.
-            val tpl = "pair/query.sql"
-            val tplRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/templates",
-                    """{"id": "$tpl", "dialect": "H2", "display_name": "Pair query", "description": "pair",
-                        "body": "SELECT 'EMEA' AS \"value\", 'EMEA' AS display_value, TRUE AS is_default ORDER BY 1"}""",
-                    expected = 201,
-                )
-            postAt(devBaseUrl, devAuth, "/api/v1/templates/release", """{"name": "$tpl"}""", mapOf("If-Match" to dataHash(tplRes)), 200)
-
-            val setRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/parameter-sets",
-                    """{"name": "pair/set", "display_name": "Pair set", "description": "pair",
-                        "parameters": [{"name": "region", "label": "Region", "type": "STRING", "kind": "SELECT",
-                        "cardinality": "SINGLE", "required": true,
-                        "source": {"datasource": "$ds", "template": {"id": "$tpl", "version": 1}}}]}""",
-                    expected = 201,
-                )
-            postAt(devBaseUrl, devAuth, "/api/v1/parameter-sets/${dataId(setRes)}/release", "", mapOf("If-Match" to dataHash(setRes)), 200)
-
-            val pipeRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/pipelines",
-                    """{"schema_version": 1, "name": "pair/pipe", "display_name": "Pair pipe", "description": "pair",
-                        "nodes": [{"id": "read", "description": "read", "type": "DQL", "source": "$ds",
-                        "template": {"id": "$tpl", "version": 1}, "output": {"target": "caller"}, "depends_on": []}]}""",
-                    expected = 201,
-                )
-            postAt(devBaseUrl, devAuth, "/api/v1/pipelines/${dataId(pipeRes)}/release", "", mapOf("If-Match" to dataHash(pipeRes)), 200)
-
-            val vizRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/visualizations",
-                    """{"name": "pair/viz", "display_name": "Pair viz", "description": "pair",
-                        "renderer": {"kind": "table", "version": "1"},
-                        "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false}]}},
-                        "config": {"columns": [{"label": "Month", "values": []}]},
-                        "bindings": {"columns[0].values": "month"},
-                        "presentation": {"title": "Pair", "tokens": {"series": "categorical"}},
-                        "tests": {"cases": [{"name": "one", "fixtures": {"revenue": [{"month": "2026-01-01"}]},
-                        "assertions": [{"kind": "rendered"}]}]}}""",
-                    expected = 201,
-                )
-            stampReleasedOn(pgDev, adminId, "visualizations", "visualization_versions", "visualization_id", dataId(vizRes))
-
-            val dashRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/dashboards",
-                    """{"name": "pair/dash", "display_name": "Pair dash", "description": "pair",
-                        "parameter_set": {"name": "pair/set", "version": 1},
-                        "sources": [{"name": "src0", "pipeline": {"name": "pair/pipe", "version": 1}, "parameters": {}}],
-                        "visualizations": [{"name": "chart_a", "type": "visualization",
-                        "visualization": {"name": "pair/viz", "version": 1},
-                        "inputs": {"revenue": {"source": "src0"}}, "timeout_seconds": 120}],
-                        "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets",
-                        "targets": ["chart_a"], "initial": true}],
-                        "action_controls": [{"name": "refresh_button", "type": "action_control",
-                        "action": "refresh_overview", "label": "Apply"}],
-                        "layout": {"grid": [{"name": "chart_a", "x": 0, "y": 0, "w": 6, "h": 4},
-                        {"name": "refresh_button", "x": 6, "y": 0, "w": 2, "h": 1}], "columns": 12},
-                        "timeouts": {"refresh_seconds": 300}}""",
-                    expected = 201,
-                )
-            stampReleasedOn(pgDev, adminId, "dashboards", "dashboard_versions", "dashboard_id", dataId(dashRes))
-
-            val apiRes =
-                postForBodyAt(
-                    devBaseUrl,
-                    devAuth,
-                    "/api/v1/endpoints",
-                    """{"path": "/pair/v1/orders", "method": "GET", "pipeline": "pair/pipe", "pipeline_version": 1}""",
-                    expected = 201,
-                )
-            val apiId = dataId(apiRes)
-            val apiVer = getBodyAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/versions/1")
-            postAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/release", "", mapOf("If-Match" to dataHash(apiVer)), 200)
-
-            // Arm the real HTTP fault relay to drop the reply of the FINAL (6th) push AFTER uat commits it!
-            relay.dropReplyOnPush.set(6)
-
-            pairPage.navigate("$devBaseUrl/promotion")
-            pairPage.waitForSelector("form[data-promotion-form] button[data-verb=promote]")
-            // All 6 families are checked by default on the real CSRF form; submit!
-            pairPage.locator("form[data-promotion-form] button[data-verb=promote]").click()
-            pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
-
-            // Verify dropped final reply renders `unknown` in browser while uat really committed all 6 steps.
-            assertSoftly {
-                pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "unknown"
-                pairPage.locator("[data-promotion-step=applied]").count() shouldBe 5
-                pairPage.locator("[data-promotion-step=stopped]").getAttribute("data-kind") shouldBe "unknown"
-                scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
-                scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
-                scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_staged_version WHERE family = 'api_endpoint'").toInt() shouldBe 1
-            }
-
-            // Clear the fault, reload `/promotion`: ZERO promotable rows remain, yet durable `[data-promotion-incomplete]` is rendered!
-            relay.dropReplyOnPush.set(0)
-            pairPage.navigate("$devBaseUrl/promotion")
-            pairPage.waitForSelector("[data-promotion-incomplete]")
-            pairPage.locator("form[data-promotion-form]").count() shouldBe 0
-            pairPage.locator("[data-promotion-resume]").click()
-            pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
-
-            // Resume recovers the original committed receipt with zero duplicate writes and zero duplicate audits!
-            assertSoftly {
-                pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
-                pairPage.locator("[data-promotion-step=applied]").count() shouldBe 6
-                pairPage.locator("[data-promotion-incomplete]").count() shouldBe 0
-                scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
-                scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
-            }
+            val devBaseUrl = "http://127.0.0.1:${checkNotNull(devCtx.environment.getProperty("local.server.port"))}"
+            runTwoContextPairFlow(pgDev, pgUat, devBaseUrl, "http://127.0.0.1:$uatPort", secret, relay)
         } finally {
             devCtx?.close()
             uatCtx?.close()
@@ -722,6 +572,179 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             runCatching { pgUat.stop() }
             runCatching { redisDev.stop() }
             runCatching { redisUat.stop() }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun runTwoContextPairFlow(
+        pgDev: PostgreSQLContainer<*>,
+        pgUat: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        uatBaseUrl: String,
+        secret: String,
+        relay: FaultHttpRelay,
+    ) {
+        val email = "pair-admin@datapipelines.test"
+        val password = "PairAdmin!${UUID.randomUUID().toString().take(8)}"
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        val rng = SecureRandom()
+        val totpSecret = (1..32).map { alphabet[rng.nextInt(alphabet.length)] }.joinToString("")
+        val adminId = seedStandaloneAdmin(pgDev, email, password, secret, totpSecret)
+        seedStandaloneAdmin(pgUat, email, password, secret, totpSecret)
+
+        val pairPage = newSession().page
+        loginAt(pairPage, devBaseUrl, email, password, totpSecret)
+        val devAuth = sessionAuthFor(pairPage)
+
+        val ds = "pair_ds"
+        val dsBody =
+            """{"name": "$ds", "display_name": "Pair H2", "dialect": "H2",
+                "jdbc_url": "jdbc:h2:mem:pair_h2;DB_CLOSE_DELAY=-1", "username": "sa", "password": "sa"}"""
+        postForBodyAt(devBaseUrl, devAuth, "/api/v1/datasources", dsBody, expected = 201)
+        val uatPage = newSession().page
+        loginAt(uatPage, uatBaseUrl, email, password, totpSecret)
+        postForBodyAt(uatBaseUrl, sessionAuthFor(uatPage), "/api/v1/datasources", dsBody, expected = 201)
+
+        seedCorePairFamilies(devBaseUrl, devAuth, ds)
+        seedUiAndApiPairFamilies(pgDev, devBaseUrl, devAuth, adminId)
+        assertPairDroppedReplyAndResume(pairPage, pgUat, devBaseUrl, relay)
+    }
+
+    private fun seedCorePairFamilies(
+        devBaseUrl: String,
+        devAuth: RestAuth,
+        ds: String,
+    ) {
+        val tpl = "pair/query.sql"
+        val tplRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/templates",
+                """{"id": "$tpl", "dialect": "H2", "display_name": "Pair query", "description": "pair",
+                    "body": "SELECT 'EMEA' AS \"value\", 'EMEA' AS display_value, TRUE AS is_default ORDER BY 1"}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/templates/release", """{"name": "$tpl"}""", mapOf("If-Match" to dataHash(tplRes)), 200)
+
+        val setRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/parameter-sets",
+                """{"name": "pair/set", "display_name": "Pair set", "description": "pair",
+                    "parameters": [{"name": "region", "label": "Region", "type": "STRING", "kind": "SELECT",
+                    "cardinality": "SINGLE", "required": true,
+                    "source": {"datasource": "$ds", "template": {"id": "$tpl", "version": 1}}}]}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/parameter-sets/${dataId(setRes)}/release", "", mapOf("If-Match" to dataHash(setRes)), 200)
+
+        val pipeRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/pipelines",
+                """{"schema_version": 1, "name": "pair/pipe", "display_name": "Pair pipe", "description": "pair",
+                    "nodes": [{"id": "read", "description": "read", "type": "DQL", "source": "$ds",
+                    "template": {"id": "$tpl", "version": 1}, "output": {"target": "caller"}, "depends_on": []}]}""",
+                expected = 201,
+            )
+        postAt(devBaseUrl, devAuth, "/api/v1/pipelines/${dataId(pipeRes)}/release", "", mapOf("If-Match" to dataHash(pipeRes)), 200)
+    }
+
+    private fun seedUiAndApiPairFamilies(
+        pgDev: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        devAuth: RestAuth,
+        adminId: String,
+    ) {
+        val vizRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/visualizations",
+                """{"name": "pair/viz", "display_name": "Pair viz", "description": "pair",
+                    "renderer": {"kind": "table", "version": "1"},
+                    "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false}]}},
+                    "config": {"columns": [{"label": "Month", "values": []}]},
+                    "bindings": {"columns[0].values": "month"},
+                    "presentation": {"title": "Pair", "tokens": {"series": "categorical"}},
+                    "tests": {"cases": [{"name": "one", "fixtures": {"revenue": [{"month": "2026-01-01"}]},
+                    "assertions": [{"kind": "rendered"}]}]}}""",
+                expected = 201,
+            )
+        stampReleasedOn(pgDev, adminId, "visualizations", "visualization_versions", "visualization_id", dataId(vizRes))
+
+        val dashRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/dashboards",
+                """{"name": "pair/dash", "display_name": "Pair dash", "description": "pair",
+                    "parameter_set": {"name": "pair/set", "version": 1},
+                    "sources": [{"name": "src0", "pipeline": {"name": "pair/pipe", "version": 1}, "parameters": {}}],
+                    "visualizations": [{"name": "chart_a", "type": "visualization",
+                    "visualization": {"name": "pair/viz", "version": 1},
+                    "inputs": {"revenue": {"source": "src0"}}, "timeout_seconds": 120}],
+                    "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets",
+                    "targets": ["chart_a"], "initial": true}],
+                    "action_controls": [{"name": "refresh_button", "type": "action_control",
+                    "action": "refresh_overview", "label": "Apply"}],
+                    "layout": {"grid": [{"name": "chart_a", "x": 0, "y": 0, "w": 6, "h": 4},
+                    {"name": "refresh_button", "x": 6, "y": 0, "w": 2, "h": 1}], "columns": 12},
+                    "timeouts": {"refresh_seconds": 300}}""",
+                expected = 201,
+            )
+        stampReleasedOn(pgDev, adminId, "dashboards", "dashboard_versions", "dashboard_id", dataId(dashRes))
+
+        val apiRes =
+            postForBodyAt(
+                devBaseUrl,
+                devAuth,
+                "/api/v1/endpoints",
+                """{"path": "/pair/v1/orders", "method": "GET", "pipeline": "pair/pipe", "pipeline_version": 1}""",
+                expected = 201,
+            )
+        val apiId = dataId(apiRes)
+        val apiVer = getBodyAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/versions/1")
+        postAt(devBaseUrl, devAuth, "/api/v1/endpoints/$apiId/release", "", mapOf("If-Match" to dataHash(apiVer)), 200)
+    }
+
+    private fun assertPairDroppedReplyAndResume(
+        pairPage: Page,
+        pgUat: PostgreSQLContainer<*>,
+        devBaseUrl: String,
+        relay: FaultHttpRelay,
+    ) {
+        relay.dropReplyOnPush.set(6)
+        pairPage.navigate("$devBaseUrl/promotion")
+        pairPage.waitForSelector("form[data-promotion-form] button[data-verb=promote]")
+        pairPage.locator("form[data-promotion-form] button[data-verb=promote]").click()
+        pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+
+        assertSoftly {
+            pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "unknown"
+            pairPage.locator("[data-promotion-step=applied]").count() shouldBe 5
+            pairPage.locator("[data-promotion-step=stopped]").getAttribute("data-kind") shouldBe "unknown"
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_staged_version WHERE family = 'api_endpoint'").toInt() shouldBe 1
+        }
+
+        relay.dropReplyOnPush.set(0)
+        pairPage.navigate("$devBaseUrl/promotion")
+        pairPage.waitForSelector("[data-promotion-incomplete]")
+        pairPage.locator("form[data-promotion-form]").count() shouldBe 0
+        pairPage.locator("[data-promotion-resume]").click()
+        pairPage.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
+
+        assertSoftly {
+            pairPage.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
+            pairPage.locator("[data-promotion-step=applied]").count() shouldBe 6
+            pairPage.locator("[data-promotion-incomplete]").count() shouldBe 0
+            scalarOn(pgUat, "SELECT COUNT(*) FROM promotion_receipt").toInt() shouldBe 6
+            scalarOn(pgUat, "SELECT COUNT(*) FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt() shouldBe 6
         }
     }
 
@@ -1434,104 +1457,127 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             val stepId = (root["step_id"] as Number).toInt()
             val planSha = root["plan_sha256"] as String
             val payloadSha = root["payload_sha256"] as String
-
-            if (root["reconcile_only"] == true) {
-                storedReceipts[opId to stepId]?.let { winning ->
-                    return """{"schema_version":1,"correlation_id":"stub","data":$winning}"""
-                }
-                val workspace = (root["workspace"] as? String) ?: "default"
-                val sourceEnv = (root["source_env"] as? String) ?: "browser"
-                return """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"reconcile_only":true,""" +
-                    """"workspace":${quoted(workspace)},"source_env":${quoted(sourceEnv)},""" +
-                    """"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
-                    """"payload_sha256":${quoted(payloadSha)},"result":"stopped"}}"""
-            }
-
+            if (root["reconcile_only"] == true) return answerReconcileOnly(root, opId, stepId, planSha, payloadSha)
             storedReceipts[opId to stepId]?.let { existing ->
                 return """{"schema_version":1,"correlation_id":"stub","data":$existing}"""
             }
-
             val family = root["family"] as String
             val formatVersion = (root["format_version"] as? Number)?.toInt() ?: 1
             val workspace = (root["workspace"] as? String) ?: "default"
-            val sourceEnv = (root["source_env"] as? String) ?: "browser"
-            val stageRequired = root["stage_required"] == true
-            val visibility = if (stageRequired || family == "api_endpoint") "staged" else "eligible"
-            val entries = root["entries"] as List<Map<String, Any?>>
+            val visibility = if (root["stage_required"] == true || family == "api_endpoint") "staged" else "eligible"
+            val byIdentity = groupEntriesByIdentity(root["entries"] as List<Map<String, Any?>>)
+            val counts = IntArray(3) // added, unchanged, staged
+            val objectsJson =
+                byIdentity.entries.joinToString(",", "[", "]") { (identity, own) ->
+                    recordStubObject(family, identity, own, visibility, counts)
+                }
+            val receiptData =
+                """{"envelope_version":1,"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
+                    """"family":${quoted(family)},"format_version":$formatVersion,"payload_sha256":${quoted(payloadSha)},""" +
+                    """"workspace":${quoted(workspace)},""" +
+                    """"counts":{"objects":${byIdentity.size},"added":${counts[0]},"unchanged":${counts[1]},"staged":${counts[2]}},""" +
+                    """"objects":$objectsJson,"lake_warnings":$lakeWarningsJson}"""
+            storedReceipts[opId to stepId] = receiptData
+            return """{"schema_version":1,"correlation_id":"stub","data":$receiptData}"""
+        }
 
+        private fun answerReconcileOnly(
+            root: Map<String, Any?>,
+            opId: String,
+            stepId: Int,
+            planSha: String,
+            payloadSha: String,
+        ): String {
+            storedReceipts[opId to stepId]?.let { winning ->
+                return """{"schema_version":1,"correlation_id":"stub","data":$winning}"""
+            }
+            val workspace = (root["workspace"] as? String) ?: "default"
+            val sourceEnv = (root["source_env"] as? String) ?: "browser"
+            return """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"reconcile_only":true,""" +
+                """"workspace":${quoted(workspace)},"source_env":${quoted(sourceEnv)},""" +
+                """"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
+                """"payload_sha256":${quoted(payloadSha)},"result":"stopped"}}"""
+        }
+
+        private fun groupEntriesByIdentity(entries: List<Map<String, Any?>>): Map<List<String>, List<Map<String, Any?>>> {
             val byIdentity = LinkedHashMap<List<String>, MutableList<Map<String, Any?>>>()
             entries.forEach { entry ->
                 val identity = (entry["identity"] as List<*>).map { it.toString() }
                 byIdentity.getOrPut(identity) { ArrayList() } += entry
             }
-
-            var added = 0
-            var unchanged = 0
-            var staged = 0
-            var eligible = 0
-
-            val objectsJson =
-                byIdentity.entries.joinToString(",", "[", "]") { (identity, own) ->
-                    val objectCreated: Boolean
-                    val servingVersion: Int?
-                    val outcomesJson: String
-                    if (family == "api_endpoint") {
-                        val path = identity[0]
-                        val method = identity[1]
-                        val key = if (method == "GET") path else "$method $path"
-                        val before = storedApis[key]
-                        objectCreated = before == null
-                        val target = before ?: StoredApi(path, method, HashMap(), null, visibility)
-                        outcomesJson =
-                            own.joinToString(",", "[", "]") { entry ->
-                                val ver = (entry["version"] as Number).toInt()
-                                val hash = entry["body_hash"] as String
-                                val isDup = before?.hashes?.get(ver) == hash
-                                val res = if (isDup) "unchanged" else "added"
-                                if (isDup) unchanged++ else added++
-                                if (visibility == "staged") staged++ else eligible++
-                                target.hashes[ver] = hash
-                                """{"version":$ver,"body_hash":${quoted(hash)},"result":"$res","visibility":"$visibility"}"""
-                            }
-                        servingVersion = if (visibility == "eligible") target.serving else null
-                        storedApis[key] = target
-                    } else {
-                        val id = identity.first()
-                        val before = stored[id]
-                        objectCreated = before == null
-                        val payload = own.first()["payload"] as? Map<*, *>
-                        val payloadName = (payload?.get("name") as? String)?.ifBlank { null } ?: (payload?.get("id") as? String) ?: id
-                        val target = before ?: Stored(family, payloadName, HashMap(), null, visibility)
-                        outcomesJson =
-                            own.joinToString(",", "[", "]") { entry ->
-                                val ver = (entry["version"] as Number).toInt()
-                                val hash = entry["body_hash"] as String
-                                val isDup = before?.hashes?.get(ver) == hash
-                                val res = if (isDup) "unchanged" else "added"
-                                if (isDup) unchanged++ else added++
-                                if (visibility == "staged") staged++ else eligible++
-                                target.hashes[ver] = hash
-                                """{"version":$ver,"body_hash":${quoted(hash)},"result":"$res","visibility":"$visibility"}"""
-                            }
-                        if (before == null && visibility == "eligible") {
-                            target.serving = own.maxOf { (it["version"] as Number).toInt() }
-                        }
-                        servingVersion = if (visibility == "eligible") target.serving else null
-                        stored[id] = target
-                    }
-                    val idArr = identity.joinToString(",", "[", "]") { quoted(it) }
-                    """{"identity":$idArr,"object_created":$objectCreated,"outcomes":$outcomesJson,"metadata":{}}"""
-                }
-
-            val receiptData =
-                """{"envelope_version":1,"operation_id":${quoted(opId)},"step_id":$stepId,"plan_sha256":${quoted(planSha)},""" +
-                    """"family":${quoted(family)},"format_version":$formatVersion,"payload_sha256":${quoted(payloadSha)},""" +
-                    """"workspace":${quoted(workspace)},""" +
-                    """"counts":{"objects":${byIdentity.size},"added":$added,"unchanged":$unchanged,"staged":$staged},""" +
-                    """"objects":$objectsJson,"lake_warnings":$lakeWarningsJson}"""
-            storedReceipts[opId to stepId] = receiptData
-            return """{"schema_version":1,"correlation_id":"stub","data":$receiptData}"""
+            return byIdentity
         }
+
+        private fun recordStubObject(
+            family: String,
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): String {
+            val (objectCreated, outcomesJson) =
+                if (family == "api_endpoint") {
+                    recordApiStubObject(identity, own, visibility, counts)
+                } else {
+                    recordStandardStubObject(family, identity, own, visibility, counts)
+                }
+            val idArr = identity.joinToString(",", "[", "]") { quoted(it) }
+            return """{"identity":$idArr,"object_created":$objectCreated,"outcomes":$outcomesJson,"metadata":{}}"""
+        }
+
+        private fun recordApiStubObject(
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): Pair<Boolean, String> {
+            val path = identity[0]
+            val method = identity[1]
+            val key = if (method == "GET") path else "$method $path"
+            val before = storedApis[key]
+            val target = before ?: StoredApi(path, method, HashMap(), null, visibility)
+            val outcomesJson = recordStubOutcomes(own, before?.hashes, target.hashes, visibility, counts)
+            storedApis[key] = target
+            return (before == null) to outcomesJson
+        }
+
+        private fun recordStandardStubObject(
+            family: String,
+            identity: List<String>,
+            own: List<Map<String, Any?>>,
+            visibility: String,
+            counts: IntArray,
+        ): Pair<Boolean, String> {
+            val id = identity.first()
+            val before = stored[id]
+            val payload = own.first()["payload"] as? Map<*, *>
+            val payloadName = (payload?.get("name") as? String)?.ifBlank { null } ?: (payload?.get("id") as? String) ?: id
+            val target = before ?: Stored(family, payloadName, HashMap(), null, visibility)
+            val outcomesJson = recordStubOutcomes(own, before?.hashes, target.hashes, visibility, counts)
+            if (before == null && visibility == "eligible") {
+                target.serving = own.maxOf { (it["version"] as Number).toInt() }
+            }
+            stored[id] = target
+            return (before == null) to outcomesJson
+        }
+
+        private fun recordStubOutcomes(
+            own: List<Map<String, Any?>>,
+            beforeHashes: Map<Int, String>?,
+            targetHashes: MutableMap<Int, String>,
+            visibility: String,
+            counts: IntArray,
+        ): String =
+            own.joinToString(",", "[", "]") { entry ->
+                val ver = (entry["version"] as Number).toInt()
+                val hash = entry["body_hash"] as String
+                val isDup = beforeHashes?.get(ver) == hash
+                val res = if (isDup) "unchanged" else "added"
+                if (isDup) counts[1]++ else counts[0]++
+                if (visibility == "staged") counts[2]++
+                targetHashes[ver] = hash
+                """{"version":$ver,"body_hash":${quoted(hash)},"result":"$res","visibility":"$visibility"}"""
+            }
 
         private fun storedApiRows(): List<PromotionStubInventory.EndpointRow> =
             storedApis.values.map { api ->
@@ -1616,9 +1662,18 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                         pushBodies += body
                         requestLog += "push"
                         when (val reply = script.poll() ?: Reply.Answer()) {
-                            is Reply.Answer -> respond(exchange, 200, answerTo(body, reply.lakeWarningsJson))
-                            is Reply.Refuse -> respond(exchange, reply.status, reply.body)
-                            is Reply.Drop -> exchange.close()
+                            is Reply.Answer -> {
+                                respond(exchange, 200, answerTo(body, reply.lakeWarningsJson))
+                            }
+
+                            is Reply.Refuse -> {
+                                respond(exchange, reply.status, reply.body)
+                            }
+
+                            is Reply.Drop -> {
+                                exchange.close()
+                            }
+
                             is Reply.Hold -> {
                                 reply.receivedAtNanos.set(System.nanoTime())
                                 reply.received.countDown()

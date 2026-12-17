@@ -78,7 +78,8 @@ class PromotionReceiveRepository(
     ): PromotionReceiveRecord? =
         jdbc
             .query(
-                "$SELECT_RECEIVE FROM public.promotion_receive WHERE workspace_id = :workspaceId AND operation_id = :operationId FOR UPDATE",
+                "$SELECT_RECEIVE FROM public.promotion_receive " +
+                    "WHERE workspace_id = :workspaceId AND operation_id = :operationId FOR UPDATE",
                 mapOf("workspaceId" to workspaceId, "operationId" to operationId),
                 ::mapReceive,
             ).firstOrNull()

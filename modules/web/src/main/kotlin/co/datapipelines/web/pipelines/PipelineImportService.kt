@@ -342,7 +342,13 @@ class PipelineImportService(
             } else {
                 importNextLocal(workspaceId, requestedId, pipeline, canonical, actorId)
             }
-        stagedReservation.requireVersionNotStaged(workspaceId, "pipeline", listOf(imported.record.id.toString()), imported.version, "import")
+        stagedReservation.requireVersionNotStaged(
+            workspaceId,
+            "pipeline",
+            listOf(imported.record.id.toString()),
+            imported.version,
+            "import",
+        )
         check(
             pipelines.recordManagedLakeWrites(
                 workspaceId,

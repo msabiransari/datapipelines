@@ -48,8 +48,14 @@ class PromotionReceiveSetsOrderTest {
     private val setPort = ParameterSetStepPort(promotion, sets, repository)
     private val registry: PromotableFamilyRegistry =
         BuiltInPromotableFamilies
-            .readOnlyRegistry(mockk(relaxed = true), mockk(relaxed = true), repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
-            .let { base ->
+            .readOnlyRegistry(
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                repository,
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+            ).let { base ->
                 PromotableFamilyRegistry.assemble(
                     BuiltInPromotableFamilies.ALL,
                     base.all.map { fam ->

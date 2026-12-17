@@ -194,7 +194,8 @@ class PromotionServiceTest {
     fun `R4-1 - a target without envelope v1 is refused with the upgrade sentence before any source read`() {
         every { client.targetBaseUrl } returns "https://uat.example"
         every { client.invalidate("acme") } returns Unit
-        every { client.inventory("acme") } returns PromotionWire.Inventory(envelopeVersion = 0, deployment = "uat", workspace = "acme", authoringEnabled = false)
+        every { client.inventory("acme") } returns
+            PromotionWire.Inventory(envelopeVersion = 0, deployment = "uat", workspace = "acme", authoringEnabled = false)
 
         val refused = refusal(lensed = false, name = "acme/p")
 
@@ -524,7 +525,9 @@ class PromotionServiceTest {
         fun lakeLinesOf(warnings: PromotionWire.LakeWarnings?): List<String> {
             every { client.push(any(), any()) } answers {
                 val applied = appliedFor(firstArg()) as PromotionTargetClient.Pushed.Applied
-                PromotionTargetClient.Pushed.Applied(applied.receipt.copy(lakeWarnings = warnings ?: PromotionWire.LakeWarnings.NOT_COMPARED))
+                PromotionTargetClient.Pushed.Applied(
+                    applied.receipt.copy(lakeWarnings = warnings ?: PromotionWire.LakeWarnings.NOT_COMPARED),
+                )
             }
             return co.datapipelines.logcapture
                 .capturingLogEvents(logger) { press(lensed = false, "acme/p") }

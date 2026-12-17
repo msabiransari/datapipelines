@@ -1,14 +1,14 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.promotion.BuiltInPromotableFamilies
+import co.datapipelines.application.promotion.PipelinePromotableFamily
+import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.auth.WorkspaceContext
-import co.datapipelines.application.promotion.BuiltInPromotableFamilies
-import co.datapipelines.application.promotion.PipelinePromotableFamily
-import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.executor.ResultConfig
@@ -267,10 +267,11 @@ class ResultPolicyAdmissionTest {
             listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD, FamilyKey.API_ENDPOINT)
         val ports = families.map { key -> mockk<PromotionStepPort> { every { family } returns key } }
         val transactions = mockk<TransactionTemplate>()
-        val inventory = mockk<PromotionInventoryService> {
-            every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme")
-            every { datasourceNames(workspaceId) } returns listOf("warehouse")
-        }
+        val inventory =
+            mockk<PromotionInventoryService> {
+                every { contextFor("acme") } returns WorkspaceContext(workspaceId, "acme")
+                every { datasourceNames(workspaceId) } returns listOf("warehouse")
+            }
         val receiver =
             PromotionReceiveService(
                 inventory,

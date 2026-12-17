@@ -79,73 +79,7 @@ class PromotionRunnerTest {
 
         val tree = runner(PromotionPlan(listOf(templateStep, pipelineStep, dashboardStep))).asTree()
 
-        tree shouldBe
-            mapOf(
-                "state" to "stopped",
-                "run_id" to RUN_ID,
-                "operation_id" to RUN_ID,
-                "plan_sha256" to "",
-                "planned_steps" to 3,
-                "planned_releases" to 4,
-                "applied" to
-                    listOf(
-                        mapOf(
-                            "step_id" to 1,
-                            "retained" to false,
-                            "family" to "template",
-                            "counts" to mapOf("objects" to 1, "added" to 1, "unchanged" to 0, "staged" to 0),
-                            "objects" to
-                                listOf(
-                                    mapOf(
-                                        "identity" to listOf("acme/lib"),
-                                        "id" to "acme/lib",
-                                        "name" to "acme/lib",
-                                        "versions" to listOf(4),
-                                        "object_created" to true,
-                                        "outcomes" to
-                                            listOf(
-                                                mapOf(
-                                                    "version" to 4,
-                                                    "body_hash" to "h-acme/lib-4",
-                                                    "result" to "added",
-                                                    "outcome" to "added",
-                                                    "visibility" to "eligible",
-                                                ),
-                                            ),
-                                        "metadata" to emptyMap<String, Any?>(),
-                                    ),
-                                ),
-                            "lake_warnings" to mapOf("compared" to true, "total" to 0, "rows" to emptyList<Any>()),
-                        ),
-                    ),
-                "stopped" to
-                    mapOf(
-                        "step_id" to 2,
-                        "family" to "pipeline",
-                        "objects" to
-                            listOf(
-                                mapOf("identity" to listOf(PIPELINE_A), "id" to PIPELINE_A, "name" to "acme/a", "versions" to listOf(3, 5)),
-                            ),
-                        "kind" to "refused",
-                        "refusal" to
-                            mapOf(
-                                "code" to "pipeline.import.version_conflict",
-                                "message" to "Version 5 is stored here with another hash.",
-                                "details" to mapOf("version" to 5),
-                            ),
-                    ),
-                "not_attempted" to
-                    listOf(
-                        mapOf(
-                            "family" to "dashboard",
-                            "objects" to
-                                listOf(
-                                    mapOf("identity" to listOf(DASHBOARD), "id" to DASHBOARD, "name" to "acme/board", "versions" to listOf(2)),
-                                ),
-                        ),
-                    ),
-                "remaining_steps" to 2,
-            )
+        tree shouldBe expectedStoppedTree()
     }
 
     @Test
@@ -171,20 +105,37 @@ class PromotionRunnerTest {
                         mapOf(
                             "family" to "template",
                             "objects" to
-                                listOf(mapOf("identity" to listOf("acme/lib"), "id" to "acme/lib", "name" to "acme/lib", "versions" to listOf(4))),
+                                listOf(
+                                    mapOf(
+                                        "identity" to listOf("acme/lib"),
+                                        "id" to "acme/lib",
+                                        "name" to "acme/lib",
+                                        "versions" to listOf(4),
+                                    ),
+                                ),
                         ),
                         mapOf(
                             "family" to "pipeline",
                             "objects" to
                                 listOf(
-                                    mapOf("identity" to listOf(PIPELINE_A), "id" to PIPELINE_A, "name" to "acme/a", "versions" to listOf(3, 5)),
+                                    mapOf(
+                                        "identity" to listOf(PIPELINE_A),
+                                        "id" to PIPELINE_A,
+                                        "name" to "acme/a",
+                                        "versions" to listOf(3, 5),
+                                    ),
                                 ),
                         ),
                         mapOf(
                             "family" to "dashboard",
                             "objects" to
                                 listOf(
-                                    mapOf("identity" to listOf(DASHBOARD), "id" to DASHBOARD, "name" to "acme/board", "versions" to listOf(2)),
+                                    mapOf(
+                                        "identity" to listOf(DASHBOARD),
+                                        "id" to DASHBOARD,
+                                        "name" to "acme/board",
+                                        "versions" to listOf(2),
+                                    ),
                                 ),
                         ),
                     ),
@@ -296,7 +247,8 @@ class PromotionRunnerTest {
     fun `the answer rule - a count beyond the integer range is unknown, never narrowed to the entries sent`() {
         val wire = ArrayList<Pair<String, String>>()
         val sendsOversized = { field: String, count: BigInteger ->
-            answers += { body -> ok(rightData(body).also { (it["counts"] as ObjectNode).put(field, count) }).also { wire += field to it.second } }
+            answers +=
+                { body -> ok(rightData(body).also { (it["counts"] as ObjectNode).put(field, count) }).also { wire += field to it.second } }
         }
         val expected = pipelineStep.releases.size.toBigInteger()
         val counts =
@@ -420,7 +372,8 @@ class PromotionRunnerTest {
                 events.map { it.formattedMessage } shouldBe
                     listOf(
                         "event=pipeline.promotion.step operation_id=$RUN_ID step_id=1 family=template objects=acme/lib outcome=applied",
-                        "event=pipeline.promotion.step operation_id=$RUN_ID step_id=2 family=pipeline objects=$PIPELINE_A outcome=source_failed",
+                        "event=pipeline.promotion.step operation_id=$RUN_ID step_id=2 family=pipeline " +
+                            "objects=$PIPELINE_A outcome=source_failed",
                         "event=pipeline.promotion.run_ended operation_id=$RUN_ID state=stopped",
                     )
             }
@@ -568,107 +521,14 @@ class PromotionRunnerTest {
     private fun pushOf(
         step: PlannedStep,
         stepId: Int,
-    ): PromotionWire.PushStep {
-        val entries =
-            step.releases.map { rel ->
-                val identity =
-                    if (step.family == FamilyKey.API_ENDPOINT) {
-                        val route = checkNotNull(EndpointRouteKey.parse(rel.id))
-                        listOf(route.path, route.method.name)
-                    } else {
-                        listOf(rel.id)
-                    }
-                val payload = PipelineJson.objectMapper().createObjectNode().put("version", rel.version)
-                PromotionWire.StepEntry(
-                    identity = identity,
-                    version = rel.version,
-                    bodyHash = rel.bodyHash,
-                    payload = payload,
-                    pins = emptyList(),
-                )
-            }
-        val draft =
-            PromotionWire.PushStep(
-                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
-                workspace = "acme",
-                sourceEnv = "dev",
-                operationId = RUN_ID,
-                stepId = stepId,
-                planSha256 = "0".repeat(64),
-                family = step.family.wire,
-                formatVersion = 1,
-                entries = entries,
-                lakeReferences = emptyList(),
-                stageRequired = step.family == FamilyKey.API_ENDPOINT,
-                payloadSha256 = "0".repeat(64),
-            )
-        val withPlan = draft.copy(planSha256 = PromotionWireParser.planSha256(listOf(draft)))
-        return withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
-    }
+    ): PromotionWire.PushStep = runnerTestPushOf(RUN_ID, step, stepId)
 
-    /** Builds the valid envelope v1 StepReceipt matching [body]. */
     private fun rightData(
         body: JsonNode,
         created: Boolean = true,
-        visibility: String = if (body.path("stage_required").asBoolean()) PromotionWire.VISIBILITY_STAGED else PromotionWire.VISIBILITY_ELIGIBLE,
-    ): ObjectNode {
-        val mapper = PipelineJson.objectMapper()
-        val data =
-            mapper
-                .createObjectNode()
-                .put("envelope_version", 1)
-                .put("operation_id", body.path("operation_id").asText())
-                .put("step_id", body.path("step_id").asInt())
-                .put("plan_sha256", body.path("plan_sha256").asText())
-                .put("payload_sha256", body.path("payload_sha256").asText())
-                .put("workspace", body.path("workspace").asText())
-                .put("family", body.path("family").asText())
-                .put("format_version", body.path("format_version").asInt())
-        val objects = data.putArray("objects")
-        val grouped = body.path("entries").groupBy { it.path("identity").map(JsonNode::asText) }
-        var totalAdded = 0
-        var totalStaged = 0
-        grouped.forEach { (identity, entries) ->
-            val row = objects.addObject()
-            val idArr = row.putArray("identity")
-            identity.forEach(idArr::add)
-            row.put("object_created", created)
-            val outcomes = row.putArray("outcomes")
-            entries.forEach { entry ->
-                outcomes
-                    .addObject()
-                    .put("version", entry.path("version").asInt())
-                    .put("body_hash", entry.path("body_hash").asText())
-                    .put("result", "added")
-                    .put("visibility", visibility)
-                totalAdded++
-                if (visibility == PromotionWire.VISIBILITY_STAGED) totalStaged++
-            }
-            row.putObject("metadata")
-        }
-        data
-            .putObject("counts")
-            .put("objects", grouped.size)
-            .put("added", totalAdded)
-            .put("unchanged", 0)
-            .put("staged", totalStaged)
-        data
-            .putObject("lake_warnings")
-            .put("compared", true)
-            .put("total", 0)
-            .putArray("rows")
-        return data
-    }
-
-    private fun idOf(
-        family: FamilyKey,
-        entry: JsonNode,
-    ): String =
-        if (family == FamilyKey.API_ENDPOINT) {
-            EndpointRouteKey.of(EndpointMethod.valueOf(entry.path("method").asText()), entry.path("path").asText())
-        } else {
-            entry.path("id").asText()
-        }
+        visibility: String =
+            if (body.path("stage_required").asBoolean()) PromotionWire.VISIBILITY_STAGED else PromotionWire.VISIBILITY_ELIGIBLE,
+    ): ObjectNode = runnerTestRightData(body, created, visibility)
 
     private fun arr(
         node: JsonNode,
@@ -784,4 +644,173 @@ class PromotionRunnerTest {
                 """{"schema_version":1,"correlation_id":"c","error":{"code":"pipeline.import.version_conflict",""" +
                 """"message":"Version 5 is stored here with another hash.","details":{"version":5}}}"""
     }
+}
+
+private fun expectedStoppedTree(): Map<String, Any?> =
+    mapOf(
+        "state" to "stopped",
+        "run_id" to "3f2b0000-0000-4000-8000-000000000001",
+        "operation_id" to "3f2b0000-0000-4000-8000-000000000001",
+        "plan_sha256" to "",
+        "planned_steps" to 3,
+        "planned_releases" to 4,
+        "applied" to listOf(expectedAppliedStep()),
+        "stopped" to expectedStoppedStep(),
+        "not_attempted" to
+            listOf(
+                mapOf(
+                    "family" to "dashboard",
+                    "objects" to
+                        listOf(
+                            mapOf(
+                                "identity" to listOf("d7000000-0000-4000-8000-000000000001"),
+                                "id" to "d7000000-0000-4000-8000-000000000001",
+                                "name" to "acme/board",
+                                "versions" to listOf(2),
+                            ),
+                        ),
+                ),
+            ),
+        "remaining_steps" to 2,
+    )
+
+private fun expectedAppliedStep(): Map<String, Any?> =
+    mapOf(
+        "step_id" to 1,
+        "retained" to false,
+        "family" to "template",
+        "counts" to mapOf("objects" to 1, "added" to 1, "unchanged" to 0, "staged" to 0),
+        "objects" to
+            listOf(
+                mapOf(
+                    "identity" to listOf("acme/lib"),
+                    "id" to "acme/lib",
+                    "name" to "acme/lib",
+                    "versions" to listOf(4),
+                    "object_created" to true,
+                    "outcomes" to
+                        listOf(
+                            mapOf(
+                                "version" to 4,
+                                "body_hash" to "h-acme/lib-4",
+                                "result" to "added",
+                                "outcome" to "added",
+                                "visibility" to "eligible",
+                            ),
+                        ),
+                    "metadata" to emptyMap<String, Any?>(),
+                ),
+            ),
+        "lake_warnings" to mapOf("compared" to true, "total" to 0, "rows" to emptyList<Any>()),
+    )
+
+private fun expectedStoppedStep(): Map<String, Any?> =
+    mapOf(
+        "step_id" to 2,
+        "family" to "pipeline",
+        "objects" to
+            listOf(
+                mapOf(
+                    "identity" to listOf("7c1f0000-0000-4000-8000-00000000000a"),
+                    "id" to "7c1f0000-0000-4000-8000-00000000000a",
+                    "name" to "acme/a",
+                    "versions" to listOf(3, 5),
+                ),
+            ),
+        "kind" to "refused",
+        "refusal" to
+            mapOf(
+                "code" to "pipeline.import.version_conflict",
+                "message" to "Version 5 is stored here with another hash.",
+                "details" to mapOf("version" to 5),
+            ),
+    )
+
+private fun runnerTestPushOf(
+    runId: String,
+    step: PlannedStep,
+    stepId: Int,
+): PromotionWire.PushStep {
+    val entries =
+        step.releases.map { rel ->
+            val identity =
+                if (step.family == FamilyKey.API_ENDPOINT) {
+                    val route = checkNotNull(EndpointRouteKey.parse(rel.id))
+                    listOf(route.path, route.method.name)
+                } else {
+                    listOf(rel.id)
+                }
+            val payload = PipelineJson.objectMapper().createObjectNode().put("version", rel.version)
+            PromotionWire.StepEntry(identity, rel.version, rel.bodyHash, payload, emptyList())
+        }
+    val draft =
+        PromotionWire.PushStep(
+            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+            workspace = "acme",
+            sourceEnv = "dev",
+            operationId = runId,
+            stepId = stepId,
+            planSha256 = "0".repeat(64),
+            family = step.family.wire,
+            formatVersion = 1,
+            entries = entries,
+            lakeReferences = emptyList(),
+            stageRequired = step.family == FamilyKey.API_ENDPOINT,
+            payloadSha256 = "0".repeat(64),
+        )
+    val withPlan = draft.copy(planSha256 = PromotionWireParser.planSha256(listOf(draft)))
+    return withPlan.copy(payloadSha256 = PromotionWireParser.payloadSha256(withPlan))
+}
+
+private fun runnerTestRightData(
+    body: JsonNode,
+    created: Boolean,
+    visibility: String,
+): ObjectNode {
+    val mapper = PipelineJson.objectMapper()
+    val data =
+        mapper
+            .createObjectNode()
+            .put("envelope_version", 1)
+            .put("operation_id", body.path("operation_id").asText())
+            .put("step_id", body.path("step_id").asInt())
+            .put("plan_sha256", body.path("plan_sha256").asText())
+            .put("payload_sha256", body.path("payload_sha256").asText())
+            .put("workspace", body.path("workspace").asText())
+            .put("family", body.path("family").asText())
+            .put("format_version", body.path("format_version").asInt())
+    val objects = data.putArray("objects")
+    val grouped = body.path("entries").groupBy { it.path("identity").map(JsonNode::asText) }
+    var totalAdded = 0
+    var totalStaged = 0
+    grouped.forEach { (identity, entries) ->
+        val row = objects.addObject()
+        val idArr = row.putArray("identity")
+        identity.forEach(idArr::add)
+        row.put("object_created", created)
+        val outcomes = row.putArray("outcomes")
+        entries.forEach { entry ->
+            outcomes
+                .addObject()
+                .put("version", entry.path("version").asInt())
+                .put("body_hash", entry.path("body_hash").asText())
+                .put("result", "added")
+                .put("visibility", visibility)
+            totalAdded++
+            if (visibility == PromotionWire.VISIBILITY_STAGED) totalStaged++
+        }
+        row.putObject("metadata")
+    }
+    data
+        .putObject("counts")
+        .put("objects", grouped.size)
+        .put("added", totalAdded)
+        .put("unchanged", 0)
+        .put("staged", totalStaged)
+    data
+        .putObject("lake_warnings")
+        .put("compared", true)
+        .put("total", 0)
+        .putArray("rows")
+    return data
 }

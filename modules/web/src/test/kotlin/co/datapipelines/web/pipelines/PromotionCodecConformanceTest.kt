@@ -202,7 +202,12 @@ class PromotionCodecConformanceTest {
 
     private fun underAnotherHash(step: JsonNode): JsonNode {
         val wrong = step.deepCopy<JsonNode>() as ObjectNode
-        wrong.put("operation_id", java.util.UUID.randomUUID().toString())
+        wrong.put(
+            "operation_id",
+            java.util.UUID
+                .randomUUID()
+                .toString(),
+        )
         wrong.put("step_id", 1)
         wrong.path("entries").forEach { entry ->
             val obj = entry as ObjectNode

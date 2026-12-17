@@ -21,7 +21,9 @@ class PromotionCanonicalJsonTest {
     fun `canonical encoding matches golden vectors for Unicode, decimals and composite keys`() {
         val unicodeNode =
             PromotionPayloadJson.read(
-                """{"z":"line1\nline2\t\"quoted\"\\end\u0001","é":"café","日本語":"値","a":"😀","Z":"upper"}""".toByteArray(StandardCharsets.UTF_8),
+                """{"z":"line1\nline2\t\"quoted\"\\end\u0001","é":"café","日本語":"値","a":"😀","Z":"upper"}""".toByteArray(
+                    StandardCharsets.UTF_8,
+                ),
             )
         val unicodeCanonical = PromotionCanonicalJson.encode(unicodeNode).decodeToString()
         // Unsigned UTF-8 order: "Z" (0x5A) < "a" (0x61) < "z" (0x7A) < "é" (0xC3 0xA9) < "日本語" (0xE6 ...)
@@ -30,7 +32,9 @@ class PromotionCanonicalJsonTest {
 
         val decimalNode =
             PromotionPayloadJson.read(
-                """{"trailing":3.10,"neg_zero":-0.0,"zero_frac":0.000,"sci_pos":1e3,"sci_neg":5.00e-4,"int":42}""".toByteArray(StandardCharsets.UTF_8),
+                """{"trailing":3.10,"neg_zero":-0.0,"zero_frac":0.000,"sci_pos":1e3,"sci_neg":5.00e-4,"int":42}""".toByteArray(
+                    StandardCharsets.UTF_8,
+                ),
             )
         PromotionCanonicalJson.encode(decimalNode).decodeToString() shouldBe
             """{"int":42,"neg_zero":0,"sci_neg":0.0005,"sci_pos":1000,"trailing":3.1,"zero_frac":0}"""
@@ -48,7 +52,11 @@ class PromotionCanonicalJsonTest {
     fun `plan_sha256 excludes plan_sha256 and payload_sha256 while payload_sha256 binds plan_sha256`() {
         val step1 =
             PromotionPayloadJson.read(
-                """{"envelope_version":1,"workspace":"default","source_env":"dev","operation_id":"00000000-0000-0000-0000-000000000001","step_id":1,"family":"template","format_version":1,"stage_required":false,"entries":[],"lake_references":[]}""".toByteArray(),
+                (
+                    """{"envelope_version":1,"workspace":"default","source_env":"dev",""" +
+                        """"operation_id":"00000000-0000-0000-0000-000000000001","step_id":1,""" +
+                        """"family":"template","format_version":1,"stage_required":false,"entries":[],"lake_references":[]}"""
+                ).toByteArray(),
             )
         val planHash = PromotionCanonicalJson.planSha256(listOf(step1))
         step1.put("plan_sha256", planHash)

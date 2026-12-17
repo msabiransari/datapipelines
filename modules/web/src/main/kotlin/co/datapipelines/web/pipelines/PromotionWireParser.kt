@@ -246,15 +246,33 @@ object PromotionWireParser {
     ) {
         val failure =
             when {
-                workspace.isBlank() -> invalidBody("workspace", "a non-blank string")
-                sourceEnv.isBlank() -> invalidBody("source_env", "a non-blank string")
-                !PromotionStepShape.canonicalUuid(operationId) ->
+                workspace.isBlank() -> {
+                    invalidBody("workspace", "a non-blank string")
+                }
+
+                sourceEnv.isBlank() -> {
+                    invalidBody("source_env", "a non-blank string")
+                }
+
+                !PromotionStepShape.canonicalUuid(operationId) -> {
                     PromotionStepShape.malformed(PromotionStepShape.REASON_OPERATION_ID_INVALID, "path" to "operation_id")
-                stepId < 1 -> PromotionStepShape.malformed(PromotionStepShape.REASON_STEP_ID_INVALID, "path" to "step_id")
-                !isSha256Hex(planSha256) -> PromotionStepShape.malformed(PromotionStepShape.REASON_DIGEST_INVALID, "path" to "plan_sha256")
-                !isSha256Hex(payloadSha256) ->
+                }
+
+                stepId < 1 -> {
+                    PromotionStepShape.malformed(PromotionStepShape.REASON_STEP_ID_INVALID, "path" to "step_id")
+                }
+
+                !isSha256Hex(planSha256) -> {
+                    PromotionStepShape.malformed(PromotionStepShape.REASON_DIGEST_INVALID, "path" to "plan_sha256")
+                }
+
+                !isSha256Hex(payloadSha256) -> {
                     PromotionStepShape.malformed(PromotionStepShape.REASON_DIGEST_INVALID, "path" to "payload_sha256")
-                else -> null
+                }
+
+                else -> {
+                    null
+                }
             }
         if (failure != null) throw failure
     }

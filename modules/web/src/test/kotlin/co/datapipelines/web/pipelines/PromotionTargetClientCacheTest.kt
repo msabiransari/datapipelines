@@ -592,7 +592,8 @@ class PromotionTargetClientCacheTest {
                 reply(
                     exchange,
                     200,
-                    """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,"deployment":"uat","authoring_enabled":false,""" +
+                    """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,"deployment":"uat",""" +
+                        """"authoring_enabled":false,""" +
                         (if (lake != null) """"lake_table_states":true,""" else "") +
                         """"workspace":"acme","datasources":[],"families":$SIX_EMPTY}}""",
                 )
@@ -601,20 +602,8 @@ class PromotionTargetClientCacheTest {
         started.createContext("/api/v1/promotion/push") { exchange ->
             pushes.incrementAndGet()
             val sent = MAPPER.readTree(exchange.requestBody.readAllBytes())
-            val entry = sent.path("entries").first()
             if (pushStatus == 200) {
-                reply(
-                    exchange,
-                    200,
-                    """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,""" +
-                        """"operation_id":"${sent.path("operation_id").asText()}","step_id":${sent.path("step_id").asInt()},""" +
-                        """"plan_sha256":"${sent.path("plan_sha256").asText()}","payload_sha256":"${sent.path("payload_sha256").asText()}",""" +
-                        """"workspace":"acme","family":"pipeline","format_version":1,""" +
-                        """"objects":[{"identity":["${entry.path("identity")[0].asText()}"],"object_created":true,""" +
-                        """"outcomes":[{"version":1,"body_hash":"${entry.path("body_hash").asText()}","result":"added","visibility":"eligible"}],""" +
-                        """"metadata":{}}],"counts":{"objects":1,"added":1,"unchanged":0,"staged":0},""" +
-                        """"lake_warnings":{"compared":true,"total":0,"rows":[]}}}""",
-                )
+                reply(exchange, 200, receiptForStep(sent))
             } else {
                 reply(
                     exchange,
@@ -626,6 +615,20 @@ class PromotionTargetClientCacheTest {
         started.start()
         server = started
         return "http://127.0.0.1:${started.address.port}"
+    }
+
+    private fun receiptForStep(sent: com.fasterxml.jackson.databind.JsonNode): String {
+        val entry = sent.path("entries").first()
+        return """{"schema_version":1,"correlation_id":"c","data":{"envelope_version":1,""" +
+            """"operation_id":"${sent.path("operation_id").asText()}","step_id":${sent.path("step_id").asInt()},""" +
+            """"plan_sha256":"${sent.path("plan_sha256").asText()}",""" +
+            """"payload_sha256":"${sent.path("payload_sha256").asText()}",""" +
+            """"workspace":"acme","family":"pipeline","format_version":1,""" +
+            """"objects":[{"identity":["${entry.path("identity")[0].asText()}"],"object_created":true,""" +
+            """"outcomes":[{"version":1,"body_hash":"${entry.path("body_hash").asText()}",""" +
+            """"result":"added","visibility":"eligible"}],"metadata":{}}],""" +
+            """"counts":{"objects":1,"added":1,"unchanged":0,"staged":0},""" +
+            """"lake_warnings":{"compared":true,"total":0,"rows":[]}}}"""
     }
 
     private val pushes = AtomicInteger()
@@ -948,7 +951,10 @@ class PromotionTargetClientCacheTest {
                 "envelope 1, families not an object" to "$ENV_1,\"families\":[]",
                 "envelope 1, pipeline entry null" to "$ENV_1,\"families\":{\"pipeline\":null}",
                 "envelope 1, pipeline stored_releases null" to
-                    "$ENV_1,\"families\":{\"pipeline\":{\"transfer_classification\":\"portable\",\"format_versions\":[1],\"stored_releases\":null}}",
+                    (
+                        "$ENV_1,\"families\":{\"pipeline\":{\"transfer_classification\":\"portable\"," +
+                            "\"format_versions\":[1],\"stored_releases\":null}}"
+                    ),
             )
 
         val FIVE_FAMILIES = setOf("template", "parameter_set", "pipeline", "visualization", "dashboard")

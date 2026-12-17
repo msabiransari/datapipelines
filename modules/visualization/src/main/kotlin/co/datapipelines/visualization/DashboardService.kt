@@ -544,23 +544,13 @@ class DashboardService(
         lookup: LookupPreparation? = null,
     ): DashboardDocument = validateWith(workspaceId, document, validator, lookup)
 
-    /** #1291 A4 — validates a staged dashboard over promotion-only dependency overlays without runtime writes. */
-    fun validateForStaging(
-        workspaceId: UUID,
-        document: DashboardDocument,
+    internal fun validatorWith(
         pipelinesOverlay: PipelineReleaseFacts,
         setsOverlay: ParameterSetFacts,
         visualizationsOverlay: VisualizationPins,
-        lookup: LookupPreparation? = null,
-    ): DashboardDocument =
-        validateWith(
-            workspaceId,
-            document,
-            validator.over(pipelinesOverlay, setsOverlay, visualizationsOverlay),
-            lookup,
-        )
+    ): DashboardValidator = validator.over(pipelinesOverlay, setsOverlay, visualizationsOverlay)
 
-    private fun validateWith(
+    internal fun validateWith(
         workspaceId: UUID,
         document: DashboardDocument,
         activeValidator: DashboardValidator,
@@ -915,3 +905,19 @@ class DashboardService(
             )
     }
 }
+
+/** #1291 A4 — validates a staged dashboard over promotion-only dependency overlays without runtime writes. */
+fun DashboardService.validateForStaging(
+    workspaceId: UUID,
+    document: DashboardDocument,
+    pipelinesOverlay: PipelineReleaseFacts,
+    setsOverlay: ParameterSetFacts,
+    visualizationsOverlay: VisualizationPins,
+    lookup: DashboardService.LookupPreparation? = null,
+): DashboardDocument =
+    validateWith(
+        workspaceId,
+        document,
+        validatorWith(pipelinesOverlay, setsOverlay, visualizationsOverlay),
+        lookup,
+    )

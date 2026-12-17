@@ -6,8 +6,8 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
-import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import org.springframework.transaction.support.TransactionOperations

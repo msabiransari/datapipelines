@@ -86,10 +86,11 @@ private fun familyFacts(
     grouped.forEach { (key, versions) ->
         val dupVersion = versions.groupBy { it.version }.any { it.value.size > 1 }
         val top = versions.maxByOrNull { it.version }
-        if (dupVersion || top == null || top.version < 1 || top.bodyHash.isBlank()) {
+        val validTop = top != null && top.version >= 1 && top.bodyHash.isNotBlank()
+        if (dupVersion || !validTop) {
             unusable += key
         } else {
-            usable[key] = Release(top.version, top.bodyHash)
+            usable[key] = Release(top!!.version, top.bodyHash)
         }
     }
     return FamilyFacts.Rows(usable, unusable)

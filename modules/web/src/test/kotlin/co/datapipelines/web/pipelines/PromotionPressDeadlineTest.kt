@@ -146,7 +146,10 @@ class PromotionPressDeadlineTest {
         withClue("the control completes the order: every step planned and emitted, the run minted") {
             control.refused shouldBe null
             control.planReady.single() shouldBe
-                "event=pipeline.promotion.plan_ready operation_id=${UUID(0, 1)} target=https://uat.example workspace=acme steps=$COUNT releases=$COUNT"
+                "event=pipeline.promotion.plan_ready operation_id=${UUID(
+                    0,
+                    1,
+                )} target=https://uat.example workspace=acme steps=$COUNT releases=$COUNT"
             val planned = checkNotNull(control.run).plan.steps
             planned.map { it.objects.single().name } shouldBe names
             control.run.state shouldBe PromotionRun.STATE_STOPPED

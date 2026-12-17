@@ -137,23 +137,33 @@ data class PromotionResultView(
             var staged = 0
             val steps = maps(tree["applied"])
             steps.forEach { step ->
-                val counts = step["counts"].asMap()
-                if (counts != null) {
-                    added += (counts["added"] as? Number)?.toInt() ?: 0
-                    unchanged += (counts["unchanged"] as? Number)?.toInt() ?: 0
-                    staged += (counts["staged"] as? Number)?.toInt() ?: 0
-                } else {
-                    maps(step["objects"]).forEach { obj ->
-                        maps(obj["outcomes"]).forEach { out ->
-                            val result = (out["result"] ?: out["outcome"]) as? String
-                            if (result == PromotionWire.RESULT_ADDED) added++ else unchanged++
-                            if (out["visibility"] == PromotionWire.VISIBILITY_STAGED) staged++
-                        }
-                    }
-                }
+                val (a, u, s) = stepCounts(step)
+                added += a
+                unchanged += u
+                staged += s
             }
             val stagedPart = if (staged > 0) " ($staged staged)" else ""
             return "$added release(s) added, $unchanged unchanged$stagedPart across ${steps.size} step(s)."
+        }
+
+        private fun stepCounts(step: Map<String, Any?>): Triple<Int, Int, Int> {
+            val counts = step["counts"].asMap()
+            if (counts != null) {
+                return Triple(
+                    (counts["added"] as? Number)?.toInt() ?: 0,
+                    (counts["unchanged"] as? Number)?.toInt() ?: 0,
+                    (counts["staged"] as? Number)?.toInt() ?: 0,
+                )
+            }
+            var added = 0
+            var unchanged = 0
+            var staged = 0
+            maps(step["objects"]).flatMap { maps(it["outcomes"]) }.forEach { out ->
+                val result = (out["result"] ?: out["outcome"]) as? String
+                if (result == PromotionWire.RESULT_ADDED) added++ else unchanged++
+                if (out["visibility"] == PromotionWire.VISIBILITY_STAGED) staged++
+            }
+            return Triple(added, unchanged, staged)
         }
 
         private fun completedToast(
@@ -251,17 +261,21 @@ data class PromotionResultView(
             val code = (refusal ?: sourceError)?.get("code") as? String
             val lines =
                 when (kind) {
-                    PromotionRun.KIND_SOURCE_FAILED ->
+                    PromotionRun.KIND_SOURCE_FAILED -> {
                         listOf(SOURCE_FAILED, sourceError?.get("message") as? String ?: "")
+                    }
 
-                    PromotionRun.KIND_SETTLED_STOPPED ->
+                    PromotionRun.KIND_SETTLED_STOPPED -> {
                         listOf(stopped["reason"] as? String ?: "Settled as stopped on target.")
+                    }
 
-                    PromotionRun.KIND_UNKNOWN ->
+                    PromotionRun.KIND_UNKNOWN -> {
                         listOf(PromotionMessages.UNKNOWN, PromotionMessages.UNKNOWN_EXTRA)
+                    }
 
-                    PromotionRun.KIND_UNREACHABLE ->
+                    PromotionRun.KIND_UNREACHABLE -> {
                         listOf(UNREACHABLE)
+                    }
 
                     else -> {
                         val message = refusal?.get("message") as? String ?: ""

@@ -787,7 +787,6 @@ class PromotionLakeTableStatesE2eTest {
         private const val AUDIT_WAIT_SECONDS = 10L
         private const val AUDIT_POLL_MILLIS = 100L
         private val FORWARDED = listOf(PROMOTION_HEADER, "Content-Type", "DP-Correlation-Id")
-        private val STEP_ARMS = listOf("templates", "parameter_sets", "pipelines", "endpoints", "visualizations", "dashboards")
 
         private val RUN: String = UUID.randomUUID().toString().substring(0, 8)
         private val WORKSPACE = "lq_$RUN"

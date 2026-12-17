@@ -66,7 +66,11 @@ class PromotionPinsContractTest {
             inMemoryView(
                 scope = ws,
                 identities = mapOf((FamilyKey.TEMPLATE to "acme/lib") to tplKey),
-                releases = mapOf(Triple(FamilyKey.TEMPLATE, tplKey, 1) to ResolvedPinRelease(FamilyKey.TEMPLATE, tplKey, 1, hashA, ReleaseVisibility.ELIGIBLE)),
+                releases =
+                    mapOf(
+                        Triple(FamilyKey.TEMPLATE, tplKey, 1) to
+                            ResolvedPinRelease(FamilyKey.TEMPLATE, tplKey, 1, hashA, ReleaseVisibility.ELIGIBLE),
+                    ),
             )
         val staged =
             LayeredPromotionPinView(
@@ -89,10 +93,11 @@ class PromotionPinsContractTest {
         resolved.anyStagedOnly shouldBe true
 
         val mismatch =
-            PromotionPinResolver.resolveForSend(
-                staged,
-                listOf(DeclaredPin(FamilyKey.PIPELINE, "orders", 2, assertedBodyHash = hashC)),
-            ).shouldBeInstanceOf<PinSendResolution.AssertedHashMismatch>()
+            PromotionPinResolver
+                .resolveForSend(
+                    staged,
+                    listOf(DeclaredPin(FamilyKey.PIPELINE, "orders", 2, assertedBodyHash = hashC)),
+                ).shouldBeInstanceOf<PinSendResolution.AssertedHashMismatch>()
         mismatch.actualBodyHash shouldBe hashB
 
         PromotionPinResolver
@@ -127,7 +132,12 @@ class PromotionPinsContractTest {
         val pipeWire = WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeUuid.toString()), 1, hashB)
 
         PromotionPinResolver.verifyStructural(FamilyKey.PIPELINE, registry, listOf(tplDeclared), null) shouldBe StructuralPinResult.Missing
-        PromotionPinResolver.verifyStructural(FamilyKey.PIPELINE, registry, listOf(tplDeclared, pipeDeclared), listOf(tplWire, pipeWire)) shouldBe
+        PromotionPinResolver.verifyStructural(
+            FamilyKey.PIPELINE,
+            registry,
+            listOf(tplDeclared, pipeDeclared),
+            listOf(tplWire, pipeWire),
+        ) shouldBe
             StructuralPinResult.Valid
 
         // Duplicate wire pin
@@ -147,8 +157,12 @@ class PromotionPinsContractTest {
 
         // Wrong directKey
         PromotionPinResolver
-            .verifyStructural(FamilyKey.PIPELINE, registry, listOf(tplDeclared), listOf(tplWire.copy(identity = LogicalObjectKey.of("other"))))
-            .shouldBeInstanceOf<StructuralPinResult.Mismatch>()
+            .verifyStructural(
+                FamilyKey.PIPELINE,
+                registry,
+                listOf(tplDeclared),
+                listOf(tplWire.copy(identity = LogicalObjectKey.of("other"))),
+            ).shouldBeInstanceOf<StructuralPinResult.Mismatch>()
 
         // Asserted hash mismatch (both directKey and non-directKey)
         PromotionPinResolver
@@ -185,61 +199,71 @@ class PromotionPinsContractTest {
         layered.resolveIdentity(FamilyKey.TEMPLATE, "acme/lib", LogicalObjectKey.of("acme/lib")) shouldBe tplKey
 
         val verified =
-            PromotionPinResolver.verifyLocked(
-                view = layered,
-                declaredPins =
-                    listOf(
-                        DeclaredPin(FamilyKey.PIPELINE, "b", 1),
-                        DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 1, directKey = LogicalObjectKey.of("acme/lib")),
-                    ),
-                wirePins =
-                    listOf(
-                        WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA),
-                        WirePin(FamilyKey.TEMPLATE, tplKey.key, 1, hashB),
-                    ),
-            ).shouldBeInstanceOf<LockedPinResult.Verified>()
+            PromotionPinResolver
+                .verifyLocked(
+                    view = layered,
+                    declaredPins =
+                        listOf(
+                            DeclaredPin(FamilyKey.PIPELINE, "b", 1),
+                            DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 1, directKey = LogicalObjectKey.of("acme/lib")),
+                        ),
+                    wirePins =
+                        listOf(
+                            WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA),
+                            WirePin(FamilyKey.TEMPLATE, tplKey.key, 1, hashB),
+                        ),
+                ).shouldBeInstanceOf<LockedPinResult.Verified>()
         verified.anyStagedOnly shouldBe true
 
         // Same-(family, version) multiple pins paired accurately; wrong second UUID reported as IdentityMismatch
         layered.recordVerified(OverlayPinEntry(FamilyKey.PIPELINE, pipe2Key, "c", 1, hashC, ReleaseVisibility.ELIGIBLE))
         val idMismatch =
-            PromotionPinResolver.verifyLocked(
-                view = layered,
-                declaredPins =
-                    listOf(
-                        DeclaredPin(FamilyKey.PIPELINE, "b", 1),
-                        DeclaredPin(FamilyKey.PIPELINE, "c", 1),
-                    ),
-                wirePins =
-                    listOf(
-                        WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA),
-                        WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeUuidOther.toString()), 1, hashC),
-                    ),
-            ).shouldBeInstanceOf<LockedPinResult.IdentityMismatch>()
+            PromotionPinResolver
+                .verifyLocked(
+                    view = layered,
+                    declaredPins =
+                        listOf(
+                            DeclaredPin(FamilyKey.PIPELINE, "b", 1),
+                            DeclaredPin(FamilyKey.PIPELINE, "c", 1),
+                        ),
+                    wirePins =
+                        listOf(
+                            WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA),
+                            WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeUuidOther.toString()), 1, hashC),
+                        ),
+                ).shouldBeInstanceOf<LockedPinResult.IdentityMismatch>()
         idMismatch.expectedId shouldBe LogicalObjectKey.of(pipeUuidOther.toString())
         idMismatch.foundId shouldBe pipe2Key.key
 
         // Missing dependency when version not yet recorded (out-of-order tied step or cycle)
-        PromotionPinResolver.verifyLocked(
-            view = layered,
-            declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "b", 2)),
-            wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 2, hashB)),
-        ).shouldBeInstanceOf<LockedPinResult.MissingDependency>()
+        assertLockedMissingAndConflict(layered, pipe1Key)
+    }
 
-        // Missing dependency when object absent completely
-        PromotionPinResolver.verifyLocked(
-            view = layered,
-            declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "absent", 1)),
-            wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA)),
-        ).shouldBeInstanceOf<LockedPinResult.MissingDependency>()
-
-        // Version conflict when hash disagrees
-        val conflict =
-            PromotionPinResolver.verifyLocked(
+    private fun assertLockedMissingAndConflict(
+        layered: LayeredPromotionPinView,
+        pipe1Key: ScopedObjectKey,
+    ) {
+        PromotionPinResolver
+            .verifyLocked(
                 view = layered,
-                declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "b", 1)),
-                wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashC)),
-            ).shouldBeInstanceOf<LockedPinResult.VersionConflict>()
+                declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "b", 2)),
+                wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 2, hashB)),
+            ).shouldBeInstanceOf<LockedPinResult.MissingDependency>()
+
+        PromotionPinResolver
+            .verifyLocked(
+                view = layered,
+                declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "absent", 1)),
+                wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashA)),
+            ).shouldBeInstanceOf<LockedPinResult.MissingDependency>()
+
+        val conflict =
+            PromotionPinResolver
+                .verifyLocked(
+                    view = layered,
+                    declaredPins = listOf(DeclaredPin(FamilyKey.PIPELINE, "b", 1)),
+                    wirePins = listOf(WirePin(FamilyKey.PIPELINE, pipe1Key.key, 1, hashC)),
+                ).shouldBeInstanceOf<LockedPinResult.VersionConflict>()
         conflict.expectedHash shouldBe hashC
         conflict.actualHash shouldBe hashA
     }
@@ -327,30 +351,104 @@ class PromotionPinsContractTest {
         object : PromotableFamily<String> {
             override val descriptor: PromotableFamilyDescriptor = desc
             override val storage: PromotableStoragePort<String> = stubStorage()
-            override fun identity(scope: OwnerScope, definition: String): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition))
+
+            override fun identity(
+                scope: OwnerScope,
+                definition: String,
+            ): ScopedObjectKey = ScopedObjectKey(scope, LogicalObjectKey.of(definition))
+
             override fun version(definition: String): Int = 1
+
             override fun name(definition: String): String = definition
-            override fun encode(definition: String, formatVersion: Int): ByteArray = definition.toByteArray()
-            override fun decode(bytes: ByteArray, formatVersion: Int, limits: CodecLimits): String = bytes.decodeToString()
-            override fun digest(definition: String, formatVersion: Int): String = hashA
-            override fun pins(scope: OwnerScope, definition: String): List<ExactPin> = emptyList()
-            override fun requirements(scope: OwnerScope, definition: String): List<LocalRequirement> = emptyList()
-            override fun impact(scope: OwnerScope, definition: String): ImpactFacts = ImpactFacts.UNCERTAIN
-            override fun activation(scope: OwnerScope, definition: String): ActivationConstraints = ActivationConstraints.CONSERVATIVE
+
+            override fun encode(
+                definition: String,
+                formatVersion: Int,
+            ): ByteArray = definition.toByteArray()
+
+            override fun decode(
+                bytes: ByteArray,
+                formatVersion: Int,
+                limits: CodecLimits,
+            ): String = bytes.decodeToString()
+
+            override fun digest(
+                definition: String,
+                formatVersion: Int,
+            ): String = hashA
+
+            override fun pins(
+                scope: OwnerScope,
+                definition: String,
+            ): List<ExactPin> = emptyList()
+
+            override fun requirements(
+                scope: OwnerScope,
+                definition: String,
+            ): List<LocalRequirement> = emptyList()
+
+            override fun impact(
+                scope: OwnerScope,
+                definition: String,
+            ): ImpactFacts = ImpactFacts.UNCERTAIN
+
+            override fun activation(
+                scope: OwnerScope,
+                definition: String,
+            ): ActivationConstraints = ActivationConstraints.CONSERVATIVE
         }
 
     private fun stubStorage(): PromotableStoragePort<String> =
         object : PromotableStoragePort<String> {
             override fun listStoredObjects(scope: OwnerScope): List<StoredObjectSummary> = emptyList()
-            override fun listReleasedVersions(scope: OwnerScope, key: ScopedObjectKey): List<StoredReleaseSummary> = emptyList()
-            override fun readReleased(scope: OwnerScope, key: ScopedObjectKey, version: Int): String? = null
-            override fun existsByName(scope: OwnerScope, name: String): Boolean = false
-            override fun findStoredVersion(scope: OwnerScope, key: ScopedObjectKey, version: Int): StoredVersionState? = null
-            override fun findPointer(scope: OwnerScope, key: ScopedObjectKey): StoredPointerState? = null
-            override fun resolvePinTarget(scope: OwnerScope, lookupKey: String): ScopedObjectKey? = null
-            override fun validate(scope: OwnerScope, definition: String) = Unit
-            override fun saveRelease(context: SaveContext, definition: String, expectedHash: String): SaveOutcome =
-                SaveOutcome.Added(1, true, 1)
-            override fun setPointerIfNone(scope: OwnerScope, key: ScopedObjectKey, version: Int): Boolean = false
+
+            override fun listReleasedVersions(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+            ): List<StoredReleaseSummary> = emptyList()
+
+            override fun readReleased(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): String? = null
+
+            override fun existsByName(
+                scope: OwnerScope,
+                name: String,
+            ): Boolean = false
+
+            override fun findStoredVersion(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): StoredVersionState? = null
+
+            override fun findPointer(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+            ): StoredPointerState? = null
+
+            override fun resolvePinTarget(
+                scope: OwnerScope,
+                lookupKey: String,
+            ): ScopedObjectKey? = null
+
+            override fun validate(
+                scope: OwnerScope,
+                definition: String,
+            ) = Unit
+
+            override fun saveRelease(
+                context: SaveContext,
+                definition: String,
+                expectedHash: String,
+            ): SaveOutcome = SaveOutcome.Added(1, true, 1)
+
+            override fun setPointerIfNone(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): Boolean = false
         }
 }

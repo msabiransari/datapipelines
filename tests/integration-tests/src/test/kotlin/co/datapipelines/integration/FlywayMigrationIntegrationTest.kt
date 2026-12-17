@@ -3901,7 +3901,7 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
-    fun `V76 creates promotion_send, promotion_receive, promotion_receipt and promotion_staged_version with deferred FK and strict checks`() {
+    fun `V76 creates promotion transport tables with deferred FK and strict checks`() {
         val tables = listOf("promotion_send", "promotion_receive", "promotion_receipt", "promotion_staged_version")
         val triggers =
             query(
@@ -3912,7 +3912,6 @@ class FlywayMigrationIntegrationTest {
             ) { it.getString(1) }
         triggers shouldBe emptyList()
 
-        // No DRAFT/RELEASED lifecycle status check on promotion_staged_version (#1291 A4).
         val stagedChecks =
             query(
                 "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid " +
@@ -3920,14 +3919,17 @@ class FlywayMigrationIntegrationTest {
             ) { it.getString(1) }
         stagedChecks.none { "DRAFT" in it || "RELEASED" in it } shouldBe true
 
-        // Deferred FK from promotion_staged_version to promotion_receipt.
         val deferred =
             query(
                 "SELECT condeferrable, condeferred FROM pg_constraint WHERE conname = 'fk_promotion_staged_version_receipt'",
             ) { it.getBoolean(1) to it.getBoolean(2) }.single()
         deferred shouldBe (true to true)
 
-        // Probe CHECK constraints inside a rolled-back transaction so no probe row persists.
+        probeV76ConstraintsInRolledBackTx()
+        tables.forEach { t -> columnsOf(t).isNotEmpty() shouldBe true }
+    }
+
+    private fun probeV76ConstraintsInRolledBackTx() {
         dataSource.connection.use { conn ->
             conn.autoCommit = false
             try {
@@ -3940,7 +3942,6 @@ class FlywayMigrationIntegrationTest {
                         "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
                             "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)",
                     )
-                    // Valid deferred insert: stage first, then receive + receipt inside same tx.
                     st.executeUpdate(
                         "INSERT INTO promotion_staged_version (" +
                             "workspace_id, family, canonical_identity, logical_name, display_name, version, " +
@@ -3962,7 +3963,6 @@ class FlywayMigrationIntegrationTest {
                     )
                     st.executeUpdate("SET CONSTRAINTS fk_promotion_staged_version_receipt IMMEDIATE")
 
-                    // Reject bad stopped_step != next_expected_step.
                     val sp1 = conn.setSavepoint("sp1")
                     shouldThrow<SQLException> {
                         st.executeUpdate(
@@ -3972,7 +3972,6 @@ class FlywayMigrationIntegrationTest {
                     }.message shouldContain "chk_promotion_receive_stopped"
                     conn.rollback(sp1)
 
-                    // Reject unpaired pending_step/pending_intent on promotion_send.
                     val sp2 = conn.setSavepoint("sp2")
                     shouldThrow<SQLException> {
                         st.executeUpdate(
@@ -3990,7 +3989,6 @@ class FlywayMigrationIntegrationTest {
                 conn.rollback()
             }
         }
-        tables.forEach { t -> columnsOf(t).isNotEmpty() shouldBe true }
     }
 
     private fun <T> query(

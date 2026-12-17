@@ -282,10 +282,12 @@ object PromotionPinResolver {
         val unique = declaredPins.distinct()
         val resolved = ArrayList<ResolvedSendPin>(unique.size)
         for (declared in unique) {
-            val foundKey = view.resolveIdentity(declared.family, declared.lookupKey, declared.directKey)
-                ?: return PinSendResolution.Unresolved(declared)
-            val release = view.findVerifiedRelease(declared.family, foundKey, declared.version)
-                ?: return PinSendResolution.Unresolved(declared)
+            val foundKey =
+                view.resolveIdentity(declared.family, declared.lookupKey, declared.directKey)
+                    ?: return PinSendResolution.Unresolved(declared)
+            val release =
+                view.findVerifiedRelease(declared.family, foundKey, declared.version)
+                    ?: return PinSendResolution.Unresolved(declared)
             if (declared.assertedBodyHash != null && declared.assertedBodyHash != release.bodyHash) {
                 return PinSendResolution.AssertedHashMismatch(declared, release.bodyHash)
             }
@@ -336,8 +338,9 @@ object PromotionPinResolver {
         val uniqueDeclared = declaredPins.distinct()
         val resolvedIdentities = ArrayList<Pair<DeclaredPin, ScopedObjectKey>>(uniqueDeclared.size)
         for (declared in uniqueDeclared) {
-            val found = view.resolveIdentity(declared.family, declared.lookupKey, declared.directKey)
-                ?: return LockedPinResult.MissingDependency(declared)
+            val found =
+                view.resolveIdentity(declared.family, declared.lookupKey, declared.directKey)
+                    ?: return LockedPinResult.MissingDependency(declared)
             resolvedIdentities += declared to found
         }
         val paired = pairIdentitiesWithWire(resolvedIdentities, wirePins)
@@ -346,8 +349,9 @@ object PromotionPinResolver {
         }
         val verified = ArrayList<VerifiedPin>(uniqueDeclared.size)
         for ((declared, foundKey, wirePin) in (paired as PairOutcome.Matched).triples) {
-            val release = view.findVerifiedRelease(declared.family, foundKey, declared.version)
-                ?: return LockedPinResult.MissingDependency(declared, foundKey)
+            val release =
+                view.findVerifiedRelease(declared.family, foundKey, declared.version)
+                    ?: return LockedPinResult.MissingDependency(declared, foundKey)
             val hashMatches =
                 release.bodyHash == wirePin.bodyHash &&
                     (declared.assertedBodyHash == null || declared.assertedBodyHash == release.bodyHash)
@@ -401,14 +405,22 @@ object PromotionPinResolver {
         return null
     }
 
-    @Suppress("ReturnCount")
     private fun checkDirectKeysAndAssertedHashes(
         declaredPins: List<DeclaredPin>,
         wirePins: List<WirePin>,
     ): StructuralPinResult {
         val remaining = wirePins.toMutableList()
-        for (declared in declaredPins) {
-            val direct = declared.directKey ?: continue
+        val directMismatch = matchDirectKeys(declaredPins, remaining)
+        if (directMismatch != null) return directMismatch
+        return matchIndirectAssertedHashes(declaredPins, remaining) ?: StructuralPinResult.Valid
+    }
+
+    private fun matchDirectKeys(
+        declaredPins: List<DeclaredPin>,
+        remaining: MutableList<WirePin>,
+    ): StructuralPinResult.Mismatch? {
+        for (declared in declaredPins.filter { it.directKey != null }) {
+            val direct = declared.directKey!!
             val idx = remaining.indexOfFirst { it.family == declared.family && it.identity == direct && it.version == declared.version }
             if (idx < 0) {
                 return StructuralPinResult.Mismatch("missing direct-key wire pin", declared.family, declared.version)
@@ -418,16 +430,25 @@ object PromotionPinResolver {
                 return StructuralPinResult.Mismatch("asserted body_hash disagrees with wire pin", declared.family, declared.version)
             }
         }
-        for (declared in declaredPins) {
-            if (declared.directKey != null) continue
-            val asserted = declared.assertedBodyHash ?: continue
-            val idx = remaining.indexOfFirst { it.family == declared.family && it.version == declared.version && it.bodyHash == asserted }
+        return null
+    }
+
+    private fun matchIndirectAssertedHashes(
+        declaredPins: List<DeclaredPin>,
+        remaining: MutableList<WirePin>,
+    ): StructuralPinResult.Mismatch? {
+        for (declared in declaredPins.filter { it.directKey == null && it.assertedBodyHash != null }) {
+            val asserted = declared.assertedBodyHash!!
+            val idx =
+                remaining.indexOfFirst {
+                    it.family == declared.family && it.version == declared.version && it.bodyHash == asserted
+                }
             if (idx < 0) {
                 return StructuralPinResult.Mismatch("asserted body_hash disagrees with wire pin", declared.family, declared.version)
             }
             remaining.removeAt(idx)
         }
-        return StructuralPinResult.Valid
+        return null
     }
 
     private sealed interface PairOutcome {

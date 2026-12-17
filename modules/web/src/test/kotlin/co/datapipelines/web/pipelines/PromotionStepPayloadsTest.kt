@@ -90,12 +90,13 @@ class PromotionStepPayloadsTest {
         every { templates.computeBodyHash(any(), any(), any(), any(), any(), any(), any(), any()) } returns "hash-xform"
 
         val entry =
-            payloads.stepEntryOf(
-                workspace,
-                FamilyKey.TEMPLATE,
-                PlannedRelease("acme/xform.jsonata", 1, "hash-xform", "acme/xform.jsonata", emptyList()),
-                1,
-            ).payload
+            payloads
+                .stepEntryOf(
+                    workspace,
+                    FamilyKey.TEMPLATE,
+                    PlannedRelease("acme/xform.jsonata", 1, "hash-xform", "acme/xform.jsonata", emptyList()),
+                    1,
+                ).payload
 
         entry["type"].asText() shouldBe "jsonata"
         entry["engine"].asText() shouldBe "none"

@@ -106,45 +106,9 @@ internal object PromotionReceiveHelpers {
         val typed = promotable as PromotableFamily<Any>
         val scope = OwnerScope.Workspace(workspaceId)
         val portableBytes = typed.encode(decoded.definition, formatVersion)
-        val pinsJson =
-            String(
-                PromotionCanonicalJson.encode(
-                    PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(
-                        decoded.entry.wirePins.map { pin ->
-                            linkedMapOf(
-                                "family" to pin.family.wire,
-                                "identity" to pin.identity.components,
-                                "version" to pin.version,
-                                "body_hash" to pin.bodyHash,
-                            )
-                        },
-                    ),
-                ),
-            )
-        val reqsJson =
-            String(
-                PromotionCanonicalJson.encode(
-                    PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(
-                        typed.requirements(scope, decoded.definition).map { req ->
-                            linkedMapOf("kind" to req.kind, "name" to req.name)
-                        },
-                    ),
-                ),
-            )
-        val facts = typed.impact(scope, decoded.definition)
-        val factsJson =
-            String(
-                PromotionCanonicalJson.encode(
-                    PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(
-                        linkedMapOf(
-                            "bindings" to facts.bindings,
-                            "policy_references" to facts.policyReferences,
-                            "uncertain" to facts.uncertain,
-                            "notes" to facts.notes,
-                        ),
-                    ),
-                ),
-            )
+        val pinsJson = encodePinsJson(decoded.entry.wirePins)
+        val reqsJson = encodeRequirementsJson(typed.requirements(scope, decoded.definition))
+        val factsJson = encodeImpactFactsJson(typed.impact(scope, decoded.definition))
         return StagedVersionRecord(
             workspaceId = workspaceId,
             family = family,
@@ -163,6 +127,34 @@ internal object PromotionReceiveHelpers {
             stagedAt = Instant.EPOCH,
         )
     }
+
+    private fun encodePinsJson(wirePins: List<co.datapipelines.dependencies.WirePin>): String =
+        canonicalJsonOf(
+            wirePins.map { pin ->
+                linkedMapOf(
+                    "family" to pin.family.wire,
+                    "identity" to pin.identity.components,
+                    "version" to pin.version,
+                    "body_hash" to pin.bodyHash,
+                )
+            },
+        )
+
+    private fun encodeRequirementsJson(requirements: List<co.datapipelines.dependencies.LocalRequirement>): String =
+        canonicalJsonOf(requirements.map { req -> linkedMapOf("kind" to req.kind, "name" to req.name) })
+
+    private fun encodeImpactFactsJson(facts: co.datapipelines.dependencies.ImpactFacts): String =
+        canonicalJsonOf(
+            linkedMapOf(
+                "bindings" to facts.bindings,
+                "policy_references" to facts.policyReferences,
+                "uncertain" to facts.uncertain,
+                "notes" to facts.notes,
+            ),
+        )
+
+    private fun canonicalJsonOf(value: Any): String =
+        String(PromotionCanonicalJson.encode(PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(value)))
 
     fun auditDetails(
         sourceEnv: String,
@@ -213,13 +205,17 @@ internal object PromotionReceiveHelpers {
         result: StructuralPinResult,
     ): ApiException =
         when (result) {
-            is StructuralPinResult.Missing ->
+            is StructuralPinResult.Missing -> {
                 PromotionStepShape.malformed(PromotionStepShape.REASON_PINS_MISSING, "family" to family.wire, "version" to entry.version)
+            }
 
-            is StructuralPinResult.Mismatch ->
+            is StructuralPinResult.Mismatch -> {
                 PromotionStepShape.malformed(PromotionStepShape.REASON_PINS_MISMATCH, "family" to family.wire, "version" to entry.version)
+            }
 
-            is StructuralPinResult.Valid -> error("Valid result is not a failure")
+            is StructuralPinResult.Valid -> {
+                error("Valid result is not a failure")
+            }
         }
 
     fun lockedPinFailure(
@@ -230,76 +226,90 @@ internal object PromotionReceiveHelpers {
         registry: PromotableFamilyRegistry,
     ): RuntimeException =
         when (result) {
-            is LockedPinResult.MissingDependency -> {
-                val synthetic =
-                    PlannedPin(
-                        result.declared.family,
-                        result.declared.lookupKey,
-                        result.declared.version,
-                        result.declared.directKey?.encode() ?: result.declared.lookupKey,
-                        "",
-                    )
-                port.missingDependency(decoded.item, synthetic)
-                    ?: ApiException(
-                        PromotionFamilies.releaseCode(stepFamily, ReleaseRefusal.DEPENDENCY_NOT_RELEASED, registry),
-                        "Release ${decoded.entry.version} of '${decoded.name}' pins ${result.declared.family.wire} " +
-                            "'${result.declared.lookupKey}' at version ${result.declared.version}, which this server does not store. " +
-                            "Promote it first. Nothing was saved.",
-                        linkedMapOf(
-                            "pin" to
-                                linkedMapOf(
-                                    "family" to result.declared.family.wire,
-                                    "key" to result.declared.lookupKey,
-                                    "version" to result.declared.version,
-                                ),
-                            "pinned_by" to
-                                linkedMapOf(
-                                    "family" to stepFamily.wire,
-                                    "id" to decoded.entry.id,
-                                    "version" to decoded.entry.version,
-                                ),
-                        ),
-                    )
-            }
-
-            is LockedPinResult.IdentityMismatch ->
-                ApiException(
-                    PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH,
-                    "The ${result.declared.family.wire} '${result.declared.lookupKey}' this step pins is another object on this server. " +
-                        "Nothing was saved.",
-                    linkedMapOf(
-                        "family" to result.declared.family.wire,
-                        "key" to result.declared.lookupKey,
-                        "expected_id" to PromotionIdentities.legacyIdOf(result.declared.family, result.expectedId),
-                        "found_id" to PromotionIdentities.legacyIdOf(result.declared.family, result.foundId),
-                    ),
-                )
-
-            is LockedPinResult.VersionConflict ->
-                ApiException(
-                    PromotionFamilies.conflictCode(result.declared.family, registry),
-                    "Release ${result.declared.version} of ${result.declared.family.wire} '${result.declared.lookupKey}' " +
-                        "is stored on this server with other content than release ${decoded.entry.version} of '${decoded.name}' pins. " +
-                        "Nothing was saved.",
-                    linkedMapOf(
-                        "object" to
-                            linkedMapOf(
-                                "family" to result.declared.family.wire,
-                                "id" to PromotionIdentities.legacyIdOf(result.declared.family, result.resolvedKey.key),
-                                "name" to result.declared.lookupKey,
-                            ),
-                        "version" to result.declared.version,
-                        "pinned_by" to
-                            linkedMapOf(
-                                "family" to stepFamily.wire,
-                                "id" to decoded.entry.id,
-                                "version" to decoded.entry.version,
-                            ),
-                    ),
-                )
-
+            is LockedPinResult.MissingDependency -> missingDependencyFailure(stepFamily, port, decoded, result, registry)
+            is LockedPinResult.IdentityMismatch -> identityMismatchFailure(result)
+            is LockedPinResult.VersionConflict -> versionConflictFailure(stepFamily, decoded, result, registry)
             is LockedPinResult.Verified -> error("Verified result is not a failure")
         }
+
+    private fun missingDependencyFailure(
+        stepFamily: FamilyKey,
+        port: PromotionStepPort,
+        decoded: DecodedEntry,
+        result: LockedPinResult.MissingDependency,
+        registry: PromotableFamilyRegistry,
+    ): RuntimeException {
+        val synthetic =
+            PlannedPin(
+                result.declared.family,
+                result.declared.lookupKey,
+                result.declared.version,
+                result.declared.directKey?.encode() ?: result.declared.lookupKey,
+                "",
+            )
+        return port.missingDependency(decoded.item, synthetic)
+            ?: ApiException(
+                PromotionFamilies.releaseCode(stepFamily, ReleaseRefusal.DEPENDENCY_NOT_RELEASED, registry),
+                "Release ${decoded.entry.version} of '${decoded.name}' pins ${result.declared.family.wire} " +
+                    "'${result.declared.lookupKey}' at version ${result.declared.version}, which this server does not store. " +
+                    "Promote it first. Nothing was saved.",
+                linkedMapOf(
+                    "pin" to
+                        linkedMapOf(
+                            "family" to result.declared.family.wire,
+                            "key" to result.declared.lookupKey,
+                            "version" to result.declared.version,
+                        ),
+                    "pinned_by" to
+                        linkedMapOf(
+                            "family" to stepFamily.wire,
+                            "id" to decoded.entry.id,
+                            "version" to decoded.entry.version,
+                        ),
+                ),
+            )
+    }
+
+    private fun identityMismatchFailure(result: LockedPinResult.IdentityMismatch): ApiException =
+        ApiException(
+            PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH,
+            "The ${result.declared.family.wire} '${result.declared.lookupKey}' this step pins is another object on this server. " +
+                "Nothing was saved.",
+            linkedMapOf(
+                "family" to result.declared.family.wire,
+                "key" to result.declared.lookupKey,
+                "expected_id" to PromotionIdentities.legacyIdOf(result.declared.family, result.expectedId),
+                "found_id" to PromotionIdentities.legacyIdOf(result.declared.family, result.foundId),
+            ),
+        )
+
+    private fun versionConflictFailure(
+        stepFamily: FamilyKey,
+        decoded: DecodedEntry,
+        result: LockedPinResult.VersionConflict,
+        registry: PromotableFamilyRegistry,
+    ): ApiException =
+        ApiException(
+            PromotionFamilies.conflictCode(result.declared.family, registry),
+            "Release ${result.declared.version} of ${result.declared.family.wire} '${result.declared.lookupKey}' " +
+                "is stored on this server with other content than release ${decoded.entry.version} of '${decoded.name}' pins. " +
+                "Nothing was saved.",
+            linkedMapOf(
+                "object" to
+                    linkedMapOf(
+                        "family" to result.declared.family.wire,
+                        "id" to PromotionIdentities.legacyIdOf(result.declared.family, result.resolvedKey.key),
+                        "name" to result.declared.lookupKey,
+                    ),
+                "version" to result.declared.version,
+                "pinned_by" to
+                    linkedMapOf(
+                        "family" to stepFamily.wire,
+                        "id" to decoded.entry.id,
+                        "version" to decoded.entry.version,
+                    ),
+            ),
+        )
 
     fun receiptConflict(
         operationId: String,

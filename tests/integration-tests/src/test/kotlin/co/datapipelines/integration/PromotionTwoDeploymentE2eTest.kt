@@ -225,7 +225,8 @@ class PromotionTwoDeploymentE2eTest {
         // #523: Order 10's press applied FOUR steps — one accepted audit row each, all carrying the press's one run_id.
         val row =
             uatQuery(
-                "SELECT COUNT(*) AS rows, COUNT(DISTINCT details_json->>'operation_id') AS runs, MIN(details_json->>'operation_id') AS run," +
+                "SELECT COUNT(*) AS rows, COUNT(DISTINCT details_json->>'operation_id') AS runs," +
+                    " MIN(details_json->>'operation_id') AS run," +
                     " BOOL_AND(details_json->>'source_env' = 'dev') AS dev," +
                     " BOOL_AND(coalesce(details_json->>'peer_key_id', '') <> '') AS peer_bound," +
                     " BOOL_OR(details_json::text LIKE '%' || '$SERVER_KEY' || '%') AS leaked" +
@@ -1145,7 +1146,14 @@ class PromotionTwoDeploymentE2eTest {
             { assertTrue(appliedSteps(pressA).none { it.first == "api_endpoint" }, "PRESS A sends no API step: ${appliedSteps(pressA)}") },
             {
                 assertTrue(
-                    relay.pushes().isNotEmpty() && relay.pushes().all { mapper.readTree(it.body).path("family").asText() != "api_endpoint" },
+                    relay.pushes().isNotEmpty() &&
+                        relay.pushes().all {
+                            mapper
+                                .readTree(
+                                    it.body,
+                                ).path("family")
+                                .asText() != "api_endpoint"
+                        },
                     "PRESS A's pushes carry no api_endpoint step: ${relay.pushes().map { it.path }}",
                 )
             },
@@ -1174,7 +1182,7 @@ class PromotionTwoDeploymentE2eTest {
      */
     @Test
     @Order(72)
-    fun `the sender refuses a target that does not advertise envelope v1, and an API toward a target omitting api_endpoint - one inventory read, no push`() {
+    fun `sender refuses target without envelope v1 and API toward target omitting api_endpoint - one read, no push`() {
         bumpAndRelease(API_PIPELINE)
         val pre523 = standInRefusal(null) { promote(API_PIPELINE) }
         val noApi = standInRefusal(1) { press(endpoints = listOf(API_PATH)) }
@@ -1591,7 +1599,13 @@ class PromotionTwoDeploymentE2eTest {
             }
         val rejected = pushTo(portUat, key = SERVER_KEY, body = mapper.writeValueAsString(withExtras))
         assertAll(
-            { assertEquals(400, rejected.statusCode(), "strict allowlist rejects undeclared bindings/grants: ${rejected.body().take(BODY_CLUE_CHARS)}") },
+            {
+                assertEquals(
+                    400,
+                    rejected.statusCode(),
+                    "strict allowlist rejects undeclared bindings/grants: ${rejected.body().take(BODY_CLUE_CHARS)}",
+                )
+            },
             { assertEquals(STEP_MALFORMED, errorCodeOf(rejected)) },
             { assertEquals("0", uatRouteCount("$KHAND/get", "GET"), "no route created") },
             { assertEquals(bindings, uatBindingRows(), "the binding table byte-equal") },
@@ -1952,42 +1966,6 @@ class PromotionTwoDeploymentE2eTest {
         return offender["target_version"]
     }
 
-    /** uat's route row of the GET [path], as text. */
-    private fun uatRouteRow(path: String): String =
-        uatJdbc.scalar("SELECT e::text FROM published_endpoints e WHERE e.path_pattern = '$path' AND e.method = 'GET'")
-
-    /** What should run, read from uat's rows: the pointer, the version it points at, that row's pin, the id of the pin's name. */
-    private data class ServedRead(
-        val pointer: String,
-        val version: String,
-        val pin: String,
-        val pinnedId: String,
-    )
-
-    private fun servedRead(path: String): ServedRead {
-        val row =
-            uatJdbc.row(
-                "SELECT e.current_version::text AS pointer, v.version::text AS version," +
-                    " v.pipeline_name || '@' || v.pipeline_version AS pin," +
-                    " (SELECT p.id::text FROM pipelines p WHERE p.name = v.pipeline_name AND p.workspace_id = e.workspace_id) AS id" +
-                    " FROM published_endpoints e" +
-                    " JOIN published_endpoint_versions v ON v.endpoint_id = e.id AND v.version = e.current_version" +
-                    " WHERE e.path_pattern = '$path' AND e.method = 'GET'",
-            )
-        return ServedRead(row["pointer"].orEmpty(), row["version"].orEmpty(), row["pin"].orEmpty(), row["id"].orEmpty())
-    }
-
-    /** A key uat's own service mints and binds AT [path] (the route arrived), then a real GET: its status and `rows[0][0]`. */
-    private fun calledValue(
-        path: String,
-        keyName: String,
-    ): List<Int> {
-        val (keyId, key) = mintKeyOn(portUat, keyName)
-        bindOn(portUat, keyId, path)
-        val answer = call(key, "GET", path)
-        return listOf(answer.statusCode, if (answer.statusCode == HTTP_OK) answer.jsonPath().getInt("rows[0][0]") else -1)
-    }
-
     /** uat's pipeline row of [id] as `name@pointer`. */
     private fun uatNameAndPointer(id: String): String =
         uatJdbc.scalar("SELECT coalesce((SELECT name || '@' || coalesce(current_version::text, '') FROM pipelines WHERE id = '$id'), '')")
@@ -2318,16 +2296,24 @@ class PromotionTwoDeploymentE2eTest {
         val devRow =
             devJdbc.row(
                 "SELECT v.body_hash, v.description, v.timeout_seconds::text AS timeout_seconds FROM published_endpoint_versions v " +
-                    "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$path' AND e.method = '$method' AND v.version = 1",
+                    "JOIN published_endpoints e ON e.id = v.endpoint_id " +
+                    "WHERE e.path_pattern = '$path' AND e.method = '$method' AND v.version = 1",
             )
         val rowId = UUID.randomUUID().toString()
+        val timeout = devRow["timeout_seconds"]
+        val desc = devRow["description"]
+        val hash = devRow["body_hash"]
         uatJdbc.execute(
-            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
-                " VALUES ('$rowId', '$WORKSPACE_ID_TEXT', '$path', '$method', '$pipeId', ${devRow["timeout_seconds"]}, NULL, '$ADMIN_USER_ID')",
+            "INSERT INTO published_endpoints " +
+                "(id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+                " VALUES ('$rowId', '$WORKSPACE_ID_TEXT', '$path', '$method', '$pipeId', $timeout, NULL, '$ADMIN_USER_ID')",
         )
         uatJdbc.execute(
-            "INSERT INTO published_endpoint_versions (endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, body_hash, status, created_by, released_by, released_at)" +
-                " VALUES ('$rowId', 1, '$pipelineName', $pipelineVersion, ${devRow["timeout_seconds"]}, '${devRow["description"]}', '${devRow["body_hash"]}', 'RELEASED', '$ADMIN_USER_ID', '$ADMIN_USER_ID', NOW())",
+            "INSERT INTO published_endpoint_versions " +
+                "(endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, " +
+                "body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$rowId', 1, '$pipelineName', $pipelineVersion, $timeout, '$desc', " +
+                "'$hash', 'RELEASED', '$ADMIN_USER_ID', '$ADMIN_USER_ID', NOW())",
         )
         uatJdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$rowId'")
         val reg = checkNotNull(uat).getBean(Class.forName("co.datapipelines.application.endpoints.EndpointRegistry"))
@@ -2345,9 +2331,6 @@ class PromotionTwoDeploymentE2eTest {
         val steps = (tree["applied"] as List<*>).map { it as Map<*, *> }.filter { it["family"] == "api_endpoint" }
         return (steps.single()["objects"] as List<*>).single() as Map<*, *>
     }
-
-    private fun outcomesOf(row: Map<*, *>): List<List<Any?>> =
-        (row["outcomes"] as List<*>).map { it as Map<*, *> }.map { listOf(it["version"], it["outcome"]) }
 
     /**
      * A created route: ONE step, of family `api_endpoint`; its object `object_created`, its two numbers [callable] and
@@ -2537,7 +2520,8 @@ class PromotionTwoDeploymentE2eTest {
         uatJdbc
             .scalar(
                 "SELECT coalesce(string_agg(" +
-                    "CASE WHEN details_json->>'family' = 'api_endpoint' THEN coalesce(details_json->'counts'->>'objects', '0') ELSE '0' END, " +
+                    "CASE WHEN details_json->>'family' = 'api_endpoint' " +
+                    "THEN coalesce(details_json->'counts'->>'objects', '0') ELSE '0' END, " +
                     "',' ORDER BY timestamp), '') " +
                     "FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'operation_id' = '$runId'",
             ).split(',')
@@ -2733,13 +2717,6 @@ class PromotionTwoDeploymentE2eTest {
             .put("total", 0)
             .putArray("rows")
         return """{"schema_version":1,"correlation_id":"stand-in","data":${mapper.writeValueAsString(data)}}"""
-    }
-
-    /** An API entry's route key: its path for a GET, `METHOD path` otherwise. */
-    private fun routeKeyOf(entry: com.fasterxml.jackson.databind.JsonNode): String {
-        val method = entry.path("method").asText()
-        val path = entry.path("path").asText()
-        return if (method == "GET") path else "$method $path"
     }
 
     /** dev's configured promotion target (the shared properties' nested Target) — swapped only through [withDevTargetAt]. */
@@ -3752,10 +3729,6 @@ class PromotionTwoDeploymentE2eTest {
         /** #879 A26's real calls: the template whose release k answers the constant k, made once. */
         private const val VALUE_TEMPLATE = "test/promo_e2e_a26_value.sql"
         private var valueTemplateReady = false
-        private const val HTTP_OK = 200
-
-        /** The arms of a step body, in the wire's order. */
-        private val STEP_ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints")
         private const val API_PATH = "/promo/v1/applications"
         private const val API_WRITER = "promo-e2e-writer"
         private const val NS_PIPELINE = "test/promo_e2e_ns"
@@ -3785,13 +3758,8 @@ class PromotionTwoDeploymentE2eTest {
         private const val DK_NAME = "promo-e2e-dk"
         private const val THOUSAND = 1000
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
-        private const val REASON_IDENTITY_MISSING = "identity_missing"
-        private const val REASON_VERSION_MISSING = "version_missing"
         private const val REASON_OBJECTS_NOT_TIED = "objects_not_tied"
         private const val BODY_CLUE_CHARS = 600
-
-        /** A step's five level-1 arms, in the wire's order (`endpoints` is level 2's sixth, named where a case reads it). */
-        private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
 
         /** uat's key that proves a path does not answer (§H's omission): minted once, bound nowhere. */
         private const val PROBE_KEY_NAME = "promo-e2e-probe"

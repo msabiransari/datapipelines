@@ -184,7 +184,14 @@ class ReadOnlyPipelineRule(
             failures += unreadable(node, current.trail, "is deeper than the composition limit of $maxCompositionDepth")
             return null
         }
-        val child = (pipelines.resolve(workspaceId, ref.name, ref.version) ?: fallbackResolver?.resolve(workspaceId, ref.name, ref.version))?.pipeline
+        val child =
+            (
+                pipelines.resolve(
+                    workspaceId,
+                    ref.name,
+                    ref.version,
+                ) ?: fallbackResolver?.resolve(workspaceId, ref.name, ref.version)
+            )?.pipeline
         if (child == null) {
             failures += unreadable(node, current.trail, "pins '${ref.name}' v${ref.version}, which is not in the registry")
             return null

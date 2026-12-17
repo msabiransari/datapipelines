@@ -127,55 +127,102 @@ class PromotionSourceReads(
     ): GraphSnapshot? {
         val stagedRepo = storedReleases.stagedVersions ?: return null
         val direct = stagedRepo.findExact(workspaceId, family, PromotionIdentities.logicalKeyOf(family, lookupKey), version)
-        val byName = direct ?: stagedRepo.findByName(workspaceId, family, lookupKey).firstOrNull { it.version == version }
-        val record = byName ?: return null
-
+        val record = direct ?: stagedRepo.findByName(workspaceId, family, lookupKey).firstOrNull { it.version == version } ?: return null
         val registry = storedReleases.registry
         val promotable = registry.requirePortable(family) as PromotableFamily<Any>
         val scope = OwnerScope.Workspace(workspaceId)
         val definition = promotable.decode(record.portableBytes, record.formatVersion, CodecLimits.DEFAULT)
         val view = LayeredPromotionPinView(RegistryPromotionPinView(registry, scope), stagedRepo.toOverlayPinEntries(workspaceId))
-
         val lookupScope = LookupScope(workspaceId)
         val rootId = "n0"
-        val rootNode =
-            Node(
-                nodeId = rootId,
-                identity = ResolvedIdentity(family, scope, PromotionIdentities.legacyIdOf(family, record.canonicalIdentity), version),
-                requestedAddress = ObjectAddress(family, lookupScope, lookupKey),
-                requestedSelector = Selector.ExactVersion(version),
-                name = record.logicalName,
-                displayName = record.displayName,
-                subtype = null,
-                versionInfo = VersionInfo.Artifact(version),
-                resolution = Resolution.RESOLVED,
-                lifecycle = Lifecycle.RELEASED,
-                operational = null,
-                capabilities = promotable.descriptor.capabilities,
-                currentVersion = null,
-                bodyHash = record.bodyHash,
-                generation = null,
-                observations = emptyList(),
-            )
-        val nodes = mutableListOf(rootNode)
+        val nodes = mutableListOf(buildStagedRootNode(rootId, family, scope, lookupScope, lookupKey, version, record, promotable))
         val edges = mutableListOf<Edge>()
-        var nextIdx = 1
+        val nextIdx =
+            appendStagedPinNodes(
+                rootId,
+                family,
+                scope,
+                lookupScope,
+                registry,
+                view,
+                promotable.declaredPins(scope, definition),
+                nodes,
+                edges,
+                1,
+            )
+        appendStagedDatasourceNodes(rootId, family, lookupScope, promotable.requirements(scope, definition), nodes, edges, nextIdx)
+        return GraphSnapshot(
+            schemaVersion = GraphSnapshot.SCHEMA_VERSION,
+            roots = listOf(rootId),
+            nodes = nodes,
+            edges = edges,
+            diagnostics = emptyList(),
+            complete = true,
+            acyclic = true,
+            dependencyFirst = nodes.map { it.nodeId }.reversed(),
+            observedAt = Instant.now(),
+            internalFingerprint = "staged-${record.bodyHash}",
+        )
+    }
 
-        promotable.declaredPins(scope, definition).forEach { pin ->
+    @Suppress("LongParameterList")
+    private fun buildStagedRootNode(
+        rootId: String,
+        family: FamilyKey,
+        scope: OwnerScope,
+        lookupScope: LookupScope,
+        lookupKey: String,
+        version: Int,
+        record: co.datapipelines.application.promotion.PromotionStagedVersionRecord,
+        promotable: PromotableFamily<Any>,
+    ): Node =
+        Node(
+            nodeId = rootId,
+            identity = ResolvedIdentity(family, scope, PromotionIdentities.legacyIdOf(family, record.canonicalIdentity), version),
+            requestedAddress = ObjectAddress(family, lookupScope, lookupKey),
+            requestedSelector = Selector.ExactVersion(version),
+            name = record.logicalName,
+            displayName = record.displayName,
+            subtype = null,
+            versionInfo = VersionInfo.Artifact(version),
+            resolution = Resolution.RESOLVED,
+            lifecycle = Lifecycle.RELEASED,
+            operational = null,
+            capabilities = promotable.descriptor.capabilities,
+            currentVersion = null,
+            bodyHash = record.bodyHash,
+            generation = null,
+            observations = emptyList(),
+        )
+
+    @Suppress("LongParameterList")
+    private fun appendStagedPinNodes(
+        rootId: String,
+        family: FamilyKey,
+        scope: OwnerScope,
+        lookupScope: LookupScope,
+        registry: PromotableFamilyRegistry,
+        view: LayeredPromotionPinView,
+        pins: List<co.datapipelines.dependencies.DeclaredPin>,
+        nodes: MutableList<Node>,
+        edges: MutableList<Edge>,
+        startIdx: Int,
+    ): Int {
+        var nextIdx = startIdx
+        pins.forEach { pin ->
             val nodeId = "n${nextIdx++}"
             val resolvedKey = view.resolveIdentity(pin.family, pin.lookupKey, pin.directKey)
             val resolvedRel = resolvedKey?.let { view.findVerifiedRelease(pin.family, it, pin.version) }
             val resolved = resolvedKey != null && resolvedRel != null
             val pinLegacyId = resolvedKey?.let { PromotionIdentities.legacyIdOf(pin.family, it.key) }
-            val targetName = pin.lookupKey
             nodes +=
                 Node(
                     nodeId = nodeId,
                     identity = if (resolved) ResolvedIdentity(pin.family, scope, pinLegacyId!!, pin.version) else null,
                     requestedAddress = ObjectAddress(pin.family, lookupScope, pin.lookupKey),
                     requestedSelector = Selector.ExactVersion(pin.version),
-                    name = targetName,
-                    displayName = targetName,
+                    name = pin.lookupKey,
+                    displayName = pin.lookupKey,
                     subtype = null,
                     versionInfo = if (resolved) VersionInfo.Artifact(pin.version) else null,
                     resolution = if (resolved) Resolution.RESOLVED else Resolution.MISSING,
@@ -199,56 +246,53 @@ class PromotionSourceReads(
                     constraints = emptyList(),
                 )
         }
+        return nextIdx
+    }
 
-        promotable
-            .requirements(scope, definition)
-            .filter { it.kind == LocalRequirement.KIND_DATASOURCE }
-            .forEach { req ->
-                val nodeId = "n${nextIdx++}"
-                nodes +=
-                    Node(
-                        nodeId = nodeId,
-                        identity = null,
-                        requestedAddress = ObjectAddress(FamilyKey.DATASOURCE, lookupScope, req.name),
-                        requestedSelector = Selector.Entity,
-                        name = req.name,
-                        displayName = req.name,
-                        subtype = null,
-                        versionInfo = null,
-                        resolution = Resolution.MISSING,
-                        lifecycle = null,
-                        operational = null,
-                        capabilities = Capabilities.NONE,
-                        currentVersion = null,
-                        bodyHash = null,
-                        generation = null,
-                        observations = emptyList(),
-                    )
-                edges +=
-                    Edge(
-                        edgeId = "e${edges.size}",
-                        fromNodeId = rootId,
-                        toNodeId = nodeId,
-                        relationship = Relationship.between(family, FamilyKey.DATASOURCE) ?: Relationship.DATASOURCE,
-                        sourcePath = null,
-                        requestedSelector = Selector.Entity,
-                        resolvedVersion = null,
-                        constraints = emptyList(),
-                    )
-            }
-
-        return GraphSnapshot(
-            schemaVersion = GraphSnapshot.SCHEMA_VERSION,
-            roots = listOf(rootId),
-            nodes = nodes,
-            edges = edges,
-            diagnostics = emptyList(),
-            complete = true,
-            acyclic = true,
-            dependencyFirst = nodes.map { it.nodeId }.reversed(),
-            observedAt = Instant.now(),
-            internalFingerprint = "staged-${record.bodyHash}",
-        )
+    @Suppress("LongParameterList")
+    private fun appendStagedDatasourceNodes(
+        rootId: String,
+        family: FamilyKey,
+        lookupScope: LookupScope,
+        requirements: List<LocalRequirement>,
+        nodes: MutableList<Node>,
+        edges: MutableList<Edge>,
+        startIdx: Int,
+    ) {
+        var nextIdx = startIdx
+        requirements.filter { it.kind == LocalRequirement.KIND_DATASOURCE }.forEach { req ->
+            val nodeId = "n${nextIdx++}"
+            nodes +=
+                Node(
+                    nodeId = nodeId,
+                    identity = null,
+                    requestedAddress = ObjectAddress(FamilyKey.DATASOURCE, lookupScope, req.name),
+                    requestedSelector = Selector.Entity,
+                    name = req.name,
+                    displayName = req.name,
+                    subtype = null,
+                    versionInfo = null,
+                    resolution = Resolution.MISSING,
+                    lifecycle = null,
+                    operational = null,
+                    capabilities = Capabilities.NONE,
+                    currentVersion = null,
+                    bodyHash = null,
+                    generation = null,
+                    observations = emptyList(),
+                )
+            edges +=
+                Edge(
+                    edgeId = "e${edges.size}",
+                    fromNodeId = rootId,
+                    toNodeId = nodeId,
+                    relationship = Relationship.between(family, FamilyKey.DATASOURCE) ?: Relationship.DATASOURCE,
+                    sourcePath = null,
+                    requestedSelector = Selector.Entity,
+                    resolvedVersion = null,
+                    constraints = emptyList(),
+                )
+        }
     }
 
     private fun errorPrefixOf(family: FamilyKey): String = PromotionFamilies.errorPrefix(family, storedReleases.registry)
@@ -381,7 +425,7 @@ class PromotionStepPayloads(
                 stagedVersions?.toOverlayPinEntries(scope.workspaceId).orEmpty(),
             )
         return when (val resolved = PromotionPinResolver.resolveForSend(view, declared)) {
-            is PinSendResolution.Resolved ->
+            is PinSendResolution.Resolved -> {
                 resolved.pins
                     .map { pin ->
                         PromotionWire.StepPin(
@@ -395,8 +439,9 @@ class PromotionStepPayloads(
                             .thenBy { LogicalObjectKey(it.identity) }
                             .thenBy { it.version },
                     )
+            }
 
-            else ->
+            else -> {
                 release.pins.map { pin ->
                     PromotionWire.StepPin(
                         family = pin.family.wire,
@@ -405,6 +450,7 @@ class PromotionStepPayloads(
                         bodyHash = pin.bodyHash,
                     )
                 }
+            }
         }
     }
 

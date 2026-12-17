@@ -55,8 +55,6 @@ import java.util.UUID
  * - records cold/warm/denied/impaired planning latencies in-process.
  */
 class PromotionSixFamilyParityTest {
-    private val objectMapper = ObjectMapper()
-
     @Test
     fun `six built-in families preserve rank order, UUID name-then-id order, and API path-method byte order`() {
         val idA = UUID.fromString("00000000-0000-0000-0000-000000000001")

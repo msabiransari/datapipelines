@@ -142,7 +142,11 @@ class PromotionTargetClientPushRefusalTest {
                 identity = listOf("p"),
                 version = 1,
                 bodyHash = "a".repeat(64),
-                payload = JsonNodeFactory.instance.objectNode().put("id", "p").put("version", 1),
+                payload =
+                    JsonNodeFactory.instance
+                        .objectNode()
+                        .put("id", "p")
+                        .put("version", 1),
                 pins = emptyList(),
             )
         val draft =

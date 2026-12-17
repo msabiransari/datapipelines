@@ -56,6 +56,7 @@ import co.datapipelines.visualization.VisualizationDocument
 import co.datapipelines.visualization.VisualizationPins
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
+import co.datapipelines.visualization.validateForStaging
 import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -113,8 +114,8 @@ class PromotionStagingValidation(
         release: PipelineImportService.StepRelease,
     ) {
         withTemplateOverlay(workspaceId, registry) { overlayRenderer, _ ->
-            val combinedPipelines = combinedPipelineResolver(workspaceId, registry)
-            val combinedNames = combinedPipelineNames(workspaceId)
+            val combinedPipelines = combinedPipelineResolver(registry)
+            val combinedNames = combinedPipelineNames()
             imports.validateForStaging(workspaceId, release, overlayRenderer, combinedPipelines, combinedNames)
         }
     }
@@ -144,7 +145,7 @@ class PromotionStagingValidation(
         lookup: LookupPreparation?,
     ) {
         withTemplateOverlay(workspaceId, registry) { overlayRenderer, overlayStatuses ->
-            val combinedPipelines = combinedPipelineResolver(workspaceId, registry)
+            val combinedPipelines = combinedPipelineResolver(registry)
             val pipelineFacts =
                 PipelineReleaseFactsReader(
                     combinedPipelines,
@@ -166,10 +167,7 @@ class PromotionStagingValidation(
     }
 
     /** Resolves staged-only pipelines (including renamed staged identities) for staging pin validation. */
-    fun stagedOnlyPipelineResolver(
-        workspaceId: UUID,
-        registry: PromotableFamilyRegistry,
-    ): PipelineResolver {
+    fun stagedOnlyPipelineResolver(registry: PromotableFamilyRegistry): PipelineResolver {
         val deserializer = PipelineDeserializer()
         return PipelineResolver { wsId, name, version ->
             val identity =
@@ -197,17 +195,14 @@ class PromotionStagingValidation(
         }
     }
 
-    private fun combinedPipelineResolver(
-        workspaceId: UUID,
-        registry: PromotableFamilyRegistry,
-    ): PipelineResolver {
-        val stagedOnly = stagedOnlyPipelineResolver(workspaceId, registry)
+    private fun combinedPipelineResolver(registry: PromotableFamilyRegistry): PipelineResolver {
+        val stagedOnly = stagedOnlyPipelineResolver(registry)
         return PipelineResolver { wsId, name, version ->
             stagedOnly.resolve(wsId, name, version) ?: livePipelines.resolve(wsId, name, version)
         }
     }
 
-    private fun combinedPipelineNames(workspaceId: UUID): PipelineNames =
+    private fun combinedPipelineNames(): PipelineNames =
         PipelineNames { wsId, name ->
             stagedVersions.findByName(wsId, FamilyKey.PIPELINE, name).isNotEmpty() ||
                 pipelineRepository.findByNameAnyStatus(wsId, name) != null
@@ -329,8 +324,7 @@ private class StagedTemplateRegistry(
         version: Int,
     ): TemplateVersion? = staged["$id@$version"] ?: stored.lookup(id, version)
 
-    override fun existsId(id: String): Boolean =
-        staged.keys.any { it.substringBeforeLast('@') == id } || stored.existsId(id)
+    override fun existsId(id: String): Boolean = staged.keys.any { it.substringBeforeLast('@') == id } || stored.existsId(id)
 }
 
 private class StagedTemplateDryRenderer(

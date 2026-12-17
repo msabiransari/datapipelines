@@ -353,7 +353,13 @@ class PromotionSenderIntegrationTest {
                 (names(it) - "pins") shouldBe names(pipelineEntries.single().path("payload"))
             }
             withClue("released_at is the stored row's instant") {
-                java.time.Instant.parse(pipelineEntries.single().path("payload").path("released_at").asText()) shouldBe
+                java.time.Instant.parse(
+                    pipelineEntries
+                        .single()
+                        .path("payload")
+                        .path("released_at")
+                        .asText(),
+                ) shouldBe
                     java.time.Instant.parse(stored.getValue("released_at"))
             }
             withClue("caller_output is the stored row's JSON value") {
@@ -662,7 +668,10 @@ class PromotionSenderIntegrationTest {
         val steps = stub.pushes.drop(pushesBefore).map { mapper.readTree(it) }
         assertSoftly {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
-            withClue("the pipeline's step only") { steps.map { it.path("family").asText() to it.path("entries").size() } shouldBe listOf("pipeline" to 1) }
+            withClue("the pipeline's step only") {
+                steps.map { it.path("family").asText() to it.path("entries").size() } shouldBe
+                    listOf("pipeline" to 1)
+            }
             withClue("no API entry in any step") { steps.count { it.path("family").asText() == "api_endpoint" } shouldBe 0 }
             withClue("the API is still a row afterwards: the page lists its route key") {
                 endpointCandidates(ADMIN) shouldContain "/s879/v1/o10"
@@ -807,10 +816,18 @@ class PromotionSenderIntegrationTest {
                 row?.get("versions") shouldBe listOf(1, 2)
             }
             withClue("no key number in the step's row: ${step?.keys}") {
-                step?.keys.orEmpty().filter { it in KEY_NUMBERS }.shouldBeEmpty()
+                step
+                    ?.keys
+                    .orEmpty()
+                    .filter { it in KEY_NUMBERS }
+                    .shouldBeEmpty()
             }
             withClue("no key number in the object row: ${row?.keys}") {
-                row?.keys.orEmpty().filter { it in KEY_NUMBERS }.shouldBeEmpty()
+                row
+                    ?.keys
+                    .orEmpty()
+                    .filter { it in KEY_NUMBERS }
+                    .shouldBeEmpty()
             }
         }
     }
@@ -821,7 +838,10 @@ class PromotionSenderIntegrationTest {
     fun `level 2 - pair c - receipt naming another identity - the run stops unknown`() {
         val run =
             pairC("test/s879/pairc/other_id") { receipt ->
-                (receipt["objects"][0] as com.fasterxml.jackson.databind.node.ObjectNode).putArray("identity").add(UUID.randomUUID().toString())
+                (receipt["objects"][0] as com.fasterxml.jackson.databind.node.ObjectNode)
+                    .putArray(
+                        "identity",
+                    ).add(UUID.randomUUID().toString())
                 receipt
             }
         assertPairCUnknown(run)
@@ -842,7 +862,10 @@ class PromotionSenderIntegrationTest {
     private fun assertPairCUnknown(run: PairC) {
         val stopped = run.press.heldTree?.get("stopped") as Map<*, *>?
         assertSoftly {
-            run.pushed.single().path("entries").map { it.path("version").asInt() } shouldBe listOf(1, 2)
+            run.pushed
+                .single()
+                .path("entries")
+                .map { it.path("version").asInt() } shouldBe listOf(1, 2)
             withClue("the run stopped at that step: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "unknown" }
             withClue("the answer rule's refusal: unknown") { stopped?.get("kind") shouldBe "unknown" }
         }
@@ -1788,19 +1811,7 @@ class PromotionSenderIntegrationTest {
         val questions = stub.questions.size
         val logStart = stub.log.size
         val planReadyBefore = planReadyEvents()
-        val encodedForm =
-            form.map { (k, v) ->
-                when (k) {
-                    "name" -> "selection" to "pipeline|$v"
-                    "template" -> "selection" to "template|$v"
-                    "parameter_set" -> "selection" to "parameter_set|$v"
-                    "visualization" -> "selection" to "visualization|$v"
-                    "dashboard" -> "selection" to "dashboard|$v"
-                    "endpoint" -> "selection" to "api_endpoint|$v"
-                    else -> k to v
-                }
-            }
-        val body = encodedForm.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
+        val body = encodeSelectionForm(form).joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
         val request =
             HttpRequest
                 .newBuilder(URI.create("http://localhost:$port/promotion/promote"))
@@ -2244,21 +2255,26 @@ class PromotionSenderIntegrationTest {
     private val incompleteInventories: List<Pair<String, String>> =
         listOf(
             "envelope v1, no families" to
-                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9","authoring_enabled":false,""" +
-                """"workspace":"$WORKSPACE","datasources":["$DATASOURCE"]}}""",
+                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9",""" +
+                """"authoring_enabled":false,"workspace":"$WORKSPACE","datasources":["$DATASOURCE"]}}""",
             "envelope v1, a null stored_releases list" to
-                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9","authoring_enabled":false,""" +
-                """"workspace":"$WORKSPACE","datasources":["$DATASOURCE"],"families":{"pipeline":{"transfer_classification":"portable",""" +
-                """"format_versions":[1],"stored_releases":null}}}}""",
+                """{"schema_version":1,"correlation_id":"stub","data":{"envelope_version":1,"deployment":"r9",""" +
+                """"authoring_enabled":false,"workspace":"$WORKSPACE","datasources":["$DATASOURCE"],""" +
+                """"families":{"pipeline":{"transfer_classification":"portable","format_versions":[1],"stored_releases":null}}}}""",
         )
 
-    private fun stepCapable(
-        level: Int,
-        storedReleases: String,
-    ): String =
-        """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"r9","authoring_enabled":false,""" +
-            """"workspace":"$WORKSPACE","pipelines":[],"templates":[],"datasources":["$DATASOURCE"],"promotion_steps":$level""" +
-            """$storedReleases}}"""
+    private fun encodeSelectionForm(form: List<Pair<String, String>>): List<Pair<String, String>> {
+        val prefixes =
+            mapOf(
+                "name" to "pipeline",
+                "template" to "template",
+                "parameter_set" to "parameter_set",
+                "visualization" to "visualization",
+                "dashboard" to "dashboard",
+                "endpoint" to "api_endpoint",
+            )
+        return form.map { (k, v) -> prefixes[k]?.let { "selection" to "$it|$v" } ?: (k to v) }
+    }
 
     /** An older target: the inventory without `promotion_steps` and `stored_releases`. */
     private fun withoutSteps(): String =
@@ -3482,7 +3498,6 @@ class PromotionSenderIntegrationTest {
         private const val MARK_TOLERANCE_MILLIS = 50L
 
         private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
-        private val FAMILY_WORDS = listOf("template", "parameter_set", "pipeline", "visualization", "dashboard")
         private val FAMILY_VERSION_TABLES =
             listOf(
                 "template_versions",

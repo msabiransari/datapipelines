@@ -218,7 +218,18 @@ class DependencyTreeProjectionTest {
                 },
             )
         check(node.family == FamilyKey.DATASOURCE || node.family in READBACK_FAMILIES) { "no read-back for a ${node.family} mark" }
-        val familyInv = { family: FamilyKey -> PromotionWire.FamilyInventory(storedReleases = if (node.family == family) rows else emptyList()) }
+        val familyInv = { family: FamilyKey ->
+            PromotionWire.FamilyInventory(
+                storedReleases =
+                    if (node.family ==
+                        family
+                    ) {
+                        rows
+                    } else {
+                        emptyList()
+                    },
+            )
+        }
         val families =
             linkedMapOf(
                 "template" to familyInv(FamilyKey.TEMPLATE),

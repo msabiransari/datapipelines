@@ -103,15 +103,25 @@ class JdbcStagedVersionReservation(
             stagedVersions
                 .listAllForFamily(FamilyKey.API_ENDPOINT)
                 .distinctBy { it.workspaceId to it.canonicalIdentity }
-        for (row in stagedRoutes) {
-            val comps = row.canonicalIdentity.components
-            if (comps.size != 2) continue
-            val existingPath = comps[0]
-            val existingMethod = EndpointMethod.of(comps[1]) ?: continue
-            if (existingMethod != candidateMethod) continue
-            val sameWorkspace = row.workspaceId == workspaceId
-            if (sameWorkspace && existingPath == candidate.pattern) {
-                if (allowExactSameRoute) continue
+        stagedRoutes.forEach { row ->
+            checkSingleStagedRoute(workspaceId, candidate, candidateMethod, allowExactSameRoute, row)
+        }
+    }
+
+    private fun checkSingleStagedRoute(
+        workspaceId: UUID,
+        candidate: EndpointPath,
+        candidateMethod: EndpointMethod,
+        allowExactSameRoute: Boolean,
+        row: PromotionStagedVersionRecord,
+    ) {
+        val comps = row.canonicalIdentity.components
+        val existingMethod = comps.getOrNull(1)?.let(EndpointMethod::of)
+        if (comps.size != 2 || existingMethod != candidateMethod) return
+        val existingPath = comps[0]
+        val sameWorkspace = row.workspaceId == workspaceId
+        if (sameWorkspace && existingPath == candidate.pattern) {
+            if (!allowExactSameRoute) {
                 throw stagedRouteConflict(
                     message = "Route '${candidateMethod.name} ${candidate.pattern}' is reserved in promotion staging.",
                     details =
@@ -122,10 +132,11 @@ class JdbcStagedVersionReservation(
                         ),
                 )
             }
-            val parsedExisting = EndpointPath.parse(existingPath).getOrNull() ?: continue
-            if (EndpointPath.overlaps(candidate, parsedExisting)) {
-                throw overlapConflict(sameWorkspace, candidate.pattern, existingPath, candidateMethod.name)
-            }
+            return
+        }
+        val parsedExisting = EndpointPath.parse(existingPath).getOrNull() ?: return
+        if (EndpointPath.overlaps(candidate, parsedExisting)) {
+            throw overlapConflict(sameWorkspace, candidate.pattern, existingPath, candidateMethod.name)
         }
     }
 

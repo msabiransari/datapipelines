@@ -24,7 +24,11 @@ class PromotionTargetClientLakeWarningsTest {
                 identity = listOf(PIPELINE_ID),
                 version = 1,
                 bodyHash = HASH,
-                payload = JsonNodeFactory.instance.objectNode().put("id", PIPELINE_ID).put("version", 1),
+                payload =
+                    JsonNodeFactory.instance
+                        .objectNode()
+                        .put("id", PIPELINE_ID)
+                        .put("version", 1),
                 pins = emptyList(),
             )
         val draft =

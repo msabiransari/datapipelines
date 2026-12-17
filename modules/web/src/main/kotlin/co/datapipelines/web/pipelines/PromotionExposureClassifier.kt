@@ -74,10 +74,21 @@ class PromotionExposureClassifier(
         registry: PromotableFamilyRegistry,
         senderStageRequired: Boolean,
     ): Boolean {
-        if (senderStageRequired) return true
         val absent = incoming.filter { it.absent }
-        if (absent.isEmpty()) return false
-        if (pinsAnyStagedRelease(absent, pinsOf, lockedPinView)) return true
+        return when {
+            senderStageRequired -> true
+            absent.isEmpty() -> false
+            pinsAnyStagedRelease(absent, pinsOf, lockedPinView) -> true
+            else -> requiresStagingForExposure(workspaceId, family, absent, registry)
+        }
+    }
+
+    private fun requiresStagingForExposure(
+        workspaceId: UUID,
+        family: FamilyKey,
+        absent: List<IncomingRelease>,
+        registry: PromotableFamilyRegistry,
+    ): Boolean {
         val promotable = registry.requirePortable(family)
         val scope = OwnerScope.Workspace(workspaceId)
         if (family == FamilyKey.API_ENDPOINT) {
@@ -193,8 +204,7 @@ class PromotionExposureClassifier(
     ): Boolean {
         val storage = promotable.storage ?: return false
         val scopedKey = ScopedObjectKey(scope, incoming.key)
-        val pointer = storage.findPointer(scope, scopedKey) ?: return false
-        val currentVersion = pointer.currentVersion ?: return false
+        val currentVersion = storage.findPointer(scope, scopedKey)?.currentVersion ?: return false
         val previous = storage.readReleased(scope, scopedKey, currentVersion) ?: return false
         return promotable.isPresentationOnlyChange(previous, incoming.definition as T)
     }

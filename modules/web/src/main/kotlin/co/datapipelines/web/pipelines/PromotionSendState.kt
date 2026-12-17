@@ -52,7 +52,12 @@ object PromotionSendState {
             .filter { it.value.isNotEmpty() }
             .sortedBy { it.key.wire }
             .forEach { (family, items) ->
-                normalized[family.wire] = items.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+                normalized[family.wire] =
+                    items
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .sorted()
             }
         val tree = PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree<JsonNode>(normalized)
         return String(PromotionCanonicalJson.encode(tree))

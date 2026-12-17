@@ -65,7 +65,9 @@ class EndpointVersionPipelineConsumers(
             val payload = PromotionPayloadJson.tree(staged.portableBytes)
             val pinnedName = payload.path("pipeline").asText("")
             val pinnedVersion = payload.path("pipeline_version").asInt(-1)
-            if (pinnedName != pipelineName || pinnedVersion < 1 || (version != null && pinnedVersion != version)) {
+            val matchesPipeline = pinnedName == pipelineName && pinnedVersion >= 1
+            val matchesVersion = version == null || pinnedVersion == version
+            if (!matchesPipeline || !matchesVersion) {
                 null
             } else {
                 EndpointVersionPin(

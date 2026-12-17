@@ -154,9 +154,15 @@ class PromotionExtensionHarnessTest {
             val receipts = sent.map { receiver.applyGenericStep(it, scene.rig.peer) }
             val extObjects = receipts.filter { it.family == scene.family.wire }.flatMap { it.objects }
             withClue("$extObjects") {
-                extObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, { it.objectCreated to it.outcomes.map { o -> o.result } }) shouldBe
+                extObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, {
+                    it.objectCreated to
+                        it.outcomes.map { o ->
+                            o.result
+                        }
+                }) shouldBe
                     mapOf(
-                        scene.key.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED), false to listOf(PromotionWire.RESULT_ADDED)),
+                        scene.key.encode() to
+                            listOf(true to listOf(PromotionWire.RESULT_ADDED), false to listOf(PromotionWire.RESULT_ADDED)),
                         scene.other.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED)),
                     )
             }

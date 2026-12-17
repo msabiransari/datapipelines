@@ -48,14 +48,13 @@ object PromotionAnswerRule {
         sent: PromotionWire.PushStep,
         data: JsonNode?,
     ): Boolean {
-        if (data == null || !data.isObject) return false
-        if (!exactKeys(data, RECEIPT_FIELDS)) return false
-        if (!headerMatches(sent, data)) return false
+        val validHeader = data != null && data.isObject && exactKeys(data, RECEIPT_FIELDS) && headerMatches(sent, data)
+        if (!validHeader) return false
         val byObject = sent.entries.groupBy { it.identity }
-        val objectsNode = data.get("objects")
-        if (!objectsMatch(objectsNode, byObject)) return false
-        if (!countsMatch(data.get("counts"), objectsNode, sent.entries.size)) return false
-        return lakeWarningsValid(data.get("lake_warnings"))
+        val objectsNode = data!!.get("objects")
+        return objectsMatch(objectsNode, byObject) &&
+            countsMatch(data.get("counts"), objectsNode, sent.entries.size) &&
+            lakeWarningsValid(data.get("lake_warnings"))
     }
 
     /** Verifies [data] is an exact, well-formed [PromotionWire.ReconcileStopped] matching [sent]. */
@@ -164,10 +163,15 @@ object PromotionAnswerRule {
 
     private fun lakeWarningsValid(node: JsonNode?): Boolean {
         if (node == null || !node.isObject) return false
-        val compared = node.get("compared") ?: return false
-        val total = node.get("total") ?: return false
-        val rows = node.get("rows") ?: return false
-        return compared.isBoolean && intAtLeast(total, 0) && rows.isArray && rows.size() <= MAX_LAKE_ROWS
+        val compared = node.get("compared")
+        val total = node.get("total")
+        val rows = node.get("rows")
+        return compared != null &&
+            compared.isBoolean &&
+            intAtLeast(total, 0) &&
+            rows != null &&
+            rows.isArray &&
+            rows.size() <= MAX_LAKE_ROWS
     }
 
     private fun exactKeys(

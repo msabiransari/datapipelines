@@ -298,18 +298,26 @@ class PromotionPlanner(
         target: TargetInventoryProjection,
         selection: Map<FamilyKey, List<String>> = emptyMap(),
     ) {
-        if (target.authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
-        if (target.envelopeVersion != PromotionWire.ENVELOPE_VERSION) {
-            throw PromotionRefusals.stepsUnsupported(
-                required = PromotionWire.ENVELOPE_VERSION,
-                reported = target.envelopeVersion.takeIf { it > 0 },
-            )
-        }
-        selection.forEach { (family, names) ->
-            if (names.isNotEmpty() && family !in target.supportedFamilies) {
-                throw PromotionRefusals.familyUnsupported(family.wire)
+        val refusal =
+            when {
+                target.authoringEnabled -> {
+                    PromotionRefusals.targetIsAuthoring()
+                }
+
+                target.envelopeVersion != PromotionWire.ENVELOPE_VERSION -> {
+                    PromotionRefusals.stepsUnsupported(
+                        required = PromotionWire.ENVELOPE_VERSION,
+                        reported = target.envelopeVersion.takeIf { it > 0 },
+                    )
+                }
+
+                else -> {
+                    selection.entries
+                        .firstOrNull { (family, names) -> names.isNotEmpty() && family !in target.supportedFamilies }
+                        ?.let { (family, _) -> PromotionRefusals.familyUnsupported(family.wire) }
+                }
             }
-        }
+        if (refusal != null) throw refusal
     }
 
     /** Checks posture directly against an envelope v1 [PromotionWire.Inventory]. */

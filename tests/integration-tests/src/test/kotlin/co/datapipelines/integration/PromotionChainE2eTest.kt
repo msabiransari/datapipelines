@@ -476,31 +476,63 @@ class PromotionChainE2eTest {
     @Test
     @Order(62)
     fun `a staged route is refused even with a local binding while a previously eligible route continues serving`() {
-        // Seed a previously eligible version 1 on prod under the same `/promo/v1` prefix (and matching v1 on dev),
-        // then mint a REAL local endpoint key bound to `/promo/v1` — covering both `/promo/v1/chain` (staged) and
-        // `/promo/v1/eligible` (previously eligible).
         val eligiblePath = "/promo/v1/eligible"
+        val (devEligibleId, devV1Hash) = seedPreviouslyEligibleProdRoute(eligiblePath)
+        val prefixKey = fixtures.mintEndpointKeyOn(portProd, "promo-chain-prod-prefix-caller", bindings = listOf("/promo/v1"))
+
+        assertStagedRouteRefusedOpaque(prefixKey)
+        assertEligibleRouteServes(prefixKey, eligiblePath, "previously eligible v1 serves on prod")
+
+        val devV2Hash = bumpAndReleaseDevRoute(devEligibleId, devV1Hash)
+        explained { dev().promote(endpoints = listOf(eligiblePath)) }
+        explained { uat().promote(endpoints = listOf(eligiblePath)) }
+
+        assertEligibleRouteServes(prefixKey, eligiblePath, "previously eligible v1 continues serving after v2 stages")
+        assertAll(
+            { assertEquals(1, fixtures.currentVersion(prodJdbc, Family.API, eligiblePath), "prod pointer still serves v1") },
+            {
+                assertEquals(
+                    "2:$devV2Hash",
+                    stagedApiVersionRows(prodJdbc, eligiblePath),
+                    "v2 landed staged in promotion_staged_version on prod",
+                )
+            },
+        )
+    }
+
+    private fun seedPreviouslyEligibleProdRoute(eligiblePath: String): Pair<String, String> {
         fixtures.publishGetOn(portDev, eligiblePath, PARENT, 1)
         val devEligibleId = devJdbc.scalar("SELECT id::text FROM published_endpoints WHERE path_pattern = '$eligiblePath'")
-        val devV1Hash = devJdbc.scalar("SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 1")
+        val devV1Hash =
+            devJdbc.scalar(
+                "SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 1",
+            )
         val prodParentId = prodJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$PARENT'")
         val prodWsId = prodJdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
-        val eligibleRowId = java.util.UUID.randomUUID().toString()
+        val eligibleRowId =
+            java.util.UUID
+                .randomUUID()
+                .toString()
+        val adminId = PromotionChainFixtures.ADMIN_USER_ID
         prodJdbc.execute(
-            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
-                " VALUES ('$eligibleRowId', '$prodWsId', '$eligiblePath', 'GET', '$prodParentId', 30, NULL, '${PromotionChainFixtures.ADMIN_USER_ID}')",
+            "INSERT INTO published_endpoints " +
+                "(id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+                " VALUES ('$eligibleRowId', '$prodWsId', '$eligiblePath', 'GET', '$prodParentId', 30, NULL, '$adminId')",
         )
         prodJdbc.execute(
-            "INSERT INTO published_endpoint_versions (endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, body_hash, status, created_by, released_by, released_at)" +
-                " VALUES ('$eligibleRowId', 1, '$PARENT', 1, 30, '', '$devV1Hash', 'RELEASED', '${PromotionChainFixtures.ADMIN_USER_ID}', '${PromotionChainFixtures.ADMIN_USER_ID}', NOW())",
+            "INSERT INTO published_endpoint_versions " +
+                "(endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, " +
+                "body_hash, status, created_by, released_by, released_at)" +
+                " VALUES ('$eligibleRowId', 1, '$PARENT', 1, 30, '', '$devV1Hash', 'RELEASED', '$adminId', '$adminId', NOW())",
         )
         prodJdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$eligibleRowId'")
         prod!!
             .getBean(Class.forName("co.datapipelines.application.endpoints.EndpointRegistry"))
             .let { reg -> reg.javaClass.getMethod("invalidate").invoke(reg) }
+        return devEligibleId to devV1Hash
+    }
 
-        val prefixKey = fixtures.mintEndpointKeyOn(portProd, "promo-chain-prod-prefix-caller", bindings = listOf("/promo/v1"))
-
+    private fun assertStagedRouteRefusedOpaque(prefixKey: String) {
         val stagedAnswer =
             httpClient.send(
                 HttpRequest
@@ -511,7 +543,13 @@ class PromotionChainE2eTest {
                 HttpResponse.BodyHandlers.ofString(),
             )
         assertAll(
-            { assertEquals(HTTP_NOT_FOUND, stagedAnswer.statusCode(), "staged API refuses with 404 even under local prefix binding: ${stagedAnswer.body()}") },
+            {
+                assertEquals(
+                    HTTP_NOT_FOUND,
+                    stagedAnswer.statusCode(),
+                    "staged API refuses with 404 even under local prefix binding: ${stagedAnswer.body()}",
+                )
+            },
             {
                 assertEquals(
                     "endpoint.not_found",
@@ -525,8 +563,14 @@ class PromotionChainE2eTest {
             },
             { assertEquals(true, stagedAnswer.headers().firstValue("Allow").isEmpty, "no Allow header on never-active staged route") },
         )
+    }
 
-        val beforeCall =
+    private fun assertEligibleRouteServes(
+        prefixKey: String,
+        eligiblePath: String,
+        clue: String,
+    ) {
+        val call =
             httpClient.send(
                 HttpRequest
                     .newBuilder(URI.create("http://localhost:$portProd/api$eligiblePath"))
@@ -535,9 +579,13 @@ class PromotionChainE2eTest {
                     .build(),
                 HttpResponse.BodyHandlers.ofString(),
             )
-        assertEquals(HTTP_OK, beforeCall.statusCode(), "previously eligible v1 serves on prod: ${beforeCall.body()}")
+        assertEquals(HTTP_OK, call.statusCode(), "$clue: ${call.body()}")
+    }
 
-        // Release v2 on dev pointing at CHILD@1 (different pipeline -> distinct hash) and promote dev -> uat -> prod.
+    private fun bumpAndReleaseDevRoute(
+        devEligibleId: String,
+        devV1Hash: String,
+    ): String {
         io.restassured.RestAssured
             .given()
             .port(portDev)
@@ -549,7 +597,10 @@ class PromotionChainE2eTest {
             .put("/api/v1/endpoints/$devEligibleId/draft")
             .then()
             .statusCode(HTTP_OK)
-        val devV2Hash = devJdbc.scalar("SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 2")
+        val devV2Hash =
+            devJdbc.scalar(
+                "SELECT body_hash FROM published_endpoint_versions WHERE endpoint_id = '$devEligibleId' AND version = 2",
+            )
         io.restassured.RestAssured
             .given()
             .port(portDev)
@@ -559,30 +610,7 @@ class PromotionChainE2eTest {
             .post("/api/v1/endpoints/$devEligibleId/release")
             .then()
             .statusCode(HTTP_OK)
-
-        explained { dev().promote(endpoints = listOf(eligiblePath)) }
-        explained { uat().promote(endpoints = listOf(eligiblePath)) }
-
-        val afterCall =
-            httpClient.send(
-                HttpRequest
-                    .newBuilder(URI.create("http://localhost:$portProd/api$eligiblePath"))
-                    .header(API_KEY_HEADER, prefixKey)
-                    .GET()
-                    .build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-        assertAll(
-            { assertEquals(HTTP_OK, afterCall.statusCode(), "previously eligible v1 continues serving after v2 stages: ${afterCall.body()}") },
-            { assertEquals(1, fixtures.currentVersion(prodJdbc, Family.API, eligiblePath), "prod pointer still serves v1") },
-            {
-                assertEquals(
-                    "2:$devV2Hash",
-                    stagedApiVersionRows(prodJdbc, eligiblePath),
-                    "v2 landed staged in promotion_staged_version on prod",
-                )
-            },
-        )
+        return devV2Hash
     }
 
     /** The families of a run's applied steps, in order. */
@@ -616,7 +644,8 @@ class PromotionChainE2eTest {
     ): String {
         val pinsJson =
             jdbc.scalar(
-                "SELECT pins_json::text FROM promotion_staged_version WHERE family = 'api_endpoint' AND logical_name = '$API_PATH' AND version = $version",
+                "SELECT pins_json::text FROM promotion_staged_version " +
+                    "WHERE family = 'api_endpoint' AND logical_name = '$API_PATH' AND version = $version",
             )
         val pin = mapper.readTree(pinsJson).single()
         val pipelineId = pin.path("identity").single().asText()

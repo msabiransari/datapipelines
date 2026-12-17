@@ -77,7 +77,16 @@ class StepPortSaveHooks<T : Any> private constructor(
         val body = PromotionPayloadJson.read(family.encode(definition, format))
         val scoped = family.identity(scope, definition)
         val id = legacyIdOf(scoped)
-        val entry = PromotionStepShape.Entry(0, scoped.key, id, family.version(definition), family.digest(definition, format), emptyList(), body)
+        val entry =
+            PromotionStepShape.Entry(
+                0,
+                scoped.key,
+                id,
+                family.version(definition),
+                family.digest(definition, format),
+                emptyList(),
+                body,
+            )
         return port().read(workspaceOf(scope), entry)
     }
 

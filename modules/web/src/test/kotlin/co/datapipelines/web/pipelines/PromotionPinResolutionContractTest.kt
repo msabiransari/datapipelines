@@ -113,68 +113,115 @@ class PromotionPinResolutionContractTest {
         val dashboards = mockk<DashboardRepository>(relaxed = false)
         val endpoints = mockk<PublishedEndpointVersionRepository>(relaxed = false)
 
-        val tplFamily = TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest())
-        val psFamily = ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest())
-        val pipeFamily = PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest())
-        val vizFamily = VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest())
-        val dashFamily =
-            DashboardPromotableFamily(
-                dashboards,
-                templates,
-                parameterSets,
-                pipelines,
-                visualizations,
-                hooks = FamilySaveHooks.readOnlyForUnitTest(),
-            )
-        val epFamily = EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest())
+        assertBuiltInDeclaredPins(templates, parameterSets, pipelines, visualizations, dashboards, endpoints)
+        assertExtensionDeclaredPins()
 
-        val tplDef =
-            TemplateReleasedDef(
-                Template(
-                    id = "acme/parent",
-                    engine = "freemarker",
-                    type = TemplateType.SQL,
-                    dialect = Dialect.POSTGRES,
-                    displayName = "Parent",
-                    description = "",
-                    body = "SELECT 1",
-                    imports = listOf(TemplateImport("acme/lib", 2, "lib")),
-                    version = 1,
-                    status = PipelineVersionStatus.RELEASED,
-                    bodyHash = hashTpl,
-                    createdAt = Instant.EPOCH,
-                    createdBy = wsId,
+        verify(exactly = 0) { templates.findVersionDetail(any(), any(), any()) }
+        verify(exactly = 0) { pipelines.findByNameAnyStatus(any(), any()) }
+        verify(exactly = 0) { parameterSets.findRecordByName(any(), any()) }
+        verify(exactly = 0) { visualizations.findRecordByName(any(), any()) }
+        verify(exactly = 0) { dashboards.findRecordByName(any(), any()) }
+        verify(exactly = 0) { endpoints.findByPath(any(), any(), any(), any()) }
+    }
+
+    @Suppress("LongParameterList")
+    private fun assertBuiltInDeclaredPins(
+        templates: TemplateRepository,
+        parameterSets: ParameterSetRepository,
+        pipelines: PipelineRepository,
+        visualizations: VisualizationRepository,
+        dashboards: DashboardRepository,
+        endpoints: PublishedEndpointVersionRepository,
+    ) {
+        val hooks = FamilySaveHooks.readOnlyForUnitTest()
+        TemplatePromotableFamily(templates, hooks).declaredPins(ws, sampleTemplateDef()) shouldContainExactly
+            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")))
+        ParameterSetPromotableFamily(parameterSets, templates, hooks).declaredPins(ws, sampleParamSetDef()) shouldContainExactly
+            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/sel", 1, directKey = LogicalObjectKey.of("acme/sel")))
+        PipelinePromotableFamily(pipelines, templates, hooks).declaredPins(ws, samplePipelineDef()) shouldContainExactly
+            listOf(
+                DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")),
+                DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
+            )
+        VisualizationPromotableFamily(visualizations, templates, hooks = hooks).declaredPins(ws, sampleVizDef()) shouldBe emptyList()
+        DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, hooks = hooks)
+            .declaredPins(ws, sampleDashboardDef()) shouldContainExactly
+            listOf(
+                DeclaredPin(FamilyKey.PARAMETER_SET, "regions", 1, directKey = null),
+                DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
+                DeclaredPin(FamilyKey.VISUALIZATION, "chart_one", 1, directKey = null),
+                DeclaredPin(FamilyKey.TEMPLATE, "acme/lookup", 1, directKey = LogicalObjectKey.of("acme/lookup")),
+            )
+        val epDef = EndpointReleasedDef("/sales/v1/orders", EndpointMethod.GET, 1, hashDrift, EndpointVersionBody("child_pipe", 1, 30, ""))
+        EndpointPromotableFamily(endpoints, pipelines, hooks).declaredPins(ws, epDef) shouldContainExactly
+            listOf(DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null))
+    }
+
+    private fun assertExtensionDeclaredPins() {
+        val extensions = ServiceLoader.load(PromotableExtensionTestSpi::class.java).toList()
+        extensions.shouldNotBeEmpty()
+        val spi = extensions.single()
+
+        @Suppress("UNCHECKED_CAST")
+        val extFamily = spi.createFamily(StandardVersionedAdapter.factoryForBridge(noopBridge())) as PromotableFamily<Any>
+        val sample = spi.fixtureSpec().sampleRecords.first()
+        val extDef = extFamily.decode(sample.payloadBytes, sample.formatVersion)
+        extFamily.declaredPins(ws, extDef) shouldContainExactly
+            listOf(
+                DeclaredPin(
+                    family = FamilyKey.PIPELINE,
+                    lookupKey = sample.pinnedPipelineName,
+                    version = sample.pinnedPipelineVersion,
+                    directKey = null,
+                    assertedBodyHash = extFamily.pins(ws, extDef).single().bodyHash,
                 ),
             )
-        tplFamily.declaredPins(ws, tplDef) shouldContainExactly
-            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")))
+    }
 
-        val psDef =
-            ParameterSetReleasedDef(
-                id = paramSetId,
-                name = "regions",
-                displayName = "Regions",
+    private fun sampleTemplateDef(): TemplateReleasedDef =
+        TemplateReleasedDef(
+            Template(
+                id = "acme/parent",
+                engine = "freemarker",
+                type = TemplateType.SQL,
+                dialect = Dialect.POSTGRES,
+                displayName = "Parent",
+                description = "",
+                body = "SELECT 1",
+                imports = listOf(TemplateImport("acme/lib", 2, "lib")),
                 version = 1,
-                bodyHash = hashPs,
-                releasedAt = Instant.EPOCH,
-                body =
-                    ParameterSetBody(
-                        displayName = "Regions",
-                        parameters =
-                            listOf(
-                                ParameterDefinition(
-                                    name = "region",
-                                    label = "Region",
-                                    type = LogicalType.STRING,
-                                    kind = ParameterKind.SELECT,
-                                    source = SelectorSource(datasource = "pg", template = TemplateRef("acme/sel", 1)),
-                                ),
-                            ),
-                    ),
-            )
-        psFamily.declaredPins(ws, psDef) shouldContainExactly
-            listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/sel", 1, directKey = LogicalObjectKey.of("acme/sel")))
+                status = PipelineVersionStatus.RELEASED,
+                bodyHash = hashTpl,
+                createdAt = Instant.EPOCH,
+                createdBy = wsId,
+            ),
+        )
 
+    private fun sampleParamSetDef(): ParameterSetReleasedDef =
+        ParameterSetReleasedDef(
+            id = paramSetId,
+            name = "regions",
+            displayName = "Regions",
+            version = 1,
+            bodyHash = hashPs,
+            releasedAt = Instant.EPOCH,
+            body =
+                ParameterSetBody(
+                    displayName = "Regions",
+                    parameters =
+                        listOf(
+                            ParameterDefinition(
+                                name = "region",
+                                label = "Region",
+                                type = LogicalType.STRING,
+                                kind = ParameterKind.SELECT,
+                                source = SelectorSource(datasource = "pg", template = TemplateRef("acme/sel", 1)),
+                            ),
+                        ),
+                ),
+        )
+
+    private fun samplePipelineDef(): PipelineReleasedDef {
         val pipeJson =
             """
             {
@@ -187,108 +234,79 @@ class PromotionPinResolutionContractTest {
               ]
             }
             """.trimIndent()
-        val pipeDef = PipelineReleasedDef(pipeIdA, "parent_pipe", "Parent", 1, hashPipeA, Instant.EPOCH, pipeJson, null)
-        pipeFamily.declaredPins(ws, pipeDef) shouldContainExactly
-            listOf(
-                DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")),
-                DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
-            )
-
-        val vizDef =
-            VisualizationReleasedDef(
-                id = vizId,
-                name = "chart_one",
-                displayName = "Chart One",
-                version = 1,
-                bodyHash = hashViz,
-                releasedAt = Instant.EPOCH,
-                body =
-                    VisualizationBody(
-                        displayName = "Chart One",
-                        renderer = RendererSpec(RendererKind.TABLE, "1"),
-                        inputs = emptyMap(),
-                        config = JsonNodeFactory.instance.objectNode(),
-                    ),
-            )
-        vizFamily.declaredPins(ws, vizDef) shouldBe emptyList()
-
-        val dashDef =
-            DashboardReleasedDef(
-                id = dashId,
-                name = "exec_dash",
-                displayName = "Exec",
-                version = 1,
-                bodyHash = hashDrift,
-                releasedAt = Instant.EPOCH,
-                body =
-                    DashboardBody(
-                        displayName = "Exec",
-                        parameterSet = ArtifactRef("regions", 1),
-                        sources = listOf(DashboardSource("s1", ArtifactRef("child_pipe", 1))),
-                        visualizations =
-                            listOf(
-                                VisualizationOccurrence("v1", DashboardObjectType.VISUALIZATION, ArtifactRef("chart_one", 1), emptyMap()),
-                            ),
-                        layout = DashboardLayout(),
-                        endUserLookup = EndUserLookup(TemplateRef("acme/lookup", 1), "pg"),
-                    ),
-            )
-        dashFamily.declaredPins(ws, dashDef) shouldContainExactly
-            listOf(
-                DeclaredPin(FamilyKey.PARAMETER_SET, "regions", 1, directKey = null),
-                DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null),
-                DeclaredPin(FamilyKey.VISUALIZATION, "chart_one", 1, directKey = null),
-                DeclaredPin(FamilyKey.TEMPLATE, "acme/lookup", 1, directKey = LogicalObjectKey.of("acme/lookup")),
-            )
-
-        val epDef = EndpointReleasedDef("/sales/v1/orders", EndpointMethod.GET, 1, hashDrift, EndpointVersionBody("child_pipe", 1, 30, ""))
-        epFamily.declaredPins(ws, epDef) shouldContainExactly
-            listOf(DeclaredPin(FamilyKey.PIPELINE, "child_pipe", 1, directKey = null))
-
-        // ServiceLoader rank-7 extension works via default PromotableFamily.declaredPins with zero edits to CompositeRuleFamily.kt
-        val extensions = ServiceLoader.load(PromotableExtensionTestSpi::class.java).toList()
-        extensions.shouldNotBeEmpty()
-        val spi = extensions.single()
-        @Suppress("UNCHECKED_CAST")
-        val extFamily = spi.createFamily(StandardVersionedAdapter.factoryForBridge(noopBridge())) as PromotableFamily<Any>
-        val sample = spi.fixtureSpec().sampleRecords.first()
-        val extDef = extFamily.decode(sample.payloadBytes, sample.formatVersion)
-        val extPins = extFamily.declaredPins(ws, extDef)
-        extPins shouldContainExactly
-            listOf(
-                DeclaredPin(
-                    family = FamilyKey.PIPELINE,
-                    lookupKey = sample.pinnedPipelineName,
-                    version = sample.pinnedPipelineVersion,
-                    directKey = null,
-                    assertedBodyHash = extFamily.pins(ws, extDef).single().bodyHash,
-                ),
-            )
-
-        verify(exactly = 0) { templates.findVersionDetail(any(), any(), any()) }
-        verify(exactly = 0) { pipelines.findByNameAnyStatus(any(), any()) }
-        verify(exactly = 0) { parameterSets.findRecordByName(any(), any()) }
-        verify(exactly = 0) { visualizations.findRecordByName(any(), any()) }
-        verify(exactly = 0) { dashboards.findRecordByName(any(), any()) }
-        verify(exactly = 0) { endpoints.findByPath(any(), any(), any(), any()) }
+        return PipelineReleasedDef(pipeIdA, "parent_pipe", "Parent", 1, hashPipeA, Instant.EPOCH, pipeJson, null)
     }
+
+    private fun sampleVizDef(): VisualizationReleasedDef =
+        VisualizationReleasedDef(
+            id = vizId,
+            name = "chart_one",
+            displayName = "Chart One",
+            version = 1,
+            bodyHash = hashViz,
+            releasedAt = Instant.EPOCH,
+            body =
+                VisualizationBody(
+                    displayName = "Chart One",
+                    renderer = RendererSpec(RendererKind.TABLE, "1"),
+                    inputs = emptyMap(),
+                    config = JsonNodeFactory.instance.objectNode(),
+                ),
+        )
+
+    private fun sampleDashboardDef(): DashboardReleasedDef =
+        DashboardReleasedDef(
+            id = dashId,
+            name = "exec_dash",
+            displayName = "Exec",
+            version = 1,
+            bodyHash = hashDrift,
+            releasedAt = Instant.EPOCH,
+            body =
+                DashboardBody(
+                    displayName = "Exec",
+                    parameterSet = ArtifactRef("regions", 1),
+                    sources = listOf(DashboardSource("s1", ArtifactRef("child_pipe", 1))),
+                    visualizations =
+                        listOf(
+                            VisualizationOccurrence("v1", DashboardObjectType.VISUALIZATION, ArtifactRef("chart_one", 1), emptyMap()),
+                        ),
+                    layout = DashboardLayout(),
+                    endUserLookup = EndUserLookup(TemplateRef("acme/lookup", 1), "pg"),
+                ),
+        )
 
     @Test
     fun `promotion pin view resolves eligible, staged-only, same-step tied B1-A1-B2 and rejects draft, drift, mismatch and malformed`() {
+        val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
+        val extFamily = spi.createFamily(StandardVersionedAdapter.factoryForBridge(noopBridge()))
+        val registry = assemblePinViewRegistry(spi, extFamily)
+        val stagedKeyB = ScopedObjectKey(ws, LogicalObjectKey.of(pipeIdB.toString()))
+        val view =
+            RegistryPromotionPinView.layered(
+                registry = registry,
+                scope = ws,
+                staged = listOf(OverlayPinEntry(FamilyKey.PIPELINE, stagedKeyB, "pipe_b", 1, hashPipeB, ReleaseVisibility.STAGED)),
+            )
+
+        assertBuiltInPinViewCases(registry, view)
+        assertExtensionPinView(spi, extFamily, registry)
+    }
+
+    private fun assemblePinViewRegistry(
+        spi: PromotableExtensionTestSpi,
+        extFamily: PromotableFamily<*>,
+    ): PromotableFamilyRegistry {
         val templates = mockk<TemplateRepository>(relaxed = true)
         val parameterSets = mockk<ParameterSetRepository>(relaxed = true)
         val pipelines = mockk<PipelineRepository>(relaxed = true)
         val visualizations = mockk<VisualizationRepository>(relaxed = true)
         val dashboards = mockk<DashboardRepository>(relaxed = true)
         val endpoints = mockk<PublishedEndpointVersionRepository>(relaxed = true)
-
-        // Default absent returns for relaxed repository doubles so staged overlays are reached cleanly
         every { templates.existsId(wsId, any()) } returns false
         every { templates.findVersionDetail(wsId, any(), any()) } returns null
         every { pipelines.findByNameAnyStatus(wsId, any()) } returns null
         every { pipelines.findVersionDetail(wsId, any(), any()) } returns null
-
-        // Eligible template v1 in live tables; template v2 is only DRAFT in live tables
         every { templates.existsId(wsId, "acme/lib") } returns true
         every { templates.findVersionDetail(wsId, "acme/lib", 1) } returns
             mockk(relaxed = true) {
@@ -300,87 +318,78 @@ class PromotionPinResolutionContractTest {
                 every { status } returns PipelineVersionStatus.DRAFT
                 every { bodyHash } returns hashDrift
             }
-        // Pipeline A exists in live tables with pipeIdA; pipeline B exists only in staging
-        every { pipelines.findByNameAnyStatus(wsId, "pipe_a") } returns
-            mockk(relaxed = true) { every { id } returns pipeIdA }
+        every { pipelines.findByNameAnyStatus(wsId, "pipe_a") } returns mockk(relaxed = true) { every { id } returns pipeIdA }
         every { pipelines.findVersionDetail(wsId, pipeIdA, 1) } returns
             mockk(relaxed = true) {
                 every { status } returns PipelineVersionStatus.RELEASED
                 every { bodyHash } returns hashPipeA
             }
+        val hooks = FamilySaveHooks.readOnlyForUnitTest()
+        return PromotableFamilyRegistry.assemble(
+            declarations = BuiltInPromotableFamilies.ALL + spi.declaration(),
+            providers =
+                listOf(
+                    TemplatePromotableFamily(templates, hooks),
+                    ParameterSetPromotableFamily(parameterSets, templates, hooks),
+                    PipelinePromotableFamily(pipelines, templates, hooks),
+                    VisualizationPromotableFamily(visualizations, templates, hooks = hooks),
+                    DashboardPromotableFamily(dashboards, templates, parameterSets, pipelines, visualizations, hooks = hooks),
+                    EndpointPromotableFamily(endpoints, pipelines, hooks),
+                    extFamily,
+                ) + BuiltInPromotableFamilies.localOnlyProviders(),
+            requireBuiltIns = true,
+            requireUsableStorage = false,
+        )
+    }
 
-        val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
-        val extFamily = spi.createFamily(StandardVersionedAdapter.factoryForBridge(noopBridge()))
-        val registry =
-            PromotableFamilyRegistry.assemble(
-                declarations = BuiltInPromotableFamilies.ALL + spi.declaration(),
-                providers =
-                    listOf(
-                        TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
-                        ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
-                        PipelinePromotableFamily(pipelines, templates, FamilySaveHooks.readOnlyForUnitTest()),
-                        VisualizationPromotableFamily(visualizations, templates, hooks = FamilySaveHooks.readOnlyForUnitTest()),
-                        DashboardPromotableFamily(
-                            dashboards,
-                            templates,
-                            parameterSets,
-                            pipelines,
-                            visualizations,
-                            hooks = FamilySaveHooks.readOnlyForUnitTest(),
-                        ),
-                        EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()),
-                        extFamily,
-                    ) + BuiltInPromotableFamilies.localOnlyProviders(),
-                requireBuiltIns = true,
-                requireUsableStorage = false,
-            )
-
-        // Staged-only pipeline B (v1) + same-step tied [B1, A1, B2]
-        val stagedKeyB = ScopedObjectKey(ws, LogicalObjectKey.of(pipeIdB.toString()))
-        val view =
-            RegistryPromotionPinView.layered(
-                registry = registry,
-                scope = ws,
-                staged = listOf(OverlayPinEntry(FamilyKey.PIPELINE, stagedKeyB, "pipe_b", 1, hashPipeB, ReleaseVisibility.STAGED)),
-            )
-
-        // 1. Staged-only dependency resolves for send and propagates anyStagedOnly = true
+    private fun assertBuiltInPinViewCases(
+        registry: PromotableFamilyRegistry,
+        view: LayeredPromotionPinView,
+    ) {
         val epDeclared = listOf(DeclaredPin(FamilyKey.PIPELINE, "pipe_b", 1))
         val sendRes = PromotionPinResolver.resolveForSend(view, epDeclared).shouldBeInstanceOf<PinSendResolution.Resolved>()
         sendRes.anyStagedOnly shouldBe true
         sendRes.pins.single().wirePin shouldBe WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeIdB.toString()), 1, hashPipeB)
 
-        // 2. Same-step tied [B1, A1, B2]: A1 resolved; B2 resolves A1
         val b2Declared = listOf(DeclaredPin(FamilyKey.PIPELINE, "pipe_a", 1))
         val b2Wire = listOf(WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeIdA.toString()), 1, hashPipeA))
         PromotionPinResolver.verifyStructural(FamilyKey.PIPELINE, registry, b2Declared, b2Wire) shouldBe StructuralPinResult.Valid
-        val b2Locked = PromotionPinResolver.verifyLocked(view, b2Declared, b2Wire).shouldBeInstanceOf<LockedPinResult.Verified>()
-        b2Locked.anyStagedOnly shouldBe false
+        PromotionPinResolver
+            .verifyLocked(view, b2Declared, b2Wire)
+            .shouldBeInstanceOf<LockedPinResult.Verified>()
+            .anyStagedOnly shouldBe false
 
-        // 3. DRAFT target row is NEVER admitted into PromotionPinView
         val draftDeclared = listOf(DeclaredPin(FamilyKey.TEMPLATE, "acme/lib", 2, directKey = LogicalObjectKey.of("acme/lib")))
         val draftWire = listOf(WirePin(FamilyKey.TEMPLATE, LogicalObjectKey.of("acme/lib"), 2, hashDrift))
         PromotionPinResolver.verifyLocked(view, draftDeclared, draftWire).shouldBeInstanceOf<LockedPinResult.MissingDependency>()
 
-        // 4. Other-owner UUID -> 409 pipeline.promotion.pin_identity_mismatch (expected_id, found_id)
         val wrongOwnerWire = listOf(WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeIdOther.toString()), 1, hashPipeA))
-        val idMismatch = PromotionPinResolver.verifyLocked(view, b2Declared, wrongOwnerWire).shouldBeInstanceOf<LockedPinResult.IdentityMismatch>()
+        val idMismatch =
+            PromotionPinResolver.verifyLocked(view, b2Declared, wrongOwnerWire).shouldBeInstanceOf<LockedPinResult.IdentityMismatch>()
         idMismatch.expectedId shouldBe LogicalObjectKey.of(pipeIdOther.toString())
         idMismatch.foundId shouldBe LogicalObjectKey.of(pipeIdA.toString())
 
-        // 5. Same identity + version with different hash -> 409 <family>.version_conflict
         val driftWire = listOf(WirePin(FamilyKey.PIPELINE, LogicalObjectKey.of(pipeIdB.toString()), 1, hashDrift))
         val conflict = PromotionPinResolver.verifyLocked(view, epDeclared, driftWire).shouldBeInstanceOf<LockedPinResult.VersionConflict>()
         conflict.expectedHash shouldBe hashDrift
         conflict.actualHash shouldBe hashPipeB
+    }
 
-        // 6. Rank-7 extension family structural + locked verification over staged pipeline
+    private fun assertExtensionPinView(
+        spi: PromotableExtensionTestSpi,
+        extFamily: PromotableFamily<*>,
+        registry: PromotableFamilyRegistry,
+    ) {
         @Suppress("UNCHECKED_CAST")
         val typedExt = extFamily as PromotableFamily<Any>
         val sample = spi.fixtureSpec().sampleRecords.first()
         val rawDef = typedExt.decode(sample.payloadBytes, sample.formatVersion)
         val placeholder = typedExt.declaredPins(ws, rawDef).single().assertedBodyHash!!
-        val extBytes = sample.payloadBytes.decodeToString().replace(placeholder, hashPipeB).encodeToByteArray()
+        val extBytes =
+            sample.payloadBytes
+                .decodeToString()
+                .replace(placeholder, hashPipeB)
+                .encodeToByteArray()
         val extDef = typedExt.decode(extBytes, sample.formatVersion)
         val extDeclared = typedExt.declaredPins(ws, extDef)
         val extPipeKey = ScopedObjectKey(ws, LogicalObjectKey.of(pipeIdB.toString()))
@@ -415,13 +424,45 @@ class PromotionPinResolutionContractTest {
     private fun noopBridge(): ExtensionStorageBridge =
         object : ExtensionStorageBridge {
             override fun listObjects(scope: OwnerScope): List<StoredObjectSummary> = emptyList()
-            override fun listReleasedVersions(scope: OwnerScope, key: ScopedObjectKey): List<StoredReleaseSummary> = emptyList()
-            override fun readReleasedBytes(scope: OwnerScope, key: ScopedObjectKey, version: Int): ByteArray? = null
-            override fun existsByName(scope: OwnerScope, name: String): Boolean = false
-            override fun findStoredVersion(scope: OwnerScope, key: ScopedObjectKey, version: Int): StoredVersionState? = null
-            override fun findPointer(scope: OwnerScope, key: ScopedObjectKey): StoredPointerState? = null
-            override fun resolvePinTarget(scope: OwnerScope, lookupKey: String): ScopedObjectKey? = null
+
+            override fun listReleasedVersions(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+            ): List<StoredReleaseSummary> = emptyList()
+
+            override fun readReleasedBytes(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): ByteArray? = null
+
+            override fun existsByName(
+                scope: OwnerScope,
+                name: String,
+            ): Boolean = false
+
+            override fun findStoredVersion(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): StoredVersionState? = null
+
+            override fun findPointer(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+            ): StoredPointerState? = null
+
+            override fun resolvePinTarget(
+                scope: OwnerScope,
+                lookupKey: String,
+            ): ScopedObjectKey? = null
+
             override fun insertReleased(write: ExtensionReleaseWrite): Boolean = false
-            override fun setPointerIfNone(scope: OwnerScope, key: ScopedObjectKey, version: Int): Boolean = false
+
+            override fun setPointerIfNone(
+                scope: OwnerScope,
+                key: ScopedObjectKey,
+                version: Int,
+            ): Boolean = false
         }
 }

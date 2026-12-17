@@ -104,7 +104,10 @@ class PromotionUiControllerTest {
                     PromotionWire.ReceiptObject(
                         identity = listOf(ID),
                         objectCreated = false,
-                        outcomes = listOf(PromotionWire.ReceiptOutcome(3, "h3", PromotionWire.RESULT_ADDED, PromotionWire.VISIBILITY_ELIGIBLE)),
+                        outcomes =
+                            listOf(
+                                PromotionWire.ReceiptOutcome(3, "h3", PromotionWire.RESULT_ADDED, PromotionWire.VISIBILITY_ELIGIBLE),
+                            ),
                     ),
                 ),
             counts = PromotionWire.ReceiptCounts(1, 1, 0, 0),

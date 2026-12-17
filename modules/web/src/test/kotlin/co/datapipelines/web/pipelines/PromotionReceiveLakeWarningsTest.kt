@@ -46,7 +46,6 @@ import java.util.UUID
  * in-memory registry.
  */
 class PromotionReceiveLakeWarningsTest {
-    private val mapper = PipelineJson.objectMapper()
     private val inventory = mockk<PromotionInventoryService>()
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val index = mockk<LakeReferenceIndexRepository>()
@@ -58,8 +57,14 @@ class PromotionReceiveLakeWarningsTest {
     private val pipelinePort = mockk<PromotionStepPort> { every { family } returns FamilyKey.PIPELINE }
     private val familyRegistry: PromotableFamilyRegistry =
         BuiltInPromotableFamilies
-            .readOnlyRegistry(pipelineRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
-            .let { base ->
+            .readOnlyRegistry(
+                pipelineRepo,
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+            ).let { base ->
                 PromotableFamilyRegistry.assemble(
                     BuiltInPromotableFamilies.ALL,
                     base.all.map { fam ->

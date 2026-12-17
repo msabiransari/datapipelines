@@ -67,7 +67,11 @@ class PromotionRun(
         val servingById = applied.step.objects.associate { it.id to it.targetServing }
         val objects =
             applied.receipt.objects.map { row ->
-                val legacyId = PromotionIdentities.legacyIdOf(applied.step.family, co.datapipelines.dependencies.LogicalObjectKey(row.identity))
+                val legacyId =
+                    PromotionIdentities.legacyIdOf(
+                        applied.step.family,
+                        co.datapipelines.dependencies.LogicalObjectKey(row.identity),
+                    )
                 val planInfo = planned[legacyId] ?: (legacyId to row.outcomes.map { it.version })
                 val obj =
                     linkedMapOf<String, Any?>(

@@ -806,7 +806,13 @@ class PromotionTreeWalkE2eTest {
 
         val press = press(pipelines = listOf("$root/new"))
 
-        val order = press.pushes.single().let { push -> entries(push).map { it.path("identity").path(0).asText() to it.path("version").asInt() } }
+        val order =
+            press.pushes.single().let { push ->
+                entries(push).map {
+                    it.path("identity").path(0).asText() to
+                        it.path("version").asInt()
+                }
+            }
         assertSoftly {
             withClue("one push, the four releases") { order shouldContainExactlyInAnyOrder listOf(g.b to 1, g.b to 2, g.a to 1, g.b to 3) }
             withClue("an order of the version graph: $order") {
@@ -1576,7 +1582,9 @@ class PromotionTreeWalkE2eTest {
         assertSoftly {
             withClue("the run: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
             withClue("ONE step, both releases under the one id") {
-                pressed.pushes.map { push -> entries(push).map { it.path("identity").path(0).asText() to it.path("version").asInt() } } shouldBe
+                pressed.pushes.map { push ->
+                    entries(push).map { it.path("identity").path(0).asText() to it.path("version").asInt() }
+                } shouldBe
                     listOf(listOf(id to 1, id to 2))
             }
             withClue("stored under that id with dev's hashes") { pipelineHashes(uatJdbc, id) shouldBe pipelineHashes(devJdbc, id) }
@@ -2051,7 +2059,13 @@ class PromotionTreeWalkE2eTest {
                     pressedIds(planned),
                 )
             },
-            { assertEquals(other, oldPin.path("identity").path(0).asText(), "the dependent's release 1 pins the other pipeline by its id") },
+            {
+                assertEquals(
+                    other,
+                    oldPin.path("identity").path(0).asText(),
+                    "the dependent's release 1 pins the other pipeline by its id",
+                )
+            },
         )
     }
 
@@ -2818,8 +2832,6 @@ class PromotionTreeWalkE2eTest {
 
     private fun createdFlags(tree: Map<String, Any?>): List<Boolean> = appliedObjects(tree).map { it["object_created"] as Boolean }
 
-    private fun servingVersions(tree: Map<String, Any?>): List<Int?> = appliedObjects(tree).map { it["serving_version"] as Int? }
-
     // ------------------------------------------------------------------ reads of a database
 
     private fun versions(
@@ -3471,16 +3483,6 @@ class PromotionTreeWalkE2eTest {
 
         /** The receiver's writer-guard wait: the `lock_wait_seconds` a held step's busy refusal reports (A11 (3)). */
         private const val UAT_LOCK_WAIT_SECONDS = 10
-
-        private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
-        private val ARM_FAMILY =
-            mapOf(
-                "templates" to "template",
-                "parameter_sets" to "parameter_set",
-                "pipelines" to "pipeline",
-                "visualizations" to "visualization",
-                "dashboards" to "dashboard",
-            )
 
         private val mapper = ObjectMapper()
 

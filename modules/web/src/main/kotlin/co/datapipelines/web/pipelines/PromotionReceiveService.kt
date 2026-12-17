@@ -76,9 +76,7 @@ class PromotionReceiveService(
         peer: AuthenticatedPrincipal,
     ): JsonNode {
         refuseIfAuthoring()
-        if (!PromotionStepShape.canonicalUuid(push.operationId)) {
-            throw PromotionStepShape.malformed(PromotionStepShape.REASON_OPERATION_ID_INVALID, "path" to "operation_id")
-        }
+        requireCanonicalOperationId(push.operationId)
         val workspace = inventory.contextFor(push.workspace)
         val recomputedSha = PromotionWireParser.payloadSha256(push)
         val peerKeyId = PromotionInventoryService.peerKeyIdOf(peer)
@@ -87,9 +85,7 @@ class PromotionReceiveService(
         // A2 step 1: unlocked receipt / stopped check BEFORE customer checks or digest mismatch.
         unlockedReplayOrRefuse(workspace.id, operationId, push, recomputedSha, peer.userId, peerKeyId)?.let { return it }
 
-        if (recomputedSha != push.payloadSha256) {
-            throw PromotionStepShape.malformed(PromotionStepShape.REASON_PAYLOAD_SHA_MISMATCH, "path" to "payload_sha256")
-        }
+        requireMatchingPayloadSha(recomputedSha, push.payloadSha256)
         PromotionReceiveHelpers.refuseEmptyNamespace(push.lakeReferences.orEmpty())
         val familyKey = FamilyKey(push.family)
         val registry = requireNotNull(families.registry) { "PromotableFamilyRegistry is required for envelope v1 receive" }
@@ -183,13 +179,13 @@ class PromotionReceiveService(
                 sourceEnv = step.sourceEnv,
                 operationId = step.runId,
                 stepId = 1,
-                planSha256 = "0".repeat(64),
+                planSha256 = ZERO_SHA256,
                 family = step.family.wire,
                 formatVersion = step.formatVersion,
                 entries = entries,
                 lakeReferences = step.lakeReferences.orEmpty(),
                 stageRequired = false,
-                payloadSha256 = "0".repeat(64),
+                payloadSha256 = ZERO_SHA256,
             )
         val planSha = PromotionWireParser.planSha256(listOf(draft))
         val withPlan = draft.copy(planSha256 = planSha)
@@ -238,6 +234,21 @@ class PromotionReceiveService(
         }
     }
 
+    private fun requireCanonicalOperationId(operationId: String) {
+        if (!PromotionStepShape.canonicalUuid(operationId)) {
+            throw PromotionStepShape.malformed(PromotionStepShape.REASON_OPERATION_ID_INVALID, "path" to "operation_id")
+        }
+    }
+
+    private fun requireMatchingPayloadSha(
+        recomputedSha: String,
+        declaredSha: String,
+    ) {
+        if (recomputedSha != declaredSha) {
+            throw PromotionStepShape.malformed(PromotionStepShape.REASON_PAYLOAD_SHA_MISMATCH, "path" to "payload_sha256")
+        }
+    }
+
     private fun checkStoppedOrPlanConflict(
         receive: PromotionReceiveRecord,
         operationId: String,
@@ -246,17 +257,29 @@ class PromotionReceiveService(
         recomputedSha: String,
         declaredSha: String,
     ) {
-        if (receive.planSha256 != planSha256) {
-            throw PromotionReceiveHelpers.receiptConflict(operationId, stepId, "plan_sha256_mismatch")
-        }
-        val stopped = receive.stoppedStep ?: return
-        if (stepId == stopped && (receive.stoppedPayloadSha256 != recomputedSha || declaredSha != recomputedSha)) {
-            throw PromotionReceiveHelpers.receiptConflict(operationId, stepId, "stopped_payload_mismatch")
-        }
-        throw PromotionReceiveHelpers.targetChanged(
-            "Operation $operationId was settled as stopped at step $stopped; step $stepId cannot be saved.",
-            linkedMapOf("operation_id" to operationId, "step_id" to stepId, "stopped_step" to stopped),
-        )
+        val stopped = receive.stoppedStep
+        val failure =
+            when {
+                receive.planSha256 != planSha256 -> {
+                    PromotionReceiveHelpers.receiptConflict(operationId, stepId, "plan_sha256_mismatch")
+                }
+
+                stopped == null -> {
+                    null
+                }
+
+                stepId == stopped && (receive.stoppedPayloadSha256 != recomputedSha || declaredSha != recomputedSha) -> {
+                    PromotionReceiveHelpers.receiptConflict(operationId, stepId, "stopped_payload_mismatch")
+                }
+
+                else -> {
+                    PromotionReceiveHelpers.targetChanged(
+                        "Operation $operationId was settled as stopped at step $stopped; step $stepId cannot be saved.",
+                        linkedMapOf("operation_id" to operationId, "step_id" to stepId, "stopped_step" to stopped),
+                    )
+                }
+            }
+        if (failure != null) throw failure
     }
 
     private fun settleUnderLock(
@@ -267,57 +290,94 @@ class PromotionReceiveService(
         peerActorId: UUID,
         peerKeyId: String,
     ): JsonNode {
-        val existing = repo.findReceiveForUpdate(workspaceId, operationId)
-        if (existing == null) {
-            if (req.stepId != 1) {
-                throw PromotionReceiveHelpers.targetChanged(
-                    "Cannot settle step ${req.stepId} of unknown operation ${req.operationId}: expected step 1.",
-                    linkedMapOf("operation_id" to req.operationId, "step_id" to req.stepId, "expected_step" to 1),
-                )
-            }
-            repo.insertReceive(
-                workspaceId = workspaceId,
-                operationId = operationId,
-                peerActorId = peerActorId,
-                peerKeyId = peerKeyId,
-                targetDeployment = deploymentName,
-                planSha256 = req.planSha256,
-                nextExpectedStep = 1,
-                stoppedStep = 1,
-                stoppedPayloadSha256 = req.payloadSha256,
-            )
-            return PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(PromotionReceiveHelpers.buildReconcileStopped(req))
-        }
+        val existing =
+            repo.findReceiveForUpdate(workspaceId, operationId)
+                ?: return settleNewOperation(repo, workspaceId, operationId, req, peerActorId, peerKeyId)
         checkPeerBinding(existing, peerActorId, peerKeyId, req.operationId)
-        val winning = repo.findReceipt(workspaceId, operationId, req.stepId)
-        if (winning != null) {
+        repo.findReceipt(workspaceId, operationId, req.stepId)?.let { winning ->
             if (existing.planSha256 != req.planSha256 || winning.payloadSha256 != req.payloadSha256) {
                 throw PromotionReceiveHelpers.receiptConflict(req.operationId, req.stepId, "reconcile_receipt_mismatch")
             }
             return PromotionPayloadJson.tree(winning.receiptBytes)
         }
-        if (existing.planSha256 != req.planSha256) {
-            throw PromotionReceiveHelpers.receiptConflict(req.operationId, req.stepId, "plan_sha256_mismatch")
+        return settleExistingWithoutReceipt(repo, workspaceId, operationId, existing, req)
+    }
+
+    private fun settleNewOperation(
+        repo: PromotionReceiveRepository,
+        workspaceId: UUID,
+        operationId: UUID,
+        req: PromotionWire.ReconcileRequest,
+        peerActorId: UUID,
+        peerKeyId: String,
+    ): JsonNode {
+        if (req.stepId != 1) {
+            throw PromotionReceiveHelpers.targetChanged(
+                "Cannot settle step ${req.stepId} of unknown operation ${req.operationId}: expected step 1.",
+                linkedMapOf("operation_id" to req.operationId, "step_id" to req.stepId, "expected_step" to 1),
+            )
         }
+        repo.insertReceive(
+            workspaceId = workspaceId,
+            operationId = operationId,
+            peerActorId = peerActorId,
+            peerKeyId = peerKeyId,
+            targetDeployment = deploymentName,
+            planSha256 = req.planSha256,
+            nextExpectedStep = 1,
+            stoppedStep = 1,
+            stoppedPayloadSha256 = req.payloadSha256,
+        )
+        return PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(PromotionReceiveHelpers.buildReconcileStopped(req))
+    }
+
+    private fun settleExistingWithoutReceipt(
+        repo: PromotionReceiveRepository,
+        workspaceId: UUID,
+        operationId: UUID,
+        existing: PromotionReceiveRecord,
+        req: PromotionWire.ReconcileRequest,
+    ): JsonNode {
         val stopped = existing.stoppedStep
-        if (stopped != null) {
-            if (req.stepId == stopped && existing.stoppedPayloadSha256 == req.payloadSha256) {
-                return PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(PromotionReceiveHelpers.buildReconcileStopped(req))
-            }
-            if (req.stepId == stopped) {
-                throw PromotionReceiveHelpers.receiptConflict(req.operationId, req.stepId, "stopped_payload_mismatch")
-            }
-            throw PromotionReceiveHelpers.targetChanged(
-                "Operation ${req.operationId} is already stopped at step $stopped.",
-                linkedMapOf("operation_id" to req.operationId, "step_id" to req.stepId, "stopped_step" to stopped),
-            )
+        val matchesPlan = existing.planSha256 == req.planSha256
+        val matchesStopped = stopped != null && req.stepId == stopped && existing.stoppedPayloadSha256 == req.payloadSha256
+        if (matchesPlan && matchesStopped) {
+            return PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(PromotionReceiveHelpers.buildReconcileStopped(req))
         }
-        if (req.stepId != existing.nextExpectedStep) {
-            throw PromotionReceiveHelpers.targetChanged(
-                "Cannot settle step ${req.stepId} of operation ${req.operationId}: next expected step is ${existing.nextExpectedStep}.",
-                linkedMapOf("operation_id" to req.operationId, "step_id" to req.stepId, "expected_step" to existing.nextExpectedStep),
-            )
-        }
+        val refusal =
+            when {
+                existing.planSha256 != req.planSha256 -> {
+                    PromotionReceiveHelpers.receiptConflict(req.operationId, req.stepId, "plan_sha256_mismatch")
+                }
+
+                stopped != null && req.stepId == stopped -> {
+                    PromotionReceiveHelpers.receiptConflict(req.operationId, req.stepId, "stopped_payload_mismatch")
+                }
+
+                stopped != null -> {
+                    PromotionReceiveHelpers.targetChanged(
+                        "Operation ${req.operationId} is already stopped at step $stopped.",
+                        linkedMapOf("operation_id" to req.operationId, "step_id" to req.stepId, "stopped_step" to stopped),
+                    )
+                }
+
+                req.stepId != existing.nextExpectedStep -> {
+                    PromotionReceiveHelpers.targetChanged(
+                        "Cannot settle step ${req.stepId} of operation ${req.operationId}: " +
+                            "next expected step is ${existing.nextExpectedStep}.",
+                        linkedMapOf(
+                            "operation_id" to req.operationId,
+                            "step_id" to req.stepId,
+                            "expected_step" to existing.nextExpectedStep,
+                        ),
+                    )
+                }
+
+                else -> {
+                    null
+                }
+            }
+        if (refusal != null) throw refusal
         repo.markStopped(workspaceId, operationId, req.stepId, req.payloadSha256)
         return PromotionWireParser.EXACT_STRICT_MAPPER.valueToTree(PromotionReceiveHelpers.buildReconcileStopped(req))
     }
@@ -346,58 +406,100 @@ class PromotionReceiveService(
     ): List<DecodedEntry> {
         val typed = promotable as PromotableFamily<Any>
         val scope = OwnerScope.Workspace(workspaceId)
-        return step.entries.map { entry ->
-            val payloadBytes = PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(entry.body)
-            val definition =
-                try {
-                    typed.decode(payloadBytes, step.formatVersion, CodecLimits.DEFAULT)
-                } catch (e: IllegalArgumentException) {
-                    (e.cause as? DatapipelinesException)?.let { throw it }
-                    val refusal =
-                        PromotionStepShape.malformed(
-                            PromotionStepShape.REASON_ENTRY_INVALID,
-                            "family" to step.family.wire,
-                            "path" to "entries[${entry.index}].payload",
-                        )
-                    throw ApiException(refusal.code, refusal.message.orEmpty(), refusal.details, e)
-                }
-            val actualKey = typed.identity(scope, definition).key
-            val actualVersion = typed.version(definition)
-            if (actualKey != entry.key || actualVersion != entry.version) {
-                throw PromotionStepShape.malformed(
+        return step.entries.map { entry -> decodeAndVerifyEntry(workspaceId, scope, registry, typed, port, step, entry) }
+    }
+
+    @Suppress("LongParameterList")
+    private fun decodeAndVerifyEntry(
+        workspaceId: UUID,
+        scope: OwnerScope,
+        registry: PromotableFamilyRegistry,
+        typed: PromotableFamily<Any>,
+        port: PromotionStepPort,
+        step: PromotionStepShape.Step,
+        entry: PromotionStepShape.Entry,
+    ): DecodedEntry {
+        val definition = decodeEntryPayload(typed, step, entry)
+        val item = port.read(workspaceId, entry)
+        val declaredPins = typed.declaredPins(scope, definition)
+        verifyEntryIntegrity(scope, registry, typed, step, entry, definition, declaredPins)
+        return DecodedEntry(
+            entry = entry,
+            definition = definition,
+            name = typed.name(definition),
+            displayName = typed.displayName(definition),
+            declaredPins = declaredPins,
+            item = item,
+        )
+    }
+
+    private fun decodeEntryPayload(
+        typed: PromotableFamily<Any>,
+        step: PromotionStepShape.Step,
+        entry: PromotionStepShape.Entry,
+    ): Any {
+        val payloadBytes = PromotionWireParser.EXACT_STRICT_MAPPER.writeValueAsBytes(entry.body)
+        return try {
+            typed.decode(payloadBytes, step.formatVersion, CodecLimits.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            val cause = e.cause as? DatapipelinesException
+            if (cause != null) throw cause
+            val refusal =
+                PromotionStepShape.malformed(
                     PromotionStepShape.REASON_ENTRY_INVALID,
                     "family" to step.family.wire,
-                    "path" to "entries[${entry.index}]",
+                    "path" to "entries[${entry.index}].payload",
                 )
-            }
-            val item = port.read(workspaceId, entry)
-            val recomputedHash = typed.digest(definition, step.formatVersion)
-            if (recomputedHash != entry.bodyHash) {
-                throw ApiException(
-                    typed.descriptor.errorCode("promotion.hash_mismatch"),
-                    "Release ${entry.version} of '${typed.name(definition)}' does not match its body_hash. Nothing was saved.",
-                    linkedMapOf(
-                        "family" to step.family.wire,
-                        "id" to entry.id,
-                        "version" to entry.version,
-                        "recomputed_body_hash" to recomputedHash,
-                    ),
-                )
-            }
-            val declaredPins = typed.declaredPins(scope, definition)
-            val structural = PromotionPinResolver.verifyStructural(step.family, registry, declaredPins, entry.wirePins)
-            if (structural !is StructuralPinResult.Valid) {
-                throw PromotionReceiveHelpers.structuralFailure(step.family, entry, structural)
-            }
-            DecodedEntry(
-                entry = entry,
-                definition = definition,
-                name = typed.name(definition),
-                displayName = typed.displayName(definition),
-                declaredPins = declaredPins,
-                item = item,
-            )
+            throw ApiException(refusal.code, refusal.message.orEmpty(), refusal.details, e)
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyEntryIntegrity(
+        scope: OwnerScope,
+        registry: PromotableFamilyRegistry,
+        typed: PromotableFamily<Any>,
+        step: PromotionStepShape.Step,
+        entry: PromotionStepShape.Entry,
+        definition: Any,
+        declaredPins: List<co.datapipelines.dependencies.DeclaredPin>,
+    ) {
+        val actualKey = typed.identity(scope, definition).key
+        val actualVersion = typed.version(definition)
+        val recomputedHash = typed.digest(definition, step.formatVersion)
+        val structural = PromotionPinResolver.verifyStructural(step.family, registry, declaredPins, entry.wirePins)
+        val refusal =
+            when {
+                actualKey != entry.key || actualVersion != entry.version -> {
+                    PromotionStepShape.malformed(
+                        PromotionStepShape.REASON_ENTRY_INVALID,
+                        "family" to step.family.wire,
+                        "path" to "entries[${entry.index}]",
+                    )
+                }
+
+                recomputedHash != entry.bodyHash -> {
+                    ApiException(
+                        typed.descriptor.errorCode("promotion.hash_mismatch"),
+                        "Release ${entry.version} of '${typed.name(definition)}' does not match its body_hash. Nothing was saved.",
+                        linkedMapOf(
+                            "family" to step.family.wire,
+                            "id" to entry.id,
+                            "version" to entry.version,
+                            "recomputed_body_hash" to recomputedHash,
+                        ),
+                    )
+                }
+
+                structural !is StructuralPinResult.Valid -> {
+                    PromotionReceiveHelpers.structuralFailure(step.family, entry, structural)
+                }
+
+                else -> {
+                    null
+                }
+            }
+        if (refusal != null) throw refusal
     }
 
     private fun classify(
@@ -535,22 +637,31 @@ class PromotionReceiveService(
         private val port = run.port
 
         fun save(): JsonNode {
-            // 1. Lock/verify promotion_receive and check concurrent winning receipt or terminal stop.
             lockAndCheckReceive()?.let { return it }
-
-            // 2. Adapter row locks, name checks (live + staged), and second classification.
             port.lockForSave(workspaceId, run.step.ids)
             checkNamesOutsideLock(workspaceId, family, port, run.decoded)
             val looks = run.decoded.mapIndexed { idx, dec -> secondLook(dec, run.firstLook[idx]) }
-
-            // 3. Build locked promotion-only pin view (live + staged) and decide staging under lock.
             val scope = OwnerScope.Workspace(workspaceId)
             val lockedView =
                 LayeredPromotionPinView(
                     base = RegistryPromotionPinView(run.registry, scope),
                     initialEntries = stagedVersionRepository?.toOverlayPinEntries(workspaceId).orEmpty(),
                 )
-            val incomingForClassifier =
+            val effectiveStage = decideEffectiveStage(looks, lockedView)
+            val existedBefore = snapshotExistedBefore()
+            val outcomesByIdentity = LinkedHashMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>()
+            run.step.identities.forEach { outcomesByIdentity[it] = ArrayList() }
+            val eligibleAdded = persistStepEntries(scope, looks, lockedView, effectiveStage, outcomesByIdentity)
+            proveTie(looks, lockedView)
+            updateEligiblePointers(effectiveStage, eligibleAdded)
+            return commitReceiptAndAudit(effectiveStage, eligibleAdded, existedBefore, outcomesByIdentity)
+        }
+
+        private fun decideEffectiveStage(
+            looks: List<Look>,
+            lockedView: LayeredPromotionPinView,
+        ): Boolean {
+            val incoming =
                 run.decoded.mapIndexed { idx, dec ->
                     PromotionExposureClassifier.IncomingRelease(
                         key = dec.entry.key,
@@ -561,115 +672,118 @@ class PromotionReceiveService(
                     )
                 }
             val pinsByRelease = run.decoded.associate { (it.entry.key to it.entry.version) to it.declaredPins }
-            val effectiveStage =
-                exposureClassifier.requiresStagingUnderLock(
-                    workspaceId = workspaceId,
-                    family = family,
-                    incoming = incomingForClassifier,
-                    pinsOf = { pinsByRelease.getValue(it.key to it.version) },
-                    lockedPinView = lockedView,
-                    registry = run.registry,
-                    senderStageRequired = run.push.stageRequired,
-                )
+            return exposureClassifier.requiresStagingUnderLock(
+                workspaceId = workspaceId,
+                family = family,
+                incoming = incoming,
+                pinsOf = { pinsByRelease.getValue(it.key to it.version) },
+                lockedPinView = lockedView,
+                registry = run.registry,
+                senderStageRequired = run.push.stageRequired,
+            )
+        }
 
-            // 4. Snapshot pre-existing identities across BOTH stores before writes (`object_created`).
-            val existedBefore =
-                run.step.identities.associateWith { key ->
-                    val liveObj = port.storedObject(workspaceId, PromotionIdentities.legacyIdOf(family, key))
-                    val stagedExists = stagedVersionRepository?.existsAnyIdentity(workspaceId, family, key) == true
-                    liveObj != null || stagedExists
-                }
+        private fun snapshotExistedBefore(): Map<LogicalObjectKey, Boolean> =
+            run.step.identities.associateWith { key ->
+                val liveObj = port.storedObject(workspaceId, PromotionIdentities.legacyIdOf(family, key))
+                val stagedExists = stagedVersionRepository?.existsAnyIdentity(workspaceId, family, key) == true
+                liveObj != null || stagedExists
+            }
 
-            // 5. Persist entries in step order (eligible OR staged), updating locked overlay for same-step ties.
-            val outcomesByIdentity = LinkedHashMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>()
-            run.step.identities.forEach { outcomesByIdentity[it] = ArrayList() }
+        private fun persistStepEntries(
+            scope: OwnerScope,
+            looks: List<Look>,
+            lockedView: LayeredPromotionPinView,
+            effectiveStage: Boolean,
+            outcomesByIdentity: MutableMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>,
+        ): List<DecodedEntry> {
             val eligibleAdded = ArrayList<DecodedEntry>()
             val preparedRows = HashSet<LogicalObjectKey>()
-
             run.decoded.forEachIndexed { idx, dec ->
-                when (looks[idx]) {
-                    Look.DUPLICATE_ELIGIBLE -> {
-                        lockedView.recordVerified(
-                            OverlayPinEntry(
-                                family,
-                                ScopedObjectKey(scope, dec.entry.key),
-                                dec.name,
-                                dec.entry.version,
-                                dec.entry.bodyHash,
-                                ReleaseVisibility.ELIGIBLE,
-                            ),
-                        )
-                        outcomesByIdentity.getValue(dec.entry.key) +=
-                            PromotionWire.ReceiptOutcome(
-                                dec.entry.version,
-                                dec.entry.bodyHash,
-                                PromotionWire.RESULT_UNCHANGED,
-                                PromotionWire.VISIBILITY_ELIGIBLE,
-                            )
-                    }
+                val outcome = persistSingleEntry(scope, dec, looks[idx], lockedView, effectiveStage, preparedRows, eligibleAdded)
+                outcomesByIdentity.getValue(dec.entry.key) += outcome
+            }
+            return eligibleAdded
+        }
 
-                    Look.DUPLICATE_STAGED -> {
-                        lockedView.recordVerified(
-                            OverlayPinEntry(
-                                family,
-                                ScopedObjectKey(scope, dec.entry.key),
-                                dec.name,
-                                dec.entry.version,
-                                dec.entry.bodyHash,
-                                ReleaseVisibility.STAGED,
-                            ),
-                        )
-                        outcomesByIdentity.getValue(dec.entry.key) +=
-                            PromotionWire.ReceiptOutcome(
-                                dec.entry.version,
-                                dec.entry.bodyHash,
-                                PromotionWire.RESULT_UNCHANGED,
-                                PromotionWire.VISIBILITY_STAGED,
-                            )
-                    }
-
-                    Look.ABSENT -> {
-                        verifyLockedPins(dec, lockedView)
-                        if (effectiveStage) {
-                            stageEntry(scope, dec, lockedView)
-                            outcomesByIdentity.getValue(dec.entry.key) +=
-                                PromotionWire.ReceiptOutcome(
-                                    dec.entry.version,
-                                    dec.entry.bodyHash,
-                                    PromotionWire.RESULT_ADDED,
-                                    PromotionWire.VISIBILITY_STAGED,
-                                )
-                        } else {
-                            landEligibleEntry(scope, dec, lockedView, preparedRows)
-                            eligibleAdded += dec
-                            outcomesByIdentity.getValue(dec.entry.key) +=
-                                PromotionWire.ReceiptOutcome(
-                                    dec.entry.version,
-                                    dec.entry.bodyHash,
-                                    PromotionWire.RESULT_ADDED,
-                                    PromotionWire.VISIBILITY_ELIGIBLE,
-                                )
-                        }
-                    }
-
-                    Look.CONFLICT -> throw port.conflict(workspaceId, dec.item)
-                }
+        @Suppress("LongParameterList")
+        private fun persistSingleEntry(
+            scope: OwnerScope,
+            dec: DecodedEntry,
+            look: Look,
+            lockedView: LayeredPromotionPinView,
+            effectiveStage: Boolean,
+            preparedRows: MutableSet<LogicalObjectKey>,
+            eligibleAdded: MutableList<DecodedEntry>,
+        ): PromotionWire.ReceiptOutcome =
+            when (look) {
+                Look.DUPLICATE_ELIGIBLE -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.ELIGIBLE)
+                Look.DUPLICATE_STAGED -> recordDuplicate(scope, dec, lockedView, ReleaseVisibility.STAGED)
+                Look.ABSENT -> persistAbsentEntry(scope, dec, lockedView, effectiveStage, preparedRows, eligibleAdded)
+                Look.CONFLICT -> throw port.conflict(workspaceId, dec.item)
             }
 
-            // 6. Prove same-family tie over verified rows.
-            proveTie(looks, lockedView)
+        private fun recordDuplicate(
+            scope: OwnerScope,
+            dec: DecodedEntry,
+            lockedView: LayeredPromotionPinView,
+            visibility: ReleaseVisibility,
+        ): PromotionWire.ReceiptOutcome {
+            lockedView.recordVerified(
+                OverlayPinEntry(family, ScopedObjectKey(scope, dec.entry.key), dec.name, dec.entry.version, dec.entry.bodyHash, visibility),
+            )
+            val wireVis =
+                if (visibility == ReleaseVisibility.STAGED) PromotionWire.VISIBILITY_STAGED else PromotionWire.VISIBILITY_ELIGIBLE
+            return PromotionWire.ReceiptOutcome(dec.entry.version, dec.entry.bodyHash, PromotionWire.RESULT_UNCHANGED, wireVis)
+        }
 
-            // 7. Update eligible pointers ONLY (sticky pointer, never for staged).
-            if (!effectiveStage) {
-                eligibleAdded.groupBy { it.entry.key }.forEach { (_, addedForObj) ->
-                    addedForObj.maxByOrNull { it.entry.version }?.let { port.setPointer(workspaceId, it.item) }
-                }
+        @Suppress("LongParameterList")
+        private fun persistAbsentEntry(
+            scope: OwnerScope,
+            dec: DecodedEntry,
+            lockedView: LayeredPromotionPinView,
+            effectiveStage: Boolean,
+            preparedRows: MutableSet<LogicalObjectKey>,
+            eligibleAdded: MutableList<DecodedEntry>,
+        ): PromotionWire.ReceiptOutcome {
+            verifyLockedPins(dec, lockedView)
+            return if (effectiveStage) {
+                stageEntry(scope, dec, lockedView)
+                PromotionWire.ReceiptOutcome(
+                    dec.entry.version,
+                    dec.entry.bodyHash,
+                    PromotionWire.RESULT_ADDED,
+                    PromotionWire.VISIBILITY_STAGED,
+                )
+            } else {
+                landEligibleEntry(scope, dec, lockedView, preparedRows)
+                eligibleAdded += dec
+                PromotionWire.ReceiptOutcome(
+                    dec.entry.version,
+                    dec.entry.bodyHash,
+                    PromotionWire.RESULT_ADDED,
+                    PromotionWire.VISIBILITY_ELIGIBLE,
+                )
             }
+        }
 
-            // 8. Lake verification over added eligible releases.
+        private fun updateEligiblePointers(
+            effectiveStage: Boolean,
+            eligibleAdded: List<DecodedEntry>,
+        ) {
+            if (effectiveStage) return
+            eligibleAdded.groupBy { it.entry.key }.forEach { (_, addedForObj) ->
+                addedForObj.maxByOrNull { it.entry.version }?.let { port.setPointer(workspaceId, it.item) }
+            }
+        }
+
+        private fun commitReceiptAndAudit(
+            effectiveStage: Boolean,
+            eligibleAdded: List<DecodedEntry>,
+            existedBefore: Map<LogicalObjectKey, Boolean>,
+            outcomesByIdentity: Map<LogicalObjectKey, List<PromotionWire.ReceiptOutcome>>,
+        ): JsonNode {
             val lakeWarnings = lakeCheckOf(eligibleAdded)
-
-            // 9. Build & persist immutable receipt + advance next_expected_step.
             val receipt =
                 PromotionReceiveHelpers.buildReceipt(
                     push = run.push,
@@ -692,25 +806,12 @@ class PromotionReceiveService(
                     receiptBytes = receiptBytes,
                 )
             }
-
-            // 10. Accepted audit row LAST inside the transaction.
             auditLogger.log(
                 event = AUDIT_ACCEPTED,
                 userId = run.peerActorId,
                 details = PromotionReceiveHelpers.auditDetails(run.push.sourceEnv, run.push.workspace, run.peerKeyId, receipt),
             )
-
-            // 11. Schedule after-commit cache invalidation when eligible rows were added.
-            if (!effectiveStage && eligibleAdded.isNotEmpty() && TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(
-                    object : TransactionSynchronization {
-                        override fun afterCommit() {
-                            afterCommitInvalidator(workspaceId, family)
-                        }
-                    },
-                )
-            }
-
+            scheduleCacheInvalidation(effectiveStage, eligibleAdded)
             log.info(
                 "event=$AUDIT_ACCEPTED source_env={} workspace={} operation_id={} step_id={} family={} added={} unchanged={} staged={}",
                 run.push.sourceEnv,
@@ -725,30 +826,28 @@ class PromotionReceiveService(
             return PromotionPayloadJson.tree(receiptBytes)
         }
 
+        private fun scheduleCacheInvalidation(
+            effectiveStage: Boolean,
+            eligibleAdded: List<DecodedEntry>,
+        ) {
+            if (!effectiveStage && eligibleAdded.isNotEmpty() && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    object : TransactionSynchronization {
+                        override fun afterCommit() {
+                            afterCommitInvalidator(workspaceId, family)
+                        }
+                    },
+                )
+            }
+        }
+
         private fun lockAndCheckReceive(): JsonNode? {
             val repo = receiveRepository ?: return null
-            val existing = repo.findReceiveForUpdate(workspaceId, run.operationId)
-            if (existing == null) {
-                if (run.push.stepId != 1) {
-                    throw PromotionReceiveHelpers.targetChanged(
-                        "New operation ${run.push.operationId} must start at step 1, got step ${run.push.stepId}.",
-                        linkedMapOf("operation_id" to run.push.operationId, "step_id" to run.push.stepId, "expected_step" to 1),
-                    )
-                }
-                repo.insertReceive(
-                    workspaceId = workspaceId,
-                    operationId = run.operationId,
-                    peerActorId = run.peerActorId,
-                    peerKeyId = run.peerKeyId,
-                    targetDeployment = deploymentName,
-                    planSha256 = run.push.planSha256,
-                    nextExpectedStep = 1,
-                )
-                return null
-            }
+            val existing =
+                repo.findReceiveForUpdate(workspaceId, run.operationId)
+                    ?: return registerNewReceive(repo)
             checkPeerBinding(existing, run.peerActorId, run.peerKeyId, run.push.operationId)
-            val winning = repo.findReceipt(workspaceId, run.operationId, run.push.stepId)
-            if (winning != null) {
+            repo.findReceipt(workspaceId, run.operationId, run.push.stepId)?.let { winning ->
                 if (existing.planSha256 != run.push.planSha256 || winning.payloadSha256 != run.payloadSha256) {
                     throw PromotionReceiveHelpers.receiptConflict(run.push.operationId, run.push.stepId, "concurrent_digest_mismatch")
                 }
@@ -772,6 +871,25 @@ class PromotionReceiveService(
                     ),
                 )
             }
+            return null
+        }
+
+        private fun registerNewReceive(repo: PromotionReceiveRepository): JsonNode? {
+            if (run.push.stepId != 1) {
+                throw PromotionReceiveHelpers.targetChanged(
+                    "New operation ${run.push.operationId} must start at step 1, got step ${run.push.stepId}.",
+                    linkedMapOf("operation_id" to run.push.operationId, "step_id" to run.push.stepId, "expected_step" to 1),
+                )
+            }
+            repo.insertReceive(
+                workspaceId = workspaceId,
+                operationId = run.operationId,
+                peerActorId = run.peerActorId,
+                peerKeyId = run.peerKeyId,
+                targetDeployment = deploymentName,
+                planSha256 = run.push.planSha256,
+                nextExpectedStep = 1,
+            )
             return null
         }
 
@@ -809,7 +927,7 @@ class PromotionReceiveService(
                 requireNotNull(stagedVersionRepository) {
                     "PromotionStagedVersionRepository is required when staging a release"
                 }
-            val resolver = stagingValidation?.stagedOnlyPipelineResolver(workspaceId, run.registry) ?: stagedPipelineResolver(repo)
+            val resolver = stagingValidation?.stagedOnlyPipelineResolver(run.registry) ?: stagedPipelineResolver(repo)
             port.validateForStaging(workspaceId, dec.item, resolver, stagingValidation, run.registry)
             val record =
                 PromotionReceiveHelpers.buildStagedRecord(
@@ -946,5 +1064,7 @@ class PromotionReceiveService(
     companion object {
         const val AUDIT_ACCEPTED = "auth.promotion.accepted"
         const val DEFAULT_DEPLOYMENT_NAME = "target"
+        private const val SHA256_HEX_LEN = 64
+        private val ZERO_SHA256 = "0".repeat(SHA256_HEX_LEN)
     }
 }

@@ -88,50 +88,9 @@ internal class ParityScenario(
                     },
                 ),
             )
-
-            val originalStagedHashes =
-                target.jdbc.query(
-                    "SELECT canonical_identity, version, body_hash FROM promotion_staged_version WHERE family = :family",
-                    mapOf("family" to family),
-                ) { rs, _ -> Triple(rs.getString("canonical_identity"), rs.getInt("version"), rs.getString("body_hash")) }
-            if (originalStagedHashes.isNotEmpty()) {
-                target.jdbc.update(
-                    "UPDATE promotion_staged_version SET body_hash = '$WRONG_HASH' WHERE family = :family",
-                    mapOf("family" to family),
-                )
-            }
-            target.jdbc.update("UPDATE $table SET body_hash = '$WRONG_HASH' || '-' || body_hash", emptyMap<String, Any>())
-            record("refused_conflict_$family", pushed(step))
-            target.jdbc.update(
-                "UPDATE $table SET body_hash = substr(body_hash, ${WRONG_HASH.length + 2})",
-                emptyMap<String, Any>(),
-            )
-            originalStagedHashes.forEach { (idKey, ver, origHash) ->
-                target.jdbc.update(
-                    "UPDATE promotion_staged_version SET body_hash = :hash " +
-                        "WHERE family = :family AND canonical_identity = :idKey AND version = :ver",
-                    mapOf("hash" to origHash, "family" to family, "idKey" to idKey, "ver" to ver),
-                )
-            }
+            recordConflictRefusal(family, table, step)
             if (family in ID_FAMILIES) {
-                val other = UUID.nameUUIDFromBytes("other-$family".toByteArray()).toString()
-                record(
-                    "refused_taken_name_$family",
-                    pushed(
-                        step.alteredEntries { entry ->
-                            (entry["identity"] as ArrayNode).set(0, other)
-                            (entry["payload"] as? ObjectNode)?.put("id", other)
-                        },
-                    ),
-                )
-                record(
-                    "refused_rename_$family",
-                    pushed(
-                        step.alteredEntries { entry ->
-                            (entry["payload"] as? ObjectNode)?.put("name", "$ROOT/another")
-                        },
-                    ),
-                )
+                recordIdentityRefusals(family, step)
             }
         }
         val route = steps.first { it.path("family").asText() == "api_endpoint" }
@@ -148,6 +107,61 @@ internal class ParityScenario(
                 }
             }
         record("refused_timeout_api_endpoint", pushed(slow))
+    }
+
+    private fun recordConflictRefusal(
+        family: String,
+        table: String,
+        step: ObjectNode,
+    ) {
+        val originalStagedHashes =
+            target.jdbc.query(
+                "SELECT canonical_identity, version, body_hash FROM promotion_staged_version WHERE family = :family",
+                mapOf("family" to family),
+            ) { rs, _ -> Triple(rs.getString("canonical_identity"), rs.getInt("version"), rs.getString("body_hash")) }
+        if (originalStagedHashes.isNotEmpty()) {
+            target.jdbc.update(
+                "UPDATE promotion_staged_version SET body_hash = '$WRONG_HASH' WHERE family = :family",
+                mapOf("family" to family),
+            )
+        }
+        target.jdbc.update("UPDATE $table SET body_hash = '$WRONG_HASH' || '-' || body_hash", emptyMap<String, Any>())
+        record("refused_conflict_$family", pushed(step))
+        target.jdbc.update(
+            "UPDATE $table SET body_hash = substr(body_hash, ${WRONG_HASH.length + 2})",
+            emptyMap<String, Any>(),
+        )
+        originalStagedHashes.forEach { (idKey, ver, origHash) ->
+            target.jdbc.update(
+                "UPDATE promotion_staged_version SET body_hash = :hash " +
+                    "WHERE family = :family AND canonical_identity = :idKey AND version = :ver",
+                mapOf("hash" to origHash, "family" to family, "idKey" to idKey, "ver" to ver),
+            )
+        }
+    }
+
+    private fun recordIdentityRefusals(
+        family: String,
+        step: ObjectNode,
+    ) {
+        val other = UUID.nameUUIDFromBytes("other-$family".toByteArray()).toString()
+        record(
+            "refused_taken_name_$family",
+            pushed(
+                step.alteredEntries { entry ->
+                    (entry["identity"] as ArrayNode).set(0, other)
+                    (entry["payload"] as? ObjectNode)?.put("id", other)
+                },
+            ),
+        )
+        record(
+            "refused_rename_$family",
+            pushed(
+                step.alteredEntries { entry ->
+                    (entry["payload"] as? ObjectNode)?.put("name", "$ROOT/another")
+                },
+            ),
+        )
     }
 
     private fun ObjectNode.alteredEntries(change: (ObjectNode) -> Unit): ObjectNode =

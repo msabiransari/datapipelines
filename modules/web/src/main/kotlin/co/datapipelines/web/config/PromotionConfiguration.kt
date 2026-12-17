@@ -55,22 +55,8 @@ import org.springframework.transaction.support.TransactionTemplate
  * deployment that has not yet renamed the variable keeps promoting under its own name.
  */
 @Configuration
-@Import(PromotionFamilyConfiguration::class)
+@Import(PromotionFamilyConfiguration::class, PromotionStorageConfiguration::class)
 class PromotionConfiguration {
-    @Bean
-    fun promotionSendRepository(jdbc: NamedParameterJdbcTemplate): PromotionSendRepository = PromotionSendRepository(jdbc)
-
-    @Bean
-    fun promotionReceiveRepository(jdbc: NamedParameterJdbcTemplate): PromotionReceiveRepository = PromotionReceiveRepository(jdbc)
-
-    @Bean
-    fun promotionStagedVersionRepository(jdbc: NamedParameterJdbcTemplate): PromotionStagedVersionRepository =
-        PromotionStagedVersionRepository(jdbc)
-
-    @Bean
-    fun stagedVersionReservation(stagedVersions: PromotionStagedVersionRepository): StagedVersionReservation =
-        JdbcStagedVersionReservation(stagedVersions)
-
     @Bean
     fun promotionExposureClassifier(
         dashboardKeyBindings: DashboardKeyBindingRepository,
@@ -417,4 +403,21 @@ class PromotionConfiguration {
 
     private fun authoringEnabled(environment: Environment): Boolean =
         environment.getProperty(AuthoringGuard.CONFIG_KEY, Boolean::class.java) ?: true
+}
+
+@Configuration(proxyBeanMethods = false)
+class PromotionStorageConfiguration {
+    @Bean
+    fun promotionSendRepository(jdbc: NamedParameterJdbcTemplate): PromotionSendRepository = PromotionSendRepository(jdbc)
+
+    @Bean
+    fun promotionReceiveRepository(jdbc: NamedParameterJdbcTemplate): PromotionReceiveRepository = PromotionReceiveRepository(jdbc)
+
+    @Bean
+    fun promotionStagedVersionRepository(jdbc: NamedParameterJdbcTemplate): PromotionStagedVersionRepository =
+        PromotionStagedVersionRepository(jdbc)
+
+    @Bean
+    fun stagedVersionReservation(stagedVersions: PromotionStagedVersionRepository): StagedVersionReservation =
+        JdbcStagedVersionReservation(stagedVersions)
 }

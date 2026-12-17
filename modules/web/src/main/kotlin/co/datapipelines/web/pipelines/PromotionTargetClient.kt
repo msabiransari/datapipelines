@@ -182,20 +182,43 @@ class PromotionTargetClient(
         if (rawFamilies == null || !rawFamilies.isObject) {
             throw malformed(response, "inventory 'families' must be a JSON object")
         }
-        families.forEach { (familyWire, info) ->
-            val rawInfo = rawFamilies.get(familyWire)
-            if (rawInfo == null || !rawInfo.isObject || !rawInfo.hasNonNull("transfer_classification") || !rawInfo.hasNonNull("format_versions")) {
-                throw malformed(response, "family '$familyWire' must declare transfer_classification and format_versions")
+        val reason =
+            families.entries.firstNotNullOfOrNull { (familyWire, info) ->
+                invalidFamilyReason(rawFamilies.get(familyWire), familyWire, info)
             }
-            val rawStored = rawInfo.get("stored_releases")
-            if (rawStored == null || !rawStored.isArray || rawStored.any { it.isNull }) {
-                throw malformed(response, "family '$familyWire' must declare a non-null stored_releases array")
+        if (reason != null) throw malformed(response, reason)
+    }
+
+    private fun invalidFamilyReason(
+        rawInfo: JsonNode?,
+        familyWire: String,
+        info: PromotionWire.FamilyInventory,
+    ): String? {
+        val hasMetadata =
+            rawInfo != null &&
+                rawInfo.isObject &&
+                rawInfo.hasNonNull("transfer_classification") &&
+                rawInfo.hasNonNull("format_versions")
+        val rawStored = rawInfo?.get("stored_releases")
+        return when {
+            !hasMetadata -> {
+                "family '$familyWire' must declare transfer_classification and format_versions"
             }
-            if (info.transferClassification != "portable") {
-                throw malformed(response, "family '$familyWire' is not portable")
+
+            rawStored == null || !rawStored.isArray || rawStored.any { it.isNull } -> {
+                "family '$familyWire' must declare a non-null stored_releases array"
             }
-            if (info.formatVersions.isEmpty() || info.formatVersions.any { it < 1 }) {
-                throw malformed(response, "family '$familyWire' declares invalid format_versions")
+
+            info.transferClassification != "portable" -> {
+                "family '$familyWire' is not portable"
+            }
+
+            info.formatVersions.isEmpty() || info.formatVersions.any { it < 1 } -> {
+                "family '$familyWire' declares invalid format_versions"
+            }
+
+            else -> {
+                null
             }
         }
     }
@@ -366,25 +389,39 @@ class PromotionTargetClient(
                 .build()
         if (closed.get()) return Reconciled.Unreachable(Pushed.CONNECT_FAILED)
         val deadline = nowNanos() + requestTimeout.toNanos()
-        val response =
-            try {
-                httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
-            } catch (e: IOException) {
-                return if (e is java.net.ConnectException || e is java.net.http.HttpConnectTimeoutException) {
-                    Reconciled.Unreachable(Pushed.CONNECT_FAILED)
-                } else {
-                    Reconciled.Unknown(Pushed.NO_ANSWER)
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return Reconciled.Unknown(Pushed.NO_ANSWER)
-            }
+        val outcome = sendReconcileRequest(request)
+        if (outcome is ReconcileSend.Failed) return outcome.reconciled
+        val response = (outcome as ReconcileSend.Responded).response
         return when (val read = boundedBody(response, deadline)) {
             is BoundedRead.Bytes -> outcomeOfReconcile(settlement, originalStep, Answer(response.statusCode(), read.text()), rawBytes.size)
             is BoundedRead.TooLarge -> Reconciled.Unknown(Pushed.UNREADABLE_ANSWER)
             is BoundedRead.Deadline, is BoundedRead.ClientClosed, is BoundedRead.Failed -> Reconciled.Unknown(Pushed.NO_ANSWER)
         }
     }
+
+    private sealed interface ReconcileSend {
+        data class Responded(
+            val response: HttpResponse<InputStream>,
+        ) : ReconcileSend
+
+        data class Failed(
+            val reconciled: Reconciled,
+        ) : ReconcileSend
+    }
+
+    private fun sendReconcileRequest(request: HttpRequest): ReconcileSend =
+        try {
+            ReconcileSend.Responded(httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream()))
+        } catch (_: java.net.ConnectException) {
+            ReconcileSend.Failed(Reconciled.Unreachable(Pushed.CONNECT_FAILED))
+        } catch (_: java.net.http.HttpConnectTimeoutException) {
+            ReconcileSend.Failed(Reconciled.Unreachable(Pushed.CONNECT_FAILED))
+        } catch (_: IOException) {
+            ReconcileSend.Failed(Reconciled.Unknown(Pushed.NO_ANSWER))
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ReconcileSend.Failed(Reconciled.Unknown(Pushed.NO_ANSWER))
+        }
 
     /** A request that did not connect sent nothing; any other transport failure may have reached the target. */
     private fun transportFailure(e: IOException): Pushed =
@@ -829,8 +866,6 @@ class PromotionTargetClient(
         internal const val CLIENT_CLOSED = "client_closed"
         private val REFUSED_ANSWER_REASONS = setOf(WORKSPACE_MISMATCH, ANSWER_TOO_LARGE, ANSWER_DEADLINE, CLIENT_CLOSED)
 
-        private val VALID_VISIBILITIES = setOf(PromotionWire.VISIBILITY_ELIGIBLE, PromotionWire.VISIBILITY_STAGED)
-        private val VALID_POINTER_STATES = setOf(PromotionWire.POINTER_NONE, PromotionWire.POINTER_DRAFT, PromotionWire.POINTER_RELEASED)
         private val MAPPER = PipelineJson.objectMapper()
     }
 }

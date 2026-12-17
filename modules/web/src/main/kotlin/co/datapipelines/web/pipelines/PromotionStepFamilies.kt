@@ -87,7 +87,6 @@ interface PromotionStepPort {
         entry: PromotionStepShape.Entry,
     ): StepItem
 
-    /** R7.2 and R7.4 (i) — the one-name rule of a set, a chart and a dashboard over [items] of ONE object. */
     /** R7.4 — checks names across live rows; immutable-name families refuse rename. */
     fun checkNames(
         workspaceId: UUID,

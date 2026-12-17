@@ -122,57 +122,7 @@ object PromotionIdentities {
         val byFamily = LinkedHashMap<FamilyKey, TargetFamilyInfo>(inventory.families.size)
         inventory.families.forEach { (familyWire, familyInv) ->
             val familyKey = FamilyKey(familyWire)
-            val versions =
-                familyInv.storedReleases.map { row ->
-                    clock.tick(PromotionPlanDeadline.Phase.ROWS)
-                    val key = LogicalObjectKey(row.identity)
-                    val legacyId = legacyIdOf(familyKey, key)
-                    val visibility =
-                        if (row.visibility == PromotionWire.VISIBILITY_STAGED) {
-                            ReleaseVisibility.STAGED
-                        } else {
-                            ReleaseVisibility.ELIGIBLE
-                        }
-                    TargetStoredVersion(
-                        family = familyKey,
-                        key = key,
-                        legacyId = legacyId,
-                        name = row.name,
-                        version = row.version,
-                        bodyHash = row.bodyHash,
-                        formatVersion = row.formatVersion,
-                        visibility = visibility,
-                        currentVersion = row.currentVersion,
-                        pointerState = row.pointerState,
-                    )
-                }
-            val newest =
-                versions
-                    .groupBy { it.key }
-                    .values
-                    .map { group ->
-                        val top = group.maxBy { it.version }
-                        TargetStoredRelease(
-                            family = familyKey,
-                            key = top.key,
-                            legacyId = top.legacyId,
-                            name = top.name,
-                            newestVersion = top.version,
-                            newestHash = top.bodyHash,
-                            pointer = storedPointerOf(top.pointerState),
-                            currentVersion = top.currentVersion,
-                            newestVisibility = top.visibility,
-                        )
-                    }
-            byFamily[familyKey] =
-                TargetFamilyInfo(
-                    family = familyKey,
-                    transferClassification = familyInv.transferClassification,
-                    formatVersions = familyInv.formatVersions.toSet(),
-                    capabilities = familyInv.capabilities,
-                    storedVersions = versions,
-                    newestByObject = newest,
-                )
+            byFamily[familyKey] = familyInfoFromWire(familyKey, familyInv, clock)
         }
         return TargetInventoryProjection(
             envelopeVersion = inventory.envelopeVersion,
@@ -183,6 +133,62 @@ object PromotionIdentities {
             datasources = inventory.datasources,
             lakeTableStates = inventory.lakeTableStates,
             families = byFamily,
+        )
+    }
+
+    private fun familyInfoFromWire(
+        familyKey: FamilyKey,
+        familyInv: PromotionWire.FamilyInventory,
+        clock: PromotionPlanDeadline,
+    ): TargetFamilyInfo {
+        val versions =
+            familyInv.storedReleases.map { row ->
+                clock.tick(PromotionPlanDeadline.Phase.ROWS)
+                val key = LogicalObjectKey(row.identity)
+                val visibility =
+                    if (row.visibility == PromotionWire.VISIBILITY_STAGED) {
+                        ReleaseVisibility.STAGED
+                    } else {
+                        ReleaseVisibility.ELIGIBLE
+                    }
+                TargetStoredVersion(
+                    family = familyKey,
+                    key = key,
+                    legacyId = legacyIdOf(familyKey, key),
+                    name = row.name,
+                    version = row.version,
+                    bodyHash = row.bodyHash,
+                    formatVersion = row.formatVersion,
+                    visibility = visibility,
+                    currentVersion = row.currentVersion,
+                    pointerState = row.pointerState,
+                )
+            }
+        val newest =
+            versions
+                .groupBy { it.key }
+                .values
+                .map { group ->
+                    val top = group.maxBy { it.version }
+                    TargetStoredRelease(
+                        family = familyKey,
+                        key = top.key,
+                        legacyId = top.legacyId,
+                        name = top.name,
+                        newestVersion = top.version,
+                        newestHash = top.bodyHash,
+                        pointer = storedPointerOf(top.pointerState),
+                        currentVersion = top.currentVersion,
+                        newestVisibility = top.visibility,
+                    )
+                }
+        return TargetFamilyInfo(
+            family = familyKey,
+            transferClassification = familyInv.transferClassification,
+            formatVersions = familyInv.formatVersions.toSet(),
+            capabilities = familyInv.capabilities,
+            storedVersions = versions,
+            newestByObject = newest,
         )
     }
 

@@ -66,7 +66,8 @@ class PromotionStagingIsolationE2eTest {
         fixtures.createReleasedTemplateOn(
             portDev,
             TPL_QUERY,
-            """SELECT CAST(<@lib.one/> AS VARCHAR) AS "value", CAST(<@lib.one/> AS VARCHAR) AS display_value, TRUE AS is_default ORDER BY 1""",
+            """SELECT CAST(<@lib.one/> AS VARCHAR) AS "value", """ +
+                """CAST(<@lib.one/> AS VARCHAR) AS display_value, TRUE AS is_default ORDER BY 1""",
             imports = listOf(TPL_LIB),
         )
         createTemplateBackedSetOnDev(SET_NAME, TPL_QUERY)
@@ -148,7 +149,7 @@ class PromotionStagingIsolationE2eTest {
 
     @Test
     @Order(3)
-    fun `local schedule exposure upgrades pipeline v2 to staged under lock while eligible v1 keeps serving and presentation change stays routine`() {
+    fun `local schedule exposure upgrades pipeline v2 to staged under lock while label change stays routine`() {
         fixtures.createReleasedTemplateOn(portDev, TPL_ROUTINE, "SELECT 1 AS ok")
         fixtures.createReleasedPipelineOn(portDev, PIPE_ROUTINE, sqlNodes(TPL_ROUTINE))
         fixtures.createReleasedPipelineOn(portDev, PIPE_LABEL, sqlNodes(TPL_ROUTINE))
@@ -190,7 +191,8 @@ class PromotionStagingIsolationE2eTest {
             uatJdbc.scalar("SELECT COUNT(*) FROM pipeline_versions WHERE pipeline_id = '$uatPipeId'").toInt() shouldBe 1
             uatJdbc
                 .scalar(
-                    "SELECT COUNT(*) FROM promotion_staged_version WHERE family = 'pipeline' AND logical_name = '$PIPE_ROUTINE' AND version = 2",
+                    "SELECT COUNT(*) FROM promotion_staged_version " +
+                        "WHERE family = 'pipeline' AND logical_name = '$PIPE_ROUTINE' AND version = 2",
                 ).toInt() shouldBe 1
             given()
                 .port(portUat)
@@ -256,7 +258,11 @@ class PromotionStagingIsolationE2eTest {
 
         // Stage a rank-7 composite_rule record directly in promotion_staged_version (no runtime table row written).
         val bridge = InMemoryStagedExtensionBridge()
-        val family = spi.createFamily(co.datapipelines.application.promotion.StandardVersionedAdapter.factoryForBridge(bridge))
+        val family =
+            spi.createFamily(
+                co.datapipelines.application.promotion.StandardVersionedAdapter
+                    .factoryForBridge(bridge),
+            )
         val storage = checkNotNull(family.storage)
         val baseRegistry = uatContext.getBean(PromotableFamilyRegistry::class.java)
         val scopedKey = ScopedObjectKey(scope, key)
@@ -279,7 +285,12 @@ class PromotionStagingIsolationE2eTest {
     ): Any? {
         val engines = uatContext.getBean(Class.forName("co.datapipelines.templates.WorkspaceTemplateEngines"))
         val registry = engines.javaClass.getMethod("registryFor", UUID::class.java).invoke(engines, PromotionChainFixtures.WORKSPACE_ID)
-        return registry.javaClass.getMethod("lookup", String::class.java, Int::class.javaPrimitiveType).invoke(registry, templateId, version)
+        return registry.javaClass
+            .getMethod(
+                "lookup",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+            ).invoke(registry, templateId, version)
     }
 
     private fun verifyOrdinaryIsolationOnUat(
@@ -291,7 +302,11 @@ class PromotionStagingIsolationE2eTest {
 
         assertSoftly {
             // Template: ordinary REST GET + warm RepositoryTemplateRegistry both miss.
-            given().port(portUat).asSession(fixtures.session()).get("/api/v1/templates/by-name?name=$TPL_QUERY").statusCode() shouldBe 404
+            given()
+                .port(portUat)
+                .asSession(fixtures.session())
+                .get("/api/v1/templates/by-name?name=$TPL_QUERY")
+                .statusCode() shouldBe 404
             lookupUatTemplate(TPL_QUERY, 1).shouldBeNull()
 
             // Parameter set, pipeline, visualization, dashboard: ordinary listings return none of the staged objects.
@@ -300,8 +315,16 @@ class PromotionStagingIsolationE2eTest {
             val devVizId = devJdbc.scalar("SELECT id::text FROM visualizations WHERE name = '$VIZ_NAME'")
             val devDashId = devJdbc.scalar("SELECT id::text FROM dashboards WHERE name = '$DASH_NAME'")
 
-            given().port(portUat).asSession(fixtures.session()).get("/api/v1/parameter-sets/$devSetId").statusCode() shouldBe 404
-            given().port(portUat).asSession(fixtures.session()).get("/api/v1/pipelines/$devPipeId").statusCode() shouldBe 404
+            given()
+                .port(portUat)
+                .asSession(fixtures.session())
+                .get("/api/v1/parameter-sets/$devSetId")
+                .statusCode() shouldBe 404
+            given()
+                .port(portUat)
+                .asSession(fixtures.session())
+                .get("/api/v1/pipelines/$devPipeId")
+                .statusCode() shouldBe 404
             given()
                 .port(portUat)
                 .contentType(ContentType.JSON)
@@ -309,8 +332,16 @@ class PromotionStagingIsolationE2eTest {
                 .body("""{"version": 1, "parameters": {}}""")
                 .post("/api/v1/pipelines/$devPipeId/execute")
                 .statusCode() shouldBe 404
-            given().port(portUat).asSession(fixtures.session()).get("/api/v1/visualizations/$devVizId").statusCode() shouldBe 404
-            given().port(portUat).asSession(fixtures.session()).get("/api/v1/dashboards/$devDashId").statusCode() shouldBe 404
+            given()
+                .port(portUat)
+                .asSession(fixtures.session())
+                .get("/api/v1/visualizations/$devVizId")
+                .statusCode() shouldBe 404
+            given()
+                .port(portUat)
+                .asSession(fixtures.session())
+                .get("/api/v1/dashboards/$devDashId")
+                .statusCode() shouldBe 404
             given()
                 .port(portUat)
                 .header("DP-API-Key", uatDashKey)

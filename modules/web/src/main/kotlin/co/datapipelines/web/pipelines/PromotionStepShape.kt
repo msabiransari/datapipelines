@@ -83,25 +83,33 @@ object PromotionStepShape {
         descriptor: PromotableFamilyDescriptor,
     ): List<String> {
         val arm = descriptor.key.wire
+        val ids = step.entries.map { it.legacyId }.distinct()
         val failure =
             when {
                 !canonicalUuid(step.runId) -> malformed(REASON_RUN_ID_INVALID)
                 step.entries.isEmpty() -> malformed(REASON_NO_ENTRY)
-                else -> firstGenericEntryFailure(step, arm)
+                else -> firstGenericEntryFailure(step, arm) ?: checkGenericOrdering(step, descriptor, arm, ids)
             }
         if (failure != null) throw failure
-        val ids = step.entries.map { it.legacyId }.distinct()
+        return ids
+    }
+
+    private fun checkGenericOrdering(
+        step: GenericPromotionStep,
+        descriptor: PromotableFamilyDescriptor,
+        arm: String,
+        ids: List<String>,
+    ): ApiException? {
         val tied =
             descriptor.groupingPolicy != GroupingPolicy.SINGLE_OBJECT &&
                 tied(step.family, step.entries.map { it.legacyId to it.version }.toSet(), step.entries.map { it.legacyId to it.pins })
-        if (ids.size > 1 && !tied) throw malformed(REASON_OBJECTS_NOT_TIED, "family" to arm)
+        if (ids.size > 1 && !tied) return malformed(REASON_OBJECTS_NOT_TIED, "family" to arm)
         val ascending =
             step.entries
                 .groupBy { it.legacyId }
                 .values
                 .all { it.zipWithNext().all { (a, b) -> a.version < b.version } }
-        if (!ascending) throw malformed(REASON_VERSIONS_NOT_ASCENDING, "family" to arm)
-        return ids
+        return if (!ascending) malformed(REASON_VERSIONS_NOT_ASCENDING, "family" to arm) else null
     }
 
     private fun firstGenericEntryFailure(
@@ -151,13 +159,25 @@ object PromotionStepShape {
         val failure =
             when {
                 raw.identity.isEmpty() || raw.identity.any { it.isEmpty() } ||
-                    (family == FamilyKey.API_ENDPOINT && raw.identity.size != 2) ->
+                    (family == FamilyKey.API_ENDPOINT && raw.identity.size != 2) -> {
                     malformed(REASON_IDENTITY_MISSING, "family" to arm, "path" to "$path.identity")
-                raw.version < 1 -> malformed(REASON_VERSION_MISSING, "family" to arm, "path" to "$path.version")
-                !PromotionWireParser.isSha256Hex(raw.bodyHash) ->
+                }
+
+                raw.version < 1 -> {
+                    malformed(REASON_VERSION_MISSING, "family" to arm, "path" to "$path.version")
+                }
+
+                !PromotionWireParser.isSha256Hex(raw.bodyHash) -> {
                     malformed(REASON_ENTRY_INVALID, "family" to arm, "path" to "$path.body_hash")
-                !raw.payload.isObject -> malformed(REASON_ENTRY_INVALID, "family" to arm, "path" to "$path.payload")
-                else -> null
+                }
+
+                !raw.payload.isObject -> {
+                    malformed(REASON_ENTRY_INVALID, "family" to arm, "path" to "$path.payload")
+                }
+
+                else -> {
+                    null
+                }
             }
         if (failure != null) throw failure
         val key = LogicalObjectKey(raw.identity)
@@ -183,14 +203,25 @@ object PromotionStepShape {
             val p = "$path[$idx]"
             val failure =
                 when {
-                    pin.family.isBlank() || runCatching { FamilyKey(pin.family) }.isFailure ->
+                    pin.family.isBlank() || runCatching { FamilyKey(pin.family) }.isFailure -> {
                         malformed(REASON_PINS_INVALID, "family" to arm, "path" to "$p.family")
-                    pin.identity.isEmpty() || pin.identity.any { it.isEmpty() } ->
+                    }
+
+                    pin.identity.isEmpty() || pin.identity.any { it.isEmpty() } -> {
                         malformed(REASON_PINS_INVALID, "family" to arm, "path" to "$p.identity")
-                    pin.version < 1 -> malformed(REASON_PINS_INVALID, "family" to arm, "path" to "$p.version")
-                    !PromotionWireParser.isSha256Hex(pin.bodyHash) ->
+                    }
+
+                    pin.version < 1 -> {
+                        malformed(REASON_PINS_INVALID, "family" to arm, "path" to "$p.version")
+                    }
+
+                    !PromotionWireParser.isSha256Hex(pin.bodyHash) -> {
                         malformed(REASON_PINS_INVALID, "family" to arm, "path" to "$p.body_hash")
-                    else -> null
+                    }
+
+                    else -> {
+                        null
+                    }
                 }
             if (failure != null) throw failure
             val pinFamily = FamilyKey(pin.family)

@@ -143,7 +143,12 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
                 .filter { it.family == scene.family.wire }
                 .flatMap { it.objects }
         withClue("$extensionObjects") {
-            extensionObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, { it.objectCreated to it.outcomes.map { o -> o.result } }) shouldBe
+            extensionObjects.groupBy({ LogicalObjectKey(it.identity).encode() }, {
+                it.objectCreated to
+                    it.outcomes.map { o ->
+                        o.result
+                    }
+            }) shouldBe
                 mapOf(
                     scene.key.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED), false to listOf(PromotionWire.RESULT_ADDED)),
                     scene.other.encode() to listOf(true to listOf(PromotionWire.RESULT_ADDED)),

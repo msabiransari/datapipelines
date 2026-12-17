@@ -189,7 +189,14 @@ class PromotableViewTest {
 
         PromotableView.rowsOf(FamilyKey.API_ENDPOINT, source.map { it.asReleaseRow() }, emptyInventory(includeApi = false)) shouldBe
             emptyList()
-        PromotableView.rowsOf(FamilyKey.API_ENDPOINT, source.map { it.asReleaseRow() }, apiInventory(emptyList())).map { it.name } shouldContainExactly
+        PromotableView
+            .rowsOf(
+                FamilyKey.API_ENDPOINT,
+                source.map {
+                    it.asReleaseRow()
+                },
+                apiInventory(emptyList()),
+            ).map { it.name } shouldContainExactly
             listOf("/acme/v1/orders")
     }
 
@@ -231,7 +238,8 @@ class PromotableViewTest {
                     val asApi =
                         PromotableView.rowsOf(
                             FamilyKey.API_ENDPOINT,
-                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current)).filterNot { it.legacy }
+                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current))
+                                .filterNot { it.legacy }
                                 .map { it.asReleaseRow() },
                             apiInventory(apiTarget),
                         )
@@ -243,17 +251,18 @@ class PromotableViewTest {
         withClue("the grid holds both answers, listed and not listed: $answers") {
             answers.toSet() shouldBe setOf(0, 1)
         }
-        PromotableView.of(
-            PromotionStoredReleases.Projection(
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                endpoints = listOf(api("/acme/v1/old", "GET", 3, legacy = true)),
-            ),
-            apiInventory(emptyList()),
-        ).endpoints shouldBe emptyList()
+        PromotableView
+            .of(
+                PromotionStoredReleases.Projection(
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    endpoints = listOf(api("/acme/v1/old", "GET", 3, legacy = true)),
+                ),
+                apiInventory(emptyList()),
+            ).endpoints shouldBe emptyList()
     }
 
     @Test

@@ -226,7 +226,7 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(3)
-    fun `the old sender - a real old-style batch and a legacy level-1 body without envelope_version - answers sender_outdated, nothing written`() {
+    fun `old-style batch and legacy level-1 body without envelope_version answer sender_outdated, nothing written`() {
         // Soft: each body's answer and its write-nothing check report; the first body failing hides neither the second nor the tables.
         assertSoftly {
             val old =
@@ -252,7 +252,7 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(4)
-    fun `precedence on the pair (code, reason) - legacy body without envelope_version is sender_outdated, unknown field before workspace lookup`() {
+    fun `precedence on (code, reason) - legacy body is sender_outdated, unknown field before workspace lookup`() {
         assertSoftly {
             val legacyNowhere =
                 literal(PIPELINE_FILE).apply {
@@ -1073,7 +1073,9 @@ class PromotionStepReceiveIntegrationTest {
             }
             withClue("exactly ONE accepted row, with this step's operation_id") {
                 acceptedRows() shouldBe auditBefore + 1
-                jdbc.scalar("SELECT details_json->>'operation_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
+                jdbc.scalar(
+                    "SELECT details_json->>'operation_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1",
+                ) shouldBe
                     body["operation_id"].asText()
             }
         }
@@ -2422,8 +2424,7 @@ class PromotionStepReceiveIntegrationTest {
         return response.statusCode() to mapper.readTree(response.body())
     }
 
-    private fun outcomes(row: JsonNode): List<Pair<Int, String>> =
-        row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
+    private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["result"].asText() }
 
     /** The pipeline's literal file converted to envelope v1, with ONE edit applied (and re-signed when [resign]). */
     private fun editV1(
@@ -2448,9 +2449,6 @@ class PromotionStepReceiveIntegrationTest {
         val stream = checkNotNull(javaClass.getResourceAsStream(file)) { "missing test resource $file" }
         return stream.use { mapper.readTree(it) as ObjectNode }
     }
-
-    /** The pipeline's literal file with ONE edit applied. */
-    private fun edit(change: (ObjectNode) -> Unit): ObjectNode = literal(PIPELINE_FILE).also(change)
 
     private fun entry(
         step: JsonNode,

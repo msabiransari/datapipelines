@@ -28,6 +28,7 @@ class EndpointPromotionMixedVersionsTest {
             .fieldNames()
             .asSequence()
             .toSet() shouldBe setOf("methods", "exact_pin", "request_body_modes")
-        written shouldBe """{"methods":["GET","POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"]}"""
+        written shouldBe
+            """{"methods":["GET","POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"]}"""
     }
 }

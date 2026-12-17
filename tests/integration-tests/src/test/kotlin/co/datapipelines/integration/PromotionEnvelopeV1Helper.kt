@@ -52,8 +52,18 @@ object PromotionEnvelopeV1Helper {
                     "body_hash",
                     "imports",
                 )
-            payload.fieldNames().asSequence().toList().filter { it !in allowed }.forEach { payload.remove(it) }
-            payload.get("type")?.takeIf { it.isTextual }?.asText()?.lowercase()?.let { payload.put("type", it) }
+            payload
+                .fieldNames()
+                .asSequence()
+                .toList()
+                .filter { it !in allowed }
+                .forEach { payload.remove(it) }
+            payload
+                .get("type")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.lowercase()
+                ?.let { payload.put("type", it) }
             val imports = payload.get("imports")
             if (imports != null && imports.isArray) {
                 imports.forEach { imp -> (imp as? ObjectNode)?.remove("key") }

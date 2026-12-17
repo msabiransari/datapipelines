@@ -416,10 +416,12 @@ class PromotionApiKeyCountIntegrationTest {
                 }
             },
             { withClue("the audit's outer member set: $audit") { names(audit) shouldBe AUDIT_MEMBERS } },
-            { withClue("the audit carries no callable_keys or bound_nodes") {
-                audit.has("callable_keys") shouldBe false
-                audit.has("bound_nodes") shouldBe false
-            } },
+            {
+                withClue("the audit carries no callable_keys or bound_nodes") {
+                    audit.has("callable_keys") shouldBe false
+                    audit.has("bound_nodes") shouldBe false
+                }
+            },
             { withClue("no key id in the logs") { scanned shouldNotContain key.id } },
             { withClue("no key name in the logs") { scanned shouldNotContain name } },
             { withClue("no bound prefix of two segments or more in the logs") { scanned shouldNotContain parentPrefix } },
@@ -454,8 +456,16 @@ class PromotionApiKeyCountIntegrationTest {
         check(data["objects"].single()["outcomes"].single()["visibility"].asText() == "staged") { "new API must stage: $answer" }
         publishLocally(path, method)
         val epPromo = context.getBean(Class.forName("co.datapipelines.web.pipelines.EndpointPromotion"))
-        val countBean = checkNotNull(org.springframework.test.util.ReflectionTestUtils.getField(epPromo, "keyCounter"))
-        val importer = checkNotNull(org.springframework.test.util.ReflectionTestUtils.getField(epPromo, "importer"))
+        val countBean =
+            checkNotNull(
+                org.springframework.test.util.ReflectionTestUtils
+                    .getField(epPromo, "keyCounter"),
+            )
+        val importer =
+            checkNotNull(
+                org.springframework.test.util.ReflectionTestUtils
+                    .getField(epPromo, "importer"),
+            )
         val methodEnum =
             Class.forName("co.datapipelines.application.endpoints.EndpointMethod").getField(method).get(null)
         val parsedPath = importer.javaClass.getMethod("parse", String::class.java).invoke(importer, path)
@@ -480,11 +490,14 @@ class PromotionApiKeyCountIntegrationTest {
         val hash = apiHash(PIPELINE, pipelineVersion, TIMEOUT, "")
         val rowId = UUID.randomUUID().toString()
         jdbc.execute(
-            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
+            "INSERT INTO published_endpoints " +
+                "(id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, current_version, created_by)" +
                 " VALUES ('$rowId', '$wsId', '$path', '$method', '$pipeId', 30, NULL, '$ADMIN_ID')",
         )
         jdbc.execute(
-            "INSERT INTO published_endpoint_versions (endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, body_hash, status, created_by, released_by, released_at)" +
+            "INSERT INTO published_endpoint_versions " +
+                "(endpoint_id, version, pipeline_name, pipeline_version, timeout_seconds, description, " +
+                "body_hash, status, created_by, released_by, released_at)" +
                 " VALUES ('$rowId', 1, '$PIPELINE', $pipelineVersion, 30, '', '$hash', 'RELEASED', '$ADMIN_ID', '$ADMIN_ID', NOW())",
         )
         jdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$rowId'")
@@ -841,9 +854,6 @@ class PromotionApiKeyCountIntegrationTest {
                 "lake_warnings",
                 "objects",
             )
-
-        /** The value of `objects=`: up to the next ` <field>=` of the line, or its end. */
-        private val OBJECTS_FIELD = Regex(" objects=(.*?)(?= [a-z_]+=|$)")
 
         private val database = SharedE2e.scratchDatabase("promotion_api_key_count")
         private val jdbc = LakeReferenceIndexE2eTest.ScratchJdbc(database.jdbcUrl, database.username, database.password)

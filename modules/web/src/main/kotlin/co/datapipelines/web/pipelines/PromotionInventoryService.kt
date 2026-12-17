@@ -87,7 +87,11 @@ class PromotionInventoryService(
             ?: throw WorkspaceNotFoundException(workspaceName)
 
     private fun familiesOf(workspaceId: UUID): Map<String, PromotionWire.FamilyInventory> {
-        val stagedByFamily = storedReleases.stagedVersions?.listByWorkspace(workspaceId).orEmpty().groupBy { it.family }
+        val stagedByFamily =
+            storedReleases.stagedVersions
+                ?.listByWorkspace(workspaceId)
+                .orEmpty()
+                .groupBy { it.family }
         val result = LinkedHashMap<String, PromotionWire.FamilyInventory>()
         storedReleases.registry.portable.forEach { family ->
             val desc = family.descriptor

@@ -60,7 +60,7 @@ class PromotionTransportContractTest {
 
     @Test
     @Order(1)
-    fun `dropped reply after real target commit recovers original receipt after sender restart and human retry with single stored effect`() {
+    fun `dropped reply after real target commit recovers receipt on sender restart and retry with single effect`() {
         registerDatasourceOn(portDev, DATASOURCE)
         registerDatasourceOn(portUat, DATASOURCE)
         createAndReleaseTemplateOn(portDev, TEMPLATE_ID, "SELECT 1 AS n")
@@ -237,25 +237,27 @@ class PromotionTransportContractTest {
 
     @Test
     @Order(5)
-    fun `A3 reconcile_only settlement proves both lock orders - settle wins blocks late data push, and data wins returns winning receipt`() {
-        // --- Lock order A: settle wins before delayed data push arrives ---
+    fun `A3 reconcile_only settlement proves both lock orders - settle wins and data wins`() {
+        assertSettleWinsLockOrder()
+        assertDataWinsLockOrder()
+    }
+
+    private fun assertSettleWinsLockOrder() {
         val opA = UUID.randomUUID().toString()
         val tplA = "test/tx_settle_wins.sql"
         val dataA = templatePushStep(tplA, "SELECT 10 AS n", operationId = opA)
         val settleA =
-            PromotionEnvelopeV1Helper.reconcileRequest(
-                workspace = WORKSPACE,
-                sourceEnv = "dev",
-                operationId = opA,
-                stepId = 1,
-                planSha256 = dataA["plan_sha256"].asText(),
-            ).put("payload_sha256", dataA["payload_sha256"].asText())
+            PromotionEnvelopeV1Helper
+                .reconcileRequest(
+                    workspace = WORKSPACE,
+                    sourceEnv = "dev",
+                    operationId = opA,
+                    stepId = 1,
+                    planSha256 = dataA["plan_sha256"].asText(),
+                ).put("payload_sha256", dataA["payload_sha256"].asText())
 
-        // Inventory lookup before settlement returns receipt = null.
-        val lookupBefore = inventoryLookupOnUat(opA, 1)
-        lookupBefore["data"]["receipt"].isNull shouldBe true
+        inventoryLookupOnUat(opA, 1)["data"]["receipt"].isNull shouldBe true
 
-        // Settlement commits stopped atomically.
         val (settleStatus, settleBody) = pushRawToUat(settleA)
         withClue("settle wins: $settleBody") {
             settleStatus shouldBe 200
@@ -263,12 +265,10 @@ class PromotionTransportContractTest {
             settleBody["data"]["result"].asText() shouldBe "stopped"
         }
 
-        // Lost settlement reply retry returns the exact same terminal stopped answer.
         val (retrySettleStatus, retrySettleBody) = pushRawToUat(settleA)
         retrySettleStatus shouldBe 200
         retrySettleBody["data"] shouldBe settleBody["data"]
 
-        // Delayed matching data push is refused 409 target_changed with ZERO late effect.
         val (lateMatchStatus, lateMatchBody) = pushRawToUat(dataA)
         assertSoftly {
             withClue("late matching data push: $lateMatchBody") {
@@ -278,7 +278,6 @@ class PromotionTransportContractTest {
             uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplA'").toInt() shouldBe 0
         }
 
-        // Delayed changed-digest data push under same stopped step is refused 409 receipt_conflict.
         val changedDigestA =
             templatePushStep(tplA, "SELECT 99 AS n", operationId = opA).apply {
                 put("plan_sha256", dataA["plan_sha256"].asText())
@@ -290,24 +289,25 @@ class PromotionTransportContractTest {
             lateConflictBody["error"]["code"].asText() shouldBe "pipeline.promotion.receipt_conflict"
         }
 
-        // Fresh operation with a NEW operation_id succeeds cleanly after terminal stopped.
         val freshA = templatePushStep(tplA, "SELECT 10 AS n")
         val (freshStatus, freshBody) = pushRawToUat(freshA)
         withClue("fresh operation after stop: $freshBody") { freshStatus shouldBe 200 }
         uatJdbc.scalar("SELECT COUNT(*) FROM templates WHERE name = '$tplA'").toInt() shouldBe 1
+    }
 
-        // --- Lock order B: data push wins before reconcile_only arrives ---
+    private fun assertDataWinsLockOrder() {
         val opB = UUID.randomUUID().toString()
         val tplB = "test/tx_data_wins.sql"
         val dataB = templatePushStep(tplB, "SELECT 20 AS n", operationId = opB)
         val settleB =
-            PromotionEnvelopeV1Helper.reconcileRequest(
-                workspace = WORKSPACE,
-                sourceEnv = "dev",
-                operationId = opB,
-                stepId = 1,
-                planSha256 = dataB["plan_sha256"].asText(),
-            ).put("payload_sha256", dataB["payload_sha256"].asText())
+            PromotionEnvelopeV1Helper
+                .reconcileRequest(
+                    workspace = WORKSPACE,
+                    sourceEnv = "dev",
+                    operationId = opB,
+                    stepId = 1,
+                    planSha256 = dataB["plan_sha256"].asText(),
+                ).put("payload_sha256", dataB["payload_sha256"].asText())
 
         val auditBeforeB = uatAcceptedCount()
         val (dataBStatus, dataBBody) = pushRawToUat(dataB)
@@ -415,8 +415,16 @@ class PromotionTransportContractTest {
             resumed.state shouldBe PromotionRun.STATE_COMPLETED
             resumed.applied.size shouldBe 2
             resumed.applied[0].retained shouldBe true
-            resumed.applied[1].receipt.objects.single().objectCreated shouldBe true
-            resumed.applied[1].receipt.objects.single().outcomes.single().result shouldBe PromotionWire.RESULT_ADDED
+            resumed.applied[1]
+                .receipt.objects
+                .single()
+                .objectCreated shouldBe true
+            resumed.applied[1]
+                .receipt.objects
+                .single()
+                .outcomes
+                .single()
+                .result shouldBe PromotionWire.RESULT_ADDED
             uatAcceptedCount() shouldBe auditBeforeRestart
             devJdbc.scalar("SELECT step_pushes_json::text FROM promotion_send WHERE operation_id = '${initial.runId}'") shouldBe "[]"
         }
@@ -458,7 +466,12 @@ class PromotionTransportContractTest {
             URI.create(
                 "http://127.0.0.1:$portUat/api/v1/promotion/inventory?workspace=$WORKSPACE&operation_id=$operationId&step_id=$stepId",
             )
-        val req = HttpRequest.newBuilder(uri).header("DP-Promotion-Key", SERVER_KEY).GET().build()
+        val req =
+            HttpRequest
+                .newBuilder(uri)
+                .header("DP-Promotion-Key", SERVER_KEY)
+                .GET()
+                .build()
         val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
         resp.statusCode() shouldBe 200
         return mapper.readTree(resp.body())
@@ -524,10 +537,19 @@ class PromotionTransportContractTest {
         val bodyOnly = payload.deepCopy()
         listOf("id", "version", "body_hash", "released_at", "caller_output").forEach { bodyOnly.remove(it) }
         val deserializer = Class.forName("co.datapipelines.pipeline.PipelineDeserializer").getConstructor().newInstance()
-        val pipeline = deserializer.javaClass.getMethod("readOrThrow", String::class.java).invoke(deserializer, mapper.writeValueAsString(bodyOnly))
+        val pipeline =
+            deserializer.javaClass
+                .getMethod(
+                    "readOrThrow",
+                    String::class.java,
+                ).invoke(deserializer, mapper.writeValueAsString(bodyOnly))
         val serializer = Class.forName("co.datapipelines.pipeline.PipelineSerializer").getConstructor().newInstance()
         val canonical =
-            serializer.javaClass.getMethod("write", Class.forName("co.datapipelines.pipeline.Pipeline")).invoke(serializer, pipeline) as String
+            serializer.javaClass
+                .getMethod(
+                    "write",
+                    Class.forName("co.datapipelines.pipeline.Pipeline"),
+                ).invoke(serializer, pipeline) as String
         val pipeRepo = checkNotNull(uat).getBean(Class.forName("co.datapipelines.pipeline.PipelineRepository"))
         val hash = pipeRepo.javaClass.getMethod("computeBodyHash", String::class.java).invoke(pipeRepo, canonical) as String
         payload.put("body_hash", hash)
@@ -680,6 +702,7 @@ class PromotionTransportContractTest {
             dropReplyOnPushNumber.set(0)
             pushCount.set(0)
         }
+
         private val client =
             HttpClient
                 .newBuilder()
@@ -695,15 +718,27 @@ class PromotionTransportContractTest {
         val port: Int get() = server.address.port
 
         private fun forward(exchange: HttpExchange) {
+            val req = buildUpstreamRequest(exchange)
+            val upstream = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
+            val isPush = exchange.requestMethod == "POST" && exchange.requestURI.rawPath == "/api/v1/promotion/push"
+            if (isPush && pushCount.incrementAndGet() == dropReplyOnPushNumber.get()) {
+                exchange.close()
+                return
+            }
+            copyUpstreamResponse(exchange, upstream)
+        }
+
+        private fun buildUpstreamRequest(exchange: HttpExchange): HttpRequest {
             val reqBytes = exchange.requestBody.readAllBytes()
-            val query = exchange.requestURI.rawQuery?.let { "?$it" }.orEmpty()
+            val query =
+                exchange.requestURI.rawQuery
+                    ?.let { "?$it" }
+                    .orEmpty()
             val targetUri = URI.create("http://127.0.0.1:$targetPort${exchange.requestURI.rawPath}$query")
             val builder = HttpRequest.newBuilder(targetUri)
             val skipHeaders = setOf("host", "content-length", "connection", "upgrade", "http2-settings", "transfer-encoding")
             exchange.requestHeaders.forEach { (k, values) ->
-                if (k.lowercase() !in skipHeaders) {
-                    values.forEach { v -> builder.header(k, v) }
-                }
+                if (k.lowercase() !in skipHeaders) values.forEach { v -> builder.header(k, v) }
             }
             val method = exchange.requestMethod
             val bodyPublisher =
@@ -712,17 +747,16 @@ class PromotionTransportContractTest {
                 } else {
                     HttpRequest.BodyPublishers.noBody()
                 }
-            val upstream = client.send(builder.method(method, bodyPublisher).build(), HttpResponse.BodyHandlers.ofByteArray())
-            val isPush = method == "POST" && exchange.requestURI.rawPath == "/api/v1/promotion/push"
-            if (isPush && pushCount.incrementAndGet() == dropReplyOnPushNumber.get()) {
-                // Upstream already committed and answered; drop reply abruptly without sending HTTP response headers/body.
-                exchange.close()
-                return
-            }
+            return builder.method(method, bodyPublisher).build()
+        }
+
+        private fun copyUpstreamResponse(
+            exchange: HttpExchange,
+            upstream: HttpResponse<ByteArray>,
+        ) {
             upstream.headers().map().forEach { (k, values) ->
-                if (!k.equals("Transfer-Encoding", true) && !k.equals("Content-Length", true) && !k.startsWith(":")) {
-                    values.forEach { v -> exchange.responseHeaders.add(k, v) }
-                }
+                val skip = k.equals("Transfer-Encoding", true) || k.equals("Content-Length", true) || k.startsWith(":")
+                if (!skip) values.forEach { v -> exchange.responseHeaders.add(k, v) }
             }
             val respBytes = upstream.body()
             exchange.sendResponseHeaders(upstream.statusCode(), if (respBytes.isEmpty()) -1L else respBytes.size.toLong())
