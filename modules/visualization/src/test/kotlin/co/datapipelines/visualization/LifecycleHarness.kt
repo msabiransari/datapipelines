@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePin
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreReach
+import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.visualization.VisualizationTestDb.WORKSPACE
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -27,6 +28,7 @@ internal class LifecycleHarness(
     evidence: ReleaseEvidence = ReleaseEvidence { _, _ -> EvidenceVerdict.Pass },
     charts: ChartDocumentRules = ChartDocumentRules.DEFAULT,
     lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
+    stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
 ) {
     val jdbc = VisualizationTestDb.jdbc
     val fakes = ValidatorFakes.Fakes()
@@ -71,6 +73,7 @@ internal class LifecycleHarness(
             evidence = evidence,
             transactions = transactions,
             restoreGuard = restoreGuard,
+            stagedReservation = stagedReservation,
         )
 
     val dashboards =
@@ -83,6 +86,7 @@ internal class LifecycleHarness(
             transactions = transactions,
             restoreGuard = restoreGuard,
             lookupPreparation = lookupPreparation,
+            stagedReservation = stagedReservation,
         )
 
     /** The production-shaped release judge (O2) over this harness's ports — statuses and facts as seeded. */
