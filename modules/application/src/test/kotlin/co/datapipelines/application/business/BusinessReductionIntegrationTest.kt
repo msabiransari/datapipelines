@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 
 /** Ending one authority goes through the transition service and through nothing else (#1292 A4). */
-internal class BusinessReductionIntegrationTest : BusinessPortTest() {
+internal class BusinessReductionIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
     private val clientId by lazy { biz.client(admin) }
 

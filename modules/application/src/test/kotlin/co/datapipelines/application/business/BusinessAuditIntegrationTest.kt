@@ -31,7 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /** Every attempt leaves one audit row, whatever became of it (#1292 A7). [BusinessScenario.send] checks it for every suite. */
-internal class BusinessAuditIntegrationTest : BusinessPortTest() {
+internal class BusinessAuditIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     private fun auditOf(action: String): List<Pair<String, String>> =

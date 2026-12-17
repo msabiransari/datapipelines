@@ -20,7 +20,7 @@ import java.time.Duration
 import java.util.UUID
 
 /** One definition of a usable administrator, and a way back when there is none (#1292 A5). */
-internal class BusinessAdministratorInvariantIntegrationTest : BusinessPortTest() {
+internal class BusinessAdministratorInvariantIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     private fun issue(target: UUID) = BusinessSetupIssueRequest(target, "op-1", "reviewer-1", "ticket-${UUID.randomUUID()}", "lost_admin")

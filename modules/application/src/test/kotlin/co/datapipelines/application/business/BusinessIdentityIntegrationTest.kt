@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 
 /** Principals, links, clients and bindings are stored as the command gave them (#1292 A8, R2-D13). */
-internal class BusinessIdentityIntegrationTest : BusinessPortTest() {
+internal class BusinessIdentityIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     private fun link(

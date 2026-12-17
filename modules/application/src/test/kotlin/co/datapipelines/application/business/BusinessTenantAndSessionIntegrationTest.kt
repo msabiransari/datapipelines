@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.CsvSource
 import java.util.UUID
 
 /** Single-tenant mode admits nothing new elsewhere, and a session names only what its subject can use (#1292 A6). */
-internal class BusinessTenantAndSessionIntegrationTest : BusinessPortTest() {
+internal class BusinessTenantAndSessionIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     /** One tenant beside the default one, in an installation switched back to a single tenant. */

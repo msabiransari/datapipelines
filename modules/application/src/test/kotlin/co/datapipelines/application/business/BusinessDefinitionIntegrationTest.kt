@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 
 /** Definitions say what happened to them, and a generation moves only when an active mapping changed (#1292 A8). */
-internal class BusinessDefinitionIntegrationTest : BusinessPortTest() {
+internal class BusinessDefinitionIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
     private val service = BusinessDefinitionService(bed.runtime.definitions)
 

@@ -17,7 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 
 /** What a caller may do is read from the stored rows and decided against the stored target (#1292 A2). */
-internal class BusinessCallerAuthorityIntegrationTest : BusinessPortTest() {
+internal class BusinessCallerAuthorityIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     private fun newPrincipal() = BusinessAdminCommand.CreatePrincipal(UUID.randomUUID(), BusinessPrincipalKind.HUMAN)

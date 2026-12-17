@@ -21,7 +21,7 @@ import java.time.Duration
 import java.util.UUID
 
 /** A privileged change needs a distinct person's approval of exactly that change (#1292 A3). */
-internal class BusinessApprovalIntegrationTest : BusinessPortTest() {
+internal class BusinessApprovalIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     private fun grantTo(principalId: UUID) = biz.adminGrant(principalId, biz.always())

@@ -6,7 +6,7 @@ import org.junit.jupiter.api.BeforeEach
 import java.util.UUID
 
 /** Every Business port suite of this module: one real PostgreSQL database, emptied before each test (#1292). */
-internal abstract class BusinessPortTest {
+internal abstract class BusinessPortSuite {
     protected val bed: BusinessTestBed = BusinessTestBed.shared
     protected val biz = BusinessScenario(bed)
 

@@ -21,7 +21,7 @@ import java.sql.Connection
 import java.util.UUID
 
 /** A grant resolves only for the principal it belongs to, and only while everything it depends on holds (#1292 A1). */
-internal class BusinessGrantResolutionIntegrationTest : BusinessPortTest() {
+internal class BusinessGrantResolutionIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
     private val clientId by lazy { biz.client(admin) }
 

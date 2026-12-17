@@ -15,7 +15,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** Every command takes its locks in one order, and notices when a row changed hands before it was locked (#1292 A9). */
-internal class BusinessLockOrderIntegrationTest : BusinessPortTest() {
+internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
     private val admin by lazy { administrator() }
 
     /** The place of a locking statement in the one lock order. */
