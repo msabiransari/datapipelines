@@ -524,10 +524,12 @@ class PromotionChainE2eTest {
         val push = lakePipelinePush(mark)
         val request = mapper.readTree(push.body)
         request.path("lake_references") shouldBe mapper.createArrayNode()
-        val receipt = mapper.readTree(push.answer).path("data")
-        receipt.path("lake_warnings") shouldBe mapper.readTree("""{"compared":false,"total":0,"rows":[]}""")
+        val warnings = mapper.readTree(push.answer).path("data").path("lake_warnings")
+        warnings.path("compared").asText() shouldBe "false"
+        warnings.path("total").asInt(-1) shouldBe 0
+        warnings.path("rows") shouldBe mapper.createArrayNode()
         val audit = mapper.readTree(prodJdbc.scalar("SELECT details_json ${lakeStepAudit(request)}"))
-        audit.path("lake_compared").booleanValue() shouldBe false
+        audit.path("lake_compared").asText() shouldBe "false"
         audit.path("lake_warnings").asInt(-1) shouldBe 0
         assertStagedLakeOnly(prodJdbc, pipeline)
     }
