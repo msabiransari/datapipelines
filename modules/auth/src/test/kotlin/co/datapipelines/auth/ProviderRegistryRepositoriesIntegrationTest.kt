@@ -85,6 +85,8 @@ class ProviderRegistryRepositoriesIntegrationTest {
             conn.createStatement().use { stmt ->
                 stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
                 stmt.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
+                // V77 adds the provider pin to the MFA challenge rows (#1293 round 5); V71 owns the real table.
+                stmt.execute("CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY)")
                 stmt.execute(v72)
                 stmt.execute(v73)
                 stmt.execute(v77)

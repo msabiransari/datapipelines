@@ -308,6 +308,8 @@ internal class BusinessTestBed private constructor(
             val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
             owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
             owner.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
+            // V77 adds the provider pin to the MFA challenge rows (#1293 round 5); V71 owns the real table.
+            owner.execute("CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY)")
             listOf(
                 "db/migration/V72__write_admission.sql",
                 "db/migration/V73__write_recovery.sql",

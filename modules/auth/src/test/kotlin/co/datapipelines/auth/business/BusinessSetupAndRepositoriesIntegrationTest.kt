@@ -49,7 +49,8 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
         val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
         val v1Users =
-            "CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY); "
+            "CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY); " +
+                "CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY); "
         val v77 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V77__provider_registry.sql").readText())
         val bizV1 =
             MetadataLogins.migration(
