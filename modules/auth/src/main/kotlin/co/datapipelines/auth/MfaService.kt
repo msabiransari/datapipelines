@@ -149,6 +149,7 @@ class MfaService(
         user: User,
         loginMethod: LoginMethod,
         provider: String,
+        providerPin: ProviderPin? = null,
     ): PreSessionStarted {
         val now = clock()
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
@@ -162,6 +163,7 @@ class MfaService(
             returnTo = MfaLoginCompletion.DASHBOARD_PATH,
             handoffId = null,
             now = now,
+            providerPin = providerPin,
         )
     }
 
@@ -186,6 +188,7 @@ class MfaService(
             returnTo = returnTo,
             handoffId = handoffId,
             now = now,
+            providerPin = principal.providerPin,
         )
     }
 
@@ -269,6 +272,7 @@ class MfaService(
                             returnTo = challenge.returnTo,
                             handoffId = challenge.handoffId,
                             now = now,
+                            providerPin = challenge.providerPin,
                         )
                     PasswordStepResult.Rotated(next)
                 }
@@ -436,6 +440,7 @@ class MfaService(
                         primaryAuthenticatedAt = primaryAt,
                         now = now,
                         returnTo = MfaLoginCompletion.DASHBOARD_PATH,
+                        providerPin = principal.providerPin,
                     )
                 VerifyResult.Verified(session)
             }
@@ -563,6 +568,7 @@ class MfaService(
         returnTo: String,
         handoffId: UUID?,
         now: Instant,
+        providerPin: ProviderPin? = null,
     ): PreSessionStarted {
         val rawToken = MfaTokens.generateOpaqueToken()
         val digest = MfaTokens.sha256Hex(rawToken)
@@ -582,6 +588,7 @@ class MfaService(
             maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
             createdAt = now,
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
+            providerPin = providerPin,
         )
         return PreSessionStarted(rawToken, purpose, pathFor(purpose))
     }
@@ -864,6 +871,7 @@ class MfaService(
                             primaryAuthenticatedAt = outcome.challenge.primaryAuthenticatedAt,
                             now = now,
                             returnTo = outcome.challenge.returnTo,
+                            providerPin = authenticatedPrincipal?.providerPin ?: outcome.challenge.providerPin,
                         )
                     } else {
                         loginCompletion.completeLogin(outcome.user, outcome.challenge, outcome.epoch, now, sourceIp, userAgent)

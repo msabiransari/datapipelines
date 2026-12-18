@@ -348,6 +348,9 @@ internal class BusinessTestBed private constructor(
                 '["https://dp.example/login/oauth2/code/idp-example"]'::jsonb, '["https://idp.example"]'::jsonb,
                 'https://dp.example/login/oauth2/code/idp-example', 'dp-client', 'sealed:seed:v1', 'system-seed'
             );
+            -- #1293 round 5 (R5-D8): resolve reads the version row the provider names; a provider without one is Unavailable.
+            INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
+            VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb);
             UPDATE public.auth_registry_state
                SET initialized = TRUE, initialized_at = NOW(), config_drift_detected = FALSE,
                    config_drift_summary = NULL, registry_revision = 1

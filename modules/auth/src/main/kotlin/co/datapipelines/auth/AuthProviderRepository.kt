@@ -162,6 +162,28 @@ class AuthProviderRepository(
             ),
         )
 
+    /**
+     * The OTHER providers a System sign-in could use at [now] (#1293 round 5, R5-D12): active, System-enabled, not revoked,
+     * metadata not expired at [now] (a bound parameter), [excludedId] left out.
+     */
+    fun countOtherUsableSystemProviders(
+        excludedId: UUID,
+        now: Instant,
+    ): Long =
+        requireNotNull(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM public.auth_providers
+                 WHERE state = 'ACTIVE' AND system_enabled = TRUE AND revoked_at IS NULL
+                   AND (metadata_expires_at IS NULL OR metadata_expires_at > ?)
+                   AND id <> ?
+                """.trimIndent(),
+                Long::class.java,
+                Timestamp.from(now),
+                excludedId,
+            ),
+        )
+
     fun insertProvider(row: AuthProviderRow): AuthProviderRow =
         requireNotNull(
             jdbc
@@ -284,6 +306,34 @@ class AuthProviderRepository(
                     expiresAt?.let(Timestamp::from),
                 ).singleOrNull(),
         )
+
+    /**
+     * The provider, the registry revision and the version row the provider names, in ONE statement (#1293 round 5, R5-D8),
+     * so resolve never pairs a provider row with a version or registry state read at another moment. Null when the provider
+     * (or the registry state row) is absent.
+     */
+    fun findProviderSnapshot(providerId: UUID): AuthProviderSnapshot? =
+        jdbc
+            .query(
+                """
+                SELECT p.*, s.registry_revision AS snapshot_registry_revision,
+                       v.provider_id IS NOT NULL AS snapshot_version_present,
+                       v.metadata_digest AS snapshot_metadata_digest, v.jwks_digest AS snapshot_jwks_digest
+                  FROM ($SELECT_PROVIDER WHERE id = ?) p
+                  JOIN public.auth_registry_state s ON s.singleton_key = 1
+                  LEFT JOIN public.auth_provider_versions v ON v.provider_id = p.id AND v.revision = p.current_version
+                """,
+                RowMapper { rs: ResultSet, _: Int ->
+                    AuthProviderSnapshot(
+                        provider = mapProvider(rs),
+                        registryRevision = rs.getLong("snapshot_registry_revision"),
+                        versionPresent = rs.getBoolean("snapshot_version_present"),
+                        metadataDigest = rs.getString("snapshot_metadata_digest"),
+                        jwksDigest = rs.getString("snapshot_jwks_digest"),
+                    )
+                },
+                providerId,
+            ).singleOrNull()
 
     fun findLatestProviderVersion(providerId: UUID): AuthProviderVersionRow? =
         jdbc

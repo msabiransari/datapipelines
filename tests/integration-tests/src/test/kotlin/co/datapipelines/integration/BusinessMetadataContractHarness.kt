@@ -277,6 +277,10 @@ private const val SEED_CONTRACT_PROVIDER_SQL =
         NOW(),
         NOW()
     ) ON CONFLICT (registration_id) DO NOTHING;
+    -- #1293 round 5 (R5-D8): resolve reads the version row the provider names; a provider without one is Unavailable.
+    INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
+    VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb)
+    ON CONFLICT (provider_id, revision) DO NOTHING;
     """
 
 /** The seeded manifest stays: a `TRUNCATE … CASCADE` from a definition table would empty it. */

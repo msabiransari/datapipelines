@@ -430,6 +430,7 @@ class BusinessProviderRegistryRepository(
         ownerPrincipalId: UUID,
         validFrom: Instant,
         validUntil: Instant,
+        managedJwksDigest: String? = null,
     ): BusinessServiceKeyRow =
         requireNotNull(
             jdbc
@@ -437,8 +438,8 @@ class BusinessProviderRegistryRepository(
                     """
                     INSERT INTO business_auth.service_keys (
                         id, client_id, client_kind, kid, key_source, public_key_jwk_json,
-                        managed_jwks_uri, owner_principal_id, owner_kind, state, valid_from, valid_until, revision
-                    ) VALUES (?, ?, 'confidential', ?, ?, ?::jsonb, ?, ?, 'human', 'ACTIVE', ?, ?, 1)
+                        managed_jwks_uri, managed_jwks_digest, owner_principal_id, owner_kind, state, valid_from, valid_until, revision
+                    ) VALUES (?, ?, 'confidential', ?, ?, ?::jsonb, ?, ?, ?, 'human', 'ACTIVE', ?, ?, 1)
                     RETURNING $SERVICE_KEY_COLUMNS
                     """,
                     SERVICE_KEY_MAPPER,
@@ -448,6 +449,7 @@ class BusinessProviderRegistryRepository(
                     keySource,
                     publicKeyJwkJson,
                     managedJwksUri,
+                    managedJwksDigest,
                     ownerPrincipalId,
                     Timestamp.from(validFrom),
                     Timestamp.from(validUntil),
@@ -695,7 +697,7 @@ class BusinessProviderRegistryRepository(
 
         const val SERVICE_KEY_COLUMNS =
             "id, client_id, kid, key_source, public_key_jwk_json::text AS public_key_jwk_json, " +
-                "managed_jwks_uri, owner_principal_id, state, valid_from, valid_until, retired_at, revision"
+                "managed_jwks_uri, managed_jwks_digest, owner_principal_id, state, valid_from, valid_until, retired_at, revision"
         const val SELECT_SERVICE_KEY = "SELECT $SERVICE_KEY_COLUMNS FROM business_auth.service_keys"
 
         const val ADMISSION_COLUMNS = "id, client_id, principal_id, audience, status, revision"
@@ -794,6 +796,7 @@ class BusinessProviderRegistryRepository(
                     validUntil = rs.getTimestamp("valid_until").toInstant(),
                     retiredAt = rs.getTimestamp("retired_at")?.toInstant(),
                     revision = rs.getLong("revision"),
+                    managedJwksDigest = rs.getString("managed_jwks_digest"),
                 )
             }
 

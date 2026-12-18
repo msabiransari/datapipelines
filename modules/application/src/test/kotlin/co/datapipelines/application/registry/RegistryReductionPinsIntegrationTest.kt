@@ -263,7 +263,7 @@ class RegistryReductionPinsIntegrationTest {
             ServiceKeyPinCmd(
                 kid = "k-pin",
                 keySource = "public_jwk",
-                publicKeyJwkJson = """{"kty":"RSA","kid":"k-pin","n":"AQAB","e":"AQAB"}""",
+                publicKeyJwkJson = TestJwks.rsa("k-pin"),
                 ownerPrincipalId = admin,
                 validFrom = Instant.now().minusSeconds(60),
                 validUntil = Instant.now().plusSeconds(3600),

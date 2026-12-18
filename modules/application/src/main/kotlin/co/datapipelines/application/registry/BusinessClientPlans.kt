@@ -203,7 +203,9 @@ internal class BusinessClientPlans(
         val change = ClientChange.of(row, cmd, redirectsOf(id, locked), audiencesOf(id, locked))
         val invalid =
             with(change) {
-                support.validateClientProfile(row.code, displayName, kind, cmd.browserOrigin?.trim() ?: browserOrigin, redirects, audiences)
+                val origin = cmd.browserOrigin?.trim() ?: browserOrigin
+                // R5-D7: the native approved-origin rule applies to the redirects this PUT submits.
+                support.validateClientProfile(row.code, displayName, kind, origin, redirects, audiences, cmd.redirects != null)
             }
         return when {
             invalid != null -> RegistryPlan.Refuse(invalid)

@@ -121,7 +121,7 @@ internal class SystemProviderPlans(
         val reopen = reopenOf(current, updated)
         return when {
             closure != null && reopen.isNotEmpty() -> refuseConflict(ONE_AUTHORITY_PER_COMMAND)
-            removesSystemLogin(current, updated) && wouldStrandLastSystemAdmin() -> refuseConflict(LAST_SYSTEM_METHOD)
+            removesSystemLogin(current, updated) && wouldStrandLastSystemAdmin(current.id) -> refuseConflict(LAST_SYSTEM_METHOD)
             else -> RegistryPlan.Write(closure, reopen) { persist(updated, refresh, closure) }
         }
     }
@@ -204,9 +204,10 @@ internal class SystemProviderPlans(
         val persisted = repository.updateProvider(updated)
         if (refresh is MetadataRefresh.Fetched) {
             val pinned = refresh.pinned
+            // R5-D8: a version row is keyed by the version number the provider row names, so resolve reads exactly it.
             repository.insertProviderVersion(
                 providerId = persisted.id,
-                revision = persisted.revision,
+                revision = persisted.currentVersion,
                 metadataDigest = pinned.metadataDigest,
                 metadataMap = metadataMap(pinned),
                 jwksDigest = pinned.jwksDigest,
@@ -234,7 +235,7 @@ internal class SystemProviderPlans(
                 refuseConflict(REVISION_MISMATCH)
             }
 
-            removesSystemLogin(current, revoked) && wouldStrandLastSystemAdmin() -> {
+            removesSystemLogin(current, revoked) && wouldStrandLastSystemAdmin(current.id) -> {
                 refuseConflict(LAST_SYSTEM_METHOD)
             }
 
@@ -289,8 +290,9 @@ internal class SystemProviderPlans(
         next: AuthProviderRow,
     ): Boolean = current.isActive && current.systemEnabled && (!next.isActive || !next.systemEnabled)
 
-    private fun wouldStrandLastSystemAdmin(): Boolean {
-        if (repository.countActiveSystemProviders() - 1L > 0L) return false
+    /** R5-D12: only the other providers usable now count as a remaining sign-in method. */
+    private fun wouldStrandLastSystemAdmin(changing: UUID): Boolean {
+        if (repository.countOtherUsableSystemProviders(changing, clock()) > 0L) return false
         return !(authProperties.local.enabled && userRepository.countActiveLocalAdmins() > 0L)
     }
 

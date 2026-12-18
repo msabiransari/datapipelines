@@ -134,8 +134,8 @@ class JwtAuthenticationFilter(
             userId = UUID.fromString(claims.subject)
             val assurance = requireAssuranceClaims(claims)
             val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
-            requireLiveProviderIfBound(claims)
-            val principal = buildPrincipal(userId, claims, authority, assurance)
+            val pin = requireLiveProviderPin(claims)
+            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
         } catch (e: SessionExpiredException) {
@@ -198,17 +198,25 @@ class JwtAuthenticationFilter(
         throw problem
     }
 
-    /** #1293: recheck bound OIDC/OAuth2 provider liveness and revision directly on primary PostgreSQL. */
-    private fun requireLiveProviderIfBound(claims: Claims) {
-        val repo = providerRepository ?: return
-        val providerIdRaw = claims[JwtService.PROVIDER_ID_CLAIM] as? String ?: return
-        val providerRev = (claims[JwtService.PROVIDER_REV_CLAIM] as? Number)?.toLong()
-        val providerId = runCatching { UUID.fromString(providerIdRaw) }.getOrNull()
-        val live = if (providerId != null) repo.findProviderById(providerId) else null
-        val valid = live != null && providerRev != null && live.isUsableForSystem(clock()) && live.revision == providerRev
-        if (!valid) {
+    /**
+     * #1293 round 5 (R5-D4): a provider session (`amr` `oidc`) is valid only with a complete pin whose provider row is usable
+     * for System at exactly that revision, read on primary PostgreSQL on every request. A provider session without a pin
+     * (one issued before the pin existed) is refused, so that person signs in once more; a password session carries no pin
+     * and is not checked.
+     */
+    private fun requireLiveProviderPin(claims: Claims): ProviderPin? {
+        val repo = providerRepository ?: return null
+        if (LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?) != LoginMethod.OIDC) return null
+        val pin =
+            ProviderPin.of(
+                (claims[JwtService.PROVIDER_ID_CLAIM] as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() },
+                claims[JwtService.PROVIDER_REV_CLAIM] as? Number,
+            ) ?: throw SessionInvalidException("Provider session carries no complete provider pin")
+        val live = repo.findProviderById(pin.id)
+        if (live == null || !live.isUsableForSystem(clock()) || live.revision != pin.revision) {
             throw SessionInvalidException("Identity provider bound to this session is no longer active")
         }
+        return pin
     }
 
     private fun buildPrincipal(

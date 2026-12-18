@@ -148,6 +148,8 @@ data class BusinessServiceKeyRow(
     val validUntil: Instant,
     val retiredAt: Instant?,
     val revision: Long,
+    /** SHA-256 hex of the managed key set the pin was checked against (R5-D6); null for a `public_jwk` pin. */
+    val managedJwksDigest: String? = null,
 )
 
 /**

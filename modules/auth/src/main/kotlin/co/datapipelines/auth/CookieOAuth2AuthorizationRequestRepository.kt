@@ -100,14 +100,9 @@ class CookieOAuth2AuthorizationRequestRepository(
         val pinnedRevRaw = authorizationRequest.attributes[ATTR_PROVIDER_REVISION]?.toString()
         if (pinnedIdRaw != null) request.setAttribute(REQUEST_ATTR_PROVIDER_ID, pinnedIdRaw)
         if (pinnedRevRaw != null) request.setAttribute(REQUEST_ATTR_PROVIDER_REVISION, pinnedRevRaw)
-        val repo = providerRepository
-        val result =
-            if (repo == null || pinnedIdRaw == null || pinnedRevRaw == null) {
-                true
-            } else {
-                checkPinnedProviderRow(repo, pinnedIdRaw, pinnedRevRaw)
-            }
-        return result
+        // R5-D2: with a registry, a stored request without a complete pin is refused like a disabled provider.
+        val repo = providerRepository ?: return true
+        return pinnedIdRaw != null && pinnedRevRaw != null && checkPinnedProviderRow(repo, pinnedIdRaw, pinnedRevRaw)
     }
 
     private fun checkPinnedProviderRow(

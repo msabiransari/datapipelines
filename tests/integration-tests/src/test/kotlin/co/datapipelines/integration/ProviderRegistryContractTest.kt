@@ -406,7 +406,7 @@ class ProviderRegistryContractTest {
                                 ServiceKeyPinCmd(
                                     kid = "k1",
                                     keySource = "public_jwk",
-                                    publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"pub1"}""",
+                                    publicKeyJwkJson = TestJwks.rsa("k1"),
                                     ownerPrincipalId = owner,
                                     validFrom = now.minusSeconds(60),
                                     validUntil = now.plusSeconds(3600),
@@ -447,7 +447,7 @@ class ProviderRegistryContractTest {
                                 ServiceKeyPinCmd(
                                     kid = "k2",
                                     keySource = "public_jwk",
-                                    publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"pub2"}""",
+                                    publicKeyJwkJson = TestJwks.rsa("k2"),
                                     ownerPrincipalId = owner,
                                     validFrom = now.plusSeconds(3700),
                                     validUntil = now.plusSeconds(7200),

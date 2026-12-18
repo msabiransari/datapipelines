@@ -343,7 +343,7 @@ class RegistrySingleReplicaA1IntegrationTest {
     ) = ServiceKeyPinCmd(
         kid = kid,
         keySource = "public_jwk",
-        publicKeyJwkJson = """{"kty":"RSA","kid":"$kid","n":"AQAB","e":"AQAB"}""",
+        publicKeyJwkJson = TestJwks.rsa(kid),
         ownerPrincipalId = owner,
         validFrom = Instant.now().minusSeconds(60),
         validUntil = Instant.now().plusSeconds(3600),

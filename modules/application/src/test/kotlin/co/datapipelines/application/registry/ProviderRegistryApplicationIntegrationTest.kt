@@ -380,7 +380,7 @@ class ProviderRegistryApplicationIntegrationTest {
                             ServiceKeyPinCmd(
                                 kid = "kid-1",
                                 keySource = "public_jwk",
-                                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"abc"}""",
+                                publicKeyJwkJson = TestJwks.rsa("kid-1"),
                                 ownerPrincipalId = adminId,
                                 validFrom = now.minusSeconds(60),
                                 validUntil = now.plusSeconds(3600),
@@ -1050,7 +1050,7 @@ class ProviderRegistryApplicationIntegrationTest {
                             ServiceKeyPinCmd(
                                 kid = "k1",
                                 keySource = "public_jwk",
-                                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"key1"}""",
+                                publicKeyJwkJson = TestJwks.rsa("k1"),
                                 ownerPrincipalId = adminId,
                                 validFrom = now.minusSeconds(60),
                                 validUntil = now.plusSeconds(3600),
@@ -1070,7 +1070,7 @@ class ProviderRegistryApplicationIntegrationTest {
                             ServiceKeyPinCmd(
                                 kid = "k2",
                                 keySource = "public_jwk",
-                                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"key2"}""",
+                                publicKeyJwkJson = TestJwks.rsa("k2"),
                                 ownerPrincipalId = adminId,
                                 validFrom = now.plusSeconds(3700),
                                 validUntil = now.plusSeconds(7200),

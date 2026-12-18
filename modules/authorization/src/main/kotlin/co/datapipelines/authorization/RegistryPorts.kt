@@ -185,6 +185,8 @@ data class ResolvedServiceKey(
     val validFrom: Instant,
     val validUntil: Instant,
     val revision: Long,
+    /** SHA-256 hex of the managed key set this pin was checked against (#1293 round 5, R5-D6); null for `public_jwk`. */
+    val managedJwksDigest: String? = null,
 ) {
     init {
         require(kid.isNotBlank()) { "kid must not be blank" }

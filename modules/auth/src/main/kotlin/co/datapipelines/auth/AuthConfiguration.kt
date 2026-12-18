@@ -295,15 +295,19 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
         mfaService: MfaService,
         providerRepository: ObjectProvider<AuthProviderRepository>,
-    ): OidcSuccessHandler =
-        OidcSuccessHandler(
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+    ): OidcSuccessHandler {
+        val registry = providerRepository.getIfAvailable()
+        return OidcSuccessHandler(
             userService = userService,
             auditLogger = auditLogger,
             authProperties = authProperties,
             clientAddressResolver = clientAddressResolver,
             mfaService = mfaService,
-            providerRepository = providerRepository.getIfAvailable(),
+            providerRepository = registry,
+            signInGate = registry?.let { ProviderSignInGate(it, transactionManager) },
         )
+    }
 
     /** The provider-login failure path (auth.md §5.5): WARN, audit, opaque redirect. */
     @Bean

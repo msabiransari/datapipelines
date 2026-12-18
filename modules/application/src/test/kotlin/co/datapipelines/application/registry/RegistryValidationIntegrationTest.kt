@@ -15,7 +15,9 @@ import java.util.UUID
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RegistryValidationIntegrationTest {
     private val rig = RegistryRig()
-    private val registry = rig.business
+
+    /** The native client below returns to `https://example.test`, an origin the operator must list (R5-D5, K4). */
+    private val registry = rig.businessOver(rig.bed.authority, BusinessTrustedOrigins(nativeRedirect = setOf("https://example.test")))
 
     @BeforeEach
     fun reset() = rig.reset()
@@ -44,7 +46,7 @@ class RegistryValidationIntegrationTest {
             ServiceKeyPinCmd(
                 kid = "sample-key",
                 keySource = "public_jwk",
-                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"abc"}""",
+                publicKeyJwkJson = TestJwks.rsa("sample-key"),
                 ownerPrincipalId = admin,
                 validFrom = rig.biz.now().minusSeconds(60),
                 validUntil = rig.biz.now().plusSeconds(3600),

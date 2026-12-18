@@ -120,6 +120,19 @@ data class AuthProviderRow(
     }
 }
 
+/**
+ * One provider as resolve reads it (#1293 round 5, R5-D8): the provider row, the registry revision, and the digests of
+ * the version row the provider row names (`current_version`), all from one statement. [versionPresent] is false when
+ * that version row is missing.
+ */
+data class AuthProviderSnapshot(
+    val provider: AuthProviderRow,
+    val registryRevision: Long,
+    val versionPresent: Boolean,
+    val metadataDigest: String?,
+    val jwksDigest: String?,
+)
+
 /** Immutable metadata snapshot row in `public.auth_provider_versions` (V77). */
 data class AuthProviderVersionRow(
     val providerId: UUID,

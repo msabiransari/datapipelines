@@ -3,7 +3,6 @@ package co.datapipelines.auth
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
-import java.util.UUID
 
 /**
  * Deferred post-MFA login completion and server-owned return destination resolution
@@ -23,7 +22,7 @@ class MfaLoginCompletion(
     transactionManager: PlatformTransactionManager,
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
-    private val providerRepository: AuthProviderRepository? = null,
+    private val signInGate: ProviderSignInGate? = null,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -45,6 +44,12 @@ class MfaLoginCompletion(
             else -> DASHBOARD_PATH
         }
 
+    /**
+     * Issues the session of a completed MFA login. A provider challenge (#1293 round 5, R5-D3) is decided against the
+     * provider row its pin names, held `FOR SHARE` until the session is issued: the row must be usable for System at exactly
+     * the pinned revision, and the session carries that pin. A provider challenge without a pin (a row written before the
+     * pin existed) is refused as a disabled provider is.
+     */
     fun completeLogin(
         user: User,
         challenge: MfaChallenge,
@@ -53,7 +58,30 @@ class MfaLoginCompletion(
         sourceIp: String?,
         userAgent: String?,
     ): CompletedSession {
-        val pinnedProvider = resolveActiveOidcProvider(challenge, now)
+        val gate = signInGate
+        if (challenge.loginMethod != LoginMethod.OIDC || gate == null) {
+            return issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
+        }
+        val decision =
+            gate.underPin(challenge.providerPin, registrationId = null) {
+                issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
+            }
+        return when (decision) {
+            is ProviderSignInGate.Decision.Held -> decision.value
+            ProviderSignInGate.Decision.Refused -> throw SessionInvalidException(
+                "Identity provider '${challenge.provider}' is no longer enabled for sign-in",
+            )
+        }
+    }
+
+    private fun issueLogin(
+        user: User,
+        challenge: MfaChallenge,
+        factorEpoch: Int,
+        now: Instant,
+        sourceIp: String?,
+        userAgent: String?,
+    ): CompletedSession {
         val activeWorkspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)
         sendPendingNotice(user, activeWorkspace?.name)
         userService.updateLastLogin(user.id)
@@ -77,28 +105,14 @@ class MfaLoginCompletion(
                 mfaAtEpochSeconds = now.epochSecond,
                 mfaEpoch = factorEpoch,
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
-                providerId = pinnedProvider?.id,
-                providerRevision = pinnedProvider?.revision,
+                providerId = challenge.providerPin?.id,
+                providerRevision = challenge.providerPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,
             activeWorkspace = activeWorkspace?.name,
             returnTo = allowlistedReturnTo(challenge.returnTo),
         )
-    }
-
-    /** #1293: recheck active System provider before minting an OIDC session after MFA completion. */
-    private fun resolveActiveOidcProvider(
-        challenge: MfaChallenge,
-        now: Instant,
-    ): AuthProviderRow? {
-        if (challenge.loginMethod != LoginMethod.OIDC) return null
-        val repo = providerRepository ?: return null
-        val live = repo.findProviderByRegistrationId(challenge.provider)
-        if (live == null || !live.isUsableForSystem(now)) {
-            throw SessionInvalidException("Identity provider '${challenge.provider}' is no longer enabled for sign-in")
-        }
-        return live
     }
 
     private fun sendPendingNotice(
@@ -122,8 +136,7 @@ class MfaLoginCompletion(
         primaryAuthenticatedAt: Instant,
         now: Instant,
         returnTo: String,
-        providerId: UUID? = null,
-        providerRevision: Long? = null,
+        providerPin: ProviderPin? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -133,8 +146,8 @@ class MfaLoginCompletion(
                 mfaAtEpochSeconds = now.epochSecond,
                 mfaEpoch = factorEpoch,
                 primaryAtEpochSeconds = primaryAuthenticatedAt.epochSecond,
-                providerId = providerId,
-                providerRevision = providerRevision,
+                providerId = providerPin?.id,
+                providerRevision = providerPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,

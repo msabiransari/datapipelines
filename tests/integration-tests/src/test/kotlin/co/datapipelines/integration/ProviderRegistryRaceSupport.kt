@@ -54,7 +54,6 @@ internal data class ContractFenceRead(
     val closed: Boolean,
 )
 
-/** A write identity (human or service) ready to be admitted on either replica with registry fences attached. */
 /** A refusal pinned by its exact status and reason, never by its type alone (#1293 r5 F2 b). */
 internal fun RegistryCommandOutcome<*>.shouldBeRefused(
     status: Int,
@@ -64,6 +63,7 @@ internal fun RegistryCommandOutcome<*>.shouldBeRefused(
     (refused.status to refused.reason) shouldBe (status to reason)
 }
 
+/** A write identity (human or service) ready to be admitted on either replica with registry fences attached. */
 internal data class RegistryDependant(
     val principalId: UUID,
     val clientId: UUID,
@@ -191,7 +191,7 @@ internal class RegistryDeployment(
         ServiceKeyPinCmd(
             kid = kid,
             keySource = "public_jwk",
-            publicKeyJwkJson = """{"kty":"RSA","kid":"$kid","n":"AQAB","e":"AQAB"}""",
+            publicKeyJwkJson = TestJwks.rsa(kid),
             ownerPrincipalId = admin,
             validFrom = Instant.now().minusSeconds(60),
             validUntil = Instant.now().plusSeconds(3600),

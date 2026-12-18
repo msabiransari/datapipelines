@@ -4,6 +4,7 @@ import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.registry.AuthRegistryFacade
 import co.datapipelines.application.registry.BusinessAuthRegistryService
+import co.datapipelines.application.registry.BusinessTrustedOrigins
 import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
@@ -24,6 +25,7 @@ import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
@@ -38,6 +40,7 @@ import org.springframework.transaction.PlatformTransactionManager
  */
 @AutoConfiguration
 @ConditionalOnProperty(name = [BusinessProperties.ENABLED_KEY], havingValue = "true")
+@EnableConfigurationProperties(BusinessProperties::class)
 class BusinessAuthRegistryAutoConfiguration {
     @Bean
     fun clientRegistryRuntime(repository: BusinessProviderRegistryRepository): ClientRegistryRuntime =
@@ -56,6 +59,7 @@ class BusinessAuthRegistryAutoConfiguration {
         authorityTransitionRuntime: AuthorityTransitionRuntime,
         businessMetadataRuntime: BusinessMetadataRuntime,
         registryRequestDigester: RegistryRequestDigester,
+        businessProperties: BusinessProperties,
     ): BusinessAuthRegistryService =
         BusinessAuthRegistryService(
             authProviderRepo = authProviderRepo,
@@ -68,6 +72,12 @@ class BusinessAuthRegistryAutoConfiguration {
             authority = authorityTransitionRuntime,
             access = businessMetadataRuntime.registryAccess,
             digester = registryRequestDigester,
+            // #1293 round 5 (R5-D5): the operator's approved origins, canonical as the registry compares them.
+            trustedOrigins =
+                BusinessTrustedOrigins(
+                    managedJwks = businessProperties.auth.managedJwksOrigins.map(metadataHttpClient::canonicalizeOrigin).toSet(),
+                    nativeRedirect = businessProperties.auth.nativeRedirectOrigins.map(metadataHttpClient::canonicalizeOrigin).toSet(),
+                ),
         )
 }
 

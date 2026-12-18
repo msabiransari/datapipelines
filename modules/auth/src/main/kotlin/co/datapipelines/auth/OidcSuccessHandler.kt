@@ -8,8 +8,6 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
 import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler
-import java.time.Instant
-import java.util.UUID
 
 /**
  * Provider login callback (auth.md §5.5, §5B). Fully provider-agnostic — reads
@@ -60,8 +58,12 @@ class OidcSuccessHandler(
     private val clientAddressResolver: ClientAddressResolver,
     private val mfaService: MfaService,
     private val providerRepository: AuthProviderRepository? = null,
-    private val clock: () -> Instant = Instant::now,
+    private val signInGate: ProviderSignInGate? = null,
 ) : SimpleUrlAuthenticationSuccessHandler() {
+    init {
+        require(providerRepository == null || signInGate != null) { "A provider registry needs the sign-in gate (R5-D2)" }
+    }
+
     override fun onAuthenticationSuccess(
         request: HttpServletRequest,
         response: HttpServletResponse,
@@ -69,8 +71,31 @@ class OidcSuccessHandler(
     ) {
         val claims = identityClaims(authentication.principal)
         val registrationId = (authentication as OAuth2AuthenticationToken).authorizedClientRegistrationId
-        if (!verifyLiveProvider(request, response, registrationId)) return
+        val gate = signInGate
+        if (gate == null) {
+            signIn(claims, registrationId, pin = null, request, response)
+            return
+        }
+        // #1293 round 5 (R5-D2): the pin the sign-in started with, compared under the provider row's share lock, which is
+        // held until the principal is written and the MFA challenge row is committed. An absent or partial pin is refused.
+        val pin =
+            ProviderPin.parse(
+                request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String,
+                request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String,
+            )
+        val decision = gate.underPin(pin, registrationId) { signIn(claims, registrationId, pin, request, response) }
+        if (decision is ProviderSignInGate.Decision.Refused) {
+            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+        }
+    }
 
+    private fun signIn(
+        claims: Map<String, Any>,
+        registrationId: String,
+        pin: ProviderPin?,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
         // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
         // see the one canonical form of the address.
         val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
@@ -79,7 +104,7 @@ class OidcSuccessHandler(
         val providerSubject = claims["sub"] as String
 
         val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
-        completePrimaryLogin(user, registrationId, request, response)
+        completePrimaryLogin(user, registrationId, pin, request, response)
     }
 
     private fun validatedEmailOrReject(
@@ -109,32 +134,6 @@ class OidcSuccessHandler(
                 }
             }
         return if (valid) email else null
-    }
-
-    /** #1293: recheck active System provider and pinned revision on primary PostgreSQL before saving a principal. */
-    private fun verifyLiveProvider(
-        request: HttpServletRequest,
-        response: HttpServletResponse,
-        registrationId: String,
-    ): Boolean {
-        val repo = providerRepository ?: return true
-        val live = repo.findProviderByRegistrationId(registrationId)
-        val pinnedId =
-            (request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String)
-                ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-        val pinnedRev =
-            (request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String)
-                ?.toLongOrNull()
-        val ok =
-            live != null &&
-                live.isUsableForSystem(clock()) &&
-                (pinnedId == null || live.id == pinnedId) &&
-                (pinnedRev == null || live.revision == pinnedRev)
-        if (!ok) {
-            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
-            return false
-        }
-        return true
     }
 
     /**
@@ -256,6 +255,7 @@ class OidcSuccessHandler(
     private fun completePrimaryLogin(
         user: User,
         registrationId: String,
+        pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
@@ -270,6 +270,7 @@ class OidcSuccessHandler(
                 user = user,
                 loginMethod = LoginMethod.OIDC,
                 provider = registrationId,
+                providerPin = pin,
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

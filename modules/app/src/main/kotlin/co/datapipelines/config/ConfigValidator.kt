@@ -92,8 +92,9 @@ class ConfigValidator(
          * 57 since #1237 added `AuthOAuthRules.checkOAuthMfaLimit` and `checkOAuthOrigin` (§3.4 / §7).
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
+         * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
          */
-        internal const val CHECK_COUNT = 59
+        internal const val CHECK_COUNT = 60
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -207,6 +208,7 @@ class ConfigValidator(
             SchedulerThreadsRules.checkMaintenanceThreads(snapshot, violations)
             ProcessMemoryAdmission.checkProcessMemoryAdmission(snapshot, violations, notices)
             BusinessRules.checkBusinessEnabled(snapshot, violations)
+            BusinessRules.checkBusinessTrustedOrigins(snapshot, violations)
         }
 
         /** §2 — every required key present, all named in one pass. */
@@ -954,7 +956,14 @@ class ConfigValidator(
                 mail = MailRules.snapshot(environment),
                 resultRetention = ResultRetentionRules.snapshot(environment),
                 businessEnabledRaw = environment.getProperty(BusinessRules.ENABLED_KEY),
+                businessTrustedOrigins = businessTrustedOriginsOf(environment),
             ).withMetadataDatabase(environment)
+
+        /** §3.37 (#1293 round 5) — the two origin lists, bound as the wiring binds them (comma lists and indexed keys). */
+        private fun businessTrustedOriginsOf(environment: Environment): Map<String, List<String>> =
+            listOf(BusinessRules.MANAGED_JWKS_ORIGINS_KEY, BusinessRules.NATIVE_REDIRECT_ORIGINS_KEY).associateWith { key ->
+                Binder.get(environment).bind(key, Bindable.listOf(String::class.java)).orElse(emptyList())
+            }
 
         /**
          * §3.2 (156, #2) — the per-dialect map, read through the same Binder the map-typed
@@ -1236,6 +1245,8 @@ internal data class ConfigSnapshot(
     val resultRetention: ResultRetentionSnapshot = ResultRetentionSnapshot(),
     /** §3.37 (#1292) — raw `datapipelines.business.enabled` switch; unset = false. */
     val businessEnabledRaw: String? = null,
+    /** §3.37 (#1293 round 5) — the Business trusted-origin lists by key; entries as configured. */
+    val businessTrustedOrigins: Map<String, List<String>> = emptyMap(),
 ) {
     // Render diagnostic fields while keeping credentials and raw locale and currency input out of the log.
     @Suppress("LongMethod")
@@ -1316,7 +1327,8 @@ internal data class ConfigSnapshot(
             "authAllowLocalOnly=$authAllowLocalOnly, " +
             "authoringEnabled=$authoringEnabled, " +
             "mail=$mail, " +
-            "businessEnabledRaw=$businessEnabledRaw)"
+            "businessEnabledRaw=$businessEnabledRaw, " +
+            "businessTrustedOrigins=$businessTrustedOrigins)"
 }
 
 /**

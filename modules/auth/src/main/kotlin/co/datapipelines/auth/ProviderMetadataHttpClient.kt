@@ -1,16 +1,22 @@
 package co.datapipelines.auth
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Validated OIDC discovery + JWKS metadata fetched over [ProviderMetadataHttpClient]. */
 data class PinnedOidcMetadata(
@@ -26,6 +32,12 @@ data class PinnedOidcMetadata(
     val expiresAt: Instant,
 )
 
+/** A managed key set as fetched (#1293 round 5, R5-D6): its keys and the SHA-256 hex of the exact bytes served. */
+data class ManagedJwks(
+    val keys: List<JsonNode>,
+    val digest: String,
+)
+
 /** Typed failure thrown when a provider URL, origin allowlist, redirect, size cap, or metadata fetch fails. */
 class ProviderMetadataException(
     val reasonCode: String,
@@ -38,11 +50,12 @@ class ProviderMetadataException(
  *
  * Security invariants:
  * - Never follows HTTP redirects ([HttpClient.Redirect.NEVER]); any 3xx response fails closed.
- * - Explicit connect and read timeout bounded by `datapipelines.auth.oidc.provider-read-timeout-seconds`.
+ * - One deadline of `datapipelines.auth.oidc.provider-read-timeout-seconds` covers connect, headers and the whole body
+ *   (#1293 round 5, R5-D8).
  * - Explicit response byte cap enforced while streaming before JSON parsing.
- * - Strict origin allowlist checked BEFORE every outbound request.
- * - Requires `https` everywhere except `http` on loopback (`localhost`, `127.0.0.1`, `[::1]`) ONLY
- *   outside hardened mode (`allowLoopbackHttp = true`).
+ * - The scheme policy and the origin allowlist are checked inside the one method that sends a request, so no caller can
+ *   fetch without them (R5-D8).
+ * - Requires `https` everywhere except `http` to `localhost` or `127.0.0.1`, and only with `allowLoopbackHttp = true`.
  */
 class ProviderMetadataHttpClient(
     private val objectMapper: ObjectMapper,
@@ -129,7 +142,7 @@ class ProviderMetadataHttpClient(
             "Issuer origin '$issuerOrigin' is not allowlisted"
         }
         val discovery = validateEndpointUri(discoveryUri, canonicalOrigins, "discovery_uri")
-        val discoveryBytes = fetchBoundedBytes(discovery, maxMetadataBytes, "metadata_fetch_failed")
+        val discoveryBytes = fetchBoundedBytes(discovery, canonicalOrigins, maxMetadataBytes, "metadata_fetch_failed")
         val root = parseJsonOrThrow(discoveryBytes, "invalid_metadata_json", "Invalid OIDC discovery JSON")
         requireMetadata(root.path("issuer").asText("").trim() == issuer, "issuer_mismatch") {
             "Discovery issuer does not match pinned issuer_uri"
@@ -141,7 +154,7 @@ class ProviderMetadataHttpClient(
         val userInfoEndpoint =
             userInfoRaw.takeIf { it.isNotEmpty() }?.let { validateEndpointUri(it, canonicalOrigins, "userinfo_endpoint").toASCIIString() }
 
-        val jwksBytes = fetchBoundedBytes(URI(jwksEndpoint), maxJwksBytes, "jwks_fetch_failed")
+        val jwksBytes = fetchBoundedBytes(URI(jwksEndpoint), canonicalOrigins, maxJwksBytes, "jwks_fetch_failed")
         val jwksNode = parseJsonOrThrow(jwksBytes, "invalid_jwks_json", "Invalid JWKS JSON")
         requireMetadata(jwksNode.path("keys").isArray && jwksNode.path("keys").size() > 0, "empty_jwks") {
             "JWKS document must carry at least one key"
@@ -176,21 +189,20 @@ class ProviderMetadataHttpClient(
         if (!condition) throw ProviderMetadataException(code, message())
     }
 
-    /** Validates and fetches a managed JWKS document for a confidential service key pin. */
-    fun fetchManagedJwksDigest(
+    /**
+     * Fetches the managed key set of a confidential service key pin (R5-D6) from inside [approvedOrigins]: its keys and
+     * the SHA-256 hex of the bytes served, which the pin stores.
+     */
+    fun fetchManagedJwks(
         jwksUri: String,
         approvedOrigins: Set<String>,
-    ): String {
+    ): ManagedJwks {
         val canonicalOrigins = approvedOrigins.map(::canonicalizeOrigin).toSet()
-        val uri = validateEndpointUri(jwksUri, canonicalOrigins, "managed_jwks_uri")
-        val bytes = fetchBoundedBytes(uri, maxJwksBytes, "jwks_fetch_failed")
-        val node =
-            runCatching { objectMapper.readTree(bytes) }
-                .getOrElse { throw ProviderMetadataException("invalid_jwks_json", "Invalid JWKS JSON", it) }
-        if (!node.path("keys").isArray || node.path("keys").size() == 0) {
-            throw ProviderMetadataException("empty_jwks", "Managed JWKS document must carry at least one key")
-        }
-        return sha256Hex(bytes)
+        val uri = parseStrictUri(jwksUri.trim(), "invalid_managed_jwks_uri")
+        val bytes = fetchBoundedBytes(uri, canonicalOrigins, maxJwksBytes, "jwks_fetch_failed")
+        val keys = parseJsonOrThrow(bytes, "invalid_jwks_json", "Invalid JWKS JSON").path("keys")
+        requireMetadata(keys.isArray && keys.size() > 0, "empty_jwks") { "Managed JWKS document must carry at least one key" }
+        return ManagedJwks(keys.toList(), sha256Hex(bytes))
     }
 
     private fun requireDocEndpoint(
@@ -204,12 +216,18 @@ class ProviderMetadataHttpClient(
         return validateEndpointUri(raw, approvedOrigins, field).toASCIIString()
     }
 
-    @Suppress("ThrowsCount")
+    /**
+     * The one method that sends a request. It applies the scheme policy and the origin allowlist first, then gives the
+     * whole exchange (connect, headers and body) one deadline of the configured timeout.
+     */
     private fun fetchBoundedBytes(
         uri: URI,
+        approvedOrigins: Set<String>,
         maxBytes: Int,
         failureCode: String,
     ): ByteArray {
+        val origin = originOf(parseStrictUri(uri.toASCIIString(), failureCode))
+        requireMetadata(origin in approvedOrigins, "origin_not_allowlisted") { "Endpoint origin '$origin' is not allowlisted" }
         val request =
             HttpRequest
                 .newBuilder(uri)
@@ -217,46 +235,82 @@ class ProviderMetadataHttpClient(
                 .header("Accept", "application/json")
                 .GET()
                 .build()
-        val response =
-            try {
-                httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw ProviderMetadataException(failureCode, "Interrupted while fetching provider endpoint", e)
-            } catch (e: IOException) {
-                throw ProviderMetadataException(failureCode, "Failed to fetch provider endpoint", e)
-            } catch (e: IllegalArgumentException) {
-                throw ProviderMetadataException(failureCode, "Invalid provider endpoint request", e)
-            }
-        return response.body().use { stream ->
-            val status = response.statusCode()
-            if (status in REDIRECT_MIN..REDIRECT_MAX) {
-                throw ProviderMetadataException("redirect_refused", "Provider metadata endpoint attempted HTTP redirect ($status)")
-            }
-            if (status != HTTP_OK) {
-                throw ProviderMetadataException(failureCode, "Provider metadata endpoint answered HTTP $status")
-            }
-            readBounded(stream, maxBytes)
+        val response = awaitWithinDeadline(httpClient.sendAsync(request) { info -> bodyFor(info, maxBytes) }, failureCode)
+        val status = response.statusCode()
+        requireMetadata(status !in REDIRECT_MIN..REDIRECT_MAX, "redirect_refused") {
+            "Provider metadata endpoint attempted HTTP redirect ($status)"
         }
+        requireMetadata(status == HTTP_OK, failureCode) { "Provider metadata endpoint answered HTTP $status" }
+        return response.body()
     }
 
-    private fun readBounded(
-        stream: InputStream,
+    /** A capped body for a `200`; any other status keeps no body, its status is the answer. */
+    private fun bodyFor(
+        info: HttpResponse.ResponseInfo,
         maxBytes: Int,
-    ): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(BUFFER_SIZE)
-        var total = 0
-        while (true) {
-            val read = stream.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) {
-                throw ProviderMetadataException("response_too_large", "Provider metadata response exceeded $maxBytes bytes")
-            }
-            out.write(buffer, 0, read)
+    ): HttpResponse.BodySubscriber<ByteArray> =
+        if (info.statusCode() == HTTP_OK) CappedBody(maxBytes) else HttpResponse.BodySubscribers.replacing(ByteArray(0))
+
+    private fun <T> awaitWithinDeadline(
+        exchange: CompletableFuture<HttpResponse<T>>,
+        failureCode: String,
+    ): HttpResponse<T> {
+        val outcome = runCatching { exchange.get(timeout.toMillis(), TimeUnit.MILLISECONDS) }
+        outcome.exceptionOrNull()?.let { failure ->
+            exchange.cancel(true)
+            throw fetchFailure(failure, failureCode)
         }
-        return out.toByteArray()
+        return outcome.getOrThrow()
+    }
+
+    private fun fetchFailure(
+        failure: Throwable,
+        failureCode: String,
+    ): ProviderMetadataException {
+        generateSequence(failure) { it.cause }.filterIsInstance<ProviderMetadataException>().firstOrNull()?.let { return it }
+        if (failure is InterruptedException) Thread.currentThread().interrupt()
+        val message =
+            when (failure) {
+                is TimeoutException -> "Provider endpoint did not answer within ${timeout.seconds} s"
+                is InterruptedException -> "Interrupted while fetching provider endpoint"
+                else -> "Failed to fetch provider endpoint"
+            }
+        return ProviderMetadataException(failureCode, message, (failure as? ExecutionException)?.cause ?: failure)
+    }
+
+    /** Collects a body up to [maxBytes] and fails `response_too_large` (cancelling the stream) one byte past it. */
+    private class CappedBody(
+        private val maxBytes: Int,
+    ) : HttpResponse.BodySubscriber<ByteArray> {
+        private val result = CompletableFuture<ByteArray>()
+        private val out = ByteArrayOutputStream()
+        private var subscription: Flow.Subscription? = null
+
+        override fun getBody(): CompletionStage<ByteArray> = result
+
+        override fun onSubscribe(subscription: Flow.Subscription) {
+            this.subscription = subscription
+            subscription.request(Long.MAX_VALUE)
+        }
+
+        override fun onNext(item: MutableList<ByteBuffer>) {
+            if (result.isDone) return
+            item.forEach { buffer -> ByteArray(buffer.remaining()).also(buffer::get).let(out::write) }
+            if (out.size() > maxBytes) {
+                subscription?.cancel()
+                result.completeExceptionally(
+                    ProviderMetadataException("response_too_large", "Provider metadata response exceeded $maxBytes bytes"),
+                )
+            }
+        }
+
+        override fun onError(throwable: Throwable) {
+            result.completeExceptionally(throwable)
+        }
+
+        override fun onComplete() {
+            result.complete(out.toByteArray())
+        }
     }
 
     @Suppress("ThrowsCount")
@@ -310,7 +364,6 @@ class ProviderMetadataHttpClient(
         private const val REDIRECT_MAX = 399
         private const val HTTP_PORT = 80
         private const val HTTPS_PORT = 443
-        private const val BUFFER_SIZE = 8192
-        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "[::1]")
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1")
     }
 }

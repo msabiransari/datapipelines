@@ -46,10 +46,11 @@ class BusinessAuthRegistryService(
     private val access: BusinessRegistryAccess,
     private val digester: RegistryRequestDigester,
     clock: () -> Instant = Instant::now,
+    trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
 ) {
     private val tx = TransactionTemplate(transactionManager)
     private val engine = RegistryCommandEngine(transactionManager, authority)
-    private val support = BusinessAuthRegistrySupport(registryRepo, metadataHttpClient, objectMapper)
+    private val support = BusinessAuthRegistrySupport(registryRepo, metadataHttpClient, objectMapper, trustedOrigins)
     private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, clock)
     private val services = BusinessServicePlans(identityRepo, registryRepo)
     private val admissions = BusinessAdmissionPlans(installationRepo, identityRepo, registryRepo, access)
@@ -231,7 +232,9 @@ class BusinessAuthRegistryService(
         caller: BusinessBrowserPrincipal,
         cmd: ServiceCreateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
-        cmd.initialKey?.let { pin -> support.validateServiceKeyPin(pin)?.let { return it } }
+        val keyCheck = cmd.initialKey?.let(support::checkServiceKeyPin)
+        if (keyCheck is BusinessAuthRegistrySupport.KeyPinCheck.Refused) return keyCheck.rejected
+        val keyDigest = (keyCheck as? BusinessAuthRegistrySupport.KeyPinCheck.Accepted)?.managedJwksDigest
         return execute(
             caller,
             SERVICES,
@@ -243,7 +246,7 @@ class BusinessAuthRegistryService(
             1L,
             CREATED,
         ) { _, locked ->
-            services.create(cmd, locked)
+            services.create(cmd, locked, keyDigest)
         }
     }
 
@@ -253,7 +256,9 @@ class BusinessAuthRegistryService(
         cmd: ServiceUpdateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
         revisionAndState(cmd.expectedRevision, null)?.let { return it }
-        cmd.addKey?.let { pin -> support.validateServiceKeyPin(pin)?.let { return it } }
+        val keyCheck = cmd.addKey?.let(support::checkServiceKeyPin)
+        if (keyCheck is BusinessAuthRegistrySupport.KeyPinCheck.Refused) return keyCheck.rejected
+        val keyDigest = (keyCheck as? BusinessAuthRegistrySupport.KeyPinCheck.Accepted)?.managedJwksDigest
         return execute(
             caller,
             SERVICES,
@@ -264,7 +269,7 @@ class BusinessAuthRegistryService(
             cmd,
             cmd.expectedRevision,
         ) { _, locked ->
-            services.update(clientId, cmd, locked)
+            services.update(clientId, cmd, locked, keyDigest)
         }
     }
 

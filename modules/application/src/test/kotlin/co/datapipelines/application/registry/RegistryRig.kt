@@ -83,8 +83,11 @@ internal class RegistryRig(
             digester = digester,
         )
 
-    fun businessOver(authority: AuthorityTransitionRuntime) =
-        BusinessAuthRegistryService(
+    /** [trustedOrigins] are the operator's configured key-set and native-redirect origins (R5-D5); none by default. */
+    fun businessOver(
+        authority: AuthorityTransitionRuntime,
+        trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
+    ) = BusinessAuthRegistryService(
             authProviderRepo = providerRepo,
             installationRepo = bed.repositories.installation,
             identityRepo = bed.repositories.identity,
@@ -95,6 +98,7 @@ internal class RegistryRig(
             authority = authority,
             access = bed.runtime.registryAccess,
             digester = digester,
+            trustedOrigins = trustedOrigins,
         )
 
     fun reset() {

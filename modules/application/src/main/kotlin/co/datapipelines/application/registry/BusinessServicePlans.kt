@@ -29,9 +29,11 @@ internal class BusinessServicePlans(
     private val identityRepo: BusinessIdentityRepository,
     private val registryRepo: BusinessProviderRegistryRepository,
 ) {
+    /** [keyDigest] is the managed key set digest the pre-command check computed for the initial key (R5-D6). */
     fun create(
         cmd: ServiceCreateCmd,
         locked: Boolean,
+        keyDigest: String? = null,
     ): RegistryPlan<ServiceProfileView> {
         if (!locked) return routeOnly()
         val principals =
@@ -42,7 +44,7 @@ internal class BusinessServicePlans(
         createRefusal(client, cmd, principals)?.let { return it }
         return RegistryPlan.Write(closure = null) {
             identityRepo.bindServiceClient(client.id, cmd.servicePrincipalId)
-            cmd.initialKey?.let { insertKey(client.id, it) }
+            cmd.initialKey?.let { insertKey(client.id, it, keyDigest) }
             written(client.id)
         }
     }
@@ -71,6 +73,7 @@ internal class BusinessServicePlans(
         clientId: UUID,
         cmd: ServiceUpdateCmd,
         locked: Boolean,
+        keyDigest: String? = null,
     ): RegistryPlan<ServiceProfileView> {
         val keyOwnerActive = keyOwnerActive(cmd.addKey?.ownerPrincipalId, locked)
         val client = findClient(clientId, locked)
@@ -101,7 +104,7 @@ internal class BusinessServicePlans(
             }
 
             else -> {
-                keyUpdate(client, cmd, keyOwnerActive, locked)
+                keyUpdate(client, cmd, keyOwnerActive, locked, keyDigest)
             }
         }
     }
@@ -111,9 +114,10 @@ internal class BusinessServicePlans(
         cmd: ServiceUpdateCmd,
         keyOwnerActive: Boolean?,
         locked: Boolean,
+        keyDigest: String?,
     ): RegistryPlan<ServiceProfileView> {
         val retiring = cmd.retireKeyId?.let { retiringKey(client.id, it, locked) }
-        return keyRefusal(client, cmd, keyOwnerActive, retiring) ?: keyWrite(client.id, cmd.addKey, retiring)
+        return keyRefusal(client, cmd, keyOwnerActive, retiring) ?: keyWrite(client.id, cmd.addKey, retiring, keyDigest)
     }
 
     /** Null when no key is added; otherwise whether its owner is an active person, read under its row lock (R2-D2). */
@@ -152,10 +156,11 @@ internal class BusinessServicePlans(
         clientId: UUID,
         addKey: ServiceKeyPinCmd?,
         retiring: BusinessServiceKeyRow?,
+        keyDigest: String?,
     ): RegistryPlan<ServiceProfileView> {
         val closure = retiring?.let { businessClosure(ClosureScope.Authority.serviceKey(NS, clientId, it.kid)) }
         return RegistryPlan.Write(closure) {
-            addKey?.let { insertKey(clientId, it) }
+            addKey?.let { insertKey(clientId, it, keyDigest) }
             val retired = retiring?.let { requireNotNull(registryRepo.retireServiceKey(it.id)) }
             retired?.let { RegistryWrite(profile(clientId), pin(BusinessReductionTarget.SERVICE_KEY, it.id, it.state, it.revision)) }
                 ?: written(clientId)
@@ -218,6 +223,7 @@ internal class BusinessServicePlans(
     private fun insertKey(
         clientId: UUID,
         pin: ServiceKeyPinCmd,
+        managedJwksDigest: String?,
     ) {
         registryRepo.insertServiceKey(
             id = UUID.randomUUID(),
@@ -229,6 +235,7 @@ internal class BusinessServicePlans(
             ownerPrincipalId = pin.ownerPrincipalId,
             validFrom = pin.validFrom,
             validUntil = pin.validUntil,
+            managedJwksDigest = managedJwksDigest,
         )
     }
 

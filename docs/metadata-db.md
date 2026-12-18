@@ -3134,7 +3134,7 @@ Shared identity provider registry (`protocol IN ('oidc', 'oauth2')`, `state IN (
 
 ### 4.87 `auth_provider_versions` (#1293, V77)
 
-Immutable discovery / metadata version snapshots keyed by `(provider_id, revision)` (`metadata_digest`, `metadata_json`, `jwks_digest`, `validated_at`, `expires_at`, `ON DELETE RESTRICT`).
+Immutable discovery / metadata version snapshots keyed by `(provider_id, revision)` (`metadata_digest`, `metadata_json`, `jwks_digest`, `validated_at`, `expires_at`, `ON DELETE RESTRICT`). The `revision` column holds the provider's version number: the row `auth_providers.current_version` names (#1293 round 5, R5-D8). A metadata refresh writes the next version under that number; a change that does not refetch metadata bumps the provider's `revision` and writes no version row. `ProviderRegistry.resolve` reads the provider row, the version row it names and `auth_registry_state` in one statement; a provider whose named version row is missing resolves `Unavailable`.
 
 ### 4.88 `auth_registry_commands` (#1293, V77)
 

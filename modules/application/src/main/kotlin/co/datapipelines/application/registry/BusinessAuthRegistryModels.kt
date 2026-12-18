@@ -43,12 +43,21 @@ data class ClientUpdateCmd(
     val idempotencyKey: String? = null,
 )
 
+/**
+ * The origins the operator approves for Business credentials (#1293 round 5, R5-D5), canonical, from
+ * `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins`. Empty
+ * refuses: no managed key set is fetched and no native client is registered until an origin is listed.
+ */
+data class BusinessTrustedOrigins(
+    val managedJwks: Set<String> = emptySet(),
+    val nativeRedirect: Set<String> = emptySet(),
+)
+
 data class ServiceKeyPinCmd(
     val kid: String,
     val keySource: String,
     val publicKeyJwkJson: String? = null,
     val managedJwksUri: String? = null,
-    val approvedOrigins: List<String> = emptyList(),
     val ownerPrincipalId: UUID,
     val validFrom: Instant,
     val validUntil: Instant,

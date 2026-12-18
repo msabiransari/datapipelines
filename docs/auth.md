@@ -509,6 +509,8 @@ to "fix" the code to match it.
 
 The success handler is **fully provider-agnostic.** It reads `authorizedClientRegistrationId` from the authentication token — that's whatever provider name the deployment configured. It doesn't know or care whether it's Google, Okta, or Keycloak.
 
+**The provider pin (#1293 round 5, R5-D2 to R5-D4).** With the provider registry present, a provider sign-in is pinned to the pair (provider id, provider revision) that `CookieOAuth2AuthorizationRequestRepository` stores when the sign-in starts. A callback whose pin is absent, incomplete or unparsable is refused exactly like a disabled provider: reason `provider_unavailable`, the redirect to `/login?error=oidc_error` and one `auth.login.oidc_error` audit row. The handler compares the pin while it holds the provider row `FOR SHARE` (`ProviderSignInGate`), and keeps that lock until the user row is written and the MFA challenge row is committed; the provisioning and `beginPrimaryLogin` run with that transaction suspended (`PROPAGATION_NOT_SUPPORTED`), so the first-login race recovery still commits statement by statement. A provider change takes the row `FOR UPDATE`, so it either commits first and the callback refuses, or waits for the callback. The pin travels through MFA on the challenge row (`member_mfa_challenges.provider_id`, `provider_revision`): completion reads the provider by that id `FOR SHARE`, requires it usable for System at exactly that revision, and issues the session with the pin before the transaction ends. A provider challenge without a pin (written before this change) is refused like a disabled provider.
+
 **Identity per protocol (#655).** An `oidc` login's identity is the ID token's claims (above). An `oauth2` login has no ID token: Spring routes a registration without the `openid` scope to the plain OAuth 2.0 user service, and ours (`OAuth2IdentityUserService`) reads the user-info endpoint and returns a principal carrying the same keys — so the handler reads `claims` from either principal and everything after it (lowercasing, the §4.2 gates, the link-once rule, the allowlist, the session) is ONE code path:
 
 | Key | `oauth2` source |
@@ -709,6 +711,10 @@ After primary authentication and verified TOTP completion (§5B), the server min
   login method (`pwd` | `oidc`), `mfa_at` is the TOTP verification timestamp (must not be in
   the future and must be within the JWT TTL), `mfa_epoch` is the active authenticator's epoch
   (>= 1), and `primary_at` is the primary authentication callback/login timestamp.
+  A provider session (`amr` `oidc`) also carries `provider_id` and `provider_rev`, the provider
+  pin of §5.5 (#1293 round 5). Every reissue (workspace switch, factor replacement, step-up)
+  copies the pin of the session it replaces and never looks the provider up again. A `pwd`
+  session carries neither claim.
 - **Signing secret:** `DATAPIPELINES_JWT_SECRET` env var (≥ 32 bytes random, base64). Required at startup.
 
 **No authority rides the token.** What a session may do is its membership's role in the active workspace, resolved per request (§11A), plus the user row's `is_admin` re-read through the §11.4 cache — never a claim, so a demotion or a revoked super admin takes effect within one TTL rather than at token expiry. A `scopes` claim a pre-round-1 token may still carry is ignored (scopes were removed entirely in #215).
@@ -735,6 +741,10 @@ surfaces, so each is also a second line behind the kind confinement, §7.7.)
 Every management HTTP request (`JwtAuthenticationFilter`) and every write or heartbeat judgement of an open human session stream (`ExecutionStreamAuthority`, `ParameterEvaluationStreamAuthority`, and `RefreshStreamAuthority` for session subscribers; transport-key streams do not read it) checks the live factor epoch through the shared `LiveSessionAssurance.check` over an uncached primary-PostgreSQL primary-key read (`MfaRepository.readLiveSessionAuthority`): active human user, `ACTIVE` authenticator, and stored `epoch == mfa_epoch`.
 
 The filter reads `dp_session` when the security context is empty and a preceding filter has not rejected a credential. It validates the JWT and assurance claims, checks live authority, and installs the principal only after all checks pass. An expired, invalid, deactivated or unassured session clears the session cookie and records the corresponding authentication error on the request. On a data access failure, it clears the security context and records `auth.authorization_unavailable` on the request while preserving the session cookie. The chain continues, and the authentication entry point uses the recorded error to return 503 when the route requires authentication.
+
+**The provider pin on every request (#1293 round 5, R5-D4).** For a session whose `amr` is `oidc`, the filter requires a complete pin and a provider that is still usable for System at exactly that revision; otherwise it refuses the session (`SessionInvalidException`, cookie cleared), so a disabled, revoked, expired or changed provider ends its sessions on their next request. A session whose `amr` is `pwd` or absent is unchanged. A person who signed in through a provider before the pin existed signs in once more after the upgrade; a local password session is untouched.
+
+**Service key pins (#1293 round 5, R5-D5, R5-D6).** A Business confidential client's `public_jwk` pin is accepted only when the JDK builds a public verification key from it (RSA of at least 2048 bits, or EC on P-256, P-384 or P-521 with the point on its curve; no private member, `use` `sig`, `key_ops` only `verify`, an `RS`, `PS` or `ES` `alg`, the pin's `kid`). A `managed_jwks` pin is fetched only from an origin listed in `datapipelines.business.auth.managed-jwks-origins` ([Configuration §3.37](configuration.md)); the request carries no origin list. The SHA-256 of the fetched key set is stored with the pin and returned by client resolution. A native client returns only to an exact `https` URI whose origin is listed in `datapipelines.business.auth.native-redirect-origins`. Codes: [REST §16.5](rest-api.md#165-identity-provider-and-business-authentication-registry-1293).
 
 ### 6.4 Session expiration
 
@@ -1971,6 +1981,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
 | 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |
 | 2026-12-15 | v3.110 | 1288 (#1288, R02a result references) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on a stored result's access facts. |
 | 2026-12-15 | v3.109 | 1286 (#1286, write recovery) | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `WriteRecoveryScheduler#sweep` row (`fixedDelay`, every PT5S, not reachable from a request), inactive until a verified runtime adapter is registered; F01's `system-baseline.json` carries the same row. |

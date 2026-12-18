@@ -41,14 +41,15 @@ class JdbcProviderRegistry(
         side: RegistrySide,
         providerId: UUID,
     ): ProviderResolution {
-        val state = repository.readRegistryState()
-        val row =
-            repository.findProviderById(providerId)
+        // R5-D8: the provider row, the version row it names and the registry state come from one statement.
+        val snapshot =
+            repository.findProviderSnapshot(providerId)
                 ?: return ProviderResolution.Denied(BusinessError.CONCEALED, "provider_not_found")
+        val row = snapshot.provider
         val now = clock()
         val refusal = refusalReason(row, side, now)
         if (refusal != null) return ProviderResolution.Denied(BusinessError.DENIED, refusal)
-        val latestVersion = repository.findLatestProviderVersion(row.id)
+        if (!snapshot.versionPresent) return ProviderResolution.Unavailable("provider_version_missing")
         val channels =
             if (side == RegistrySide.SYSTEM) {
                 setOf(WriteChannel.SCREEN)
@@ -78,13 +79,13 @@ class JdbcProviderRegistry(
                 credentialRef = row.credentialRef,
                 credentialVersion = row.credentialVersion,
                 ownerId = row.ownerId,
-                metadataDigest = latestVersion?.metadataDigest,
-                jwksDigest = latestVersion?.jwksDigest,
+                metadataDigest = snapshot.metadataDigest,
+                jwksDigest = snapshot.jwksDigest,
                 metadataExpiresAt = row.metadataExpiresAt,
                 allowedChannels = channels,
                 revisions =
                     RegistryRevisionVector(
-                        registryRevision = state.registryRevision,
+                        registryRevision = snapshot.registryRevision,
                         providerRevision = row.revision,
                         providerVersion = row.currentVersion,
                     ),

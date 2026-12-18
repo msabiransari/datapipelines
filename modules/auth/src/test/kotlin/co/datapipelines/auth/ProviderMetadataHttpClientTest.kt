@@ -118,10 +118,10 @@ class ProviderMetadataHttpClientTest {
 
         val emptyJwks =
             assertThrows(ProviderMetadataException::class.java) {
-                client.fetchManagedJwksDigest("$baseUrl/empty-jwks", setOf(baseUrl))
+                client.fetchManagedJwks("$baseUrl/empty-jwks", setOf(baseUrl))
             }
         emptyJwks.reasonCode shouldBe "empty_jwks"
-        client.fetchManagedJwksDigest("$baseUrl/ok/jwks", setOf(baseUrl)).length shouldBe 64
+        client.fetchManagedJwks("$baseUrl/ok/jwks", setOf(baseUrl)).digest.length shouldBe 64
 
         val hardenedClient = ProviderMetadataHttpClient(mapper, allowLoopbackHttp = false)
         val schemeError =

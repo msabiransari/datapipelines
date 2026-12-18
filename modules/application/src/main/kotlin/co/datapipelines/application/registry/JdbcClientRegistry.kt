@@ -117,6 +117,7 @@ class JdbcClientRegistry(
                     validFrom = k.validFrom,
                     validUntil = k.validUntil,
                     revision = k.revision,
+                    managedJwksDigest = k.managedJwksDigest,
                 )
             }
         } else {

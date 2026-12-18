@@ -51,7 +51,7 @@ class MfaConfiguration {
             auditLogger = auditLogger,
             mailNotices = mailNotices,
             transactionManager = transactionManager,
-            providerRepository = providerRepository.getIfAvailable(),
+            signInGate = providerRepository.getIfAvailable()?.let { ProviderSignInGate(it, transactionManager) },
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference
