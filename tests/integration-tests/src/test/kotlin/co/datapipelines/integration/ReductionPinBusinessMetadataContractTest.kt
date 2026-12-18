@@ -157,6 +157,45 @@ class ReductionPinBusinessMetadataContractTest {
     }
 
     @Test
+    fun `an inactive grant row change alone prevents finalization`() {
+        harness.inReductionDeployment {
+            val person = holder()
+            val command = disable(person.assignmentId)
+            biz.admit(person).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            val sender = ContractSender(admin, revision = biz.revision())
+            val pending = biz.send(command, sender).shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+
+            // A second transition would claim the same fence and independently refuse the first finalization.
+            harness.migrator.update(
+                """
+                UPDATE business_auth.assignments
+                   SET status = 'REVOKED', revoked_at = clock_timestamp(), grant_revision = grant_revision + 1
+                 WHERE id = ? AND status = 'DISABLED'
+                """,
+                person.assignmentId,
+            ) shouldBe 1
+            val fence =
+                ClosureScope
+                    .Authority(
+                        "business",
+                        AuthorityKind.GRANT,
+                        person.assignmentId.toString(),
+                    ).fenceTargets("business")
+                    .single()
+            val key = harness.digests.fenceKey(fence).bytes()
+            harness.migrator
+                .queryForObject(
+                    "SELECT count(*) FROM public.write_transition_fences WHERE fence_key = ?",
+                    Long::class.java,
+                    key,
+                ).shouldBe(1L)
+            biz.assignmentState(person.assignmentId) shouldBe "REVOKED"
+
+            assertFailedPin(command, sender, pending, person, AuthorityKind.GRANT)
+        }
+    }
+
+    @Test
     fun `a membership revision change in the same state prevents finalization`() {
         harness.inReductionDeployment {
             val (person, command) = pendingTarget(endMembership = true)
