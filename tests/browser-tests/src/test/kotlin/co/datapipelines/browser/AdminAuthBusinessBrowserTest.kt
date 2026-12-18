@@ -22,12 +22,17 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
     @Test
     fun `W4 - a holder of providers_configure submits the binding form and the row exists`() {
         val page = pageAs(HOLDER)
+        val urls = mutableListOf<String>()
+        page.onRequest { urls += it.url() }
         page.navigate("${host.baseUrl}$PAGE").status() shouldBe HTTP_OK
         val label = "w4-ok-${suffix()}"
         val response = submitBinding(page, targetClient, label)
         response.status() shouldBe HTTP_CREATED
         page.locator(FEEDBACK).textContent() shouldBe "Saved."
         bindings(label) shouldBe 1
+        // The form is posted by the script only: no boosted GET carried its fields in a URL.
+        urls.filter { "label=" in it } shouldBe emptyList()
+        page.url() shouldBe "${host.baseUrl}$PAGE"
     }
 
     @Test

@@ -401,6 +401,8 @@ class AdminAuthWebTest {
         val granted = renderPage("admin/auth/providers", systemProvidersModel(canManage = true))
         val form = granted.getElementById("system-provider-create-form")
         requireNotNull(form) { "the register form is missing for a holder of auth.providers.manage" }
+        // Unboosted and posted: a boosted GET would carry every field, the client secret included, in the URL.
+        (form.attr("method") to form.attr("hx-boost")) shouldBe ("post" to "false")
         val oauth2 = form.select("[data-protocol-fields=oauth2]").single()
         OAUTH2_INPUTS.forEach { name -> oauth2.select("[name=$name]").size shouldBe 1 }
         oauth2.hasAttr("hidden") shouldBe true
@@ -418,6 +420,7 @@ class AdminAuthWebTest {
             val granted = renderPage("admin/auth/business", businessPageModel(flag))
             val forms = granted.select("form[data-business-api='$api']")
             forms.size shouldBe 1
+            (forms.single().attr("method") to forms.single().attr("hx-boost")) shouldBe ("post" to "false")
             fields.forEach { name -> forms.single().select("[name=$name]").size shouldBe 1 }
             present++
 

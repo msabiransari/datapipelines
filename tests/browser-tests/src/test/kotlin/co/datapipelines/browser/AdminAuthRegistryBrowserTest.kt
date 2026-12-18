@@ -78,6 +78,9 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
     @Test
     fun `W3 - a super admin registers an OIDC provider and an OAuth 2_0 provider through the form`() {
         signInAsSuperAdmin()
+        // Every request URL of the walk: a boosted GET of the form would put its fields, the secret included, in one.
+        val urls = mutableListOf<String>()
+        page.onRequest { urls += it.url() }
         BrowserDiscoveryStub().use { stub ->
             val oidc = "w3-oidc-${suffix()}"
             page.navigate("$baseUrl/admin/auth/providers")
@@ -103,6 +106,8 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         submitProviderForm(HTTP_CREATED)
         page.locator("[data-testid=system-providers-table] td", Page.LocatorOptions().setHasText(exactly(oauth2))).waitFor()
         providerColumns(oauth2, "protocol", *OAUTH2_VALUES.keys.toTypedArray()) shouldBe listOf("oauth2") + OAUTH2_VALUES.values
+        urls.filter { "registration_id=" in it || "client_id=" in it } shouldBe emptyList()
+        page.url() shouldBe "$baseUrl/admin/auth/providers"
     }
 
     @Test
