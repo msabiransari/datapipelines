@@ -19,14 +19,14 @@ internal class BusinessAuthRegistrySupport(
     private val trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
 ) {
     /** The outcome of checking a service key pin before its command runs (R5-D6). */
-    sealed interface KeyPinCheck {
+    private sealed interface KeyPinCheck {
         data class Refused(
             val rejected: RegistryCommandOutcome.Rejected,
         ) : KeyPinCheck
 
         /** Accepted; a `managed_jwks` pin carries the SHA-256 hex of the key set it was checked against. */
         data class Accepted(
-            val managedJwksDigest: String?,
+            val managedJwksDigest: String,
         ) : KeyPinCheck
     }
 
@@ -114,14 +114,14 @@ internal class BusinessAuthRegistrySupport(
             else -> null
         }
 
-    /** Prepare the key of a fresh command after authority and receipt checks, before taking any write locks. */
-    fun prepareServiceKey(
+    /** Only managed key pins depend on configuration and a fetch between the receipt check and the write. */
+    fun prepareManagedKey(
         pin: ServiceKeyPinCmd?,
-        storeDigest: (String?) -> Unit,
+        storeDigest: (String) -> Unit,
     ): (() -> RegistryCommandOutcome.Rejected?)? =
-        pin?.let {
+        pin?.takeIf { it.keySource == ServiceKeySource.MANAGED_JWKS.wire }?.let { managedPin ->
             {
-                when (val check = checkServiceKeyPin(pin)) {
+                when (val check = checkManagedJwksPin(managedPin)) {
                     is KeyPinCheck.Refused -> {
                         check.rejected
                     }
@@ -134,20 +134,15 @@ internal class BusinessAuthRegistrySupport(
             }
         }
 
-    private fun checkServiceKeyPin(pin: ServiceKeyPinCmd): KeyPinCheck {
+    /** Validate only the supplied body, before competing to write under the installation lock. */
+    fun validateServiceKeyInput(pin: ServiceKeyPinCmd): RegistryCommandOutcome.Rejected? {
         val source = runCatching { ServiceKeySource.fromWire(pin.keySource) }.getOrNull()
-        val refusal =
-            when {
-                pin.kid.isBlank() -> invalid("invalid_kid", "kid is required")
-                !pin.validUntil.isAfter(pin.validFrom) -> invalid("invalid_validity_window", "valid_until must be after valid_from")
-                source == null -> invalid("invalid_key_source", "key_source must be public_jwk or managed_jwks")
-                source == ServiceKeySource.PUBLIC_JWK -> validatePublicJwkPin(pin)
-                else -> null
-            }
         return when {
-            refusal != null -> KeyPinCheck.Refused(refusal)
-            source == ServiceKeySource.MANAGED_JWKS -> checkManagedJwksPin(pin)
-            else -> KeyPinCheck.Accepted(managedJwksDigest = null)
+            pin.kid.isBlank() -> invalid("invalid_kid", "kid is required")
+            !pin.validUntil.isAfter(pin.validFrom) -> invalid("invalid_validity_window", "valid_until must be after valid_from")
+            source == null -> invalid("invalid_key_source", "key_source must be public_jwk or managed_jwks")
+            source == ServiceKeySource.PUBLIC_JWK -> validatePublicJwkPin(pin)
+            else -> null
         }
     }
 

@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.156 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.157 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-18
@@ -2035,7 +2035,7 @@ Secrets are write-only and never returned in responses or audit details. All mut
 
 **Repeats.** A repeated mutation with the same `Idempotency-Key` from the same caller and the same body is answered from its stored receipt alone: the status class of the first answer, `replayed: true`, the receipt `state`, its `transition_id`, and `result` (`id`, `state`, `revision` of the row as the command left it); a pending one repeats the pending keys and `Retry-After` and no proof. Failed and terminated transitions store a rejected receipt. The first answer and each repeat return `409` with `state: "rejected"`, `reason: "transition_failed"`, and `transition_id`. The first answer carries `replayed: false` and subsequent answers carry `replayed: true`. The rejected answer carries no `result` key. The same key with any field changed is `409 idempotency_digest_mismatch`; a client secret enters that digest only as an HMAC. Under the registry lock, the service checks the live caller and collection permission, then the target scope or additional permission, then reads the receipt and compares the digest. A tenant binding outside the caller's scope receives the same `404` as an unknown binding. Admission changes for a service principal require `services.manage` at Business scope even on a repeat. A `PUT` equal to the stored row answers `200` and writes nothing.
 
-For System provider creation, Business client creation, and Business service mutations carrying a key pin, the locked caller and receipt checks precede live credential, origin and metadata checks. An exact retry uses the stored answer and makes zero outbound requests. A fresh command performs the applicable checks and fetches metadata outside the write transaction, then checks the live caller and receipt again under the write lock.
+For System provider creation, Business client creation and Business service key mutations, the locked caller and receipt checks precede any checks of current credential or metadata state and configured origins. An exact retry uses the stored answer and makes zero outbound requests. A fresh command performs any required fetch outside the write transaction, then checks the live caller and receipt again under the write lock. Validation that depends only on the submitted body can run at the request boundary. Public JWK pins use a single installation lock for the receipt check and the write.
 
 #### Conditional Business authentication registry (`/api/business/v1/admin/auth/*`)
 
@@ -3979,6 +3979,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
 | 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
 | 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |
 | 2026-12-17 | v2.154 | #1291 | §18.2: the receipt reports full lake comparison coverage separately from the warning count. |

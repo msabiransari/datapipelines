@@ -249,6 +249,7 @@ class BusinessAuthRegistryService(
         caller: BusinessBrowserPrincipal,
         cmd: ServiceCreateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
+        cmd.initialKey?.let(support::validateServiceKeyInput)?.let { return it }
         var keyDigest: String? = null
         return execute(
             caller,
@@ -260,7 +261,7 @@ class BusinessAuthRegistryService(
             cmd,
             1L,
             CREATED,
-            prepareFresh = support.prepareServiceKey(cmd.initialKey) { keyDigest = it },
+            prepareFresh = support.prepareManagedKey(cmd.initialKey) { keyDigest = it },
         ) { _, locked ->
             services.create(cmd, locked, keyDigest)
         }
@@ -272,6 +273,7 @@ class BusinessAuthRegistryService(
         cmd: ServiceUpdateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
         revisionAndState(cmd.expectedRevision, null)?.let { return it }
+        cmd.addKey?.let(support::validateServiceKeyInput)?.let { return it }
         var keyDigest: String? = null
         return execute(
             caller,
@@ -282,7 +284,7 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
-            prepareFresh = support.prepareServiceKey(cmd.addKey) { keyDigest = it },
+            prepareFresh = support.prepareManagedKey(cmd.addKey) { keyDigest = it },
         ) { _, locked ->
             services.update(clientId, cmd, locked, keyDigest)
         }
