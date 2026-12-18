@@ -54,6 +54,8 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.every
 import io.mockk.mockk
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.boot.autoconfigure.AutoConfigurations
@@ -394,6 +396,64 @@ class AdminAuthWebTest {
         }
     }
 
+    @Test
+    fun `W1 - the System register form carries the six OAuth 2_0 inputs, and no form renders without the permission`() {
+        val granted = renderPage("admin/auth/providers", systemProvidersModel(canManage = true))
+        val form = granted.getElementById("system-provider-create-form")
+        requireNotNull(form) { "the register form is missing for a holder of auth.providers.manage" }
+        val oauth2 = form.select("[data-protocol-fields=oauth2]").single()
+        OAUTH2_INPUTS.forEach { name -> oauth2.select("[name=$name]").size shouldBe 1 }
+        oauth2.hasAttr("hidden") shouldBe true
+
+        val denied = renderPage("admin/auth/providers", systemProvidersModel(canManage = false))
+        denied.getElementById("system-provider-create-form") shouldBe null
+        OAUTH2_INPUTS.forEach { name -> denied.select("[name=$name]").size shouldBe 0 }
+    }
+
+    @Test
+    fun `W2 - each Business collection renders its create form with every required field only for its permission holder`() {
+        var present = 0
+        var absent = 0
+        BUSINESS_FORMS.forEach { (flag, api, fields) ->
+            val granted = renderPage("admin/auth/business", businessPageModel(flag))
+            val forms = granted.select("form[data-business-api='$api']")
+            forms.size shouldBe 1
+            fields.forEach { name -> forms.single().select("[name=$name]").size shouldBe 1 }
+            present++
+
+            val denied = renderPage("admin/auth/business", businessPageModel(null))
+            denied.select("form[data-business-api='$api']").size shouldBe 0
+            absent++
+        }
+        (present to absent) shouldBe (BUSINESS_FORM_FLOOR to BUSINESS_FORM_FLOOR)
+    }
+
+    private fun renderPage(
+        template: String,
+        model: Map<String, Any?>,
+    ): Document =
+        Jsoup.parse(
+            ShellRenderFixture.engine().process(
+                template,
+                ShellRenderFixture.context().apply {
+                    ShellRenderFixture.fillLayoutChrome(this)
+                    model.forEach { (k, v) -> setVariable(k, v) }
+                },
+            ),
+        )
+
+    private fun systemProvidersModel(canManage: Boolean): Map<String, Any?> =
+        mapOf(
+            "authSide" to "system",
+            "canManageSystemProviders" to canManage,
+            "configDriftDetected" to false,
+            "providers" to emptyList<ProviderView>(),
+        )
+
+    /** The Business page with only [flag] granted (none when null). */
+    private fun businessPageModel(flag: String?): Map<String, Any?> =
+        BUSINESS_FORMS.associate { it.first to (it.first == flag) } + ("pageContextDigest" to "a".repeat(PAGE_DIGEST_HEX))
+
     private fun setSystemSuperAdmin() {
         val principal =
             AuthenticatedPrincipal(
@@ -458,4 +518,29 @@ class AdminAuthWebTest {
         createdAt = now,
         updatedAt = now,
     )
+
+    private companion object {
+        const val PAGE_DIGEST_HEX = 64
+        const val BUSINESS_FORM_FLOOR = 5
+        val OAUTH2_INPUTS = listOf("authorization_uri", "token_uri", "user_info_uri", "user_name_attribute", "scopes", "emails_uri")
+        const val API = "/api/business/v1/admin/auth"
+
+        /** Each collection: its model flag, its `POST` path, and the fields that `POST` requires (the controller's bodies). */
+        val BUSINESS_FORMS =
+            listOf(
+                Triple("canConfigureProviders", "$API/provider-bindings", listOf("provider_id", "client_id", "audience", "label")),
+                Triple(
+                    "canManageClients",
+                    "$API/clients",
+                    listOf("code", "display_name", "kind", "browser_origin", "redirects", "audiences"),
+                ),
+                Triple(
+                    "canManageServices",
+                    "$API/services",
+                    listOf("client_id", "service_principal_id", "kid", "key_source", "owner_principal_id", "valid_from", "valid_until"),
+                ),
+                Triple("canManagePrincipals", "$API/admissions", listOf("client_id", "principal_id", "audience")),
+                Triple("canManageTenants", "$API/tenant-bindings", listOf("admission_id", "scope", "tenant_id")),
+            )
+    }
 }
