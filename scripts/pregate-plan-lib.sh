@@ -322,6 +322,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.ui.SiteRenderTest"  # inventory 9
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteEngineFactsGuardTest"  # inventory 995: reads docs docs/$doc
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteFaqCitationTest"  # inventory 995: reads docs docs/[A-Za-z0-9._/-]+\.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.config.ResultSharingOffGuardTest"  # #1288: scans every module's main sources for a sharing decision
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.RegistryTablesEnvironmentLocalTest"  # #1293 r5 U6: reads docs/metadata-db.md section 5A
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAnnotationGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
