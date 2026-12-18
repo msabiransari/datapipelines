@@ -12,6 +12,19 @@ import java.util.UUID
 
 class BusinessContractsTest {
     @Test
+    fun `an administration proof cannot name its caller as actor`() {
+        val caller = UUID.randomUUID()
+        val proof = BusinessAdminProof(caller, actorPrincipalId = UUID.randomUUID(), retryId = "r1")
+        val message = "actorPrincipalId must differ from callerPrincipalId"
+        shouldThrow<IllegalArgumentException> {
+            BusinessAdminProof(caller, actorPrincipalId = caller, retryId = "r1")
+        }.message shouldBe message
+        shouldThrow<IllegalArgumentException> {
+            proof.copy(actorPrincipalId = caller)
+        }.message shouldBe message
+    }
+
+    @Test
     fun `seed pins expose exact built-in IDs and six administration permissions without acting or blanket power`() {
         BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS shouldContainExactly
             linkedMapOf(
@@ -302,9 +315,6 @@ class BusinessContractsTest {
 
         shouldThrow<IllegalArgumentException> {
             BusinessAdminProof(p1, retryId = "")
-        }
-        shouldThrow<IllegalArgumentException> {
-            BusinessAdminProof(p1, actorPrincipalId = p1, retryId = "r1")
         }
 
         val commands = allSampleCommands(p1, clientId, serviceId, linkId, tenantId, permId, roleId, wsId, digest, interval)

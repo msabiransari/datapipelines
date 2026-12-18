@@ -165,6 +165,34 @@ class BusinessGrantRepository(
             permissionCode,
         )
 
+    /** Whether an active, unexpired grant pins a privileged or non-delegable permission, including future grants. */
+    fun isPrivilegedPrincipal(principalId: UUID): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                JOIN LATERAL (
+                    SELECT rp.permission_id, rp.permission_version
+                      FROM business_auth.role_permissions rp
+                     WHERE a.role_namespace = 'standard'
+                       AND rp.role_id = a.role_id AND rp.role_version = ${usableRoleVersion("a")}
+                    UNION ALL
+                    SELECT rp.permission_id, rp.permission_version
+                      FROM business_auth.custom_role_permissions rp
+                     WHERE a.role_namespace = 'custom'
+                       AND rp.custom_role_id = a.role_id AND rp.custom_role_version = ${usableRoleVersion("a")}
+                ) pins ON TRUE
+                JOIN business_auth.permissions p ON p.id = pins.permission_id
+                JOIN business_auth.permission_versions pv ON pv.permission_id = p.id AND pv.version = pins.permission_version
+                WHERE a.principal_id = ? AND a.status = 'ACTIVE'
+                  AND (a.valid_until IS NULL OR a.valid_until > clock_timestamp())
+                  AND p.retired_at IS NULL AND (pv.privileged OR NOT pv.delegable)
+            )
+            """,
+            Boolean::class.javaObjectType,
+            principalId,
+        ) == true
+
     /** One assignment and whether its interval, tenant, membership and role hold at database time; null for an unknown id. */
     fun findAssignmentUsability(assignmentId: UUID): BusinessAssignmentUsabilityRow? =
         jdbc

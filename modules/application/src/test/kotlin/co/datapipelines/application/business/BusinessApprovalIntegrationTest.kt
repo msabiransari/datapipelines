@@ -3,9 +3,12 @@ package co.datapipelines.application.business
 import co.datapipelines.auth.business.BusinessSeedConstants
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
+import co.datapipelines.authorization.BusinessAdminProof
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessCustomRoleStatus
 import co.datapipelines.authorization.BusinessDefinitionKind
+import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessRoleNamespace
 import co.datapipelines.authorization.BusinessScope
@@ -321,6 +324,189 @@ internal class BusinessApprovalIntegrationTest : BusinessPortSuite() {
         holds(BusinessControlledAuthorityKind.ACTING, actor)
         biz.applied(session, admin)
         biz.sessionState(session.sid) shouldBe "ACTIVE"
+    }
+
+    @Test
+    fun `proof and session actors need their own acting authority`() {
+        val proofActor = biz.human(admin)
+        val sessionActor = biz.human(admin)
+        val session = sessionForOrdinarySubject().copy(actorPrincipalId = sessionActor)
+        val sender = Sender(admin, actor = proofActor)
+
+        assertSessionRefusal(session, sender, impaired("acting_authority_unconfigured"))
+        holds(BusinessControlledAuthorityKind.ACTING, proofActor)
+        assertSessionRefusal(session, sender, denied("caller_not_authorized"))
+        holds(BusinessControlledAuthorityKind.ACTING, sessionActor)
+        assertSessionRefusal(session, sender, denied("caller_not_authorized"))
+
+        holds(BusinessControlledAuthorityKind.ACTING, proofActor, sessionActor)
+        val receipt = biz.applied(session, sender)
+        biz.sessionState(session.sid) shouldBe "ACTIVE"
+        bed.migrator.queryForObject(
+            "SELECT actor_principal_id FROM business_auth.sessions WHERE sid = ?",
+            UUID::class.java,
+            session.sid,
+        ) shouldBe sessionActor
+        bed.migrator.queryForObject(
+            "SELECT actor_principal_id FROM business_auth.command_receipts WHERE id = ?",
+            UUID::class.java,
+            receipt.receiptId,
+        ) shouldBe proofActor
+    }
+
+    @Test
+    fun `a proof actor must be an active human even with acting authority`() {
+        val disabled = biz.human(admin)
+        val service = UUID.randomUUID()
+        val sessionActor = biz.human(admin)
+        biz.applied(BusinessAdminCommand.CreatePrincipal(service, BusinessPrincipalKind.SERVICE, admin), admin)
+        bed.migrator.update("UPDATE business_auth.principals SET status = 'DISABLED' WHERE id = ?", disabled)
+        holds(BusinessControlledAuthorityKind.ACTING, disabled, service, sessionActor)
+        val session = sessionForOrdinarySubject().copy(actorPrincipalId = sessionActor)
+
+        assertSessionRefusal(session, Sender(admin, actor = disabled), denied("caller_not_authorized"))
+        assertSessionRefusal(session, Sender(admin, actor = service), denied("caller_not_authorized"))
+    }
+
+    @Test
+    fun `a session cannot act as its own subject`() {
+        val session = sessionForOrdinarySubject()
+        holds(BusinessControlledAuthorityKind.ACTING, session.subjectPrincipalId)
+        assertSessionRefusal(
+            session.copy(actorPrincipalId = session.subjectPrincipalId),
+            Sender(admin),
+            invalid("session_actor_is_subject"),
+        )
+    }
+
+    private fun sessionForOrdinarySubject(): BusinessAdminCommand.CreateSession {
+        val subject = biz.human(admin)
+        val client = biz.client(admin)
+        biz.admitted(admin, client, subject)
+        return biz.session(client, subject, null)
+    }
+
+    private fun assertSessionRefusal(
+        session: BusinessAdminCommand.CreateSession,
+        sender: Sender,
+        expected: Refusal,
+    ) {
+        val revision = biz.revision()
+        val proof = BusinessAdminProof(sender.caller, sender.clientId, sender.actor, sender.retryId)
+        val attempt = CommandAttempt(session, revision, proof)
+        biz.administration.apply(session, revision, proof) shouldBe
+            BusinessAdminOutcome.Rejected(expected.error, expected.reason, proof.correlationId)
+        biz.count("business_auth.sessions", "sid = '${session.sid}'") shouldBe 0L
+        bed.repositories.installation.findCommandReceipt(attempt.identityKey) shouldBe null
+        assertDeniedAudit(proof.correlationId, expected)
+        biz.revision() shouldBe revision
+    }
+
+    private fun assertDeniedAudit(
+        correlationId: UUID,
+        expected: Refusal,
+    ) {
+        val auditOutcome = if (expected.error == BusinessError.IMPAIRED) "IMPAIRED" else "DENIED"
+        bed.migrator.query(
+            "SELECT outcome, reason_code FROM business_auth.audit_events WHERE correlation_id = ?",
+            { rs, _ -> rs.getString(1) to rs.getString(2) },
+            correlationId,
+        ) shouldBe listOf(auditOutcome to expected.reason)
+    }
+
+    @Test
+    fun `principals manage alone cannot activate a privileged login or its own login`() {
+        val manager = principalManager()
+        val pending = pendingLink(admin)
+        val command = BusinessAdminCommand.ActivateIdentityLink(pending, 1L)
+        val before = bed.repositories.identity.findIdentityLink(pending)
+        val proof = BusinessAdminProof(manager, retryId = "privileged-link")
+        val refusal = denied("approval_required")
+
+        biz.administration.apply(command, biz.revision(), proof) shouldBe
+            BusinessAdminOutcome.Rejected(refusal.error, refusal.reason, proof.correlationId)
+        bed.repositories.identity.findIdentityLink(pending) shouldBe before
+        before?.status shouldBe "PENDING"
+        assertDeniedAudit(proof.correlationId, refusal)
+        biz.refused(command, admin) shouldBe refusal
+    }
+
+    @Test
+    fun `a pending privileged login and an active ordinary login need no approval`() {
+        val manager = principalManager()
+        val ordinary = biz.human(admin)
+        val ordinaryLink = pendingLink(ordinary, manager)
+        biz.applied(BusinessAdminCommand.ActivateIdentityLink(ordinaryLink, 1L), manager)
+        bed.repositories.identity
+            .findIdentityLink(ordinaryLink)
+            ?.status shouldBe "ACTIVE"
+        bed.repositories.identity
+            .findIdentityLink(pendingLink(admin, manager))
+            ?.status shouldBe "PENDING"
+    }
+
+    @Test
+    fun `activating a privileged login consumes an independent approval for that login`() {
+        val manager = principalManager()
+        val pending = pendingLink(admin)
+        val command = BusinessAdminCommand.ActivateIdentityLink(pending, 1L)
+        holds(BusinessControlledAuthorityKind.APPROVAL, admin)
+        val selfApproval = biz.approve(command, manager, admin)
+        biz.refused(command, Sender(manager, approvalId = selfApproval)) shouldBe denied("self_approval_refused")
+        approvalStatus(selfApproval) shouldBe "APPROVED"
+
+        val approval = biz.approve(command, manager, biz.approver(admin))
+        biz.applied(command, manager, approval)
+        bed.repositories.identity
+            .findIdentityLink(pending)
+            ?.status shouldBe "ACTIVE"
+        approvalStatus(approval) shouldBe "CONSUMED"
+        biz.refused(command, Sender(manager, approvalId = approval)) shouldBe conflict("approval_already_used")
+    }
+
+    @Test
+    fun `only a session for the privileged subject needs approval`() {
+        val manager = principalManager()
+        val ordinary = sessionForOrdinarySubject()
+        biz.admitted(admin, ordinary.clientId, admin)
+        val privileged = ordinary.copy(sid = UUID.randomUUID(), subjectPrincipalId = admin)
+
+        assertSessionRefusal(privileged, Sender(manager), denied("approval_required"))
+        biz.applied(ordinary, manager)
+        biz.sessionState(ordinary.sid) shouldBe "ACTIVE"
+    }
+
+    @Test
+    fun `a future privileged grant requires approval for a login and an expired grant does not`() {
+        val manager = principalManager()
+        val subject = biz.human(admin)
+        val grant = biz.adminGrant(subject, ValidityInterval(biz.now().plus(Duration.ofDays(1)), null))
+        biz.appliedWithApproval(grant, admin)
+        val command = BusinessAdminCommand.ActivateIdentityLink(pendingLink(subject, manager), 1L)
+        biz.refused(command, manager) shouldBe denied("approval_required")
+
+        bed.migrator.update(
+            "UPDATE business_auth.assignments SET valid_from = clock_timestamp() - INTERVAL '2 days', " +
+                "valid_until = clock_timestamp() - INTERVAL '1 day' WHERE id = ?",
+            grant.assignmentId,
+        ) shouldBe 1
+        biz.applied(command, manager)
+    }
+
+    private fun principalManager(): UUID {
+        val manager = biz.human(admin)
+        val role = biz.standardRole(admin, BusinessSeedPins.PRINCIPALS_MANAGE_ID)
+        biz.appliedWithApproval(biz.grant(manager, role), admin)
+        return manager
+    }
+
+    private fun pendingLink(
+        subject: UUID,
+        caller: UUID = admin,
+    ): UUID {
+        val id = UUID.randomUUID()
+        biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(id, subject, "https://idp.example", "subject-$id"), caller)
+        return id
     }
 
     @Test

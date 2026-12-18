@@ -112,13 +112,14 @@ internal class BusinessCallerAuthority(
         return CallerVerdict.Refused(refusal)
     }
 
-    /** The human behind the caller, and the one a session is opened for, must each be active and hold acting authority. */
+    /** Checks the proof actor first and also checks the requested session actor when the proof actor passes or is absent. */
     private fun actorRefusal(facts: CommandFacts): OpResult.Fail? {
         val command = facts.attempt.command
         val sessionActor = (command as? BusinessAdminCommand.CreateSession)?.actorPrincipalId
-        return facts.attempt.proof.actorPrincipalId
+        facts.attempt.proof.actorPrincipalId
             ?.let { actingRefusal(facts, it) }
-            ?: sessionActor?.let { controlledRefusal(BusinessControlledAuthorityKind.ACTING, it, command.scope) }
+            ?.let { return it }
+        return sessionActor?.let { controlledRefusal(BusinessControlledAuthorityKind.ACTING, it, command.scope) }
     }
 
     private fun actingRefusal(

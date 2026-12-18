@@ -3,6 +3,7 @@ package co.datapipelines.application.business
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessClientKind
+import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessScope
 import io.kotest.assertions.withClue
@@ -98,6 +99,29 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
             order.first().toSet() shouldBe expected
             order.forEach { it shouldBe it.sorted() }
         }
+    }
+
+    @Test
+    fun `a session locks both actors in principal id order before writing`() {
+        val subject = biz.human(admin)
+        val proofActor = biz.human(admin)
+        val sessionActor = biz.human(admin)
+        val client = biz.client(admin)
+        biz.admitted(admin, client, subject)
+        holds(BusinessControlledAuthorityKind.ACTING, proofActor, sessionActor)
+        val session = biz.session(client, subject, null).copy(actorPrincipalId = sessionActor)
+
+        val statements = bed.dataSource.record { biz.applied(session, Sender(admin, actor = proofActor)) }
+        val installation = statements.indexOfFirst { it.sql.contains("FROM business_auth.installation") && it.sql.contains("FOR UPDATE") }
+        val principals = statements.indexOfFirst { it.sql.contains("FROM business_auth.principals") && it.sql.contains("FOR UPDATE") }
+        val insert = statements.indexOfFirst { it.sql.contains("INSERT INTO business_auth.sessions") }
+        (installation in 0 until principals && principals < insert) shouldBe true
+
+        val locks = statements[principals]
+        locks.sql.contains("ORDER BY id") shouldBe true
+        locks.parameters shouldBe listOf(admin, subject, proofActor, sessionActor).sortedBy(UUID::toString)
+        listOf(statements[installation], locks, statements[insert]).map { it.connectionId }.distinct().size shouldBe 1
+        locks.autoCommit shouldBe false
     }
 
     @Test

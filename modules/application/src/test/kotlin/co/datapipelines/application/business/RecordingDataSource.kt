@@ -16,6 +16,7 @@ internal data class RecordedStatement(
     val connectionId: Int,
     val autoCommit: Boolean,
     val isolation: Int,
+    val parameters: List<Any?> = emptyList(),
 )
 
 /** The executed statements, without the markers where a transaction ended. */
@@ -65,11 +66,20 @@ internal class RecordingDataSource(
         prepared: String?,
     ): Any {
         val contract = if (prepared == null) Statement::class.java else PreparedStatement::class.java
+        val parameters = sortedMapOf<Int, Any?>()
         return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(contract)) { _, method, args ->
-            if (recording && method.name.startsWith("execute")) {
+            if (recording && prepared != null && method.name == "setObject") {
+                parameters[args[0] as Int] = args[1]
+            } else if (recording && method.name.startsWith("execute")) {
                 val sql = (args?.firstOrNull() as? String) ?: prepared.orEmpty()
                 statements +=
-                    RecordedStatement(sql, System.identityHashCode(connection), connection.autoCommit, connection.transactionIsolation)
+                    RecordedStatement(
+                        sql,
+                        System.identityHashCode(connection),
+                        connection.autoCommit,
+                        connection.transactionIsolation,
+                        parameters.values.toList(),
+                    )
             }
             call(statement, method, args)
         }

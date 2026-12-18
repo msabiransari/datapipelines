@@ -98,11 +98,21 @@ internal class BusinessApprovalGate(
                 manifestNeed(command, editors)
             }
 
+            is BusinessAdminCommand.ActivateIdentityLink -> {
+                facts.link?.principalId?.let(::loginNeed) ?: NONE
+            }
+
+            is BusinessAdminCommand.CreateSession -> {
+                loginNeed(command.subjectPrincipalId)
+            }
+
             else -> {
                 NONE
             }
         }
     }
+
+    private fun loginNeed(principalId: UUID): Need = Need(repos.grants.isPrivilegedPrincipal(principalId), setOf(principalId))
 
     private fun customRoleNeed(
         roleId: UUID,

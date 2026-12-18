@@ -1471,6 +1471,10 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 A refusal is a `BusinessError` and one reason code. The code is what the audit row stores. `DENIED` and `CONCEALED` never tell "does not exist" from "exists but is not yours": an administration command answers both with one code.
 
+`ActivateIdentityLink` and `CreateSession` require independent approval for a principal with an active, unexpired
+assignment whose resolved role pins a privileged or non-delegable permission. Future-dated assignments count.
+The caller, proof actor, and principal receiving the login or session cannot approve it.
+
 | `BusinessError` | Reason codes |
 |---|---|
 | `DENIED`, the caller | `caller_not_authorized` (unknown, disabled, expired and not permitted alike), `reduction_requires_human_caller` |
