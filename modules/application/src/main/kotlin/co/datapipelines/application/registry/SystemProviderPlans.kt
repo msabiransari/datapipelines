@@ -1,0 +1,341 @@
+package co.datapipelines.application.registry
+
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.AuthProviderRow
+import co.datapipelines.auth.PinnedOidcMetadata
+import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessReductionPin
+import co.datapipelines.auth.business.BusinessReductionTarget
+import co.datapipelines.authorization.AuthorityKind
+import co.datapipelines.authorization.ClosureScope
+import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.ResolvedTargetScope
+import co.datapipelines.authorization.WriteFenceTargets
+import java.time.Instant
+import java.util.UUID
+
+/** OIDC metadata fetched before the command's transaction, for the revision it read. */
+internal sealed interface MetadataRefresh {
+    data object None : MetadataRefresh
+
+    data class Fetched(
+        val pinned: PinnedOidcMetadata,
+        val fetchedAtRevision: Long,
+    ) : MetadataRefresh
+
+    data class Failed(
+        val reason: String,
+    ) : MetadataRefresh
+}
+
+/**
+ * What each System provider command decides from the provider row (#1293 round 2, R2-D4, R2-D6). Ending trust closes
+ * `(shared, UPSTREAM, provider)`; turning off System use closes `(system, UPSTREAM, provider)`; restoring either reopens
+ * the same fence, only once its closing transition settled. REVOKED never returns.
+ */
+@Suppress("LongParameterList")
+internal class SystemProviderPlans(
+    private val repository: AuthProviderRepository,
+    private val userRepository: UserRepository,
+    private val authProperties: AuthProperties,
+    private val metadataHttpClient: ProviderMetadataHttpClient,
+    private val secretSealer: SecretSealer,
+    private val preparer: SystemAuthProviderPreparer,
+    private val clock: () -> Instant,
+) {
+    fun createInputRefusal(cmd: ProviderCreateCommand): RegistryCommandOutcome.Rejected? =
+        when {
+            !REGISTRATION_ID_REGEX.matches(cmd.registrationId.trim()) -> {
+                SystemRegistryErrors.invalid("invalid_registration_id", "registration_id must match ^[a-z0-9][a-z0-9._-]{0,63}$")
+            }
+
+            cmd.displayName.isBlank() || cmd.clientId.isBlank() -> {
+                SystemRegistryErrors.invalid("missing_required_field", "display_name and client_id are required")
+            }
+
+            cmd.protocol !in setOf(AuthProviderRow.PROTOCOL_OIDC, AuthProviderRow.PROTOCOL_OAUTH2) -> {
+                SystemRegistryErrors.invalid("invalid_protocol", "protocol must be oidc or oauth2")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    fun updateInputRefusal(cmd: ProviderUpdateCommand): RegistryCommandOutcome.Rejected? =
+        when {
+            cmd.expectedRevision < 1L -> {
+                SystemRegistryErrors.invalid("invalid_revision", "expected_revision must be positive")
+            }
+
+            cmd.state != null && cmd.state !in setOf(AuthProviderRow.STATE_ACTIVE, AuthProviderRow.STATE_DISABLED) -> {
+                SystemRegistryErrors.invalid("invalid_state", "state must be ACTIVE or DISABLED; use DELETE to revoke")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    fun create(
+        prepared: PreparedCreate,
+        locked: Boolean,
+    ): RegistryPlan<ProviderView> {
+        val row = prepared.row
+        val issuer = row.issuerUri
+        return when {
+            !locked -> RegistryPlan.Write(closure = null) { error("A create is applied only under the locks") }
+            repository.findProviderByRegistrationId(row.registrationId) != null -> refuseConflict("registration_id_taken")
+            issuer != null && repository.findProviderByIssuerUri(issuer) != null -> refuseConflict("issuer_uri_taken")
+            else -> RegistryPlan.Write(closure = null) { insert(prepared) }
+        }
+    }
+
+    private fun insert(prepared: PreparedCreate): RegistryWrite<ProviderView> {
+        val inserted = repository.insertProvider(prepared.row)
+        repository.insertProviderVersion(
+            providerId = inserted.id,
+            revision = inserted.revision,
+            metadataDigest = prepared.metadataDigest,
+            metadataMap = prepared.metadataMap,
+            jwksDigest = prepared.jwksDigest,
+            validatedAt = clock(),
+            expiresAt = inserted.metadataExpiresAt,
+        )
+        return written(inserted, BusinessReductionTarget.PROVIDER)
+    }
+
+    fun update(
+        providerId: UUID,
+        cmd: ProviderUpdateCommand,
+        refresh: MetadataRefresh,
+        locked: Boolean,
+    ): RegistryPlan<ProviderView> {
+        val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
+        updateRefusal(current, cmd, refresh)?.let { return RegistryPlan.Refuse(it) }
+        val updated = changed(current, cmd, refresh)
+        if (updated == current) return RegistryPlan.Unchanged(preparer.toView(current))
+        val closure = closureOf(current, updated)
+        val reopen = reopenOf(current, updated)
+        return when {
+            closure != null && reopen.isNotEmpty() -> refuseConflict(ONE_AUTHORITY_PER_COMMAND)
+            removesSystemLogin(current, updated) && wouldStrandLastSystemAdmin() -> refuseConflict(LAST_SYSTEM_METHOD)
+            else -> RegistryPlan.Write(closure, reopen) { persist(updated, refresh, closure) }
+        }
+    }
+
+    private fun updateRefusal(
+        current: AuthProviderRow,
+        cmd: ProviderUpdateCommand,
+        refresh: MetadataRefresh,
+    ): RegistryCommandOutcome.Rejected? =
+        when {
+            current.isRevoked -> {
+                SystemRegistryErrors.conflict("provider_revoked_is_terminal", "A revoked provider cannot be changed")
+            }
+
+            current.revision != cmd.expectedRevision -> {
+                SystemRegistryErrors.conflict(REVISION_MISMATCH, REVISION_MISMATCH)
+            }
+
+            refresh is MetadataRefresh.Failed -> {
+                SystemRegistryErrors.conflict(refresh.reason, "Metadata refresh failed; the pin is kept")
+            }
+
+            refresh is MetadataRefresh.Fetched && refresh.fetchedAtRevision != current.revision -> {
+                SystemRegistryErrors.conflict("metadata_refresh_stale", "The provider changed while its metadata was fetched")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun changed(
+        current: AuthProviderRow,
+        cmd: ProviderUpdateCommand,
+        refresh: MetadataRefresh,
+    ): AuthProviderRow {
+        val origins = cmd.approvedOrigins?.map(metadataHttpClient::canonicalizeOrigin)?.sorted() ?: current.approvedOrigins
+        var updated =
+            current.copy(
+                displayName = cmd.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: current.displayName,
+                state = cmd.state ?: current.state,
+                systemEnabled = cmd.systemEnabled ?: current.systemEnabled,
+                scopes = cmd.scopes ?: current.scopes,
+                pictureHosts = cmd.pictureHosts ?: current.pictureHosts,
+                approvedOrigins = origins,
+                clientId = cmd.clientId?.trim()?.takeIf { it.isNotEmpty() } ?: current.clientId,
+                trustEmailWithoutVerifiedClaim = cmd.trustEmailWithoutVerifiedClaim ?: current.trustEmailWithoutVerifiedClaim,
+            )
+        val secret = cmd.clientSecret
+        if (!secret.isNullOrEmpty()) {
+            val next = current.credentialVersion + 1
+            updated =
+                updated.copy(
+                    clientSecretSealed = secretSealer.seal(secret, current.id.toString()),
+                    encryptionKeyVersion = secretSealer.currentKeyVersion(),
+                    credentialVersion = next,
+                    credentialRef = "sealed:provider:${current.id}:v$next",
+                )
+        }
+        if (refresh is MetadataRefresh.Fetched) {
+            val pinned = refresh.pinned
+            updated =
+                updated.copy(
+                    authorizationUri = pinned.authorizationUri,
+                    tokenUri = pinned.tokenUri,
+                    jwksUri = pinned.jwksUri,
+                    userInfoUri = pinned.userInfoUri,
+                    metadataExpiresAt = pinned.expiresAt,
+                    currentVersion = current.currentVersion + 1L,
+                )
+        }
+        return updated
+    }
+
+    private fun persist(
+        updated: AuthProviderRow,
+        refresh: MetadataRefresh,
+        closure: RegistryClosure?,
+    ): RegistryWrite<ProviderView> {
+        val persisted = repository.updateProvider(updated)
+        if (refresh is MetadataRefresh.Fetched) {
+            val pinned = refresh.pinned
+            repository.insertProviderVersion(
+                providerId = persisted.id,
+                revision = persisted.revision,
+                metadataDigest = pinned.metadataDigest,
+                metadataMap = metadataMap(pinned),
+                jwksDigest = pinned.jwksDigest,
+                validatedAt = clock(),
+                expiresAt = persisted.metadataExpiresAt,
+            )
+        }
+        val systemOnly = closure?.authority?.namespace == SYSTEM_NAMESPACE
+        return written(persisted, if (systemOnly) BusinessReductionTarget.PROVIDER_SYSTEM else BusinessReductionTarget.PROVIDER)
+    }
+
+    fun revoke(
+        providerId: UUID,
+        cmd: ProviderRevokeCommand,
+        locked: Boolean,
+    ): RegistryPlan<ProviderView> {
+        val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
+        val revoked = current.copy(state = AuthProviderRow.STATE_REVOKED, systemEnabled = false, revokedAt = clock())
+        return when {
+            current.isRevoked -> {
+                refuseConflict("provider_already_revoked")
+            }
+
+            current.revision != cmd.expectedRevision -> {
+                refuseConflict(REVISION_MISMATCH)
+            }
+
+            removesSystemLogin(current, revoked) && wouldStrandLastSystemAdmin() -> {
+                refuseConflict(LAST_SYSTEM_METHOD)
+            }
+
+            else -> {
+                val closure = closureOf(current, revoked)
+                RegistryPlan.Write(closure) { written(repository.updateProvider(revoked), BusinessReductionTarget.PROVIDER) }
+            }
+        }
+    }
+
+    /** Ending trust covers both sides, so it is the one closure even when System use ends with it. */
+    private fun closureOf(
+        current: AuthProviderRow,
+        next: AuthProviderRow,
+    ): RegistryClosure? {
+        val id = current.id.toString()
+        return when {
+            current.isActive && !next.isActive -> {
+                RegistryClosure(
+                    ClosureScope.Authority(SHARED_NAMESPACE, AuthorityKind.UPSTREAM, id),
+                    ResolvedTargetScope.SharedUpstream(id),
+                )
+            }
+
+            current.isActive && current.systemEnabled && !next.systemEnabled -> {
+                RegistryClosure(ClosureScope.Authority(SYSTEM_NAMESPACE, AuthorityKind.UPSTREAM, id), ResolvedTargetScope.SystemInstance)
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
+
+    private fun reopenOf(
+        current: AuthProviderRow,
+        next: AuthProviderRow,
+    ): Set<FenceTarget> {
+        val id = current.id.toString()
+        return buildSet {
+            if (!current.isActive && next.isActive) add(WriteFenceTargets.upstreamAuthority(SHARED_NAMESPACE, id))
+            if (next.isActive && !current.systemEnabled &&
+                next.systemEnabled
+            ) {
+                add(WriteFenceTargets.upstreamAuthority(SYSTEM_NAMESPACE, id))
+            }
+        }
+    }
+
+    private fun removesSystemLogin(
+        current: AuthProviderRow,
+        next: AuthProviderRow,
+    ): Boolean = current.isActive && current.systemEnabled && (!next.isActive || !next.systemEnabled)
+
+    private fun wouldStrandLastSystemAdmin(): Boolean {
+        if (repository.countActiveSystemProviders() - 1L > 0L) return false
+        return !(authProperties.local.enabled && userRepository.countActiveLocalAdmins() > 0L)
+    }
+
+    private fun find(
+        providerId: UUID,
+        locked: Boolean,
+    ): AuthProviderRow? = if (locked) repository.findProviderByIdForUpdate(providerId) else repository.findProviderById(providerId)
+
+    private fun written(
+        row: AuthProviderRow,
+        target: BusinessReductionTarget,
+    ): RegistryWrite<ProviderView> {
+        val state =
+            if (target == BusinessReductionTarget.PROVIDER_SYSTEM) {
+                if (row.systemEnabled) SYSTEM_ENABLED else SYSTEM_DISABLED
+            } else {
+                row.state
+            }
+        return RegistryWrite(preparer.toView(row), BusinessReductionPin(target, row.id, state, row.revision))
+    }
+
+    private fun refuseConflict(reason: String) = RegistryPlan.Refuse(SystemRegistryErrors.conflict(reason, reason))
+
+    private fun metadataMap(pinned: PinnedOidcMetadata): Map<String, Any?> =
+        mapOf(
+            "issuer" to pinned.issuerUri,
+            "discovery_uri" to pinned.discoveryUri,
+            "authorization_endpoint" to pinned.authorizationUri,
+            "token_endpoint" to pinned.tokenUri,
+            "jwks_uri" to pinned.jwksUri,
+            "userinfo_endpoint" to pinned.userInfoUri,
+        )
+
+    private val AuthProviderRow.isRevoked: Boolean get() = state == AuthProviderRow.STATE_REVOKED || revokedAt != null
+
+    companion object {
+        private val REGISTRATION_ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{0,63}$")
+        const val SHARED_NAMESPACE = "shared"
+        const val SYSTEM_NAMESPACE = "system"
+        const val PROVIDER_NOT_FOUND = "provider_not_found"
+        const val REVISION_MISMATCH = "revision_mismatch"
+        const val ONE_AUTHORITY_PER_COMMAND = "one_authority_per_command"
+        const val LAST_SYSTEM_METHOD = "last_system_auth_method_required"
+        private const val SYSTEM_ENABLED = "SYSTEM_ENABLED"
+        private const val SYSTEM_DISABLED = "SYSTEM_DISABLED"
+    }
+}
