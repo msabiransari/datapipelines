@@ -101,19 +101,19 @@ internal class BusinessServicePlans(
             }
 
             else -> {
-                keyUpdate(clientId, cmd, keyOwnerActive, locked)
+                keyUpdate(client, cmd, keyOwnerActive, locked)
             }
         }
     }
 
     private fun keyUpdate(
-        clientId: UUID,
+        client: BusinessClientRow,
         cmd: ServiceUpdateCmd,
         keyOwnerActive: Boolean?,
         locked: Boolean,
     ): RegistryPlan<ServiceProfileView> {
-        val retiring = cmd.retireKeyId?.let { retiringKey(clientId, it, locked) }
-        return keyRefusal(clientId, cmd, keyOwnerActive, retiring) ?: keyWrite(clientId, cmd.addKey, retiring)
+        val retiring = cmd.retireKeyId?.let { retiringKey(client.id, it, locked) }
+        return keyRefusal(client, cmd, keyOwnerActive, retiring) ?: keyWrite(client.id, cmd.addKey, retiring)
     }
 
     /** Null when no key is added; otherwise whether its owner is an active person, read under its row lock (R2-D2). */
@@ -134,14 +134,15 @@ internal class BusinessServicePlans(
 
     /** [keyOwnerActive] is null when no key is added. */
     private fun keyRefusal(
-        clientId: UUID,
+        client: BusinessClientRow,
         cmd: ServiceUpdateCmd,
         keyOwnerActive: Boolean?,
         retiring: BusinessServiceKeyRow?,
     ): RegistryPlan.Refuse? =
         when {
+            cmd.addKey != null && (!client.enabled || client.state != ACTIVE) -> conflict("client_inactive")
             keyOwnerActive == false -> conflict(KEY_OWNER_INACTIVE)
-            cmd.retireKeyId != null && retiring?.clientId != clientId -> notFound("service_key_not_found")
+            cmd.retireKeyId != null && retiring?.clientId != client.id -> notFound("service_key_not_found")
             retiring != null && retiring.state != ACTIVE -> conflict("service_key_already_retired")
             else -> null
         }
