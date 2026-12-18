@@ -6,6 +6,7 @@ import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.logcapture.capturingLogEvents
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -462,19 +463,21 @@ class ManagedLakeCompactionE2eTest {
 
     @Test
     fun `C14 calibration - a timed COPY is accepted at the target, retried with a longer list below it, and stops at its limits`() {
-        listOf(
-            Triple(1, 15_000, 4_500L) to CalibrationStep.Accept,
-            Triple(3, 30_000, 4_500L) to CalibrationStep.Accept, // the target wins at both limits
-            Triple(1, 2_000, 1_103L) to CalibrationStep.Retry(10_200),
-            Triple(1, 15_000, 4_499L) to CalibrationStep.Retry(18_755),
-            Triple(1, 29_999, 4_499L) to CalibrationStep.Retry(30_000), // clamped
-            Triple(1, 15_000, 0L) to CalibrationStep.Retry(30_000), // no division by zero
-            Triple(2, 30_000, 3_000L) to CalibrationStep.Exhausted, // below the target at the ceiling
-            Triple(3, 20_000, 3_000L) to CalibrationStep.Exhausted, // below the target on the last attempt
-        ).forEach { (sample, expected) ->
-            val (attempt, repeats, copyMillis) = sample
-            withClue("attempt=$attempt repeats=$repeats copy_millis=$copyMillis") {
-                calibrationStep(attempt, repeats, copyMillis) shouldBe expected
+        assertSoftly {
+            listOf(
+                Triple(1, 15_000, 4_500L) to CalibrationStep.Accept,
+                Triple(3, 30_000, 4_500L) to CalibrationStep.Accept, // the target wins at both limits
+                Triple(1, 2_000, 1_103L) to CalibrationStep.Retry(10_200),
+                Triple(1, 15_000, 4_499L) to CalibrationStep.Retry(18_755),
+                Triple(1, 29_999, 4_499L) to CalibrationStep.Retry(30_000), // clamped
+                Triple(1, 15_000, 0L) to CalibrationStep.Retry(30_000), // no division by zero
+                Triple(2, 30_000, 3_000L) to CalibrationStep.Exhausted, // below the target at the ceiling
+                Triple(3, 20_000, 3_000L) to CalibrationStep.Exhausted, // below the target on the last attempt
+            ).forEach { (sample, expected) ->
+                val (attempt, repeats, copyMillis) = sample
+                withClue("attempt=$attempt repeats=$repeats copy_millis=$copyMillis") {
+                    calibrationStep(attempt, repeats, copyMillis) shouldBe expected
+                }
             }
         }
     }
@@ -487,15 +490,17 @@ class ManagedLakeCompactionE2eTest {
             cause: String,
             at: Instant = deadline,
         ) = "$DEADLINE_EVENT deadline=$at cause=$cause sql_state=none"
-        listOf(
-            listOf(event("SQLTimeoutException")) to true,
-            listOf(event("StagingScratchLimitException")) to false,
-            listOf(event("SQLException")) to false,
-            listOf(event("SQLTimeoutException", at = deadline.plusMillis(1))) to false,
-            emptyList<String>() to false,
-            List(2) { event("SQLTimeoutException") } to false,
-        ).forEach { (events, expected) ->
-            withClue("events=$events") { timedOutInside(events, deadline) shouldBe expected }
+        assertSoftly {
+            listOf(
+                listOf(event("SQLTimeoutException")) to true,
+                listOf(event("StagingScratchLimitException")) to false,
+                listOf(event("SQLException")) to false,
+                listOf(event("SQLTimeoutException", at = deadline.plusMillis(1))) to false,
+                emptyList<String>() to false,
+                List(2) { event("SQLTimeoutException") } to false,
+            ).forEach { (events, expected) ->
+                withClue("events=$events") { timedOutInside(events, deadline) shouldBe expected }
+            }
         }
     }
 
