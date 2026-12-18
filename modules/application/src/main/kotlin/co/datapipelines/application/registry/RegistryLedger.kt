@@ -72,6 +72,12 @@ internal interface RegistryLedger {
     /** The live caller, re-derived from stored rows under the anchor lock; null when the caller may run the command. */
     fun verifyCaller(): RegistryCommandOutcome.Rejected?
 
+    /**
+     * The same live caller check read without any lock, asked before a restore locks its fences ahead of the anchor: a caller
+     * it refuses takes no lock but the anchor's, and is refused under the anchor as before (#1293 r5 F4).
+     */
+    fun unlockedCallerRefusal(): RegistryCommandOutcome.Rejected?
+
     /** The 64-hex identity of this caller's command under [idempotencyKey]. */
     fun identityKey(
         kind: String,

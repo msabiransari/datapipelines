@@ -72,8 +72,8 @@ class JdbcClientRegistry(
         }
         val approvedRedirects = loadApprovedRedirects(client.id, clientKind)
         val serviceKeys = loadServiceKeys(client.id, clientKind, snap.evaluatedAt)
-        val providerBindingIds = loadProviderBindingIds(client.id, clientKind, audience, snap.evaluatedAt)
-        profileRefusal(clientKind, client.browserOrigin, approvedRedirects, providerBindingIds, serviceKeys)?.let { return it }
+        val providerBindings = loadProviderBindings(client.id, clientKind, audience, snap.evaluatedAt)
+        profileRefusal(clientKind, client.browserOrigin, approvedRedirects, providerBindings.keys, serviceKeys)?.let { return it }
 
         return ClientResolution.Resolved(
             buildResolvedAdmission(
@@ -84,7 +84,7 @@ class JdbcClientRegistry(
                 approvedAudiences = approvedAudiences,
                 approvedRedirects = approvedRedirects,
                 serviceKeys = serviceKeys,
-                providerBindingIds = providerBindingIds,
+                providerBindings = providerBindings,
             ),
         )
     }
@@ -123,16 +123,16 @@ class JdbcClientRegistry(
             emptyList()
         }
 
-    private fun loadProviderBindingIds(
+    private fun loadProviderBindings(
         clientId: UUID,
         clientKind: BusinessClientKind,
         audience: String,
         evaluatedAt: java.time.Instant,
-    ): Set<UUID> =
+    ): Map<UUID, UUID> =
         if (clientKind == BusinessClientKind.CONFIDENTIAL) {
-            emptySet()
+            emptyMap()
         } else {
-            repository.findActiveProviderBindingIds(clientId, audience, evaluatedAt)
+            repository.findActiveProviderBindings(clientId, audience, evaluatedAt)
         }
 
     @Suppress("LongParameterList")
@@ -144,7 +144,7 @@ class JdbcClientRegistry(
         approvedAudiences: Set<String>,
         approvedRedirects: Set<String>,
         serviceKeys: List<ResolvedServiceKey>,
-        providerBindingIds: Set<UUID>,
+        providerBindings: Map<UUID, UUID>,
     ): ResolvedClientAdmission {
         val client = requireNotNull(snap.client)
         val principal = requireNotNull(snap.principal)
@@ -184,7 +184,7 @@ class JdbcClientRegistry(
             principalKind = BusinessPrincipalKind.fromWire(principal.kind),
             serviceOwnerPrincipalId = snap.serviceOwnerPrincipalId,
             serviceKeys = serviceKeys,
-            providerBindingIds = providerBindingIds,
+            providerBindingIds = providerBindings.keys,
             admissionId = admission.id,
             admissionScopeId = admissionScope.id,
             scope = scope,
@@ -202,6 +202,8 @@ class JdbcClientRegistry(
             fenceTargets = fenceTargets,
             evaluatedAt = snap.evaluatedAt,
             redirectFenceTargets = approvedRedirects.associateWith { redirectFenceOf(client.id, it) },
+            providerBindingFenceTargets =
+                providerBindings.mapValues { (_, provider) -> WriteFenceTargets.providerBinding(ns, provider, client.id, audience) },
         )
     }
 

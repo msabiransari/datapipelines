@@ -82,9 +82,16 @@ internal class RegistryCommandEngine(
         return if (closure != null && authority.isActive) {
             reductions.reduce(ledger, command, closure)
         } else {
-            direct(ledger, command, routed?.reopen.orEmpty())
+            direct(ledger, command, reopenHintFor(ledger, routed?.reopen.orEmpty()))
         }
     }
+
+    /** A caller the unlocked live check refuses drops the fence hint, so its restore locks nothing before the anchor (F4). */
+    private fun reopenHintFor(
+        ledger: RegistryLedger,
+        reopen: Set<FenceTarget>,
+    ): Set<FenceTarget> =
+        if (reopen.isEmpty() || transactions.execute { ledger.unlockedCallerRefusal() == null } != true) emptySet() else reopen
 
     /** One metadata transaction; [reopenHint] is locked first, before the anchor, so a restore keeps the lock order. */
     fun <T> direct(

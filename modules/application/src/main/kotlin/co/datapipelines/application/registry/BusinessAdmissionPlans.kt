@@ -109,8 +109,9 @@ internal class BusinessAdmissionPlans(
         locked: Boolean,
     ): RegistryPlan<BusinessClientAdmissionRow> {
         val hint = if (cmd.status == ACTIVE) findAdmission(id, locked = false) ?: return notFound(ADMISSION_NOT_FOUND) else null
-        val parentsActive = hint?.let(::lockActiveAdmissionParents) ?: true
-        val row = findAdmission(id, locked || hint != null) ?: return notFound(ADMISSION_NOT_FOUND)
+        val parentsActive = hint?.let { admissionParentsActive(it, locked) } ?: true
+        // The routing pass (locked = false) takes no row lock; only the pass under the anchor does (R5-D11).
+        val row = (if (locked || hint == null) findAdmission(id, locked) else hint) ?: return notFound(ADMISSION_NOT_FOUND)
         if (hint != null && !hint.sameAuthority(row)) {
             return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
         }
@@ -188,9 +189,18 @@ internal class BusinessAdmissionPlans(
         }
     }
 
-    private fun lockActiveAdmissionParents(row: BusinessClientAdmissionRow): Boolean {
-        val principalActive = registryRepo.lockActivePrincipalForShare(row.principalId)
-        val client = registryRepo.findClientForShare(row.clientId)
+    /** Under the anchor the parents are taken FOR SHARE before the row; the routing pass reads them unlocked (R5-D11). */
+    private fun admissionParentsActive(
+        row: BusinessClientAdmissionRow,
+        locked: Boolean,
+    ): Boolean {
+        val principalActive =
+            if (locked) {
+                registryRepo.lockActivePrincipalForShare(row.principalId)
+            } else {
+                identityRepo.findPrincipal(row.principalId)?.status == ACTIVE
+            }
+        val client = if (locked) registryRepo.findClientForShare(row.clientId) else registryRepo.findClient(row.clientId)
         return principalActive && client != null && client.enabled && client.state == ACTIVE
     }
 
@@ -243,9 +253,10 @@ internal class BusinessAdmissionPlans(
         locked: Boolean,
     ): RegistryPlan<BusinessAdmissionScopeRow> {
         val hint = if (cmd.state == ACTIVE) findScope(id, locked = false) ?: return notFound(TENANT_BINDING_NOT_FOUND) else null
-        hint?.tenantId?.let(registryRepo::lockTenantForShare)
-        val admission = hint?.let { registryRepo.findClientAdmissionForShare(it.admissionId) }
-        val row = findScope(id, locked || hint != null) ?: return notFound(TENANT_BINDING_NOT_FOUND)
+        if (locked) hint?.tenantId?.let(registryRepo::lockTenantForShare)
+        val admission = hint?.let { parentAdmission(it.admissionId, locked) }
+        // The routing pass (locked = false) takes no row lock; only the pass under the anchor does (R5-D11).
+        val row = (if (locked || hint == null) findScope(id, locked) else hint) ?: return notFound(TENANT_BINDING_NOT_FOUND)
         if (hint != null && (hint.admissionId != row.admissionId || scopeOf(hint) != scopeOf(row))) {
             return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
         }
@@ -305,6 +316,11 @@ internal class BusinessAdmissionPlans(
         val closure = if (row.state == ACTIVE) scopeClosure(row) else null
         return RegistryPlan.Write(closure) { scopeWritten(requireNotNull(registryRepo.updateAdmissionScopeState(id, REVOKED))) }
     }
+
+    private fun parentAdmission(
+        id: UUID,
+        locked: Boolean,
+    ): BusinessClientAdmissionRow? = if (locked) registryRepo.findClientAdmissionForShare(id) else registryRepo.findClientAdmissionById(id)
 
     private fun findScope(
         id: UUID,

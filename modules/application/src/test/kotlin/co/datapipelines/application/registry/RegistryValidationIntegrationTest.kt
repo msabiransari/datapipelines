@@ -100,6 +100,42 @@ class RegistryValidationIntegrationTest {
         updated.value.client.browserOrigin shouldBe change.browserOrigin
     }
 
+    @Test
+    fun `F2 a - adding a key to a DISABLED client is refused client_inactive and writes nothing`() {
+        val admin = rig.biz.bootstrapAdmin()
+        val operator = rig.callers.live(admin)
+        val client = client(operator, "confidential")
+        val principal = UUID.randomUUID()
+        rig.biz.applied(BusinessAdminCommand.CreatePrincipal(principal, BusinessPrincipalKind.SERVICE, ownerPrincipalId = admin), admin)
+        val service =
+            registry
+                .createService(operator, ServiceCreateCmd(client.id, principal))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
+                .value
+        registry
+            .updateClient(operator, client.id, ClientUpdateCmd(client.revision, state = "DISABLED"))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        val disabled = requireNotNull(rig.registryRepo.findClient(client.id))
+        disabled.state shouldBe "DISABLED"
+        val key =
+            ServiceKeyPinCmd(
+                kid = "k-inactive",
+                keySource = "public_jwk",
+                publicKeyJwkJson = TestJwks.rsa("k-inactive"),
+                ownerPrincipalId = admin,
+                validFrom = rig.biz.now().minusSeconds(60),
+                validUntil = rig.biz.now().plusSeconds(3600),
+            )
+        val refused =
+            registry
+                .updateService(operator, client.id, ServiceUpdateCmd(service.mapping.revision, addKey = key))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+        refused.status shouldBe HTTP_CONFLICT
+        refused.reason shouldBe "client_inactive"
+        rig.count("business_auth.service_keys", "client_id = ?", client.id) shouldBe 0L
+        rig.registryRepo.findClient(client.id) shouldBe disabled
+    }
+
     private fun snapshot(): Triple<Long, Long, Long> =
         Triple(rig.biz.revision(), rig.count("business_auth.audit_events"), rig.count("business_auth.command_receipts"))
 

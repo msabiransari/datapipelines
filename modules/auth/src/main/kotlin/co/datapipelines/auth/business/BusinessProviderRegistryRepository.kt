@@ -85,11 +85,18 @@ class BusinessProviderRegistryRepository(
         clientId: UUID,
         audience: String,
         now: Instant,
-    ): Set<UUID> =
+    ): Set<UUID> = findActiveProviderBindings(clientId, audience, now).keys
+
+    /** The usable bindings of one client and audience: binding id to its provider id (#1293 r5 F6). */
+    fun findActiveProviderBindings(
+        clientId: UUID,
+        audience: String,
+        now: Instant,
+    ): Map<UUID, UUID> =
         jdbc
             .query(
                 """
-                SELECT pb.id
+                SELECT pb.id, pb.provider_id
                   FROM business_auth.provider_bindings pb
                   JOIN public.auth_providers ap ON ap.id = pb.provider_id
                  WHERE pb.client_id = ?
@@ -101,11 +108,11 @@ class BusinessProviderRegistryRepository(
                    AND ap.revoked_at IS NULL
                    AND (ap.metadata_expires_at IS NULL OR ap.metadata_expires_at > ?)
                 """,
-                RowMapper { rs, _ -> rs.getObject("id", UUID::class.java) },
+                RowMapper { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getObject("provider_id", UUID::class.java) },
                 clientId,
                 audience,
                 Timestamp.from(now),
-            ).toSet()
+            ).toMap()
 
     fun countActiveBindingsForProvider(providerId: UUID): Long =
         requireNotNull(

@@ -222,6 +222,11 @@ data class ResolvedClientAdmission(
      * redirect adds that redirect's fence to its own dependencies (#1239); nothing in #1293 is admitted under one.
      */
     val redirectFenceTargets: Map<String, FenceTarget> = emptyMap(),
+    /**
+     * The `providerBinding` fence of each usable binding, by binding id (#1293 round 5, F6). A sign-in through one binding
+     * adds that binding's fence to its own dependencies (#1239); a closed binding never ends a sign-in through another.
+     */
+    val providerBindingFenceTargets: Map<UUID, FenceTarget> = emptyMap(),
 ) {
     init {
         require(clientCode.isNotBlank() && displayName.isNotBlank() && audience.isNotBlank()) {

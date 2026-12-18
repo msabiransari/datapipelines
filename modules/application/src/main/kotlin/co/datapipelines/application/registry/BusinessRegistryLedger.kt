@@ -86,6 +86,8 @@ internal class BusinessRegistryLedger(
         return row.authorizationRevision
     }
 
+    override fun unlockedCallerRefusal(): RegistryCommandOutcome.Rejected? = readRefusal()
+
     /** For a read: the same live caller check, without the anchor lock. */
     fun readRefusal(): RegistryCommandOutcome.Rejected? {
         val row =

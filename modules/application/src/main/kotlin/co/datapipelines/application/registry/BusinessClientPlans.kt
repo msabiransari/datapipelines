@@ -85,8 +85,9 @@ internal class BusinessClientPlans(
         locked: Boolean,
     ): RegistryPlan<BusinessProviderBindingRow> {
         val hint = if (cmd.state == ACTIVE) findBinding(id, locked = false) ?: return notFound(BINDING_NOT_FOUND) else null
-        val parentRefusal = hint?.let(::bindingParentsRefusal)
-        val row = findBinding(id, locked || hint != null) ?: return notFound(BINDING_NOT_FOUND)
+        val parentRefusal = hint?.let { bindingParentsRefusal(it, locked) }
+        // The routing pass (locked = false) takes no row lock; only the pass under the anchor does (R5-D11).
+        val row = (if (locked || hint == null) findBinding(id, locked) else hint) ?: return notFound(BINDING_NOT_FOUND)
         if (hint != null && !hint.sameAuthority(row)) {
             return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
         }
@@ -140,9 +141,13 @@ internal class BusinessClientPlans(
         return RegistryPlan.Write(closure) { bindingWritten(requireNotNull(registryRepo.updateProviderBinding(id, row.label, REVOKED))) }
     }
 
-    private fun bindingParentsRefusal(row: BusinessProviderBindingRow): RegistryPlan.Refuse? {
-        val provider = authProviderRepo.findProviderByIdForShare(row.providerId)
-        val client = registryRepo.findClientForShare(row.clientId)
+    private fun bindingParentsRefusal(
+        row: BusinessProviderBindingRow,
+        locked: Boolean,
+    ): RegistryPlan.Refuse? {
+        val provider =
+            if (locked) authProviderRepo.findProviderByIdForShare(row.providerId) else authProviderRepo.findProviderById(row.providerId)
+        val client = if (locked) registryRepo.findClientForShare(row.clientId) else registryRepo.findClient(row.clientId)
         return when {
             provider == null || !provider.isEligibleForBusiness(clock()) -> conflict("provider_not_eligible")
             client == null || !client.isActive -> conflict("client_inactive")
