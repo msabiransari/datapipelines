@@ -3,6 +3,7 @@ package co.datapipelines.application.business
 import co.datapipelines.application.business.BusinessAdminPolicy.interval
 import co.datapipelines.auth.business.BusinessAssignmentUsabilityRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
+import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.auth.business.BusinessTenantRow
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessClientAdmissionStatus
@@ -157,7 +158,11 @@ internal class BusinessAdminIdentityOps(
             }
 
             else -> {
-                OpResult.Ok("principal:${principal.id}:${cmd.status.wire}", subjectPrincipalId = principal.id) {
+                OpResult.Ok(
+                    "principal:${principal.id}:${cmd.status.wire}",
+                    subjectPrincipalId = principal.id,
+                    reductionRow = if (ending) BusinessReductionTarget.PRINCIPAL to principal.id else null,
+                ) {
                     identityRepo.updatePrincipalStatus(principal.id, cmd.status.wire)
                     if (ending) identityRepo.endSessionsOfPrincipal(principal.id)
                 }
@@ -243,7 +248,11 @@ internal class BusinessAdminIdentityOps(
             }
 
             else -> {
-                OpResult.Ok("identity_link:${link.id}:REVOKED", subjectPrincipalId = link.principalId) {
+                OpResult.Ok(
+                    "identity_link:${link.id}:REVOKED",
+                    subjectPrincipalId = link.principalId,
+                    reductionRow = BusinessReductionTarget.IDENTITY_LINK to link.id,
+                ) {
                     identityRepo.revokeIdentityLink(link.id, cmd.sourceRevision, cmd.reason.trim())
                     // A session does not say which link opened it, so every session of the principal ends.
                     identityRepo.endSessionsOfPrincipal(link.principalId)
@@ -271,7 +280,11 @@ internal class BusinessAdminIdentityOps(
                 newTenantAccessRefusal(tenant, facts)
             }
         val membershipId = existing?.id ?: cmd.membershipId
-        return failure ?: OpResult.Ok("membership:$membershipId:${cmd.status.wire}", subjectPrincipalId = cmd.principalId) {
+        return failure ?: OpResult.Ok(
+            "membership:$membershipId:${cmd.status.wire}",
+            subjectPrincipalId = cmd.principalId,
+            reductionRow = if (ending) BusinessReductionTarget.MEMBERSHIP to membershipId else null,
+        ) {
             identityRepo.upsertMembership(
                 membershipId,
                 cmd.tenantId,
@@ -303,7 +316,10 @@ internal class BusinessAdminIdentityOps(
     private fun setClientEnabled(cmd: BusinessAdminCommand.SetClientEnabled): OpResult {
         val client = identityRepo.findClient(cmd.clientId) ?: return concealed(CLIENT_NOT_FOUND)
         if (!cmd.enabled && !client.enabled) return conflict(ALREADY_APPLIED)
-        return OpResult.Ok("client:${client.id}:${if (cmd.enabled) "ENABLED" else "DISABLED"}") {
+        return OpResult.Ok(
+            "client:${client.id}:${if (cmd.enabled) "ENABLED" else "DISABLED"}",
+            reductionRow = if (cmd.enabled) null else BusinessReductionTarget.CLIENT to client.id,
+        ) {
             identityRepo.updateClientEnabled(client.id, cmd.enabled)
             if (!cmd.enabled) identityRepo.endSessionsOfClient(client.id)
         }
@@ -325,7 +341,11 @@ internal class BusinessAdminIdentityOps(
                 else -> null
             }
         val admissionId = existing?.id ?: cmd.admissionId
-        return failure ?: OpResult.Ok("client_admission:$admissionId:${cmd.status.wire}", subjectPrincipalId = cmd.principalId) {
+        return failure ?: OpResult.Ok(
+            "client_admission:$admissionId:${cmd.status.wire}",
+            subjectPrincipalId = cmd.principalId,
+            reductionRow = if (ending) BusinessReductionTarget.CLIENT_ADMISSION to admissionId else null,
+        ) {
             identityRepo.upsertClientAdmission(admissionId, cmd.clientId, cmd.principalId, audience, cmd.status.wire)
             if (ending) identityRepo.endSessionsOfPrincipalOnClient(cmd.principalId, cmd.clientId)
         }

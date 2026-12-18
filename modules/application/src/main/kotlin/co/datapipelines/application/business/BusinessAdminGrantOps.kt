@@ -2,6 +2,7 @@ package co.datapipelines.application.business
 
 import co.datapipelines.application.business.BusinessAdminPolicy.interval
 import co.datapipelines.auth.business.BusinessAssignmentRow
+import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.auth.business.BusinessSeedConstants
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessError
@@ -142,7 +143,11 @@ internal class BusinessAdminGrantOps(
             }
 
             else -> {
-                OpResult.Ok("assignment:${assignment.id}:${end.status}", subjectPrincipalId = assignment.principalId) {
+                OpResult.Ok(
+                    "assignment:${assignment.id}:${end.status}",
+                    subjectPrincipalId = assignment.principalId,
+                    reductionRow = BusinessReductionTarget.ASSIGNMENT to assignment.id,
+                ) {
                     grantRepo.updateAssignmentStatus(assignment.id, end.status, end.sourceRevision, end.reason.trim())
                     identityRepo.endSessionsOfAssignment(assignment.id)
                 }

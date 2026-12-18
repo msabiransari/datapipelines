@@ -373,17 +373,30 @@ class BusinessIdentityRepository(
             principalId,
         ) == true
 
-    /**
-     * Whether the row a reduction changed still says it: [target] is one of [BusinessReductionTarget]. An unknown row is
-     * not reduced.
-     */
-    fun isReduced(
+    /** Reads the version just written by a reduction on the same transaction's connection. */
+    fun findReductionPin(
         target: BusinessReductionTarget,
         id: UUID,
-    ): Boolean =
+    ): BusinessReductionPin? =
         jdbc
-            .queryForList("SELECT ${target.reducedPredicate} FROM ${target.table} WHERE id = ?", Boolean::class.javaObjectType, id)
-            .singleOrNull() == true
+            .query(
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
+                id,
+            ).singleOrNull()
+
+    /** Whether the stored row still has the exact state and revision written by the reduction. */
+    fun matchesReductionPin(pin: BusinessReductionPin): Boolean {
+        val target = pin.target
+        return jdbc
+            .queryForList(
+                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE id = ?",
+                Boolean::class.javaObjectType,
+                pin.state,
+                pin.revision,
+                pin.id,
+            ).singleOrNull() == true
+    }
 
     fun upsertClientAdmission(
         id: UUID,

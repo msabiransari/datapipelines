@@ -362,18 +362,19 @@ class BusinessSetupException(
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
 
-/** The rows a Business reduction ends, each with the fixed predicate that says it is ended. [wire] opens a result reference. */
+/** The rows a Business reduction ends, with fixed SQL expressions for reading their state and revision. */
 enum class BusinessReductionTarget(
     val wire: String,
     internal val table: String,
-    internal val reducedPredicate: String,
+    internal val stateExpression: String = "status",
+    internal val revisionColumn: String = "revision",
 ) {
-    ASSIGNMENT("assignment", "business_auth.assignments", "status <> 'ACTIVE'"),
-    PRINCIPAL("principal", "business_auth.principals", "status <> 'ACTIVE'"),
-    IDENTITY_LINK("identity_link", "business_auth.identity_links", "status = 'REVOKED'"),
-    MEMBERSHIP("membership", "business_auth.memberships", "status <> 'ACTIVE'"),
-    CLIENT_ADMISSION("client_admission", "business_auth.client_admissions", "status <> 'ACTIVE'"),
-    CLIENT("client", "business_auth.clients", "NOT enabled"),
+    ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
+    PRINCIPAL("principal", "business_auth.principals"),
+    IDENTITY_LINK("identity_link", "business_auth.identity_links"),
+    MEMBERSHIP("membership", "business_auth.memberships"),
+    CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
+    CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),
     ;
 
     companion object {

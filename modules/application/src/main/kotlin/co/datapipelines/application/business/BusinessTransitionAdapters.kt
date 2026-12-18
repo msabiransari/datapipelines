@@ -2,7 +2,7 @@ package co.datapipelines.application.business
 
 import co.datapipelines.application.business.BusinessAdminPolicy.storedScope
 import co.datapipelines.auth.business.BusinessInstallationRow
-import co.datapipelines.auth.business.BusinessReductionTarget
+import co.datapipelines.auth.business.BusinessReductionPin
 import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -161,10 +161,8 @@ internal class BusinessTransitionEligibility(
     private fun carriesReduction(transition: TransitionView): Boolean {
         if (transition.closedAuthority == null) return true
         val receipt = repos.installation.findCommandReceiptByTransition(transition.transitionId)
-        val reference = receipt?.resultRef.orEmpty().split(":")
-        val target = reference.firstOrNull()?.let(BusinessReductionTarget::fromWireOrNull)
-        val id: UUID? = reference.getOrNull(1)?.let(::uuidOrNull)
-        return target != null && id != null && repos.identity.isReduced(target, id)
+        val pin = BusinessReductionPin.parse(receipt?.resultRef) ?: return false
+        return repos.identity.matchesReductionPin(pin)
     }
 
     private companion object {

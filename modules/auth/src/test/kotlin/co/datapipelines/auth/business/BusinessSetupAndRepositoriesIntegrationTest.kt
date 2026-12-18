@@ -413,12 +413,15 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         identityRepo.insertSession(UUID.randomUUID(), clientId, human, null, null, 1L, now.plusSeconds(600))
         identityRepo.revokeAllActiveSessions() shouldBe 1
 
-        identityRepo.isReduced(BusinessReductionTarget.PRINCIPAL, human).shouldBeFalse()
+        val active = identityRepo.findReductionPin(BusinessReductionTarget.PRINCIPAL, human).shouldNotBeNull()
+        active.state shouldBe "ACTIVE"
         identityRepo.updatePrincipalStatus(human, "DISABLED")?.status shouldBe "DISABLED"
-        identityRepo.isReduced(BusinessReductionTarget.PRINCIPAL, human).shouldBeTrue()
+        identityRepo.matchesReductionPin(active).shouldBeFalse()
         identityRepo.updateClientEnabled(clientId, false)?.enabled?.shouldBeFalse()
-        identityRepo.isReduced(BusinessReductionTarget.CLIENT, clientId).shouldBeTrue()
-        identityRepo.isReduced(BusinessReductionTarget.CLIENT, UUID.randomUUID()).shouldBeFalse()
+        val disabled = identityRepo.findReductionPin(BusinessReductionTarget.CLIENT, clientId).shouldNotBeNull()
+        disabled.state shouldBe "DISABLED"
+        identityRepo.matchesReductionPin(disabled).shouldBeTrue()
+        identityRepo.matchesReductionPin(disabled.copy(id = UUID.randomUUID())).shouldBeFalse()
     }
 
     @Test
@@ -457,7 +460,78 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         grantRepo
             .findHighestEndedSourceRevision(holder, "standard", BusinessSeedConstants.ADMIN_ROLE_ID, "business", null)
             .shouldBeNull()
-        identityRepo.isReduced(BusinessReductionTarget.ASSIGNMENT, inTenant).shouldBeTrue()
+        val pin = identityRepo.findReductionPin(BusinessReductionTarget.ASSIGNMENT, inTenant).shouldNotBeNull()
+        pin.state shouldBe "REVOKED"
+        pin.revision shouldBe 2L
+        identityRepo.matchesReductionPin(pin).shouldBeTrue()
+        identityRepo.matchesReductionPin(pin.copy(state = "DISABLED")).shouldBeFalse()
+        identityRepo.matchesReductionPin(pin.copy(revision = pin.revision + 1)).shouldBeFalse()
+        identityRepo.matchesReductionPin(pin.copy(id = UUID.randomUUID())).shouldBeFalse()
+    }
+
+    @Test
+    fun `a reduction reference needs one known target a UUID a state and a positive revision`() {
+        val id = UUID.randomUUID()
+        val pin = BusinessReductionPin(BusinessReductionTarget.ASSIGNMENT, id, "REVOKED", 2L)
+        BusinessReductionPin.parse(pin.resultRef) shouldBe pin
+        val malformed =
+            listOf(
+                null,
+                "assignment:$id:REVOKED",
+                "unknown:$id:REVOKED:2",
+                "assignment:1-2-3-4-5:REVOKED:2",
+                "assignment:$id: :2",
+                "assignment:$id:REVOKED:0",
+                "assignment:$id:REVOKED:two",
+                "assignment:$id:REVOKED:2:3",
+            )
+        malformed.forEach { BusinessReductionPin.parse(it).shouldBeNull() }
+    }
+
+    @Test
+    fun `privilege includes future grants and excludes expired disabled and ordinary grants`() {
+        val active = UUID.randomUUID()
+        val future = UUID.randomUUID()
+        val expired = UUID.randomUUID()
+        val disabled = UUID.randomUUID()
+        val ordinary = UUID.randomUUID()
+        listOf(active, future, expired, disabled, ordinary).forEach { identityRepo.insertPrincipal(it, "human") }
+        assign(active)
+        assign(future, startsIn = Duration.ofDays(1))
+        val expiredGrant = assign(expired, startsIn = Duration.ofDays(-2))
+        migratorJdbc.update(
+            "UPDATE business_auth.assignments SET valid_until = clock_timestamp() - INTERVAL '1 day' WHERE id = ?",
+            expiredGrant,
+        ) shouldBe 1
+        grantRepo.updateAssignmentStatus(assign(disabled), "DISABLED", 2L, "test")
+        assignOrdinaryRole(ordinary)
+
+        listOf(active, future).forEach { grantRepo.isPrivilegedPrincipal(it).shouldBeTrue() }
+        listOf(expired, disabled, ordinary, UUID.randomUUID()).forEach { grantRepo.isPrivilegedPrincipal(it).shouldBeFalse() }
+    }
+
+    private fun assignOrdinaryRole(principal: UUID) {
+        val owner = UUID.randomUUID()
+        val permission = UUID.randomUUID()
+        val role = UUID.randomUUID()
+        val content = """{"v":1}"""
+        val digest = BusinessDigestSupport.sha256Hex(content)
+        definitionRepo.insertPermissionVersion(permission, "ordinary.read", owner, 1, "RELEASED", content, digest, true, false)
+        definitionRepo.insertStandardRoleVersion(role, "ordinary.reader", owner, 1, "RELEASED", content, digest, setOf(permission to 1))
+        definitionRepo.upsertActiveManifestEntry("permission", permission, 1, 2L)
+        definitionRepo.upsertActiveManifestEntry("standard_role", role, 1, 2L)
+        grantRepo.insertAssignment(
+            UUID.randomUUID(),
+            principal,
+            "standard",
+            role,
+            null,
+            "business",
+            null,
+            "test",
+            installationRepo.currentDbTime(),
+            null,
+        )
     }
 
     @Test

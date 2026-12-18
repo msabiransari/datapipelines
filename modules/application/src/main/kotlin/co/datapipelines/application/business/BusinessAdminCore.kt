@@ -30,13 +30,16 @@ internal class BusinessAdminCore(
     private val definitionOps = BusinessAdminDefinitionOps(repos, rolePins)
 
     /** Checks [attempt] under its locks, in the calling transaction. Nothing is written. */
-    fun prepare(attempt: CommandAttempt): Prepared {
+    fun prepare(
+        attempt: CommandAttempt,
+        expectReceipt: Boolean = false,
+    ): Prepared {
         val installation = repos.installation.lockInstallationForUpdate()
         val locked = if (isEnabled(installation)) facts.lock(attempt, installation) else null
         return when {
             !isEnabled(installation) -> refused(BusinessError.IMPAIRED, BUSINESS_DISABLED, installation)
             locked == null -> refused(BusinessError.CONFLICT, LOCK_SET_DRIFT, installation)
-            else -> verified(locked)
+            else -> verified(locked, expectReceipt)
         }
     }
 
@@ -44,8 +47,8 @@ internal class BusinessAdminCore(
     fun inspect(attempt: CommandAttempt): Inspected {
         val installation = repos.installation.findInstallation()
         return when {
-            installation == null -> Inspected.Settled(refused(BusinessError.IMPAIRED, "business_not_installed", null))
-            !isEnabled(installation) -> Inspected.Settled(refused(BusinessError.IMPAIRED, BUSINESS_DISABLED, installation))
+            installation == null -> Inspected.Refused(refused(BusinessError.IMPAIRED, "business_not_installed", null))
+            !isEnabled(installation) -> Inspected.Refused(refused(BusinessError.IMPAIRED, BUSINESS_DISABLED, installation))
             else -> inspectVerified(facts.read(attempt, installation))
         }
     }
@@ -58,6 +61,13 @@ internal class BusinessAdminCore(
         val attempt = ready.facts.attempt
         val change = ready.change
         change.write()
+        val resultRef =
+            if (transitionId == null) {
+                change.resultRef
+            } else {
+                val (target, id) = checkNotNull(change.reductionRow) { "A reduction must name its target row" }
+                checkNotNull(repos.identity.findReductionPin(target, id)) { "The reduced row disappeared" }.resultRef
+            }
         attempt.proof.approvalId?.let { check(repos.installation.consumeApproval(it) == 1) { "A locked approval was not consumable" } }
         val updated =
             repos.installation.advanceRevision(
@@ -77,26 +87,39 @@ internal class BusinessAdminCore(
             requestDigest = attempt.digest,
             state = if (transitionId == null) BusinessReceipts.APPLIED else BusinessReceipts.PENDING,
             transitionId = transitionId,
-            resultRef = change.resultRef,
+            resultRef = resultRef,
             resultRevision = updated.authorizationRevision,
             correlationId = attempt.proof.correlationId,
         )
     }
 
-    private fun verified(locked: CommandFacts): Prepared =
+    private fun verified(
+        locked: CommandFacts,
+        expectReceipt: Boolean,
+    ): Prepared =
         when (val verdict = callers.verify(locked)) {
-            is CallerVerdict.Refused -> Prepared.Refused(verdict.failure, locked.installation.authorizationRevision)
-            is CallerVerdict.Authorized -> earlierAnswer(locked, verdict.conferring) ?: checked(locked, verdict.conferring)
+            is CallerVerdict.Refused -> {
+                Prepared.Refused(verdict.failure, locked.installation.authorizationRevision)
+            }
+
+            is CallerVerdict.Authorized -> {
+                val earlier = earlierAnswer(locked, verdict.conferring)
+                when {
+                    earlier != null -> earlier
+                    expectReceipt -> refused(BusinessError.IMPAIRED, "metadata_unavailable", locked.installation)
+                    else -> checked(locked, verdict.conferring)
+                }
+            }
         }
 
     private fun inspectVerified(read: CommandFacts): Inspected =
         when (val verdict = callers.verify(read)) {
             is CallerVerdict.Refused -> {
-                Inspected.Settled(Prepared.Refused(verdict.failure, read.installation.authorizationRevision))
+                Inspected.Refused(Prepared.Refused(verdict.failure, read.installation.authorizationRevision))
             }
 
             is CallerVerdict.Authorized -> {
-                earlierAnswer(read, verdict.conferring)?.let(Inspected::Settled) ?: Inspected.New(read)
+                if (repos.installation.findCommandReceipt(read.attempt.identityKey) == null) Inspected.New(read) else Inspected.Repeat
             }
         }
 
@@ -174,10 +197,12 @@ internal class BusinessAdminCore(
 
 /** What an unlocked look at a command found. */
 internal sealed interface Inspected {
-    /** The answer is known already: a refusal, or the receipt of an earlier identical command. */
-    data class Settled(
-        val prepared: Prepared,
+    data class Refused(
+        val prepared: Prepared.Refused,
     ) : Inspected
+
+    /** An earlier command used this identity. A locked check decides what the caller may learn. */
+    data object Repeat : Inspected
 
     data class New(
         val facts: CommandFacts,

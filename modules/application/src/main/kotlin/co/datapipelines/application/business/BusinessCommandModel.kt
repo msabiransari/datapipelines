@@ -12,7 +12,9 @@ import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessInstallationRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
+import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessAdminProof
 import co.datapipelines.authorization.BusinessError
 import java.time.Instant
@@ -88,6 +90,7 @@ internal sealed interface OpResult {
         val multiTenantEnabled: Boolean? = null,
         val rotateRestoreEpoch: Boolean = false,
         val serviceState: String? = null,
+        val reductionRow: Pair<BusinessReductionTarget, UUID>? = null,
         val write: () -> Unit = {},
     ) : OpResult
 
@@ -115,3 +118,9 @@ internal sealed interface Prepared {
         val change: OpResult.Ok,
     ) : Prepared
 }
+
+/** An outcome and the audit row it still owes, unless the command's transaction wrote the row. */
+internal data class Answer(
+    val outcome: BusinessAdminOutcome,
+    val audit: AuditEntry?,
+)

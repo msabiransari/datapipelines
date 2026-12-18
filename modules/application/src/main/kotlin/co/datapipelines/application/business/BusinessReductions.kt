@@ -19,16 +19,10 @@ import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
 import java.util.UUID
 
-/** An outcome and the audit row it still owes; null when its transaction wrote the row. */
-internal data class Answer(
-    val outcome: BusinessAdminOutcome,
-    val audit: AuditEntry?,
-)
-
 /**
- * Runs the commands that end one authority (#1292 §A.3). It opens no transaction: what it reads before the transition
- * begins only says who asks and about what, and every rule is decided again under the fence locks, in the transaction of
- * [TransitionService.begin]. Without a transition service such a command is refused as impaired; nothing else applies it.
+ * Runs commands that end one authority (#1292 §A.3). Unlocked reads route new commands to [TransitionService.begin],
+ * which checks authority under the fence locks. Disclosure of an existing receipt uses a separate, locked Business
+ * transaction that ends before calling the transition service.
  */
 internal class BusinessReductions(
     private val repos: BusinessRepositories,
@@ -40,17 +34,8 @@ internal class BusinessReductions(
     fun apply(attempt: CommandAttempt): Answer =
         when (val seen = core.inspect(attempt)) {
             is Inspected.New -> applyNew(seen.facts)
-            is Inspected.Settled -> settled(attempt, seen.prepared)
-        }
-
-    private fun settled(
-        attempt: CommandAttempt,
-        prepared: Prepared,
-    ): Answer =
-        when (prepared) {
-            is Prepared.Refused -> refused(attempt, prepared.failure, prepared.revision)
-            is Prepared.Repeated -> repeated(attempt, prepared)
-            is Prepared.Ready -> error("An unlocked look never prepares a change")
+            is Inspected.Refused -> refused(attempt, seen.prepared.failure, seen.prepared.revision)
+            Inspected.Repeat -> repeat(attempt)
         }
 
     private fun applyNew(facts: CommandFacts): Answer {
@@ -60,7 +45,7 @@ internal class BusinessReductions(
         return when {
             refusal != null -> refused(attempt, refusal, facts.installation.authorizationRevision)
             target == null -> refused(attempt, unknown("reduction_target_not_found"), facts.installation.authorizationRevision)
-            else -> begin(PendingReduction(attempt, target), requireNotNull(transitions), facts)
+            else -> begin(PendingReduction(attempt, target), requireNotNull(transitions))
         }
     }
 
@@ -111,30 +96,35 @@ internal class BusinessReductions(
     private fun begin(
         pending: PendingReduction,
         service: TransitionService,
-        facts: CommandFacts,
     ): Answer {
         val attempt = pending.attempt
-        val began = join.during(pending) { service.begin(commandOf(pending), contextOf(attempt)) }
-        val receipt = repos.installation.findCommandReceipt(attempt.identityKey)
-        val revision = facts.installation.authorizationRevision
+        join.during(pending) { service.begin(commandOf(pending), contextOf(attempt)) }
+        val refusal = pending.refusal
         return when {
             pending.committed -> {
+                val receipt = repos.installation.findCommandReceipt(attempt.identityKey)
                 Answer(BusinessReceipts.answer(requireNotNull(receipt), replayed = false, attempt.proof.correlationId), audit = null)
             }
 
-            began is TransitionOutcome.Rejected -> {
-                val refusal = pending.refusal
-                refused(attempt, refusal?.failure ?: failureOf(began), refusal?.revision ?: revision)
-            }
-
-            // Somebody sent the identical command at the same moment, and theirs was the one recorded.
-            receipt != null -> {
-                replayed(attempt, receipt, revision)
+            refusal != null -> {
+                refused(attempt, refusal.failure, refusal.revision)
             }
 
             else -> {
-                refused(attempt, OpResult.Fail(BusinessError.IMPAIRED, "metadata_unavailable"), revision)
+                // begin may have replayed a command before reaching the Business resolver.
+                lockedAnswer(attempt, lockedCheck(attempt))
             }
+        }
+    }
+
+    private fun lockedCheck(attempt: CommandAttempt): Prepared = transactions.run { core.prepare(attempt, expectReceipt = true) }
+
+    private fun repeat(attempt: CommandAttempt): Answer {
+        val checked = lockedCheck(attempt)
+        return if (checked is Prepared.Repeated && checked.receipt.state == BusinessReceipts.PENDING) {
+            replayPending(attempt, checked)
+        } else {
+            lockedAnswer(attempt, checked)
         }
     }
 
@@ -142,22 +132,43 @@ internal class BusinessReductions(
      * A repeat asks the transition service again only while the receipt is pending. A completed transition settled the
      * receipt itself; a failed one did not, so its receipt is settled here from the answer the service replays.
      */
-    private fun repeated(
+    private fun replayPending(
         attempt: CommandAttempt,
         repeated: Prepared.Repeated,
     ): Answer {
         val receipt = repeated.receipt
-        if (receipt.state != BusinessReceipts.PENDING) return replayed(attempt, receipt, repeated.revision)
         val failure = requestFailure(attempt)
-        if (failure != null) return Answer(rejected(attempt, failure), BusinessAuditTrail.repeated(repeated.revision))
-        val target = receiptTarget(receipt, attempt)
+        if (failure != null) return lockedAnswer(attempt, repeated, failure)
+        val target = receiptTarget(attempt)
         val began = requireNotNull(transitions).begin(commandOf(PendingReduction(attempt, target)), contextOf(attempt))
-        if (began is TransitionOutcome.Rejected) {
-            if (began.reason == TRANSITION_FAILED) settleRejected(receipt, failureOf(began))
-            return Answer(rejected(attempt, failureOf(began)), BusinessAuditTrail.repeated(repeated.revision))
-        }
-        return replayed(attempt, requireNotNull(repos.installation.findCommandReceipt(attempt.identityKey)), repeated.revision)
+        val rejection = began as? TransitionOutcome.Rejected
+        if (rejection?.reason == TRANSITION_FAILED) settleRejected(receipt, failureOf(rejection))
+        val replayFailure = rejection?.takeUnless { it.reason == TRANSITION_FAILED }?.let(::failureOf)
+        return lockedAnswer(attempt, lockedCheck(attempt), replayFailure)
     }
+
+    private fun lockedAnswer(
+        attempt: CommandAttempt,
+        checked: Prepared,
+        transitionFailure: OpResult.Fail? = null,
+    ): Answer =
+        when (checked) {
+            is Prepared.Refused -> {
+                refused(attempt, checked.failure, checked.revision)
+            }
+
+            is Prepared.Repeated -> {
+                if (transitionFailure == null) {
+                    replayed(attempt, checked.receipt, checked.revision)
+                } else {
+                    Answer(rejected(attempt, transitionFailure), BusinessAuditTrail.repeated(checked.revision))
+                }
+            }
+
+            is Prepared.Ready -> {
+                error("A receipt disclosure check cannot prepare a new command")
+            }
+        }
 
     private fun requestFailure(attempt: CommandAttempt): OpResult.Fail? =
         when {
@@ -174,10 +185,7 @@ internal class BusinessReductions(
             }
         }
 
-    private fun receiptTarget(
-        receipt: BusinessCommandReceiptRow,
-        attempt: CommandAttempt,
-    ): ReductionTarget {
+    private fun receiptTarget(attempt: CommandAttempt): ReductionTarget {
         val link = (attempt.command as? BusinessAdminCommand.RevokeIdentityLink)?.let { repos.identity.findIdentityLink(it.linkId) }
         val facts =
             CommandFacts(
@@ -187,7 +195,7 @@ internal class BusinessReductions(
                 principals = emptyMap(),
                 link = link,
             )
-        return requireNotNull(ReductionTarget.of(facts)) { "Receipt ${receipt.id} has no reduction target" }
+        return requireNotNull(ReductionTarget.of(facts)) { "A reduction receipt has no target" }
     }
 
     private fun settleRejected(
