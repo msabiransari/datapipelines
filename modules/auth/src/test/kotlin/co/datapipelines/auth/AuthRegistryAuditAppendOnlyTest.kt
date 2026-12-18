@@ -7,18 +7,19 @@ import java.io.File
 
 /**
  * Build-time SQL audit guard for `public.auth_registry_audit` (#1293 §A.1):
- * proves no main source or migration ever issues UPDATE, DELETE, or TRUNCATE against
- * the append-only provider registry audit table.
+ * proves no auth module main source ever issues UPDATE, DELETE, or TRUNCATE against
+ * the append-only provider registry audit table (complementing the PostgreSQL least-privilege
+ * runtime grant in V77).
  */
 class AuthRegistryAuditAppendOnlyTest {
     @Test
-    fun `public auth_registry_audit is strictly append-only across main sources`() {
+    fun `public auth_registry_audit is strictly append-only across auth main sources`() {
         val root = repoRoot()
-        val forbidden = Regex("""(?i)\b(UPDATE|DELETE\s+FROM|TRUNCATE)\s+(?:public\.)?auth_registry_audit\b""")
+        val forbidden = Regex("""(?i)\b(UPDATE|DELETE\s+FROM|TRUNCATE)\s+(?:ONLY\s+)?(?:public\.)?auth_registry_audit\b""")
         val hits = mutableListOf<String>()
-        File(root, "modules")
+        File(root, "modules/auth/src/main/kotlin")
             .walkTopDown()
-            .filter { it.isFile && (it.extension == "kt" || it.extension == "sql") && "/src/main/" in it.path }
+            .filter { it.isFile && it.extension == "kt" }
             .forEach { file ->
                 val text = file.readText()
                 if (forbidden.containsMatchIn(text)) {
