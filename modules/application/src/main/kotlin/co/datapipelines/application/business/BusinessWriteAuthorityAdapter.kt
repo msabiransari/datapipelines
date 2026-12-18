@@ -110,7 +110,7 @@ internal class BusinessLiveWriteAuthority(
         authority: WriteAuthorityContext,
         request: BusinessGrantResolveRequest,
     ) = LiveAuthorityVerdict.Current(
-        WriteFenceTargets.forAdmission(
+        WriteFenceTargets.forBusinessAdmission(
             namespace = BusinessReductions.BUSINESS_NAMESPACE,
             authority = authority,
             grantId = request.assignmentId.toString(),

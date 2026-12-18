@@ -1,5 +1,7 @@
 package co.datapipelines.application.business
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.authorization.BusinessAdministration
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessDefinitions
@@ -22,6 +24,9 @@ class BusinessMetadataSpec(
      * null leaves every command that ends an authority refused as impaired.
      */
     val transitions: ((BusinessTransitionAdapters) -> TransitionService)? = null,
+    /** Optional admission store supplier for post-settlement fence reactivation (#1325, #1293). */
+    val writeAdmissionStore: (() -> WriteAdmissionStore?)? = null,
+    val writeAdmissionDigests: WriteAdmissionDigests? = null,
 )
 
 /**
@@ -86,7 +91,15 @@ class BusinessMetadataRuntime private constructor(
                     directory = JdbcBusinessDirectory(repos.identity),
                     grants = grants,
                     definitions = JdbcBusinessDefinitions(repos, transactions),
-                    administration = BusinessAdminExecutor(core, reductions, audit, transactions),
+                    administration =
+                        BusinessAdminExecutor(
+                            core = core,
+                            reductions = reductions,
+                            audit = audit,
+                            transactions = transactions,
+                            writeAdmissionStoreProvider = spec.writeAdmissionStore,
+                            writeAdmissionDigests = spec.writeAdmissionDigests,
+                        ),
                     transitionAdapters = adapters,
                 ),
             )

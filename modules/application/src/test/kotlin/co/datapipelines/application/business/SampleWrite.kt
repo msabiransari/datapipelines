@@ -39,7 +39,7 @@ internal data class SampleWrite(
             method = "POST",
             concreteTarget = "/api/business/v1/items",
             deadline = now.plusSeconds(DEADLINE_SECONDS),
-            fenceTargets = WriteFenceTargets.forAdmission("business", authority, grantId = assignmentId.toString()),
+            fenceTargets = WriteFenceTargets.forBusinessAdmission("business", authority, grantId = assignmentId.toString()),
         )
     }
 

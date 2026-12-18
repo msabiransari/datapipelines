@@ -161,6 +161,8 @@ internal class BusinessTestBed private constructor(
             controlledAuthority = controlled,
             assignments = { selectedAssignments[it.operationId] },
             transitions = transitions,
+            writeAdmissionStore = { if (::admissionStore.isInitialized) admissionStore else null },
+            writeAdmissionDigests = digests,
         )
 
     private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
@@ -252,10 +254,13 @@ internal class BusinessTestBed private constructor(
             MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
             val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
             owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+            owner.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
             listOf(
                 "db/migration/V72__write_admission.sql",
                 "db/migration/V73__write_recovery.sql",
+                "db/migration/V77__provider_registry.sql",
                 "db/business-auth/V1__business_metadata.sql",
+                "db/business-auth/V2__business_provider_registry.sql",
             ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
             return BusinessTestBed(scratch)
         }
@@ -265,12 +270,33 @@ internal class BusinessTestBed private constructor(
             TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
                      public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
                      public.write_admission_fences, public.write_admissions, public.write_fences,
+                     public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
+                     public.auth_providers,
+                     business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
+                     business_auth.admission_scopes, business_auth.service_keys,
                      business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
                      business_auth.approvals, business_auth.sessions, business_auth.assignments,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
                      business_auth.memberships, business_auth.identity_links, business_auth.principals,
                      business_auth.datasource_bindings, business_auth.custom_role_permissions,
                      business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, state, system_enabled, display_name,
+                issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri, user_info_uri,
+                user_name_attribute, scopes_json, picture_hosts_json, approved_redirects_json, approved_origins_json,
+                callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (
+                '00000000-0000-4000-8000-00000000a001', 'idp-example', 'oidc', 'ACTIVE', TRUE, 'IdP Example',
+                'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
+                'https://idp.example/jwks', 'https://idp.example/auth', 'https://idp.example/token', 'https://idp.example/userinfo',
+                'sub', '["openid","email","profile"]'::jsonb, '[]'::jsonb,
+                '["https://dp.example/login/oauth2/code/idp-example"]'::jsonb, '["https://idp.example"]'::jsonb,
+                'https://dp.example/login/oauth2/code/idp-example', 'dp-client', 'sealed:seed:v1', 'system-seed'
+            );
+            UPDATE public.auth_registry_state
+               SET initialized = TRUE, initialized_at = NOW(), config_drift_detected = FALSE,
+                   config_drift_summary = NULL, registry_revision = 1
+             WHERE singleton_key = 1;
             DELETE FROM business_auth.active_manifest WHERE kind = 'policy';
             DELETE FROM business_auth.policy_permissions;
             DELETE FROM business_auth.policy_versions;

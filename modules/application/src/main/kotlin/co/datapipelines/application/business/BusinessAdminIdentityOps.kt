@@ -14,6 +14,7 @@ import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessTenantStatus
 import co.datapipelines.authorization.DomainOccupancyEvidence
+import co.datapipelines.authorization.WriteFenceTargets
 import java.util.UUID
 
 /**
@@ -158,10 +159,17 @@ internal class BusinessAdminIdentityOps(
             }
 
             else -> {
+                val reactivating = principal.status == DISABLED && cmd.status == BusinessPrincipalStatus.ACTIVE
                 OpResult.Ok(
                     "principal:${principal.id}:${cmd.status.wire}",
                     subjectPrincipalId = principal.id,
                     reductionRow = if (ending) BusinessReductionTarget.PRINCIPAL to principal.id else null,
+                    reactivateFences =
+                        if (reactivating) {
+                            setOf(WriteFenceTargets.principal(BusinessReductions.BUSINESS_NAMESPACE, principal.id.toString()))
+                        } else {
+                            emptySet()
+                        },
                 ) {
                     identityRepo.updatePrincipalStatus(principal.id, cmd.status.wire)
                     if (ending) identityRepo.endSessionsOfPrincipal(principal.id)
@@ -280,10 +288,17 @@ internal class BusinessAdminIdentityOps(
                 newTenantAccessRefusal(tenant, facts)
             }
         val membershipId = existing?.id ?: cmd.membershipId
+        val reactivating = existing?.status == DISABLED && cmd.status == BusinessMembershipStatus.ACTIVE
         return failure ?: OpResult.Ok(
             "membership:$membershipId:${cmd.status.wire}",
             subjectPrincipalId = cmd.principalId,
             reductionRow = if (ending) BusinessReductionTarget.MEMBERSHIP to membershipId else null,
+            reactivateFences =
+                if (reactivating) {
+                    setOf(WriteFenceTargets.membership(BusinessReductions.BUSINESS_NAMESPACE, cmd.principalId, cmd.tenantId))
+                } else {
+                    emptySet()
+                },
         ) {
             identityRepo.upsertMembership(
                 membershipId,
@@ -315,10 +330,18 @@ internal class BusinessAdminIdentityOps(
 
     private fun setClientEnabled(cmd: BusinessAdminCommand.SetClientEnabled): OpResult {
         val client = identityRepo.findClient(cmd.clientId) ?: return concealed(CLIENT_NOT_FOUND)
+        if (client.state == REVOKED && cmd.enabled) return conflict("revoked_client_is_terminal")
         if (!cmd.enabled && !client.enabled) return conflict(ALREADY_APPLIED)
+        val reactivating = !client.enabled && cmd.enabled
         return OpResult.Ok(
             "client:${client.id}:${if (cmd.enabled) "ENABLED" else "DISABLED"}",
             reductionRow = if (cmd.enabled) null else BusinessReductionTarget.CLIENT to client.id,
+            reactivateFences =
+                if (reactivating) {
+                    setOf(WriteFenceTargets.client(BusinessReductions.BUSINESS_NAMESPACE, client.id.toString()))
+                } else {
+                    emptySet()
+                },
         ) {
             identityRepo.updateClientEnabled(client.id, cmd.enabled)
             if (!cmd.enabled) identityRepo.endSessionsOfClient(client.id)
@@ -331,24 +354,61 @@ internal class BusinessAdminIdentityOps(
     ): OpResult {
         val audience = cmd.audience.trim()
         val existing = identityRepo.findClientAdmission(cmd.clientId, cmd.principalId, audience)
-        val ending = cmd.status == BusinessClientAdmissionStatus.REVOKED
-        val failure =
-            when {
-                identityRepo.findClient(cmd.clientId) == null -> concealed(CLIENT_NOT_FOUND)
-                facts.principals[cmd.principalId] == null -> concealed(PRINCIPAL_NOT_FOUND)
-                ending && existing == null -> concealed("client_admission_not_found")
-                ending && existing?.status == REVOKED -> conflict(ALREADY_APPLIED)
-                else -> null
-            }
+        val ending = cmd.status != BusinessClientAdmissionStatus.ACTIVE
+        val failure = validateClientAdmissionUpsert(cmd, facts, existing, ending)
         val admissionId = existing?.id ?: cmd.admissionId
+        val reactivateFences = clientAdmissionReactivationTargets(cmd, existing, audience)
         return failure ?: OpResult.Ok(
             "client_admission:$admissionId:${cmd.status.wire}",
             subjectPrincipalId = cmd.principalId,
             reductionRow = if (ending) BusinessReductionTarget.CLIENT_ADMISSION to admissionId else null,
+            reactivateFences = reactivateFences,
         ) {
             identityRepo.upsertClientAdmission(admissionId, cmd.clientId, cmd.principalId, audience, cmd.status.wire)
             if (ending) identityRepo.endSessionsOfPrincipalOnClient(cmd.principalId, cmd.clientId)
         }
+    }
+
+    private fun validateClientAdmissionUpsert(
+        cmd: BusinessAdminCommand.UpsertClientAdmission,
+        facts: CommandFacts,
+        existing: co.datapipelines.auth.business.BusinessClientAdmissionRow?,
+        ending: Boolean,
+    ): OpResult? =
+        when {
+            identityRepo.findClient(cmd.clientId) == null -> {
+                concealed(CLIENT_NOT_FOUND)
+            }
+
+            facts.principals[cmd.principalId] == null -> {
+                concealed(PRINCIPAL_NOT_FOUND)
+            }
+
+            existing?.status == REVOKED && cmd.status != BusinessClientAdmissionStatus.REVOKED -> {
+                conflict("revoked_client_admission_is_terminal")
+            }
+
+            ending && existing == null -> {
+                concealed("client_admission_not_found")
+            }
+
+            ending && existing?.status == cmd.status.wire -> {
+                conflict(ALREADY_APPLIED)
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun clientAdmissionReactivationTargets(
+        cmd: BusinessAdminCommand.UpsertClientAdmission,
+        existing: co.datapipelines.auth.business.BusinessClientAdmissionRow?,
+        audience: String,
+    ) = if (existing?.status == DISABLED && cmd.status == BusinessClientAdmissionStatus.ACTIVE) {
+        setOf(WriteFenceTargets.clientAdmission(BusinessReductions.BUSINESS_NAMESPACE, cmd.clientId, cmd.principalId, audience))
+    } else {
+        emptySet()
     }
 
     private fun bindServiceClient(
@@ -463,6 +523,7 @@ internal class BusinessAdminIdentityOps(
         private const val CLIENT_NOT_FOUND = "client_not_found"
         private const val SESSION_INELIGIBLE = "session_principal_ineligible"
         private const val ACTIVE = "ACTIVE"
+        private const val DISABLED = "DISABLED"
         private const val REVOKED = "REVOKED"
     }
 }

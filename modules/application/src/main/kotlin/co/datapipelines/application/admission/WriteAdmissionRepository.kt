@@ -161,6 +161,47 @@ class WriteAdmissionRepository(
         )
 
     /**
+     * Post-settlement fence reactivation (#1325, #1293 §A.3): reopens a closed authority fence ONLY
+     * after its closing transition reached `completed` AND zero unsettled `admitted` writes remain on
+     * the fence. Advances `epoch = epoch + 1` so every prior admission's epoch stays strictly stale
+     * (`f.epoch <> l.epoch`) and old admissions, sessions, or terminal rows can never reopen.
+     */
+    fun reactivateSettledFenceAtEpoch(
+        fenceKey: Digest32,
+        expectedEpoch: Long,
+        closedTransitionId: UUID,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE write_fences
+               SET epoch = epoch + 1,
+                   closed = FALSE,
+                   transition_id = NULL
+             WHERE fence_key = :fenceKey
+               AND epoch = :expectedEpoch
+               AND closed = TRUE
+               AND transition_id = :closedTransitionId
+               AND EXISTS (
+                   SELECT 1
+                     FROM write_transitions t
+                    WHERE t.transition_id = :closedTransitionId
+                      AND t.state = 'completed'
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM write_admission_fences l
+                     JOIN write_admissions a ON a.decision_id = l.decision_id
+                    WHERE l.fence_key = :fenceKey
+                      AND a.state = 'admitted'
+               )
+            """.trimIndent(),
+            MapSqlParameterSource()
+                .addValue("fenceKey", fenceKey.bytes(), Types.BINARY)
+                .addValue("expectedEpoch", expectedEpoch)
+                .addValue("closedTransitionId", closedTransitionId),
+        )
+
+    /**
      * Inserts a new `admitted` row using DB time for `admitted_at`. Returns the database-stamped
      * `admitted_at` when elected, or `null` when `command_id` already exists.
      */

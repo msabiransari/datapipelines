@@ -105,7 +105,7 @@ internal object BusinessAdminPolicy {
 
             is BusinessAdminCommand.UpsertMembership -> command.status != BusinessMembershipStatus.ACTIVE
 
-            is BusinessAdminCommand.UpsertClientAdmission -> command.status == BusinessClientAdmissionStatus.REVOKED
+            is BusinessAdminCommand.UpsertClientAdmission -> command.status != BusinessClientAdmissionStatus.ACTIVE
 
             is BusinessAdminCommand.SetClientEnabled -> !command.enabled
 

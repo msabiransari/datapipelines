@@ -100,20 +100,21 @@ object EndpointPath {
     const val API_ROOT = "/api"
 
     /**
-     * R-EP5 — the reserved categories: the product's API namespace (`v[0-9]+`) and the literal
-     * `api`. A category that matches is a publish-time refusal and a serve-time drop, never a
-     * route.
+     * R-EP5 — the reserved categories: the product's API namespace (`v[0-9]+`), the literal `api`,
+     * and the auth-administration prefixes `system` and `business` (#1293). A category that matches
+     * is a publish-time refusal and a serve-time drop, never a route.
      */
-    val RESERVED_CATEGORY = Regex("^v[0-9]+$|^api$")
+    val RESERVED_CATEGORY = Regex("^v[0-9]+$|^api$|^system$|^business$")
 
     /**
      * [RESERVED_CATEGORY] as a Spring path-variable constraint for the catch-all mapping, so the
      * routing TABLE states the reservation and a reserved category does not match the published
-     * subtree at all — `/api/v1/…` falls through to the product's own routes or its own 404.
+     * subtree at all — `/api/v1/…`, `/api/system/…`, `/api/business/…` fall through to the product's
+     * own routes or its own 404.
      * Anchored inside the lookaheads because a segment regex must fail on `v1a` nowhere but at
      * the look: `v1a` is a legal category, `v1` is not.
      */
-    const val CATEGORY_URL_PATTERN = "(?!v[0-9]+${'$'}|api${'$'})[a-z0-9][a-z0-9_.-]*"
+    const val CATEGORY_URL_PATTERN = "(?!v[0-9]+${'$'}|api${'$'}|system${'$'}|business${'$'})[a-z0-9][a-z0-9_.-]*"
 
     /** Why a pattern is not a legal path (the message the 400 carries). */
     sealed interface Rejection {

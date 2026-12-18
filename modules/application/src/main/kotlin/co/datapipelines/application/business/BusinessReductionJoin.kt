@@ -10,36 +10,78 @@ import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.UUID
 
-/** The one authority a reduction ends, as the transition service closes it. */
+/** The one authority a reduction ends, as the transition service closes it (#1292, #1293, #1325). */
 internal data class ReductionTarget(
     val action: TransitionAction,
-    val kind: AuthorityKind,
-    val id: UUID,
+    val closure: ClosureScope.Authority,
+    val sourceId: String,
 ) {
-    fun matches(authority: ClosureScope.Authority): Boolean = authority.kind == kind && authority.ids == listOf(id.toString())
+    val kind: AuthorityKind get() = closure.kind
+
+    fun matches(authority: ClosureScope.Authority): Boolean = authority == closure
 
     companion object {
+        private const val NS = BusinessReductions.BUSINESS_NAMESPACE
+
         /** Null when the command's own row, which names the target, does not exist. */
         fun of(facts: CommandFacts): ReductionTarget? =
             when (val command = facts.attempt.command) {
-                is BusinessAdminCommand.RevokeAssignment -> grant(command.assignmentId)
-                is BusinessAdminCommand.DisableAssignment -> grant(command.assignmentId)
-                is BusinessAdminCommand.SetPrincipalStatus -> principal(command.principalId)
-                is BusinessAdminCommand.RevokeIdentityLink -> facts.link?.let { principal(it.principalId) }
-                is BusinessAdminCommand.UpsertMembership -> principal(command.principalId)
-                is BusinessAdminCommand.UpsertClientAdmission -> principal(command.principalId)
-                is BusinessAdminCommand.SetClientEnabled -> invalidation(AuthorityKind.CLIENT, command.clientId)
-                else -> null
+                is BusinessAdminCommand.RevokeAssignment -> {
+                    grant(command.assignmentId)
+                }
+
+                is BusinessAdminCommand.DisableAssignment -> {
+                    grant(command.assignmentId)
+                }
+
+                is BusinessAdminCommand.SetPrincipalStatus -> {
+                    principal(command.principalId)
+                }
+
+                is BusinessAdminCommand.RevokeIdentityLink -> {
+                    facts.link?.let { principal(it.principalId) }
+                }
+
+                is BusinessAdminCommand.UpsertMembership -> {
+                    ReductionTarget(
+                        action = TransitionAction.AUTHORITY_INVALIDATION,
+                        closure = ClosureScope.Authority.membership(NS, command.principalId, command.tenantId),
+                        sourceId = command.principalId.toString(),
+                    )
+                }
+
+                is BusinessAdminCommand.UpsertClientAdmission -> {
+                    ReductionTarget(
+                        action = TransitionAction.AUTHORITY_INVALIDATION,
+                        closure =
+                            ClosureScope.Authority.clientAdmission(
+                                NS,
+                                command.clientId,
+                                command.principalId,
+                                command.audience.trim(),
+                            ),
+                        sourceId = command.principalId.toString(),
+                    )
+                }
+
+                is BusinessAdminCommand.SetClientEnabled -> {
+                    invalidation(AuthorityKind.CLIENT, command.clientId)
+                }
+
+                else -> {
+                    null
+                }
             }
 
-        private fun grant(id: UUID) = ReductionTarget(TransitionAction.GRANT_REMOVAL, AuthorityKind.GRANT, id)
+        private fun grant(id: UUID) =
+            ReductionTarget(TransitionAction.GRANT_REMOVAL, ClosureScope.Authority(NS, AuthorityKind.GRANT, id.toString()), id.toString())
 
         private fun principal(id: UUID) = invalidation(AuthorityKind.PRINCIPAL, id)
 
         private fun invalidation(
             kind: AuthorityKind,
             id: UUID,
-        ) = ReductionTarget(TransitionAction.AUTHORITY_INVALIDATION, kind, id)
+        ) = ReductionTarget(TransitionAction.AUTHORITY_INVALIDATION, ClosureScope.Authority(NS, kind, id.toString()), id.toString())
     }
 }
 

@@ -52,6 +52,21 @@ sealed interface TerminalRecordOutcome {
     ) : TerminalRecordOutcome
 }
 
+/** Result of reactivating previously closed authority fences after settlement (#1325, #1293 §A.3). */
+sealed interface FenceReactivationOutcome {
+    data class Reactivated(
+        val epochs: Map<Digest32, Long>,
+    ) : FenceReactivationOutcome
+
+    data class PendingSettlement(
+        val reason: String,
+    ) : FenceReactivationOutcome
+
+    data class Unavailable(
+        val reason: String,
+    ) : FenceReactivationOutcome
+}
+
 /**
  * Transactional metadata write-admission and fence-closure store (#1285 §A.2).
  *
@@ -118,6 +133,76 @@ open class WriteAdmissionStore(
         takeoverFailedFences: Map<Digest32, Pair<Long, UUID>> = emptyMap(),
         onClosed: (WriteCloseOutcome.Closed) -> Unit,
     ): WriteCloseOutcome = closeUnderTransaction(transitionId, CloseTargets(expectedEpochs, takeoverFailedFences), timeout, onClosed)
+
+    /**
+     * Reactivates closed authority fences ONLY after their closing transition settled (`completed`)
+     * with zero unsettled admissions, advancing each closed fence to a fresh epoch (`epoch + 1`) so
+     * new writes admit while older admissions remain closed (#1325, #1293 §A.3).
+     */
+    @Transactional("metadataTransactionManager", isolation = Isolation.READ_COMMITTED)
+    open fun reactivateSettledFences(
+        fenceKeys: Collection<Digest32>,
+        timeout: Duration = MAX_LOCK_TIMEOUT,
+    ): FenceReactivationOutcome {
+        val sortedKeys = fenceKeys.distinct().sorted()
+        if (sortedKeys.isEmpty()) return FenceReactivationOutcome.Reactivated(emptyMap())
+        val budget = OperationBudget.ofDuration(clock, timeout)
+        return runMetadataOperation(budget, { FenceReactivationOutcome.Unavailable(it) }) {
+            applyBudget(budget)
+            reactivateSettledFencesInCurrentTransaction(sortedKeys)
+        }
+    }
+
+    /**
+     * Locks existing authority fences `FOR UPDATE` in unsigned byte order inside the caller's metadata
+     * transaction, establishing the global lock order (`write_fences` before registry/Business rows).
+     */
+    open fun lockFencesForUpdateInCurrentTransaction(fenceKeys: Collection<Digest32>) {
+        val sortedKeys = fenceKeys.distinct().sorted()
+        if (sortedKeys.isNotEmpty()) {
+            repository.lockFencesForUpdate(sortedKeys)
+        }
+    }
+
+    /**
+     * In-transaction variant of [reactivateSettledFences] so restoring a disabled authority row and
+     * reopening its settled fence commit atomically inside the caller's metadata transaction.
+     */
+    open fun reactivateSettledFencesInCurrentTransaction(fenceKeys: Collection<Digest32>): FenceReactivationOutcome {
+        val sortedKeys = fenceKeys.distinct().sorted()
+        if (sortedKeys.isEmpty()) return FenceReactivationOutcome.Reactivated(emptyMap())
+        val locked = repository.lockFencesForUpdate(sortedKeys).associateBy { it.fenceKey }
+        val resultingEpochs = linkedMapOf<Digest32, Long>()
+        for (key in sortedKeys) {
+            val fence = locked[key]
+            val closedTransitionId = fence?.transitionId
+            when {
+                fence == null -> {
+                    repository.insertFence(key)
+                    resultingEpochs[key] = 1L
+                }
+
+                !fence.closed -> {
+                    resultingEpochs[key] = fence.epoch
+                }
+
+                closedTransitionId == null -> {
+                    markRollbackOnly()
+                    return FenceReactivationOutcome.PendingSettlement("fence_transition_missing")
+                }
+
+                else -> {
+                    val updated = repository.reactivateSettledFenceAtEpoch(key, fence.epoch, closedTransitionId)
+                    if (updated != 1) {
+                        markRollbackOnly()
+                        return FenceReactivationOutcome.PendingSettlement("fence_settlement_pending")
+                    }
+                    resultingEpochs[key] = fence.epoch + 1L
+                }
+            }
+        }
+        return FenceReactivationOutcome.Reactivated(resultingEpochs)
+    }
 
     /**
      * Settles an `admitted` row using only a proven matching durable terminal writer outcome.

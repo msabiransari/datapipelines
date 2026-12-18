@@ -17,6 +17,7 @@ import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessAdminProof
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.FenceTarget
 import java.time.Instant
 import java.util.UUID
 
@@ -91,6 +92,7 @@ internal sealed interface OpResult {
         val rotateRestoreEpoch: Boolean = false,
         val serviceState: String? = null,
         val reductionRow: Pair<BusinessReductionTarget, UUID>? = null,
+        val reactivateFences: Set<FenceTarget> = emptySet(),
         val write: () -> Unit = {},
     ) : OpResult
 

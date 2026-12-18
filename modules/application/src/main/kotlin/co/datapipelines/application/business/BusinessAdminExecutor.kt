@@ -1,10 +1,18 @@
 package co.datapipelines.application.business
 
+import co.datapipelines.application.admission.FenceReactivationOutcome
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessAdminProof
 import co.datapipelines.authorization.BusinessAdministration
+import co.datapipelines.authorization.BusinessClientAdmissionStatus
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessMembershipStatus
+import co.datapipelines.authorization.BusinessPrincipalStatus
+import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.WriteFenceTargets
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
 import org.springframework.dao.DataIntegrityViolationException
@@ -22,6 +30,8 @@ internal class BusinessAdminExecutor(
     private val reductions: BusinessReductions,
     private val audit: BusinessAuditTrail,
     private val transactions: BusinessTransactions,
+    private val writeAdmissionStoreProvider: (() -> WriteAdmissionStore?)? = null,
+    private val writeAdmissionDigests: WriteAdmissionDigests? = null,
 ) : BusinessAdministration {
     override fun apply(
         command: BusinessAdminCommand,
@@ -56,10 +66,17 @@ internal class BusinessAdminExecutor(
     private fun applyDirect(
         attempt: CommandAttempt,
         status: TransactionStatus,
-    ): Answer =
-        when (val prepared = core.prepare(attempt)) {
+    ): Answer {
+        lockPotentialReactivationFences(attempt.command)
+        return when (val prepared = core.prepare(attempt)) {
             is Prepared.Ready -> {
-                applied(prepared)
+                val reactivationFailure = reactivateSettledFences(prepared.change.reactivateFences)
+                if (reactivationFailure != null) {
+                    status.setRollbackOnly()
+                    refused(attempt, reactivationFailure, prepared.facts.installation.authorizationRevision)
+                } else {
+                    applied(prepared)
+                }
             }
 
             is Prepared.Refused -> {
@@ -75,6 +92,68 @@ internal class BusinessAdminExecutor(
                 )
             }
         }
+    }
+
+    private fun lockPotentialReactivationFences(command: BusinessAdminCommand) {
+        val store = writeAdmissionStoreProvider?.invoke() ?: return
+        val digests = writeAdmissionDigests ?: return
+        val targets = potentialReactivationTargets(command)
+        if (targets.isNotEmpty()) {
+            store.lockFencesForUpdateInCurrentTransaction(targets.map(digests::fenceKey))
+        }
+    }
+
+    private fun potentialReactivationTargets(command: BusinessAdminCommand): Set<FenceTarget> {
+        val ns = BusinessReductions.BUSINESS_NAMESPACE
+        return when (command) {
+            is BusinessAdminCommand.SetPrincipalStatus -> {
+                if (command.status ==
+                    BusinessPrincipalStatus.ACTIVE
+                ) {
+                    setOf(WriteFenceTargets.principal(ns, command.principalId.toString()))
+                } else {
+                    emptySet()
+                }
+            }
+
+            is BusinessAdminCommand.SetClientEnabled -> {
+                if (command.enabled) setOf(WriteFenceTargets.client(ns, command.clientId.toString())) else emptySet()
+            }
+
+            is BusinessAdminCommand.UpsertMembership -> {
+                if (command.status ==
+                    BusinessMembershipStatus.ACTIVE
+                ) {
+                    setOf(WriteFenceTargets.membership(ns, command.principalId, command.tenantId))
+                } else {
+                    emptySet()
+                }
+            }
+
+            is BusinessAdminCommand.UpsertClientAdmission -> {
+                if (command.status == BusinessClientAdmissionStatus.ACTIVE) {
+                    setOf(WriteFenceTargets.clientAdmission(ns, command.clientId, command.principalId, command.audience.trim()))
+                } else {
+                    emptySet()
+                }
+            }
+
+            else -> {
+                emptySet()
+            }
+        }
+    }
+
+    private fun reactivateSettledFences(targets: Set<FenceTarget>): OpResult.Fail? {
+        if (targets.isEmpty()) return null
+        val store = writeAdmissionStoreProvider?.invoke() ?: return null
+        val digests = writeAdmissionDigests ?: return null
+        return when (val outcome = store.reactivateSettledFencesInCurrentTransaction(targets.map(digests::fenceKey))) {
+            is FenceReactivationOutcome.Reactivated -> null
+            is FenceReactivationOutcome.PendingSettlement -> OpResult.Fail(BusinessError.CONFLICT, "settlement_pending")
+            is FenceReactivationOutcome.Unavailable -> OpResult.Fail(BusinessError.IMPAIRED, outcome.reason)
+        }
+    }
 
     private fun applied(ready: Prepared.Ready): Answer {
         val attempt = ready.facts.attempt

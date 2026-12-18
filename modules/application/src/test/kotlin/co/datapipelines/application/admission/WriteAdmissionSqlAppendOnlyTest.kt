@@ -42,10 +42,14 @@ class WriteAdmissionSqlAppendOnlyTest {
         withClue("Expected nonzero guarded UPDATE sites for write_fences") { audit.guardedFenceUpdates shouldBeGreaterThan 0 }
         withClue("Expected the one guarded reopen of a continuing fence (#1286)") { audit.guardedFenceReopens shouldBe 1 }
         withClue("Expected the one guarded takeover of a failed transition's fence (#1286)") { audit.guardedFenceTakeovers shouldBe 1 }
+        withClue("Expected the one guarded post-settlement fence reactivation (#1293, #1325)") {
+            audit.guardedFenceReactivations shouldBe 1
+        }
         withClue("Expected nonzero guarded UPDATE sites for write_admissions") { audit.guardedAdmissionUpdates shouldBeGreaterThan 0 }
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `positive controls reject planted delete, unguarded update, and terminal row overwrite`() {
         val plantedDelete =
             auditSources(mapOf("Planted.kt" to """val sql = "DELETE FROM write_admissions WHERE decision_id = :id""""))
@@ -92,6 +96,18 @@ class WriteAdmissionSqlAppendOnlyTest {
             auditTakeover(closed = "FALSE"),
         ).forEach { it.violations.shouldNotBeEmpty() }
 
+        // #1293 / #1325: post-settlement reactivation requires completed transition, zero unsettled admissions, and epoch advance.
+        auditReactivation().let {
+            it.violations.shouldBeEmpty()
+            it.guardedFenceReactivations shouldBe 1
+        }
+        listOf(
+            auditReactivation(completed = ""),
+            auditReactivation(unsettled = ""),
+            auditReactivation(epochSet = "epoch = 1"),
+            auditReactivation(holder = ""),
+        ).forEach { it.violations.shouldNotBeEmpty() }
+
         val terminalOverwrite =
             auditSources(
                 mapOf(
@@ -130,6 +146,24 @@ class WriteAdmissionSqlAppendOnlyTest {
             ),
         )
 
+    /** Audits a planted post-settlement reactivation with one guard replaced (#1293, #1325). */
+    private fun auditReactivation(
+        epochSet: String = "epoch = epoch + 1",
+        holder: String = "AND transition_id = :closedTransitionId",
+        completed: String =
+            "AND EXISTS (SELECT 1 FROM write_transitions t WHERE t.transition_id = :closedTransitionId AND t.state = 'completed')",
+        unsettled: String =
+            "AND NOT EXISTS (SELECT 1 FROM write_admission_fences l JOIN write_admissions a ON a.decision_id = l.decision_id " +
+                "WHERE l.fence_key = :fenceKey AND a.state = 'admitted')",
+    ): AuditResult =
+        auditSources(
+            mapOf(
+                "Planted.kt" to
+                    "val sql = \"UPDATE write_fences SET $epochSet, closed = FALSE, transition_id = NULL " +
+                    "WHERE fence_key = :fenceKey AND epoch = :expectedEpoch AND closed = TRUE $holder $completed $unsettled\"",
+            ),
+        )
+
     private data class AuditResult(
         val violations: List<String>,
         val fenceInserts: Int,
@@ -138,6 +172,7 @@ class WriteAdmissionSqlAppendOnlyTest {
         val guardedFenceUpdates: Int,
         val guardedFenceReopens: Int,
         val guardedFenceTakeovers: Int,
+        val guardedFenceReactivations: Int,
         val guardedAdmissionUpdates: Int,
     )
 
@@ -149,6 +184,7 @@ class WriteAdmissionSqlAppendOnlyTest {
         var guardedFenceUpdates = 0
         var guardedFenceReopens = 0
         var guardedFenceTakeovers = 0
+        var guardedFenceReactivations = 0
         var guardedAdmissionUpdates = 0
 
         for ((file, raw) in sources) {
@@ -163,6 +199,7 @@ class WriteAdmissionSqlAppendOnlyTest {
                     isGuardedFenceUpdate(match.value) -> guardedFenceUpdates++
                     isGuardedFenceReopen(match.value) -> guardedFenceReopens++
                     isGuardedFenceTakeover(match.value) -> guardedFenceTakeovers++
+                    isGuardedFenceReactivation(match.value) -> guardedFenceReactivations++
                     else -> violations += "$file: unguarded write_fences update '${match.value.take(SNIPPET_LIMIT)}'"
                 }
             }
@@ -182,6 +219,7 @@ class WriteAdmissionSqlAppendOnlyTest {
             guardedFenceUpdates = guardedFenceUpdates,
             guardedFenceReopens = guardedFenceReopens,
             guardedFenceTakeovers = guardedFenceTakeovers,
+            guardedFenceReactivations = guardedFenceReactivations,
             guardedAdmissionUpdates = guardedAdmissionUpdates,
         )
     }
@@ -228,6 +266,27 @@ class WriteAdmissionSqlAppendOnlyTest {
             whereClause.contains("AND transition_id = :failedTransitionId") &&
             whereClause.contains("t.transition_id = :failedTransitionId") &&
             whereClause.contains("t.state = 'failed'")
+    }
+
+    /**
+     * #1293 / #1325: post-settlement fence reactivation advances epoch, opens the fence, and requires both a
+     * completed closing transition and zero unsettled admissions on that fence.
+     */
+    private fun isGuardedFenceReactivation(stmt: String): Boolean {
+        val setClause = stmt.substringAfter("SET ", "").substringBefore(" WHERE ", "")
+        val whereClause = stmt.substringAfter(" WHERE ", "")
+        return assignedColumns(setClause) == ALLOWED_FENCE_SET &&
+            setClause.contains("epoch = epoch + 1") &&
+            setClause.contains("closed = FALSE", ignoreCase = true) &&
+            setClause.contains("transition_id = NULL", ignoreCase = true) &&
+            whereClause.contains("fence_key =") &&
+            whereClause.contains("AND epoch =") &&
+            whereClause.contains("closed = TRUE", ignoreCase = true) &&
+            whereClause.contains("AND transition_id = :closedTransitionId") &&
+            whereClause.contains("t.transition_id = :closedTransitionId") &&
+            whereClause.contains("t.state = 'completed'") &&
+            whereClause.contains("NOT EXISTS", ignoreCase = true) &&
+            whereClause.contains("a.state = 'admitted'")
     }
 
     private fun isGuardedAdmissionUpdate(stmt: String): Boolean {
