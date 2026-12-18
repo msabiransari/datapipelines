@@ -197,7 +197,6 @@ internal class ProviderPinFixture(
         pinRevision: String?,
         subject: String = UUID.randomUUID().toString(),
         displayName: String = "Pin Member",
-        response: MockHttpServletResponse = MockHttpServletResponse(),
     ): MockHttpServletResponse {
         val request = MockHttpServletRequest("GET", "/login/oauth2/code/$registrationId")
         pinId?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, it) }
@@ -206,6 +205,7 @@ internal class ProviderPinFixture(
         val idToken = OidcIdToken("id-token", Instant.now(), Instant.now().plusSeconds(HOUR_SECONDS), claims)
         val authorities = listOf(SimpleGrantedAuthority("ROLE_USER"))
         val token = OAuth2AuthenticationToken(DefaultOidcUser(authorities, idToken), authorities, registrationId)
+        val response = MockHttpServletResponse()
         handler.onAuthenticationSuccess(request, response, token)
         return response
     }

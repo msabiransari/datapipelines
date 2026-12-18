@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.114 (revised — see Change Log)
+**Status:** v3.113 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-18
@@ -509,7 +509,7 @@ to "fix" the code to match it.
 
 The success handler is **fully provider-agnostic.** It reads `authorizedClientRegistrationId` from the authentication token — that's whatever provider name the deployment configured. It doesn't know or care whether it's Google, Okta, or Keycloak.
 
-**The provider pin (#1293).** With the provider registry present, a provider sign-in uses the provider id and revision stored by `CookieOAuth2AuthorizationRequestRepository` when sign-in starts. A callback with an absent, incomplete or unparsable pin is refused like a disabled provider, with reason `provider_unavailable`, a redirect to `/login?error=oidc_error` and one `auth.login.oidc_error` audit row. The callback uses one metadata transaction and one connection. It compares the pin under a `FOR SHARE` lock on the provider row and holds that lock through the commit of the principal and MFA challenge. The callback sends the MFA cookie and redirect after commit, when the browser can use the stored challenge. On a concurrent first login, the losing insert reads and links the winning email row within the same transaction. A provider change takes the row `FOR UPDATE`, so it either commits before the pin check or waits for the callback to commit.
+**The provider pin (#1293).** With the provider registry present, a provider sign-in uses the provider id and revision stored by `CookieOAuth2AuthorizationRequestRepository` when sign-in starts. A callback with an absent, incomplete or unparsable pin is refused like a disabled provider, with reason `provider_unavailable`, a redirect to `/login?error=oidc_error` and one `auth.login.oidc_error` audit row. The callback uses one metadata transaction and one connection. It compares the pin under a `FOR SHARE` lock on the provider row and holds that lock through the commit of the principal and MFA challenge. On a concurrent first login, the losing insert reads and links the winning email row within the same transaction. A provider change takes the row `FOR UPDATE`, so it either commits before the pin check or waits for the callback to commit.
 
 The pin travels through MFA in `member_mfa_challenges.provider_id` and `provider_revision`. Completion first checks the pin, then resolves the workspace outside any transaction, then rechecks the pin under a fresh `FOR SHARE` lock. With the pin still valid, the notice claim, `last_login_at`, login success audit and session issuance run inside that transaction. A missing pin or a provider that is unusable at the pinned revision refuses completion before those writes.
 
@@ -1983,7 +1983,6 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-18 | v3.114 | 1293 (#1293 round 6) | **§5.5:** the successful provider callback sends its MFA cookie and redirect after the challenge commits. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |
 | 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
 | 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |

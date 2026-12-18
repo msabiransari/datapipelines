@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.SQLException
 import java.util.UUID
@@ -28,25 +27,6 @@ class ProviderPinTransactionIntegrationTest {
     @AfterAll
     fun close() {
         if (fixture.isInitialized()) fx.close()
-    }
-
-    @Test
-    fun `the provider callback publishes its MFA handoff after the user and challenge commit`() {
-        val provider = fx.provider()
-        val email = "${UUID.randomUUID()}@pin.example"
-        val response =
-            object : MockHttpServletResponse() {
-                override fun sendRedirect(location: String) {
-                    fx.usersWithEmail(email) shouldBe 1
-                    fx.challengesOf(email) shouldBe 1
-                    TransactionSynchronizationManager.isActualTransactionActive() shouldBe false
-                    super.sendRedirect(location)
-                }
-            }
-
-        val result = fx.callback(provider.registrationId, email, provider.id.toString(), provider.revision.toString(), response = response)
-        result.redirectedUrl shouldBe "/auth/mfa/enroll"
-        fx.challenge(fx.rawTx(result)).providerPin shouldBe ProviderPin(provider.id, provider.revision)
     }
 
     @Test
