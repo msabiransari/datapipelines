@@ -8,12 +8,14 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
+import co.datapipelines.pipeline.RequestLimits.MAX_NESTING_DEPTH
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
+import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -94,8 +96,9 @@ class BusinessRegistryInventoryE2eTest {
             val port = requireNotNull(ctx.environment.getProperty("local.server.port")).toInt()
             assertFullBusinessInventory(ctx)
             assertBusinessAndSystemBoundaryWalk(port, fixture)
-            // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
             val sysJwt = E2eSession.jwt(SharedApp.jwtSecret, fixture.systemAdminId.toString(), "sysadmin@biz-inv.test", workspace = null)
+            assertRegistryRequestDepth(port, fixture, sysJwt)
+            // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
             given()
                 .port(port)
                 .redirects()
@@ -109,6 +112,56 @@ class BusinessRegistryInventoryE2eTest {
             ctx.close()
         }
     }
+
+    private fun assertRegistryRequestDepth(
+        port: Int,
+        fixture: BoundaryFixture,
+        systemJwt: String,
+    ) {
+        assertRegistryRequestDepth("/api/business/v1/admin/auth/clients", "application.invalid_input") {
+            registryMutation(port)
+                .header("Authorization", "Bearer admin")
+                .header(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER, fixture.pageContextHex)
+        }
+        assertRegistryRequestDepth("/api/system/v1/admin/auth/providers", "auth.provider.invalid_input") {
+            registryMutation(port).cookie(E2eSession.COOKIE, systemJwt)
+        }
+    }
+
+    private fun registryMutation(port: Int): RequestSpecification =
+        given()
+            .port(port)
+            .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+            .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+            .header("Origin", "http://localhost:$port")
+            .contentType(ContentType.JSON)
+            .accept(ContentType.JSON)
+
+    private fun assertRegistryRequestDepth(
+        path: String,
+        code: String,
+        request: () -> RequestSpecification,
+    ) {
+        val over = request().body(registryBodyAtDepth(MAX_NESTING_DEPTH + 1)).post(path)
+        withClue("$path over the depth limit: ${over.asString()}") {
+            over.statusCode() shouldBe 400
+            over.header("Cache-Control") shouldContain "no-store"
+            over.jsonPath().getString("error.code") shouldBe code
+            over.jsonPath().getString("error.details.reason") shouldBe "malformed_json"
+            over.jsonPath().getString("error.message") shouldContain "nesting depth"
+        }
+
+        val at = request().body(registryBodyAtDepth(MAX_NESTING_DEPTH)).post(path)
+        withClue("$path at the depth limit: ${at.asString()}") {
+            at.statusCode() shouldBe 400
+            at.header("Cache-Control") shouldContain "no-store"
+            at.jsonPath().getString("error.code") shouldBe code
+            at.jsonPath().getString("error.details.reason") shouldBe "invalid_json"
+            at.jsonPath().getString("error.message") shouldNotContain "nesting depth"
+        }
+    }
+
+    private fun registryBodyAtDepth(depth: Int): String = """{"pad":""" + "[".repeat(depth - 1) + "0" + "]".repeat(depth - 1) + "}"
 
     private fun assertFullBusinessInventory(ctx: org.springframework.context.ApplicationContext) {
         val doc = RoleMatrixDocE2e.read()
