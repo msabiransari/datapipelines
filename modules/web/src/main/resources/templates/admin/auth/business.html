@@ -16,7 +16,7 @@
     <section class="ds-card u-mb-md" th:if="${canConfigureProviders == true}" data-testid="business-provider-bindings-section">
       <h2 class="ds-title">Provider bindings</h2>
       <p class="u-secondary">Bind approved OIDC providers to Business public clients and eligible audiences.</p>
-      <form class="u-mt-sm" data-business-form="business-provider-binding-create" data-business-api="/api/business/v1/admin/auth/provider-bindings" data-testid="business-provider-binding-form">
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-provider-binding-create" data-business-api="/api/business/v1/admin/auth/provider-bindings" data-testid="business-provider-binding-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="provider_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
           <input type="text" name="client_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
@@ -30,7 +30,7 @@
     <section class="ds-card u-mb-md" th:if="${canManageClients == true}" data-testid="business-clients-section">
       <h2 class="ds-title">OAuth clients</h2>
       <p class="u-secondary">Register and manage browser, native, and confidential clients with exact redirects and audiences.</p>
-      <form class="u-mt-sm" data-business-form="business-client-create" data-business-api="/api/business/v1/admin/auth/clients" data-testid="business-client-form">
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-client-create" data-business-api="/api/business/v1/admin/auth/clients" data-testid="business-client-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="code" class="ds-input" placeholder="Client code" aria-label="Client code" required>
           <input type="text" name="display_name" class="ds-input" placeholder="Display name" aria-label="Display name" required>
@@ -51,7 +51,7 @@
     <section class="ds-card u-mb-md" th:if="${canManageServices == true}" data-testid="business-services-section">
       <h2 class="ds-title">Services &amp; key pins</h2>
       <p class="u-secondary">Map confidential clients to service principals and rotate pinned public signing keys.</p>
-      <form class="u-mt-sm" data-business-form="business-service-create" data-business-api="/api/business/v1/admin/auth/services" data-testid="business-service-form">
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-service-create" data-business-api="/api/business/v1/admin/auth/services" data-testid="business-service-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="client_id" class="ds-input" placeholder="Confidential client ID" aria-label="Confidential client ID" required>
           <input type="text" name="service_principal_id" class="ds-input" placeholder="Service principal ID" aria-label="Service principal ID" required>
@@ -73,7 +73,7 @@
     <section class="ds-card u-mb-md" th:if="${canManagePrincipals == true}" data-testid="business-admissions-section">
       <h2 class="ds-title">Client admissions</h2>
       <p class="u-secondary">Admit human or service principals to specific clients and audiences.</p>
-      <form class="u-mt-sm" data-business-form="business-admission-create" data-business-api="/api/business/v1/admin/auth/admissions" data-testid="business-admission-form">
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-admission-create" data-business-api="/api/business/v1/admin/auth/admissions" data-testid="business-admission-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="client_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
           <input type="text" name="principal_id" class="ds-input" placeholder="Principal ID" aria-label="Principal ID" required>
@@ -86,7 +86,7 @@
     <section class="ds-card u-mb-md" th:if="${canManageTenants == true}" data-testid="business-tenant-bindings-section">
       <h2 class="ds-title">Tenant bindings</h2>
       <p class="u-secondary">Scope client admissions to specific tenants or explicit Business scope.</p>
-      <form class="u-mt-sm" data-business-form="business-tenant-binding-create" data-business-api="/api/business/v1/admin/auth/tenant-bindings" data-testid="business-tenant-binding-form">
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-tenant-binding-create" data-business-api="/api/business/v1/admin/auth/tenant-bindings" data-testid="business-tenant-binding-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="admission_id" class="ds-input" placeholder="Admission ID" aria-label="Admission ID" required>
           <select name="scope" class="ds-select" aria-label="Scope" required>

@@ -27,6 +27,8 @@
 
     <form th:if="${canManageSystemProviders == true}"
           id="system-provider-create-form"
+          method="post"
+          hx-boost="false"
           class="ds-card u-mb-md"
           data-api-endpoint="/api/system/v1/admin/auth/providers"
           data-verb="auth-provider-create">
