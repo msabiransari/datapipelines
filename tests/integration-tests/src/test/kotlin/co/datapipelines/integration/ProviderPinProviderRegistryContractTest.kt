@@ -4,14 +4,14 @@ import co.datapipelines.application.registry.ProviderRevokeCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.ProviderView
 import co.datapipelines.application.registry.RegistryCommandOutcome
+import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
-import co.datapipelines.auth.AuthAttributes
-import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.BusinessRequestAuthorizer
+import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.JwtProperties
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LoginMethod
@@ -160,12 +160,6 @@ class ProviderPinProviderRegistryContractTest {
         return jwt.issue(user, null, LoginMethod.OIDC, now, 1, now, providerId = pin.id, providerRevision = pin.revision)
     }
 
-    /**
-     * Runs replica 2's real `JwtAuthenticationFilter` over a request carrying [session] and returns the principal it
-     * installed and the error it recorded. `tests/integration-tests` compiles without the servlet and Spring Security APIs
-     * (they reach it only at run time through `modules:auth`), and its build file is outside this lane's fence, so the
-     * request, the chain and the security context are reached by name.
-     */
     /** Replica 2's `JwtAuthenticationFilter` with its provider repository, built by name for the reason [present] gives. */
     private fun sessionFilter(
         jwt: JwtService,
@@ -186,6 +180,12 @@ class ProviderPinProviderRegistryContractTest {
         )
     }
 
+    /**
+     * Runs replica 2's real `JwtAuthenticationFilter` over a request carrying [session] and returns the principal it
+     * installed and the error it recorded. `tests/integration-tests` compiles without the servlet and Spring Security APIs
+     * (they reach it only at run time through `modules:auth`), and its build file is outside this lane's fence, so the
+     * request, the chain and the security context are reached by name.
+     */
     private fun present(
         filter: Any,
         session: String,
@@ -193,9 +193,12 @@ class ProviderPinProviderRegistryContractTest {
         val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
         holder.getMethod("clearContext").invoke(null)
         val cookieType = Class.forName("jakarta.servlet.http.Cookie")
-        val cookies = java.lang.reflect.Array.newInstance(cookieType, 1)
+        val cookies =
+            java.lang.reflect.Array
+                .newInstance(cookieType, 1)
         val cookie = cookieType.getConstructor(String::class.java, String::class.java).newInstance(SESSION_COOKIE, session)
-        java.lang.reflect.Array.set(cookies, 0, cookie)
+        java.lang.reflect.Array
+            .set(cookies, 0, cookie)
         val request = mock("MockHttpServletRequest", "GET", "/api/v1/whoami")
         request.javaClass.getMethod("setCookies", cookies.javaClass).invoke(request, cookies)
         filter.javaClass

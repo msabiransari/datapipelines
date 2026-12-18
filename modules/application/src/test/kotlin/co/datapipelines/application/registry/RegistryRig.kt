@@ -88,18 +88,18 @@ internal class RegistryRig(
         authority: AuthorityTransitionRuntime,
         trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
     ) = BusinessAuthRegistryService(
-            authProviderRepo = providerRepo,
-            installationRepo = bed.repositories.installation,
-            identityRepo = bed.repositories.identity,
-            registryRepo = registryRepo,
-            metadataHttpClient = httpClient,
-            objectMapper = mapper,
-            transactionManager = bed.transactionManager,
-            authority = authority,
-            access = bed.runtime.registryAccess,
-            digester = digester,
-            trustedOrigins = trustedOrigins,
-        )
+        authProviderRepo = providerRepo,
+        installationRepo = bed.repositories.installation,
+        identityRepo = bed.repositories.identity,
+        registryRepo = registryRepo,
+        metadataHttpClient = httpClient,
+        objectMapper = mapper,
+        transactionManager = bed.transactionManager,
+        authority = authority,
+        access = bed.runtime.registryAccess,
+        digester = digester,
+        trustedOrigins = trustedOrigins,
+    )
 
     fun reset() {
         bed.reset()

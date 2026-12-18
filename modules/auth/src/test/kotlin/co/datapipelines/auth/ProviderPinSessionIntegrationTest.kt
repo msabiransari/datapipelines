@@ -100,13 +100,19 @@ class ProviderPinSessionIntegrationTest {
                 val presented = fx.present(session)
                 presented.principal.shouldBeNull()
                 presented.error.shouldBeInstanceOf<SessionInvalidException>().code shouldBe AuthErrorCodes.SESSION_INVALID
-                presented.response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull().maxAge shouldBe 0
+                presented.response
+                    .getCookie(OidcSuccessHandler.SESSION_COOKIE)
+                    .shouldNotBeNull()
+                    .maxAge shouldBe 0
             }
         }
         val local = fx.localMember()
         val accepted = fx.present(fx.session(local, LoginMethod.PWD))
         accepted.error.shouldBeNull()
-        accepted.principal.shouldNotBeNull().providerPin.shouldBeNull()
+        accepted.principal
+            .shouldNotBeNull()
+            .providerPin
+            .shouldBeNull()
     }
 
     @Test
@@ -137,7 +143,11 @@ class ProviderPinSessionIntegrationTest {
         val p = fx.provider()
         val member = fx.member(p)
         val raw = fx.rawTx(fx.callbackFor(p, member))
-        val session = fx.completeChallenge(raw, member.id).shouldBeInstanceOf<MfaService.VerifyResult.Verified>().session.jwt
+        val session =
+            fx
+                .completeChallenge(raw, member.id)
+                .shouldBeInstanceOf<MfaService.VerifyResult.Verified>()
+                .session.jwt
         val principal = fx.present(session).principal.shouldNotBeNull()
         principal.providerPin shouldBe ProviderPin(p.id, p.revision)
         return ProviderSession(p, member, principal)

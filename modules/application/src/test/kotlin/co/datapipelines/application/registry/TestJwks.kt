@@ -15,7 +15,12 @@ internal object TestJwks {
         kid: String,
         bits: Int = 2048,
     ): String {
-        val key = KeyPairGenerator.getInstance("RSA").apply { initialize(bits) }.generateKeyPair().public as RSAPublicKey
+        val key =
+            KeyPairGenerator
+                .getInstance("RSA")
+                .apply { initialize(bits) }
+                .generateKeyPair()
+                .public as RSAPublicKey
         return """{"kty":"RSA","kid":"$kid","n":"${enc(key.modulus)}","e":"${enc(key.publicExponent)}"}"""
     }
 

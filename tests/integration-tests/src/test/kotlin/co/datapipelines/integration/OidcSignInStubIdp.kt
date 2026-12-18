@@ -82,7 +82,12 @@ internal class OidcSignInStubIdp : AutoCloseable {
         slug: String,
         identity: Identity,
     ): Started {
-        val start = given().port(port).redirects().follow(false).get("/oauth2/authorization/$registrationId")
+        val start =
+            given()
+                .port(port)
+                .redirects()
+                .follow(false)
+                .get("/oauth2/authorization/$registrationId")
         check(start.statusCode() == HTTP_FOUND) { "the sign-in did not start: ${start.statusCode()}" }
         val query = query(requireNotNull(start.header("Location")))
         identities[slug] = identity

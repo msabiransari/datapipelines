@@ -54,7 +54,9 @@ internal object BusinessTypes {
         vararg args: Any?,
     ): Any? {
         val companion = type(name).getField("Companion").get(null)
-        return companion.javaClass.methods.single { it.name == method && it.parameterCount == args.size }.invoke(companion, *args)
+        return companion.javaClass.methods
+            .single { it.name == method && it.parameterCount == args.size }
+            .invoke(companion, *args)
     }
 
     fun digest(hex: String): Any = requireNotNull(companion("authorization.Digest32", "fromHex", hex))

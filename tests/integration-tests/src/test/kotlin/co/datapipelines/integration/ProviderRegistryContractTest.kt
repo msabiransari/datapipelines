@@ -17,8 +17,8 @@ import co.datapipelines.application.registry.ServiceUpdateCmd
 import co.datapipelines.application.registry.TenantBindingCreateCmd
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
-import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessMembershipStatus

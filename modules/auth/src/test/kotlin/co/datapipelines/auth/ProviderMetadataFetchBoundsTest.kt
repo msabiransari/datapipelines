@@ -37,7 +37,11 @@ class ProviderMetadataFetchBoundsTest {
                     ex.sendResponseHeaders(FOUND, -1)
                     ex.close()
                 }
-                "/large" -> ex.answer(ByteArray(CAP + 1) { ' '.code.toByte() })
+
+                "/large" -> {
+                    ex.answer(ByteArray(CAP + 1) { ' '.code.toByte() })
+                }
+
                 "/stall" -> {
                     ex.sendResponseHeaders(OK, STALLED_LENGTH)
                     ex.responseBody.write("{\"keys\":".toByteArray())
@@ -45,7 +49,10 @@ class ProviderMetadataFetchBoundsTest {
                     release.await(STALL_SECONDS, TimeUnit.SECONDS)
                     ex.close()
                 }
-                else -> ex.answer(JWKS.toByteArray())
+
+                else -> {
+                    ex.answer(JWKS.toByteArray())
+                }
             }
         }
         server.start()
@@ -104,7 +111,10 @@ class ProviderMetadataFetchBoundsTest {
     @Test
     fun `http to 127_0_0_1 with loopback http and the origin listed is fetched`() {
         val fetched = client().fetchManagedJwks("$origin/jwks", setOf(origin))
-        fetched.keys.single().path("kid").asText() shouldBe "k1"
+        fetched.keys
+            .single()
+            .path("kid")
+            .asText() shouldBe "k1"
         requests.get() shouldBe 1
     }
 

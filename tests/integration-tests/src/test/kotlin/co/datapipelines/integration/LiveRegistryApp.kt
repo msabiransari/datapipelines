@@ -25,7 +25,6 @@ internal class LiveRegistryApp(
         val displayName: String = name,
     )
 
-
     /** Starts the application; the caller closes it, which is the restart W5 b needs between two configurations. */
     fun started(): ConfigurableApplicationContext =
         SpringApplicationBuilder(DatapipelinesApplication::class.java)

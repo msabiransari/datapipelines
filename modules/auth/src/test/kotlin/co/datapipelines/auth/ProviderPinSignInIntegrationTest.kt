@@ -38,7 +38,11 @@ class ProviderPinSignInIntegrationTest {
         val row = fx.owner.queryForMap("SELECT provider_id, provider_revision FROM public.member_mfa_challenges WHERE id = ?", challenge.id)
         row["provider_id"] shouldBe p.id
         row["provider_revision"] shouldBe 2L
-        val session = fx.completeChallenge(fx.rawTx(callback), member.id).shouldBeInstanceOf<MfaService.VerifyResult.Verified>().session.jwt
+        val session =
+            fx
+                .completeChallenge(fx.rawTx(callback), member.id)
+                .shouldBeInstanceOf<MfaService.VerifyResult.Verified>()
+                .session.jwt
         val claims = fx.claims(session)
         claims[JwtService.PROVIDER_ID_CLAIM] shouldBe p.id.toString()
         (claims[JwtService.PROVIDER_REV_CLAIM] as Number).toLong() shouldBe 2L
