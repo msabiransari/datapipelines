@@ -42,6 +42,7 @@ sealed interface RegistryCommandOutcome<out T> {
         val code: String,
         val reason: String,
         val message: String,
+        val transitionId: UUID? = null,
     ) : RegistryCommandOutcome<Nothing>
 
     companion object {

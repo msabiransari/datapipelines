@@ -27,7 +27,7 @@ internal class RegistryReductions(
         val service = (authority.transitions as AuthorityTransitions.Active).service
         val identity = command.idempotencyKey?.let { ledger.identityKey(command.kind, command.targetId, it) }
         val retryId = identity ?: RegistryDigests.sha256Hex("${command.kind}|${UUID.randomUUID()}")
-        val targetRef = "${AuthorityTransitionAdapters.REGISTRY_TARGET_PREFIX}${command.kind}:$retryId"
+        val targetRef = targetRef(command, retryId)
         val work = ReductionWork(ledger, command, closure, retryId, targetRef)
         val pending = PendingRegistryCommand(closure.authority, closure.scope, targetRef, work)
         val began =
@@ -57,14 +57,16 @@ internal class RegistryReductions(
 
             unchanged != null -> RegistryCommandOutcome.Applied(unchanged.value)
 
-            pending.committed && written != null -> committed(command, written, outcome)
+            pending.committed && written != null -> committed(ledger, command, work, written, outcome)
 
             else -> engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
         }
     }
 
     private fun <T> committed(
+        ledger: RegistryLedger,
         command: RegistryCommand<T>,
+        work: ReductionWork<T>,
         written: RegistryWrite<T>,
         outcome: TransitionOutcome,
     ): RegistryCommandOutcome<T> =
@@ -79,10 +81,26 @@ internal class RegistryReductions(
                 )
             }
 
-            else -> {
-                RegistryCommandOutcome.Applied(written.value, command.successStatus)
-            }
+            is TransitionOutcome.Completed -> RegistryCommandOutcome.Applied(written.value, command.successStatus)
+            is TransitionOutcome.Rejected, is TransitionOutcome.Terminated -> engine.failedClosure(ledger, command, work.retryId)
+            is TransitionOutcome.Unchanged -> engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
         }
+
+    fun repeatBegin(
+        ledger: RegistryLedger,
+        command: RegistryCommand<*>,
+        pending: RegistryStep.RepeatPending,
+    ): TransitionOutcome =
+        (authority.transitions as AuthorityTransitions.Active).repeatRegistryCommand(
+            requireNotNull(pending.receipt.transitionId),
+            pending.identity,
+            targetRef(command, pending.identity),
+        ) { sid -> ledger.retryContext(command.expectedRevision, sid) }
+
+    private fun targetRef(
+        command: RegistryCommand<*>,
+        retryId: String,
+    ): String = "${AuthorityTransitionAdapters.REGISTRY_TARGET_PREFIX}${command.kind}:$retryId"
 
     private fun transitionCommand(
         command: RegistryCommand<*>,
@@ -131,7 +149,7 @@ internal class RegistryReductions(
         private val ledger: RegistryLedger,
         private val command: RegistryCommand<T>,
         private val closure: RegistryClosure,
-        private val retryId: String,
+        val retryId: String,
         private val targetRef: String,
     ) : LockedRegistryWork {
         var anchor: Long? = null

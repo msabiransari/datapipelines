@@ -160,9 +160,7 @@ internal class BusinessRegistryLedger(
         receiptId: UUID,
         state: String,
         resultRef: String?,
-    ) {
-        installation.settleCommandReceipt(receiptId, state, resultRef, resultRevision = null)
-    }
+    ): Int = installation.settleCommandReceipt(receiptId, state, resultRef, resultRevision = null)
 
     override fun advanceRevision(): Long = installation.advanceRevision().authorizationRevision
 
@@ -192,7 +190,17 @@ internal class BusinessRegistryLedger(
     override fun recordedTransition(targetRef: String): RecordedTransition? =
         installation.findTransitionId(targetRef)?.let { RecordedTransition(it, installation.transitionHasPendingWrites(it)) }
 
-    override fun context(expectedRevision: Long): VerifiedTransitionContext {
+    override fun context(expectedRevision: Long): VerifiedTransitionContext = contextWithSession(expectedRevision, caller.sessionId)
+
+    override fun retryContext(
+        expectedRevision: Long,
+        sessionId: UUID?,
+    ): VerifiedTransitionContext = contextWithSession(expectedRevision, requireNotNull(sessionId))
+
+    private fun contextWithSession(
+        expectedRevision: Long,
+        sessionId: UUID,
+    ): VerifiedTransitionContext {
         val subject = caller.subjectPrincipalId.toString()
         val tenantScoped = caller.scopeKind == TENANT && caller.tenantId != null
         return VerifiedTransitionContext(
@@ -202,7 +210,7 @@ internal class BusinessRegistryLedger(
             clientId = caller.clientId.toString(),
             subjectId = subject,
             actorId = null,
-            sid = caller.sessionId,
+            sid = sessionId,
             namespace = BusinessAuthRegistrySupport.NS,
             scope = if (tenantScoped) WriteScopeKind.TENANT else WriteScopeKind.BUSINESS,
             tenantId = if (tenantScoped) caller.tenantId.toString() else null,
@@ -211,7 +219,7 @@ internal class BusinessRegistryLedger(
             activeRevision = expectedRevision,
             verifiedProofDigest =
                 Digest32.fromHex(
-                    RegistryDigests.sha256Hex("$PROOF_LABEL$subject|${caller.clientId}|${caller.sessionId}"),
+                    RegistryDigests.sha256Hex("$PROOF_LABEL$subject|${caller.clientId}|$sessionId"),
                 ),
         )
     }

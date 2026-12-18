@@ -101,9 +101,7 @@ internal class SystemRegistryLedger(
         receiptId: UUID,
         state: String,
         resultRef: String?,
-    ) {
-        repository.settleCommand(receiptId, state, resultRef)
-    }
+    ): Int = repository.settleCommand(receiptId, state, resultRef)
 
     override fun advanceRevision(): Long = repository.bumpRegistryRevision()
 

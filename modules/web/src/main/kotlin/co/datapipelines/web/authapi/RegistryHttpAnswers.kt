@@ -39,12 +39,23 @@ internal object RegistryHttpAnswers {
             }
 
             is RegistryCommandOutcome.Rejected -> {
-                ResponseEntity
-                    .status(outcome.status)
-                    .cacheControl(CacheControl.noStore())
-                    .body(ApiErrorResponse.of(code = outcome.code, message = outcome.message, details = mapOf("reason" to outcome.reason)))
+                rejected(outcome)
             }
         }
+
+    private fun rejected(outcome: RegistryCommandOutcome.Rejected): ResponseEntity<Any> {
+        val builder = ResponseEntity.status(outcome.status).cacheControl(CacheControl.noStore())
+        val transitionId = outcome.transitionId
+        return if (transitionId == null) {
+            builder.body(ApiErrorResponse.of(code = outcome.code, message = outcome.message, details = mapOf("reason" to outcome.reason)))
+        } else {
+            builder.body(
+                ApiResponse.of(
+                    mapOf("replayed" to false, "state" to "rejected", "transition_id" to transitionId.toString(), "reason" to outcome.reason),
+                ),
+            )
+        }
+    }
 
     private fun replayed(outcome: RegistryCommandOutcome.Replayed): ResponseEntity<Any> {
         val builder = ResponseEntity.status(outcome.status).cacheControl(CacheControl.noStore())
@@ -54,7 +65,7 @@ internal object RegistryHttpAnswers {
                 put("replayed", true)
                 put("state", outcome.state.lowercase())
                 put("transition_id", outcome.transitionId?.toString())
-                put("result", outcome.result?.let { mapOf("id" to it.id.toString(), "state" to it.state, "revision" to it.revision) })
+                outcome.result?.let { put("result", mapOf("id" to it.id.toString(), "state" to it.state, "revision" to it.revision)) }
                 outcome.reason?.let { put("reason", it) }
                 outcome.pending?.let { putAll(pendingBody(it)) }
             }

@@ -19,7 +19,8 @@ internal data class StoredReceipt(
 ) {
     /** The `{id, state, revision}` the receipt pins; null for a rejected receipt. */
     val result: ReceiptResult?
-        get() = BusinessReductionPin.parse(resultRef)?.let { ReceiptResult(it.id, it.state, it.revision) }
+        get() = resultRef?.takeUnless { state == REJECTED }?.let(BusinessReductionPin::parse)
+            ?.let { ReceiptResult(it.id, it.state, it.revision) }
 
     /** The reason a rejected receipt stores. */
     val rejectionReason: String? get() = resultRef?.takeIf { state == REJECTED }?.removePrefix(REJECTED_PREFIX)
@@ -92,7 +93,7 @@ internal interface RegistryLedger {
         receiptId: UUID,
         state: String,
         resultRef: String?,
-    )
+    ): Int
 
     /** Moves the registry or authorization revision on by one and returns the new value. */
     fun advanceRevision(): Long
@@ -112,6 +113,12 @@ internal interface RegistryLedger {
 
     /** The verified context `begin` is asked with for this caller. */
     fun context(expectedRevision: Long): VerifiedTransitionContext
+
+    /** The original binding for a repeat, after authorizing the current caller under the anchor lock. */
+    fun retryContext(
+        expectedRevision: Long,
+        sessionId: UUID?,
+    ): VerifiedTransitionContext = context(expectedRevision)
 }
 
 /** A closing transition as its command's receipt and audit row record it. */

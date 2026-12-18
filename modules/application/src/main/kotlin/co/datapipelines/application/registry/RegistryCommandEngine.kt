@@ -3,9 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.application.admission.FenceReactivationOutcome
 import co.datapipelines.application.authority.AuthorityFenceGate
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
-import co.datapipelines.application.authority.AuthorityTransitions
 import co.datapipelines.authorization.FenceTarget
-import co.datapipelines.authorization.TransitionLifecycle
 import co.datapipelines.authorization.TransitionOutcome
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
@@ -45,6 +43,12 @@ internal sealed interface RegistryStep<out T> {
     /** The locked rows now end an authority the unlocked read did not see: the command goes through the transition service. */
     data class Reroute(
         val closure: RegistryClosure,
+    ) : RegistryStep<Nothing>
+
+    /** The receipt was checked under the anchor. The transition command lock is taken after releasing it. */
+    data class RepeatPending(
+        val receipt: StoredReceipt,
+        val identity: String,
     ) : RegistryStep<Nothing>
 }
 
@@ -87,11 +91,17 @@ internal class RegistryCommandEngine(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
         reopenHint: Set<FenceTarget>,
+    ): RegistryCommandOutcome<T> = executeStep(ledger, command) { decide(ledger, command, reopenHint) }
+
+    private fun <T> executeStep(
+        ledger: RegistryLedger,
+        command: RegistryCommand<T>,
+        decide: () -> RegistryStep<T>,
     ): RegistryCommandOutcome<T> {
         val stepped =
             guarded(ledger, command) {
                 transactions.execute { status ->
-                    decide(ledger, command, reopenHint).also { step ->
+                    decide().also { step ->
                         if (step !is RegistryStep.Done || !step.commit) status.setRollbackOnly()
                     }
                 }
@@ -104,6 +114,7 @@ internal class RegistryCommandEngine(
             is Guarded.Ok -> {
                 when (val step = stepped.value) {
                     is RegistryStep.Reroute -> reductions.reduce(ledger, command, step.closure)
+                    is RegistryStep.RepeatPending -> repeatPending(ledger, command, step)
                     is RegistryStep.Done -> finish(ledger, command, step)
                 }
             }
@@ -120,7 +131,7 @@ internal class RegistryCommandEngine(
         if (checked is RegistryReceiptCheck.Refused) return refuse(checked.rejection, checked.anchor)
         check(checked is RegistryReceiptCheck.Authorized)
         val anchor = checked.anchor
-        checked.receipt?.let { return replay(ledger, command, it, anchor) }
+        checked.receipt?.let { return replay(ledger, command, checked, it) }
         return when (val plan = command.plan(true)) {
             is RegistryPlan.Refuse -> refuse(plan.rejection, anchor)
             is RegistryPlan.Unchanged -> RegistryStep.Done(RegistryCommandOutcome.Applied(plan.value), late = null, commit = true)
@@ -133,26 +144,15 @@ internal class RegistryCommandEngine(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
         missing: RegistryCommandOutcome.Rejected,
-    ): RegistryCommandOutcome<T> {
-        val stepped =
-            guarded(ledger, command) {
-                transactions.execute { status ->
-                    val step =
-                        when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
-                            is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
-                            is RegistryReceiptCheck.Authorized -> {
-                                check.receipt?.let { replay(ledger, command, it, check.anchor) } ?: refuse(missing, check.anchor)
-                            }
-                        }
-                    if (!step.commit) status.setRollbackOnly()
-                    step
+    ): RegistryCommandOutcome<T> =
+        executeStep(ledger, command) {
+            when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
+                is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+                is RegistryReceiptCheck.Authorized -> {
+                    check.receipt?.let { replay(ledger, command, check, it) } ?: refuse(missing, check.anchor)
                 }
             }
-        return when (stepped) {
-            is Guarded.Failed -> refusedLate(ledger, command, stepped.rejection, null)
-            is Guarded.Ok -> finish(ledger, command, stepped.value)
         }
-    }
 
     private data class Locked(
         val anchor: Long,
@@ -207,74 +207,70 @@ internal class RegistryCommandEngine(
         }
     }
 
-    /** A repeat is answered from its receipt alone (R2-D9); a pending one also reads its transition's state. */
-    private fun <T> replay(
+    private fun replay(
+        ledger: RegistryLedger,
+        command: RegistryCommand<*>,
+        check: RegistryReceiptCheck.Authorized,
+        receipt: StoredReceipt,
+    ): RegistryStep<Nothing> =
+        when {
+            receipt.state != StoredReceipt.PENDING -> RegistryReceiptAnswers.repeated(ledger, command, receipt, check.anchor)
+            !authority.isActive -> refuse(ledger.errors.unavailable(AuthorityFenceGate.RUNTIME_UNAVAILABLE), check.anchor)
+            else -> RegistryStep.RepeatPending(receipt, requireNotNull(check.identity))
+        }
+
+    private fun <T> repeatPending(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
-        receipt: StoredReceipt,
-        anchor: Long,
-    ): RegistryStep.Done<T> {
-        val repeated = LateAudit(RegistryAuditOutcome.REPEATED, command.kind, anchor)
-        val answer =
-            when (receipt.state) {
-                StoredReceipt.APPLIED -> replayed(receipt, command.successStatus)
-                StoredReceipt.PENDING -> return pendingReplay(ledger, command, receipt, repeated)
-                else -> rejectedReplay(receipt, receipt.rejectionReason ?: TRANSITION_FAILED)
-            }
-        return RegistryStep.Done(answer, repeated, commit = false)
-    }
-
-    private fun <T> pendingReplay(
-        ledger: RegistryLedger,
-        command: RegistryCommand<T>,
-        receipt: StoredReceipt,
-        repeated: LateAudit,
-    ): RegistryStep.Done<T> {
-        val transitionId = receipt.transitionId
-        val row = (authority.transitions as? AuthorityTransitions.Active)?.rows?.let { rows -> transitionId?.let { rows.findById(it) } }
-        return when (row?.state) {
-            TransitionLifecycle.FAILED, TransitionLifecycle.TERMINATED -> {
-                ledger.settleReceipt(receipt.id, StoredReceipt.REJECTED, StoredReceipt.REJECTED_PREFIX + TRANSITION_FAILED)
-                RegistryStep.Done(rejectedReplay(receipt, TRANSITION_FAILED), repeated, commit = true)
-            }
-
-            TransitionLifecycle.COMPLETED -> {
-                RegistryStep.Done(replayed(receipt.copy(state = StoredReceipt.APPLIED), command.successStatus), repeated, commit = false)
-            }
-
-            else -> {
-                val pending =
-                    transitionId?.let {
-                        RegistryCommandOutcome.Pending(
-                            transitionId = it,
-                            expectedRevision = row?.view?.expectedRevision ?: command.expectedRevision,
-                            retryAfterSeconds = TransitionOutcome.RETRY_AFTER_SECONDS,
-                            statusUrl = ledger.audience.statusUrl(it),
-                            proof = null,
-                        )
-                    }
-                val answer =
-                    RegistryCommandOutcome.Replayed(
-                        state = StoredReceipt.PENDING,
-                        status = RegistryCommandOutcome.HTTP_ACCEPTED,
-                        transitionId = transitionId,
-                        result = receipt.result,
-                        pending = pending,
-                    )
-                RegistryStep.Done(answer, repeated, commit = false)
-            }
+        pending: RegistryStep.RepeatPending,
+    ): RegistryCommandOutcome<T> {
+        val began = guarded(ledger, command) { reductions.repeatBegin(ledger, command, pending) }
+        return when (began) {
+            is Guarded.Failed -> refusedLate(ledger, command, began.rejection, null)
+            is Guarded.Ok -> executeStep(ledger, command) { settleRepeat(ledger, command, pending, began.value) }
         }
     }
 
-    private fun replayed(
-        receipt: StoredReceipt,
-        status: Int,
-    ) = RegistryCommandOutcome.Replayed(receipt.state, status, receipt.transitionId, receipt.result)
+    private fun settleRepeat(
+        ledger: RegistryLedger,
+        command: RegistryCommand<*>,
+        pending: RegistryStep.RepeatPending,
+        transition: TransitionOutcome,
+    ): RegistryStep.Done<Nothing> =
+        when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
+            is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+            is RegistryReceiptCheck.Authorized -> {
+                val receipt = check.receipt?.takeIf { it.id == pending.receipt.id }
+                if (receipt == null) {
+                    refuse(ledger.errors.conflict(TRANSITION_FAILED), check.anchor)
+                } else {
+                    RegistryReceiptAnswers.settleRepeat(ledger, command, check.anchor, pending.identity, receipt, transition)
+                }
+            }
+        }
 
-    private fun rejectedReplay(
-        receipt: StoredReceipt,
-        reason: String,
-    ) = RegistryCommandOutcome.Replayed(StoredReceipt.REJECTED, HTTP_CONFLICT, receipt.transitionId, receipt.result, reason)
+    /** The closure committed. Settle its receipt and record its terminal failure in one later transaction. */
+    fun <T> failedClosure(
+        ledger: RegistryLedger,
+        command: RegistryCommand<T>,
+        retryId: String,
+    ): RegistryCommandOutcome<T> {
+        val settled =
+            guarded(ledger, command) {
+                transactions.execute {
+                    val anchor = ledger.lockAnchor()
+                    val receipt = requireNotNull(ledger.findReceipt(retryId)) { "No receipt for committed registry closure" }
+                    if (ledger.settleReceipt(receipt.id, StoredReceipt.REJECTED, StoredReceipt.REJECTED_PREFIX + TRANSITION_FAILED) > 0) {
+                        ledger.audit(command.kind, command.targetUuid, RegistryAuditOutcome.CONFLICT, TRANSITION_FAILED, anchor, null)
+                    }
+                    RegistryReceiptAnswers.failed(ledger, receipt)
+                }
+            }
+        return when (settled) {
+            is Guarded.Failed -> refusedLate(ledger, command, settled.rejection, null)
+            is Guarded.Ok -> settled.value
+        }
+    }
 
     private fun refuse(
         rejection: RegistryCommandOutcome.Rejected,

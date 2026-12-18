@@ -31,6 +31,7 @@ import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
@@ -191,24 +192,52 @@ internal class BusinessTestBed private constructor(
     )
 
     private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
+        val (assembled, store) = recoveryOver(adapters, adapters.eligibility)
+        admissionStore = store
+        recovery = assembled
+        return AssembledAuthority(assembled.transitions, store)
+    }
+
+    /** A separate System-only assembly for exercising the transition service's terminal answers. */
+    fun withSystemAuthority(
+        eligibility: (TransitionEligibility) -> TransitionEligibility,
+        decorate: (TransitionService) -> TransitionService = { it },
+        block: (AuthorityTransitionRuntime) -> Unit,
+    ) {
+        lateinit var assembly: WriteRecoveryAssembly
+        val runtime =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(AuthProviderRepository(jdbc, ObjectMapper()), null, named, digests) { adapters ->
+                    val (built, store) = recoveryOver(adapters, eligibility(adapters.eligibility))
+                    assembly = built
+                    AssembledAuthority(decorate(built.transitions), store)
+                },
+            )
+        assembly.use { block(runtime) }
+    }
+
+    private fun recoveryOver(
+        adapters: AuthorityTransitionAdapters,
+        eligibility: TransitionEligibility,
+    ): Pair<WriteRecoveryAssembly, WriteAdmissionStore> {
         val repository = WriteAdmissionRepository(named)
         val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
         val hook = WriteRecoveryAssembly.enqueueHook(factory)
-        admissionStore = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
-        recovery =
+        val store = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        val assembly =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
                     runtimeFactory = factory,
-                    admissionStore = admissionStore,
+                    admissionStore = store,
                     metadataTransactionManager = transactionManager,
                     settlement = EmptyWriter,
-                    eligibility = adapters.eligibility,
+                    eligibility = eligibility,
                     targetResolver = adapters.targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
             )
-        return AssembledAuthority(recovery.transitions, admissionStore)
+        return assembly to store
     }
 
     /** Spring's own class proxy with its transaction interceptor, as `@EnableTransactionManagement` would make it. */
