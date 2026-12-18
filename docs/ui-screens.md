@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.257
+**Status:** v1.258
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-18
 ---
 
 ## 1. Purpose

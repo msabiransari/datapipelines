@@ -190,8 +190,10 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             page.locator(cell(registration)).waitFor()
 
             page.walkAuthRegistry(baseUrl, "providers")
+            awaitAuthSwap()
             page.goBack()
             page.getByTestId("link-auth-providers").waitFor()
+            awaitAuthSwap()
             page.goForward()
             val disable = page.locator("tr:has(td:text-is(\"$registration\")) [data-provider-action=disable]")
             disable.waitFor()
@@ -203,6 +205,10 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             println("W8 System disable PUT count=${requests.size}")
             requests.size shouldBe 1
         }
+    }
+
+    private fun awaitAuthSwap() {
+        page.waitForCondition { page.locator("#app-main.htmx-settling, #app-main .htmx-added").count() == 0 }
     }
 
     private fun fillOidcForm(registration: String, issuer: String) {
