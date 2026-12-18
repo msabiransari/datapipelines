@@ -57,13 +57,26 @@ internal class RegistryCallers(
         admin: UUID,
         vararg permissionIds: UUID,
         scope: BusinessScope = BusinessScope.BUSINESS,
-    ): BusinessBrowserPrincipal {
+    ): BusinessBrowserPrincipal = holder(admin, *permissionIds, scope = scope).caller
+
+    data class Holder(val caller: BusinessBrowserPrincipal, val role: UUID)
+
+    fun holder(
+        admin: UUID,
+        vararg permissionIds: UUID,
+        scope: BusinessScope,
+    ): Holder {
         val person = biz.human(admin)
         scope.tenantId?.let { biz.member(admin, it, person) }
         biz.bed.controlled.give(BusinessControlledAuthorityKind.DEFINITION, admin)
         val role = biz.standardRole(admin, *permissionIds)
         biz.appliedWithApproval(biz.grant(person, role, scope), admin)
-        return live(admin, person, scope)
+        return Holder(live(admin, person, scope), role)
+    }
+
+    fun grantAtBusinessScope(admin: UUID, holder: Holder): BusinessBrowserPrincipal {
+        biz.appliedWithApproval(biz.grant(holder.caller.subjectPrincipalId, holder.role), admin)
+        return holder.caller
     }
 
     private companion object {

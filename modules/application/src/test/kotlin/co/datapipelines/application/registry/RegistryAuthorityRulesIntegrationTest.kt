@@ -1,5 +1,7 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.auth.BusinessBrowserPrincipal
+import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -34,35 +36,65 @@ class RegistryAuthorityRulesIntegrationTest {
     fun close() = rig.close()
 
     @Test
-    fun `A2 e - tenant-scope grants are refused 403 on list, item and create across provider-bindings, services and admissions`() {
+    fun `A2 e - the same holders need Business-scope grants to list, read and create`() {
         val admin = biz.bootstrapAdmin()
         val fx = a2eFixture(admin)
         val scope = BusinessScope.tenant(biz.tenant(admin))
-        val checks = a2eChecks(fx, scope)
+        val holders = listOf(
+            BusinessSeedPins.PROVIDERS_CONFIGURE_ID,
+            BusinessSeedPins.SERVICES_MANAGE_ID,
+            BusinessSeedPins.PRINCIPALS_MANAGE_ID,
+        ).map { rig.callers.holder(admin, it, scope = scope) }
+        val commands = A2eCommands(
+            ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, fx.browser, "aud-a2e-new", "New"),
+            ServiceCreateCmd(fx.otherConf, fx.otherSp),
+            AdmissionCreateCmd(fx.browser, biz.human(admin), "aud-a2e-web"),
+        )
+        val tenantCallers = holders.map { it.caller }
+        val deniedChecks = a2eChecks(fx, commands, tenantCallers)
         val before = A2E_TABLES.associateWith { rig.count(it) }
-        checks.map { it.first } shouldContainExactly EXPECTED_NINE_A2E
-        checks.forEach { (name, call) ->
-            withClue(name) { call().shouldBeInstanceOf<RegistryCommandOutcome.Rejected>().status shouldBe HTTP_FORBIDDEN }
+        deniedChecks.map { it.first } shouldContainExactly EXPECTED_NINE_A2E
+        deniedChecks.forEach { (name, call) ->
+            withClue(name) {
+                val refusal = call().shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                refusal.status shouldBe HTTP_FORBIDDEN
+                refusal.code shouldBe BusinessRequestAuthorizer.CODE_NOT_ALLOWED
+            }
         }
         A2E_TABLES.associateWith { rig.count(it) } shouldBe before
-    }
 
-    @Test
-    fun `A2 e control - the same permissions at Business scope are admitted on list, item and create`() {
-        val admin = biz.bootstrapAdmin()
-        val fx = a2eFixture(admin)
-        val checks = a2eChecks(fx, BusinessScope.BUSINESS)
-        val before = A2E_TABLES.associateWith { rig.count(it) }
-        checks.map { it.first } shouldContainExactly EXPECTED_NINE_A2E
-        checks.forEach { (name, call) ->
+        val businessCallers = holders.map { rig.callers.grantAtBusinessScope(admin, it) }
+        tenantCallers.zip(businessCallers).forEach { (tenant, business) ->
+            business.subjectPrincipalId shouldBe tenant.subjectPrincipalId
+            business.clientId shouldBe tenant.clientId
+            business.audience shouldBe tenant.audience
+        }
+        val allowedChecks = a2eChecks(fx, commands, businessCallers)
+        allowedChecks.map { it.first } shouldContainExactly EXPECTED_NINE_A2E
+        allowedChecks.forEach { (name, call) ->
             val expected = if (name.endsWith(":create")) RegistryCommandOutcome.HTTP_CREATED else RegistryCommandOutcome.HTTP_OK
             withClue(name) { call().shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe expected }
         }
         A2E_TABLES.associateWith { rig.count(it) } shouldBe before.mapValues { it.value + 1 }
+        assertCreatedRows(commands)
+    }
+
+    private data class A2eCommands(
+        val binding: ProviderBindingCreateCmd,
+        val service: ServiceCreateCmd,
+        val admission: AdmissionCreateCmd,
+    )
+
+    private fun assertCreatedRows(commands: A2eCommands) {
+        val (binding, service, admission) = commands
+        rig.count(A2E_TABLES[0], "client_id = ? AND audience = ?", binding.clientId, binding.audience) shouldBe 1L
+        rig.count(A2E_TABLES[1], "client_id = ? AND service_principal_id = ?", service.clientId, service.servicePrincipalId) shouldBe 1L
+        rig.count(
+            A2E_TABLES[2], "client_id = ? AND principal_id = ? AND audience = ?", admission.clientId, admission.principalId, admission.audience,
+        ) shouldBe 1L
     }
 
     private data class A2eFixture(
-        val admin: UUID,
         val browser: UUID,
         val conf: UUID,
         val otherConf: UUID,
@@ -90,30 +122,25 @@ class RegistryAuthorityRulesIntegrationTest {
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
                 .value
         val otherConf = confidentialClient(op, "a2e-svc2")
-        return A2eFixture(admin, browser.id, conf.id, otherConf.id, sp2, binding.id, adm.id)
+        return A2eFixture(browser.id, conf.id, otherConf.id, sp2, binding.id, adm.id)
     }
 
-    /** The nine calls of A2 e, each by a holder of its collection's permission at [scope]. */
     private fun a2eChecks(
         fx: A2eFixture,
-        scope: BusinessScope,
+        commands: A2eCommands,
+        callers: List<BusinessBrowserPrincipal>,
     ): List<Pair<String, () -> RegistryCommandOutcome<*>>> {
-        val pbHolder = rig.callers.holding(fx.admin, BusinessSeedPins.PROVIDERS_CONFIGURE_ID, scope = scope)
-        val svcHolder = rig.callers.holding(fx.admin, BusinessSeedPins.SERVICES_MANAGE_ID, scope = scope)
-        val admHolder = rig.callers.holding(fx.admin, BusinessSeedPins.PRINCIPALS_MANAGE_ID, scope = scope)
-        val newBinding = ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, fx.browser, "aud-a2e-new", "New")
+        val (pbHolder, svcHolder, admHolder) = callers
         return listOf(
             "provider-bindings:list" to { rig.business.listProviderBindings(pbHolder) },
             "provider-bindings:item" to { rig.business.getProviderBinding(pbHolder, fx.bindingId) },
-            "provider-bindings:create" to { rig.business.createProviderBinding(pbHolder, newBinding) },
+            "provider-bindings:create" to { rig.business.createProviderBinding(pbHolder, commands.binding) },
             "services:list" to { rig.business.listServices(svcHolder) },
             "services:item" to { rig.business.getService(svcHolder, fx.conf) },
-            "services:create" to { rig.business.createService(svcHolder, ServiceCreateCmd(fx.otherConf, fx.otherSp)) },
+            "services:create" to { rig.business.createService(svcHolder, commands.service) },
             "admissions:list" to { rig.business.listAdmissions(admHolder) },
             "admissions:item" to { rig.business.getAdmission(admHolder, fx.admissionId) },
-            "admissions:create" to {
-                rig.business.createAdmission(admHolder, AdmissionCreateCmd(fx.browser, biz.human(fx.admin), "aud-a2e-web"))
-            },
+            "admissions:create" to { rig.business.createAdmission(admHolder, commands.admission) },
         )
     }
 
