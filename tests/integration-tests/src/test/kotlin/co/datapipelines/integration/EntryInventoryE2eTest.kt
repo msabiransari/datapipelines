@@ -100,8 +100,13 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
     fun `every handler is placed - on its permission's §7-6 row or in the §8-6-2 public contract - and every placed route exists`() {
         val handlers = EntryDiscovery.handlerMethods(context)
         val rows = RoleMatrixDocE2e.permissionRows(doc)
+        val businessOnly = EntryDiscovery.businessOnlyPermissions
         val publicHandlers = EntryContract.publicContract(doc).flatMap { it.handlers }.toSet()
 
+        val leakedBusiness =
+            handlers
+                .filter { it.permission in businessOnly }
+                .map { "${it.method} ${EntryDiscovery.canonical(it.pattern)} ${it.handler} (${it.permission})" }
         val unplaced =
             handlers.mapNotNull { h ->
                 val route = "${h.method} ${EntryDiscovery.canonical(h.pattern)}"
@@ -119,9 +124,15 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 .flatMap { h -> h.verbs.map { "${h.permission} $it ${EntryDiscovery.canonical(h.pattern)}" } }
                 .toSet()
         val phantom =
-            rows.flatMap { (permission, cells) -> cells.routes.map { "$permission $it" } }.filterNot { it in registered }
+            rows
+                .filterKeys { it !in businessOnly }
+                .flatMap { (permission, cells) -> cells.routes.map { "$permission $it" } }
+                .filterNot { it in registered }
 
         println("event=entry.inventory.handlers total=${handlers.size} public=${handlers.count { it.public }}")
+        withClue("Business-only handlers registered while datapipelines.business.enabled=false") {
+            leakedBusiness.joinToString("\n") shouldBe ""
+        }
         withClue("handlers placed on no §7.6 row and in no §8.6.2 row") { unplaced.joinToString("\n") shouldBe "" }
         withClue("§7.6 routes (permission VERB pattern) no registered handler declares") { phantom.joinToString("\n") shouldBe "" }
         handlers.size shouldBeGreaterThanOrEqual HANDLER_FLOOR

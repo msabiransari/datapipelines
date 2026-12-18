@@ -22,12 +22,40 @@ class OidcDiscoveryStub : AutoCloseable {
     /** The issuer URI to configure as `datapipelines.auth.oidc.providers[n].issuer-uri`. */
     val issuer: String get() = "http://127.0.0.1:${server.address.port}"
 
+    /** Distinct per-provider issuer URI on the same stub server (#1293 unique issuer_uri). */
+    fun issuerFor(name: String): String = "$issuer/$name"
+
     init {
-        server.createContext("/.well-known/openid-configuration") { exchange ->
-            val body = metadata().toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, body.size.toLong())
-            exchange.responseBody.use { it.write(body) }
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            val body =
+                when {
+                    path == "/.well-known/openid-configuration" -> {
+                        metadata(issuer)
+                    }
+
+                    path.endsWith("/.well-known/openid-configuration") -> {
+                        val prefix = path.removeSuffix("/.well-known/openid-configuration")
+                        metadata("$issuer$prefix")
+                    }
+
+                    path.endsWith("/protocol/openid-connect/certs") -> {
+                        """{"keys":[{"kty":"RSA","kid":"stub-1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}"""
+                    }
+
+                    else -> {
+                        null
+                    }
+                }
+            if (body == null) {
+                exchange.sendResponseHeaders(404, -1)
+                exchange.close()
+            } else {
+                val bytes = body.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
         }
         server.start()
     }
@@ -35,14 +63,14 @@ class OidcDiscoveryStub : AutoCloseable {
     override fun close() = server.stop(0)
 
     /** The mandatory subset `ClientRegistrations` requires, with `issuer` self-consistent. */
-    private fun metadata(): String =
+    private fun metadata(iss: String): String =
         """
         {
-          "issuer": "$issuer",
-          "authorization_endpoint": "$issuer/protocol/openid-connect/auth",
-          "token_endpoint": "$issuer/protocol/openid-connect/token",
-          "userinfo_endpoint": "$issuer/protocol/openid-connect/userinfo",
-          "jwks_uri": "$issuer/protocol/openid-connect/certs",
+          "issuer": "$iss",
+          "authorization_endpoint": "$iss/protocol/openid-connect/auth",
+          "token_endpoint": "$iss/protocol/openid-connect/token",
+          "userinfo_endpoint": "$iss/protocol/openid-connect/userinfo",
+          "jwks_uri": "$iss/protocol/openid-connect/certs",
           "response_types_supported": ["code"],
           "grant_types_supported": ["authorization_code"],
           "subject_types_supported": ["public"],

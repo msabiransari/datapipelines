@@ -112,9 +112,9 @@ internal class BusinessContractReplica(
             },
         )
     val statements = StatementCountingDataSource(pool)
-    private val dataSource: DataSource = statements
-    private val transactionManager = DataSourceTransactionManager(dataSource)
-    private val jdbc = JdbcTemplate(dataSource)
+    internal val dataSource: DataSource = statements
+    internal val transactionManager = DataSourceTransactionManager(dataSource)
+    internal val jdbc = JdbcTemplate(dataSource)
     private val customRoles = BusinessCustomRoleRepository(jdbc)
     val repositories =
         BusinessRepositories(
@@ -141,6 +141,8 @@ internal class BusinessContractReplica(
                 controlledAuthority = controlled,
                 assignments = { selectedAssignments[it.operationId] },
                 transitions = ::transitionsOver,
+                writeAdmissionStore = { admissionStore },
+                writeAdmissionDigests = digests,
             ),
         )
 

@@ -1,0 +1,908 @@
+package co.datapipelines.integration
+
+import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.application.registry.AdmissionCreateCmd
+import co.datapipelines.application.registry.AdmissionUpdateCmd
+import co.datapipelines.application.registry.ClientCreateCmd
+import co.datapipelines.application.registry.ClientProfileView
+import co.datapipelines.application.registry.ProviderBindingCreateCmd
+import co.datapipelines.application.registry.ProviderCreateCommand
+import co.datapipelines.application.registry.ProviderUpdateCommand
+import co.datapipelines.application.registry.ProviderView
+import co.datapipelines.application.registry.RegistryCommandOutcome
+import co.datapipelines.application.registry.ServiceCreateCmd
+import co.datapipelines.application.registry.ServiceKeyPinCmd
+import co.datapipelines.application.registry.ServiceProfileView
+import co.datapipelines.application.registry.ServiceUpdateCmd
+import co.datapipelines.application.registry.TenantBindingCreateCmd
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderRow
+import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessAdminOutcome
+import co.datapipelines.authorization.BusinessMembershipStatus
+import co.datapipelines.authorization.BusinessPrincipalKind
+import co.datapipelines.authorization.BusinessPrincipalStatus
+import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.BusinessSeedPins
+import co.datapipelines.authorization.ClientResolution
+import co.datapipelines.authorization.ProviderResolution
+import co.datapipelines.authorization.RegistrySide
+import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriterSettlementOutcome
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.restassured.RestAssured.given
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.springframework.boot.builder.SpringApplicationBuilder
+import java.sql.DriverManager
+import java.sql.SQLException
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import io.kotest.matchers.longs.shouldBeLessThanOrEqual as shouldBeLessThanOrEqualLong
+
+/**
+ * Full contract verification for #1293 (A01b shared identity provider & Business client registry)
+ * and #1325 (post-settlement fence reactivation):
+ *
+ * - First failing case (now GREEN) across two independent replicas
+ * - Equal-email isolation across issuers and client isolation
+ * - System callback disablement fail-closed, restart no-resurrection & config drift audit
+ * - SecretSealer AAD mismatch & key rotation (v1 -> v2)
+ * - Service key rotation, non-overlap, private-key rejection & revoked owner invalidation
+ * - Stale revision 409, MFA epoch denial, disabled System policy & local management recovery, last-admin protection
+ * - Real PostgreSQL `dp_runtime` least-privilege split & pg_dump/pg_restore upgrade/rollback rehearsal
+ * - #1325 sibling membership survival & post-settlement reactivation vs pre-settlement 409 refusal
+ * - Two-replica lock-barrier races (pg_stat_activity `wait_event_type = 'Lock'` & `pg_blocking_pids`):
+ *   parent disable vs child admission in both orders, competing last-provider removals, duplicate replay,
+ *   immediate denial on replica 2, unavailable primary 503
+ * - Bounded SQL count & cold/warm p50/p95 lookup benchmark at 1 and 100 bindings under fixed concurrency
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass")
+class ProviderRegistryContractTest {
+    private val contractDb by lazy { SharedE2e.scratchDatabase("provider_registry_contract_1293") }
+    private val harness by lazy { BusinessMetadataContractHarness(contractDb) }
+    private val encKey by lazy { RegistryContractReplica.newKeyBase64() }
+
+    @BeforeAll
+    fun setupDatabase() {
+        harness.provisionAndMigrate()
+    }
+
+    @BeforeEach
+    fun resetState() {
+        harness.reset()
+    }
+
+    private fun <T> withTwoReplicas(
+        authProperties: AuthProperties = defaultAuthProps(),
+        block: (RegistryContractReplica, RegistryContractReplica) -> T,
+    ): T =
+        harness.onTwoReplicas { b1, b2 ->
+            RegistryContractReplica(b1, harness.digests, encKey, authProperties).use { r1 ->
+                RegistryContractReplica(b2, harness.digests, encKey, authProperties).use { r2 ->
+                    block(r1, r2)
+                }
+            }
+        }
+
+    private fun defaultAuthProps(localEnabled: Boolean = true): AuthProperties =
+        AuthProperties(
+            baseUrl = "http://localhost:8080",
+            local = AuthProperties.Local(enabled = localEnabled),
+        )
+
+    // ------------------------------------------------------------------ 1. First failing case (now GREEN)
+
+    @Test
+    fun `first failing case - disabling one client admission on replica 1 leaves second active on replica 2`() {
+        withTwoReplicas { r1, r2 ->
+            val biz = BusinessContractScenario(harness, r1.baseReplica)
+            val admin = biz.administrator()
+            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val providerId = SEEDED_PROVIDER_ID
+
+            val clientOne = createBrowserClient(r1, caller, "app-one", "https://one.example", "https://api.example/one")
+            val clientTwo = createBrowserClient(r1, caller, "app-two", "https://two.example", "https://api.example/two")
+            r1.businessService
+                .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, clientOne, "https://api.example/one", "SSO 1"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            r1.businessService
+                .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, clientTwo, "https://api.example/two", "SSO 2"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+
+            val user = biz.human(admin)
+            biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, user), admin)
+            val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+
+            // Provider alone grants NEITHER admission before explicit client admissions exist
+            r2.providerRegistry.resolve(RegistrySide.BUSINESS, providerId).shouldBeInstanceOf<ProviderResolution.Resolved>()
+            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+
+            val admOne = admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/one")
+            admitAndBindTenant(r1, caller, clientTwo, user, "https://api.example/two")
+
+            // Both succeed on replica 2
+            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+
+            // Disable first admission on replica 1 -> immediate denial on replica 2; second stays active
+            r1.businessService
+                .updateAdmission(caller, admOne.id, AdmissionUpdateCmd(admOne.revision, "DISABLED"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+        }
+    }
+
+    // ------------------------------------------------------------------ 2. Equal email across issuers & client isolation
+
+    @Test
+    fun `equal email across two issuers resolves distinct identities and never merges across issuers or clients`() {
+        RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
+            withTwoReplicas { r1, r2 ->
+                val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+                val p1 = createOidcProvider(r1, superAdmin, "idp-alpha", idp.issuer("alpha"), idp.baseUrl)
+                val p2 = createOidcProvider(r1, superAdmin, "idp-beta", idp.issuer("beta"), idp.baseUrl)
+                p1.issuerUri shouldNotBe p2.issuerUri
+
+                // Distinct (issuer, subject) links for equal email on two principals
+                val biz = BusinessContractScenario(harness, r1.baseReplica)
+                val admin = biz.administrator()
+                val u1 = biz.human(admin)
+                val u2 = biz.human(admin)
+                val link1Id = UUID.randomUUID()
+                val link2Id = UUID.randomUUID()
+                biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(link1Id, u1, p1.issuerUri!!, "shared-sub"), admin)
+                biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(link2Id, u2, p2.issuerUri!!, "shared-sub"), admin)
+
+                val l1 =
+                    r2.baseReplica.repositories.identity
+                        .findIdentityLink(link1Id)!!
+                val l2 =
+                    r2.baseReplica.repositories.identity
+                        .findIdentityLink(link2Id)!!
+                l1.principalId shouldBe u1
+                l2.principalId shouldBe u2
+                l1.issuer shouldBe p1.issuerUri
+                l2.issuer shouldBe p2.issuerUri
+                l1.principalId shouldNotBe l2.principalId
+
+                // Client isolation: admission on client A never resolves for client B
+                val caller = RegistryContractFixtures.businessAdminCaller(admin)
+                val cA = createBrowserClient(r1, caller, "iso-a", "https://a.example", "https://api.example/shared")
+                val cB = createBrowserClient(r1, caller, "iso-b", "https://b.example", "https://api.example/shared")
+                r1.businessService
+                    .createProviderBinding(caller, ProviderBindingCreateCmd(p1.id, cA, "https://api.example/shared", "A SSO"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                r1.businessService
+                    .createProviderBinding(caller, ProviderBindingCreateCmd(p2.id, cB, "https://api.example/shared", "B SSO"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, u1), admin)
+                admitAndBindTenant(r1, caller, cA, u1, "https://api.example/shared")
+
+                val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+                r2.clientRegistry.resolve(cA, "https://api.example/shared", u1, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+                r2.clientRegistry.resolve(cB, "https://api.example/shared", u1, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 3. Callback disablement, no resurrection & drift
+
+    @Test
+    @Suppress("LongMethod")
+    fun `disabled provider fails closed at System callback and never resurrects on restart while recording config drift`() {
+        RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
+            val bootProps =
+                AuthProperties(
+                    baseUrl = "http://localhost:8080",
+                    local = AuthProperties.Local(enabled = true),
+                    oidc =
+                        AuthProperties.Oidc(
+                            providers =
+                                listOf(
+                                    AuthProperties.Provider(
+                                        name = "corp-boot",
+                                        clientId = "boot-cid",
+                                        clientSecret = "boot-secret",
+                                        issuerUri = idp.issuer("boot"),
+                                        displayName = "Corp Boot",
+                                    ),
+                                ),
+                        ),
+                )
+            // Start from clean uninitialized registry state to exercise first-boot import
+            harness.migrator.execute(
+                "TRUNCATE public.auth_registry_audit, public.auth_registry_commands, " +
+                    "public.auth_provider_versions, public.auth_providers CASCADE",
+            )
+            harness.migrator.execute(
+                "UPDATE public.auth_registry_state SET initialized = FALSE, initialized_at = NULL, " +
+                    "config_import_digest = NULL, config_drift_detected = FALSE, config_drift_summary = NULL " +
+                    "WHERE singleton_key = 1",
+            )
+
+            // Boot a real System HTTP app against contractDb to prove live HTTP OAuth2 authorization + callback fail-closed
+            val liveProps =
+                mapOf(
+                    "server.port" to "0",
+                    "management.server.port" to "0",
+                    "spring.datasource.url" to contractDb.jdbcUrl,
+                    "spring.datasource.username" to MetadataLogins.RUNTIME,
+                    "spring.datasource.password" to contractDb.password,
+                    "spring.flyway.enabled" to "false",
+                    "spring.flyway.url" to contractDb.jdbcUrl,
+                    "spring.flyway.user" to MetadataLogins.MIGRATOR,
+                    "spring.flyway.password" to contractDb.password,
+                    "datapipelines.metadata.migrator.username" to MetadataLogins.MIGRATOR,
+                    "datapipelines.metadata.migrator.password" to contractDb.password,
+                    "datapipelines.metadata.runtime.username" to MetadataLogins.RUNTIME,
+                    "datapipelines.metadata.runtime.password" to contractDb.password,
+                    "datapipelines.redis.host" to SharedE2e.redisHost,
+                    "datapipelines.redis.port" to SharedE2e.redisPort.toString(),
+                    "datapipelines.redis.password" to "",
+                    "datapipelines.jwt.secret" to SharedApp.jwtSecret,
+                    "datapipelines.db.encryption-key" to encKey,
+                    "datapipelines.auth.local.enabled" to "true",
+                    "datapipelines.auth.base-url" to "http://localhost:8080",
+                    "datapipelines.auth.oidc.providers[0].name" to "corp-boot",
+                    "datapipelines.auth.oidc.providers[0].client-id" to "boot-cid",
+                    "datapipelines.auth.oidc.providers[0].client-secret" to "boot-secret",
+                    "datapipelines.auth.oidc.providers[0].issuer-uri" to idp.issuer("boot"),
+                    "datapipelines.auth.oidc.providers[0].display-name" to "Corp Boot",
+                    "datapipelines.scheduler.enabled" to "false",
+                )
+            val liveApp =
+                SpringApplicationBuilder(DatapipelinesApplication::class.java)
+                    .registerShutdownHook(false)
+                    .run(*liveProps.map { (k, v) -> "--$k=$v" }.toTypedArray())
+            try {
+                val port = requireNotNull(liveApp.environment.getProperty("local.server.port")).toInt()
+                // Begin real OAuth2 authorization -> receives redirect to stub IdP + HMAC-signed dp_oauth2_auth_req cookie
+                val startResp =
+                    given()
+                        .port(port)
+                        .redirects()
+                        .follow(false)
+                        .get("/oauth2/authorization/corp-boot")
+                startResp.statusCode() shouldBe 302
+                val cookies = startResp.cookies()
+                val stateParam =
+                    startResp
+                        .header("Location")
+                        .substringAfter("state=")
+                        .substringBefore("&")
+
+                withTwoReplicas(bootProps) { r1, r2 ->
+                    val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+                    val imported = r1.providerRepo.findProviderByRegistrationId("corp-boot")!!
+
+                    // Disable provider on replica 1 -> live HTTP callback fails closed (redirects to /login?error=...)
+                    r1.systemService
+                        .updateProvider(
+                            superAdmin,
+                            imported.id,
+                            ProviderUpdateCommand(imported.revision, state = AuthProviderRow.STATE_DISABLED),
+                        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+
+                    val cbResp =
+                        given()
+                            .port(port)
+                            .redirects()
+                            .follow(false)
+                            .cookies(cookies)
+                            .queryParam("code", "fake-code")
+                            .queryParam("state", stateParam)
+                            .get("/login/oauth2/code/corp-boot")
+                    cbResp.statusCode() shouldBe 302
+                    cbResp.header("Location") shouldContain "/login?error"
+
+                    // Restart importer with mutated startup config -> disabled provider is NOT resurrected & config drift is recorded
+                    val driftedProps =
+                        bootProps.copy(
+                            oidc =
+                                AuthProperties.Oidc(
+                                    providers =
+                                        listOf(
+                                            bootProps.oidc.providers
+                                                .first()
+                                                .copy(displayName = "Corp Boot Drifted"),
+                                        ),
+                                ),
+                        )
+                    val driftedImporter =
+                        co.datapipelines.auth.AuthProviderConfigImporter(
+                            repository = r2.providerRepo,
+                            authProperties = driftedProps,
+                            metadataHttpClient = r2.metadataClient,
+                            secretSealer = r2.sealer,
+                            objectMapper = r2.mapper,
+                            transactionManager = r2.txManager,
+                        )
+                    val restartSummary = driftedImporter.importOnceOrCheckDrift()
+                    restartSummary.alreadyCompleted shouldBe true
+                    restartSummary.driftDetected shouldBe true
+                    r2.providerRepo.findProviderById(imported.id)!!.state shouldBe AuthProviderRow.STATE_DISABLED
+                    r2.providerRepo.readRegistryState().configDriftDetected shouldBe true
+                }
+            } finally {
+                liveApp.close()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 4. SecretSealer AAD mismatch & key rotation
+
+    @Test
+    fun `SecretSealer rejects tampered AAD and rotates smoothly from key v1 to key v2`() {
+        val keyV1 = Base64.getDecoder().decode(encKey)
+        val keyV2 = Base64.getDecoder().decode(RegistryContractReplica.newKeyBase64())
+        val sealerV1 = RegistryContractReplica.createAesSealer(mapOf(1 to keyV1), activeVersion = 1)
+        val providerId = UUID.randomUUID()
+        val aadV1 = "auth_provider:$providerId:1"
+        val aadV2 = "auth_provider:$providerId:2"
+
+        val sealed = sealerV1.seal("super-secret-value", aadV1)
+        sealerV1.currentKeyVersion() shouldBe 1
+        (sealed[0].toInt() and 0xFF) shouldBe 1
+        sealerV1.open(sealed, aadV1) shouldBe "super-secret-value"
+
+        // AAD mismatch on provider ID or credential version fails closed
+        shouldThrow<Exception> { sealerV1.open(sealed, "auth_provider:${UUID.randomUUID()}:1") }
+        shouldThrow<Exception> { sealerV1.open(sealed, aadV2) }
+
+        // Key rotation: sealer with v1+v2 active=2 opens v1 ciphertext and seals new secret under v2
+        val sealerV2 = RegistryContractReplica.createAesSealer(mapOf(1 to keyV1, 2 to keyV2), activeVersion = 2)
+        sealerV2.currentKeyVersion() shouldBe 2
+        sealerV2.open(sealed, aadV1) shouldBe "super-secret-value"
+        val reSealed = sealerV2.seal("rotated-secret", aadV2)
+        (reSealed[0].toInt() and 0xFF) shouldBe 2
+        sealerV2.open(reSealed, aadV2) shouldBe "rotated-secret"
+    }
+
+    // ------------------------------------------------------------------ 5. Service key rotation, non-overlap & revoked owner
+
+    @Test
+    @Suppress("LongMethod")
+    fun `service key rotation rejects private keys and overlap and revoked owner invalidates service admission immediately`() {
+        withTwoReplicas { r1, r2 ->
+            val biz = BusinessContractScenario(harness, r1.baseReplica)
+            val admin = biz.administrator()
+            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val owner = biz.human(admin)
+            val svcPrincipal = UUID.randomUUID()
+            biz.applied(BusinessAdminCommand.CreatePrincipal(svcPrincipal, BusinessPrincipalKind.SERVICE, ownerPrincipalId = owner), admin)
+
+            val svcClient =
+                r1.businessService
+                    .createClient(
+                        caller,
+                        ClientCreateCmd("svc-rot", "Service Rot", "confidential", audiences = listOf("https://api.example/svc")),
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                    .value.client.id
+            val now = Instant.now()
+            val svc =
+                r1.businessService
+                    .createService(
+                        caller,
+                        ServiceCreateCmd(
+                            clientId = svcClient,
+                            servicePrincipalId = svcPrincipal,
+                            initialKey =
+                                ServiceKeyPinCmd(
+                                    kid = "k1",
+                                    keySource = "public_jwk",
+                                    publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"pub1"}""",
+                                    ownerPrincipalId = owner,
+                                    validFrom = now.minusSeconds(60),
+                                    validUntil = now.plusSeconds(3600),
+                                ),
+                        ),
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
+                    .value
+
+            // Private key material ("d") rejected 400
+            r1.businessService
+                .updateService(
+                    caller,
+                    svcClient,
+                    ServiceUpdateCmd(
+                        expectedRevision = svc.mapping.revision,
+                        addKey =
+                            ServiceKeyPinCmd(
+                                kid = "k-priv",
+                                keySource = "public_jwk",
+                                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"pub","d":"private"}""",
+                                ownerPrincipalId = owner,
+                                validFrom = now.plusSeconds(3700),
+                                validUntil = now.plusSeconds(7200),
+                            ),
+                    ),
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                .status shouldBe 400
+
+            // Valid non-overlapping rotation succeeds
+            val rotated =
+                r1.businessService
+                    .updateService(
+                        caller,
+                        svcClient,
+                        ServiceUpdateCmd(
+                            expectedRevision = svc.mapping.revision,
+                            addKey =
+                                ServiceKeyPinCmd(
+                                    kid = "k2",
+                                    keySource = "public_jwk",
+                                    publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"pub2"}""",
+                                    ownerPrincipalId = owner,
+                                    validFrom = now.plusSeconds(3700),
+                                    validUntil = now.plusSeconds(7200),
+                                ),
+                        ),
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
+                    .value
+            rotated.keys.size shouldBe 2
+
+            // Admit service -> resolved on replica 2 -> revoke owner principal -> immediately denied on replica 2!
+            val adm =
+                r1.businessService
+                    .createAdmission(caller, AdmissionCreateCmd(svcClient, svcPrincipal, "https://api.example/svc"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                    .value
+            r1.businessService
+                .createTenantBinding(caller, TenantBindingCreateCmd(adm.id, "business", null))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            r2.clientRegistry
+                .resolve(svcClient, "https://api.example/svc", svcPrincipal, BusinessScope.BUSINESS)
+                .shouldBeInstanceOf<ClientResolution.Resolved>()
+
+            biz.applied(BusinessAdminCommand.SetPrincipalStatus(owner, BusinessPrincipalStatus.DISABLED, "owner left"), admin)
+            r2.clientRegistry
+                .resolve(svcClient, "https://api.example/svc", svcPrincipal, BusinessScope.BUSINESS)
+                .shouldBeInstanceOf<ClientResolution.Denied>()
+        }
+    }
+
+    // ------------------------------------------------------------------ 6. Stale rev 409, MFA, last-admin & local recovery
+
+    @Test
+    fun `stale revision 409, MFA denial, last-admin protection when local off, and local recovery when System providers disabled`() {
+        RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
+            // Case A: local auth OFF -> last active System provider cannot be disabled or revoked
+            withTwoReplicas(defaultAuthProps(localEnabled = false)) { r1, _ ->
+                val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+                val staleMfa = superAdmin.copy(mfaEpoch = 99)
+                r1.systemService
+                    .updateProvider(staleMfa, SEEDED_PROVIDER_ID, ProviderUpdateCommand(1L, displayName = "Blocked"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                    .status shouldBe 401
+
+                // Stale revision -> 409
+                r1.systemService
+                    .updateProvider(superAdmin, SEEDED_PROVIDER_ID, ProviderUpdateCommand(99L, displayName = "Stale"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                    .status shouldBe 409
+
+                // Sole active System provider cannot be disabled when local auth is off
+                r1.systemService
+                    .updateProvider(superAdmin, SEEDED_PROVIDER_ID, ProviderUpdateCommand(1L, state = AuthProviderRow.STATE_DISABLED))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                    .status shouldBe 409
+            }
+
+            // Case B: local auth ON -> disabling the sole OIDC provider succeeds because local management recovery remains available
+            withTwoReplicas(defaultAuthProps(localEnabled = true)) { r1, _ ->
+                val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+                val disabled =
+                    r1.systemService
+                        .updateProvider(superAdmin, SEEDED_PROVIDER_ID, ProviderUpdateCommand(1L, state = AuthProviderRow.STATE_DISABLED))
+                        .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                        .value
+                disabled.state shouldBe AuthProviderRow.STATE_DISABLED
+                // Local super admin can still register a replacement provider
+                val replacement = createOidcProvider(r1, superAdmin, "recovery-idp", idp.issuer("rec"), idp.baseUrl)
+                replacement.state shouldBe AuthProviderRow.STATE_ACTIVE
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 7. Real PG privileges & checkpoint/restore rehearsal
+
+    @Test
+    fun `dp_runtime has DML only on V77 and V2 tables, zero DDL, and pg_dump checkpoint restores cleanly`() {
+        // Real PG privilege enforcement under dp_runtime
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT registry_revision FROM public.auth_registry_state").use { rs ->
+                    rs.next() shouldBe true
+                }
+                st.executeQuery("SELECT count(*) FROM business_auth.provider_bindings").use { rs ->
+                    rs.next() shouldBe true
+                }
+                shouldThrow<SQLException> {
+                    st.execute("ALTER TABLE public.auth_providers ADD COLUMN illegal_col TEXT")
+                }
+                shouldThrow<SQLException> {
+                    st.execute("ALTER TABLE business_auth.provider_bindings ADD COLUMN illegal_col TEXT")
+                }
+                shouldThrow<SQLException> {
+                    st.execute("CREATE TABLE business_auth.illegal_table (id INT)")
+                }
+            }
+        }
+
+        // Checkpoint -> mutate -> pg_restore rollback rehearsal on synthetic state
+        val beforeRev =
+            harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java)!!
+        val checkpoint = harness.checkpoint()
+        harness.migrator.update("UPDATE public.auth_registry_state SET registry_revision = 42 WHERE singleton_key = 1")
+        harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java) shouldBe 42L
+        harness.restore(checkpoint)
+        harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java) shouldBe beforeRev
+    }
+
+    // ------------------------------------------------------------------ 8. #1325 sibling survival & post-settlement reactivation
+
+    @Test
+    fun `#1325 - ending one tenant membership preserves sibling tenant writes and reactivation advances epoch only after settlement`() {
+        withTwoReplicas { r1, r2 ->
+            val biz = BusinessContractScenario(harness, r1.baseReplica)
+            val admin = biz.administrator()
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(true), admin)
+            val tenantA = biz.tenant(admin)
+            val tenantB = biz.tenant(admin)
+            val role = biz.ordinaryRole(admin)
+            val client = biz.client(admin)
+
+            val user = biz.human(admin)
+            val mA = biz.membership(tenantA, user)
+            val mB = biz.membership(tenantB, user)
+            biz.applied(mA, admin)
+            biz.applied(mB, admin)
+            val gA = biz.grant(user, role, BusinessScope.tenant(tenantA))
+            val gB = biz.grant(user, role, BusinessScope.tenant(tenantB))
+            biz.applied(gA, admin)
+            biz.applied(gB, admin)
+            biz.admitted(admin, client, user)
+            val sidA = biz.session(admin, client, user, gA.assignmentId)
+            val sidB = biz.session(admin, client, user, gB.assignmentId)
+            val hA = ContractHolder(user, role, gA.assignmentId, client, sidA, BusinessScope.tenant(tenantA))
+            val hB = ContractHolder(user, role, gB.assignmentId, client, sidB, BusinessScope.tenant(tenantB))
+
+            // Admit writes in both tenants
+            biz.admit(hA, r1.baseReplica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            val writeB = biz.admit(hB, r1.baseReplica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+
+            // End membership A -> pending settlement for A, but B still admits a fresh write!
+            biz
+                .send(mA.copy(status = BusinessMembershipStatus.REVOKED), ContractSender(admin))
+                .shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+            val writeB2 = biz.admit(hB, r2.baseReplica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            // Settle A and also settle B writes before principal disable/reactivation
+            biz.sweep(r1.baseReplica)
+            r1.baseReplica.admissionStore.recordTerminalOutcome(
+                writeB.record.decisionId,
+                writeB.record.commandDigest,
+                WriterSettlementOutcome.Cancelled,
+            )
+            r1.baseReplica.admissionStore.recordTerminalOutcome(
+                writeB2.record.decisionId,
+                writeB2.record.commandDigest,
+                WriterSettlementOutcome.Cancelled,
+            )
+
+            // Admit one live write under B, then disable principal -> pending settlement
+            biz.admit(hB, r1.baseReplica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            biz
+                .send(BusinessAdminCommand.SetPrincipalStatus(user, BusinessPrincipalStatus.DISABLED, "suspend"), ContractSender(admin))
+                .shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+
+            // Re-enabling BEFORE settlement is refused 409!
+            biz
+                .send(BusinessAdminCommand.SetPrincipalStatus(user, BusinessPrincipalStatus.ACTIVE, "too early"), ContractSender(admin))
+                .shouldBeInstanceOf<BusinessAdminOutcome.Rejected>()
+
+            // Settle, then reactivate -> fresh fence epoch admits a new write on a fresh session while old sidB stays ended
+            biz.sweep(r1.baseReplica)
+            biz.applied(BusinessAdminCommand.SetPrincipalStatus(user, BusinessPrincipalStatus.ACTIVE, "restored"), admin)
+            biz.sessionState(sidB) shouldBe "REVOKED"
+            val freshSidB = biz.session(admin, client, user, gB.assignmentId)
+            biz.admit(hB.copy(sid = freshSidB), r2.baseReplica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        }
+    }
+
+    // ------------------------------------------------------------------ 9. Two-replica lock-barrier races & unavailable primary
+
+    @Test
+    @Suppress("LongMethod")
+    fun `two-replica lock-barrier races - parent disable vs child admission in both orders, duplicate replay, and unavailable primary`() {
+        withTwoReplicas { r1, r2 ->
+            val biz = BusinessContractScenario(harness, r1.baseReplica)
+            val admin = biz.administrator()
+            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val user1 = biz.human(admin)
+            val user2 = biz.human(admin)
+            val c1 = createBrowserClient(r1, caller, "race-c1", "https://r1.example", "https://api.example/r1")
+            val c2 = createBrowserClient(r1, caller, "race-c2", "https://r2.example", "https://api.example/r2")
+            val c1Rev = r1.businessRegistryRepo.findClient(c1)!!.revision
+            val c2Rev = r1.businessRegistryRepo.findClient(c2)!!.revision
+
+            // Order 1: parent client disable acquires installation lock first -> child admission waits on PG lock and then fails closed!
+            val (disableOutcome, childAfterDisable) =
+                harness.race(
+                    holdSql = "SELECT singleton_key FROM business_auth.installation FOR UPDATE",
+                    first = {
+                        r1.businessService.updateClient(
+                            caller,
+                            c1,
+                            co.datapipelines.application.registry
+                                .ClientUpdateCmd(c1Rev, state = "DISABLED", idempotencyKey = "race-dis-1"),
+                        )
+                    },
+                    second = {
+                        r2.businessService.createAdmission(
+                            caller,
+                            AdmissionCreateCmd(c1, user1, "https://api.example/r1", idempotencyKey = "race-adm-1"),
+                        )
+                    },
+                )
+            disableOutcome.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            childAfterDisable.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>().status shouldBe 409
+
+            // Order 2: child admission acquires lock first -> parent disable waits on PG lock, then disables client after child commits!
+            val (childFirst, disableAfterChild) =
+                harness.race(
+                    holdSql = "SELECT singleton_key FROM business_auth.installation FOR UPDATE",
+                    first = {
+                        r1.businessService.createAdmission(
+                            caller,
+                            AdmissionCreateCmd(c2, user2, "https://api.example/r2", idempotencyKey = "race-adm-2"),
+                        )
+                    },
+                    second = {
+                        r2.businessService.updateClient(
+                            caller,
+                            c2,
+                            co.datapipelines.application.registry
+                                .ClientUpdateCmd(c2Rev, state = "DISABLED", idempotencyKey = "race-dis-2"),
+                        )
+                    },
+                )
+            childFirst.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            disableAfterChild.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            // Client is now disabled on replica 1 immediately
+            r1.clientRegistry
+                .resolve(c2, "https://api.example/r2", user2, BusinessScope.BUSINESS)
+                .shouldBeInstanceOf<ClientResolution.Denied>()
+
+            // Duplicate command replay on replica 2: same payload replays idempotently; different payload returns 409
+            val replay =
+                r2.businessService
+                    .createAdmission(
+                        caller,
+                        AdmissionCreateCmd(c2, user2, "https://api.example/r2", idempotencyKey = "race-adm-2"),
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            replay.replayed shouldBe true
+            r2.businessService
+                .createAdmission(caller, AdmissionCreateCmd(c2, user1, "https://api.example/r2", idempotencyKey = "race-adm-2"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                .status shouldBe 409
+        }
+
+        // Competing last-provider removals on two replicas (local auth OFF -> only one of two providers may be disabled)
+        RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
+            withTwoReplicas(defaultAuthProps(localEnabled = false)) { r1, r2 ->
+                val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+                val second = createOidcProvider(r1, superAdmin, "race-second", idp.issuer("race2"), idp.baseUrl)
+                val (o1, o2) =
+                    harness.race(
+                        holdSql = "SELECT singleton_key FROM public.auth_registry_state FOR UPDATE",
+                        first = {
+                            r1.systemService.updateProvider(
+                                superAdmin,
+                                SEEDED_PROVIDER_ID,
+                                ProviderUpdateCommand(1L, state = AuthProviderRow.STATE_DISABLED, idempotencyKey = "last-1"),
+                            )
+                        },
+                        second = {
+                            r2.systemService.updateProvider(
+                                superAdmin,
+                                second.id,
+                                ProviderUpdateCommand(second.revision, state = AuthProviderRow.STATE_DISABLED, idempotencyKey = "last-2"),
+                            )
+                        },
+                    )
+                o1.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                o2.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>().status shouldBe 409
+            }
+        }
+
+        // Unavailable primary fails closed 503
+        harness.openReplica().use { base ->
+            val closedReplica = RegistryContractReplica(base, harness.digests, encKey, defaultAuthProps())
+            base.close()
+            val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+            closedReplica.systemService
+                .listProviders(superAdmin)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                .status shouldBe 503
+        }
+    }
+
+    // ------------------------------------------------------------------ 10. Bounded SQL & cold/warm p50/p95 benchmark
+
+    @Test
+    fun `registry lookup SQL count is bounded independent of sibling count and meets latency budgets at 1 and 100 bindings`() {
+        withTwoReplicas { r1, r2 ->
+            val biz = BusinessContractScenario(harness, r1.baseReplica)
+            val admin = biz.administrator()
+            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val user = biz.human(admin)
+            biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, user), admin)
+            val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+
+            val clientOne = createBrowserClient(r1, caller, "bench-c0", "https://b0.example", "https://api.example/b0")
+            r1.businessService
+                .createProviderBinding(caller, ProviderBindingCreateCmd(SEEDED_PROVIDER_ID, clientOne, "https://api.example/b0", "B0"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/b0")
+
+            val at1 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
+
+            // Seed 99 additional sibling bindings & admissions on the same principal
+            for (i in 1..99) {
+                val aud = "https://api.example/b$i"
+                val cid = createBrowserClient(r1, caller, "bench-c$i", "https://b$i.example", aud)
+                r1.businessService
+                    .createProviderBinding(caller, ProviderBindingCreateCmd(SEEDED_PROVIDER_ID, cid, aud, "B$i"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                admitAndBindTenant(r1, caller, cid, user, aud)
+            }
+
+            val at100 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
+
+            println(
+                "event=registry.benchmark " +
+                    "at1_sql=${at1.sqlPerLookup} at1_cold_ms=${at1.coldMs} at1_p50_ms=${at1.p50Ms} at1_p95_ms=${at1.p95Ms} " +
+                    "at100_sql=${at100.sqlPerLookup} at100_cold_ms=${at100.coldMs} at100_p50_ms=${at100.p50Ms} at100_p95_ms=${at100.p95Ms}",
+            )
+
+            // Bounded SQL count independent of sibling count (<= 5 statements per lookup, identical at 1 and 100)
+            at1.sqlPerLookup shouldBeLessThanOrEqual MAX_SQL_PER_LOOKUP
+            at100.sqlPerLookup shouldBe at1.sqlPerLookup
+            // Declared latency budgets (generous for CI PG16 while proving O(1) indexed lookup)
+            at1.p95Ms shouldBeLessThanOrEqualLong MAX_P95_MS
+            at100.p95Ms shouldBeLessThanOrEqualLong MAX_P95_MS
+        }
+    }
+
+    // ------------------------------------------------------------------ Helpers
+
+    private data class LookupMetrics(
+        val sqlPerLookup: Int,
+        val coldMs: Long,
+        val p50Ms: Long,
+        val p95Ms: Long,
+    )
+
+    private fun measureLookup(
+        replica: RegistryContractReplica,
+        clientId: UUID,
+        audience: String,
+        principalId: UUID,
+        scope: BusinessScope,
+    ): LookupMetrics {
+        val before = replica.statements.read.get() + replica.statements.written.get()
+        val coldStart = System.nanoTime()
+        replica.clientRegistry.resolve(clientId, audience, principalId, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+        val coldMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coldStart)
+        val sqlPerLookup = (replica.statements.read.get() + replica.statements.written.get() - before).toInt()
+
+        val pool = Executors.newFixedThreadPool(BENCH_CONCURRENCY)
+        try {
+            val samples =
+                pool
+                    .invokeAll(
+                        (1..BENCH_ITERATIONS).map {
+                            Callable {
+                                val t0 = System.nanoTime()
+                                replica.clientRegistry
+                                    .resolve(clientId, audience, principalId, scope)
+                                    .shouldBeInstanceOf<ClientResolution.Resolved>()
+                                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+                            }
+                        },
+                    ).map { it.get(10, TimeUnit.SECONDS) }
+                    .sorted()
+            val p50 = samples[samples.size / 2]
+            val p95 = samples[(samples.size * 95 / 100).coerceAtMost(samples.lastIndex)]
+            return LookupMetrics(sqlPerLookup, coldMs, p50, p95)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun createOidcProvider(
+        replica: RegistryContractReplica,
+        actor: co.datapipelines.auth.AuthenticatedPrincipal,
+        regId: String,
+        issuerUri: String,
+        approvedOrigin: String,
+    ): ProviderView =
+        replica.systemService
+            .createProvider(
+                actor,
+                ProviderCreateCommand(
+                    registrationId = regId,
+                    protocol = AuthProviderRow.PROTOCOL_OIDC,
+                    displayName = "Provider $regId",
+                    systemEnabled = true,
+                    issuerUri = issuerUri,
+                    approvedOrigins = listOf(approvedOrigin),
+                    clientId = "cid-$regId",
+                    clientSecret = "sec-$regId",
+                ),
+            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+            .value
+
+    private fun createBrowserClient(
+        replica: RegistryContractReplica,
+        caller: co.datapipelines.auth.BusinessBrowserPrincipal,
+        code: String,
+        origin: String,
+        audience: String,
+    ): UUID =
+        replica.businessService
+            .createClient(
+                caller,
+                ClientCreateCmd(
+                    code = code,
+                    displayName = "Client $code",
+                    kind = "browser",
+                    browserOrigin = origin,
+                    redirects = listOf("$origin/callback"),
+                    audiences = listOf(audience),
+                ),
+            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+            .value.client.id
+
+    private fun admitAndBindTenant(
+        replica: RegistryContractReplica,
+        caller: co.datapipelines.auth.BusinessBrowserPrincipal,
+        clientId: UUID,
+        principalId: UUID,
+        audience: String,
+    ): BusinessClientAdmissionRow {
+        val adm =
+            replica.businessService
+                .createAdmission(caller, AdmissionCreateCmd(clientId, principalId, audience))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
+        replica.businessService
+            .createTenantBinding(caller, TenantBindingCreateCmd(adm.id, "tenant", BusinessSeedPins.DEFAULT_TENANT_ID))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        return adm
+    }
+
+    private companion object {
+        val SEEDED_PROVIDER_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        const val MAX_SQL_PER_LOOKUP = 5
+        const val MAX_P95_MS = 250L
+        const val BENCH_CONCURRENCY = 4
+        const val BENCH_ITERATIONS = 40
+    }
+}

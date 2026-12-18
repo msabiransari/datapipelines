@@ -1,0 +1,247 @@
+package co.datapipelines.integration
+
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.registry.BusinessAuthRegistryService
+import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.ProviderRegistryRuntime
+import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.application.transition.JdbcRegistryFenceCoordinator
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderConfigImporter
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.BusinessBrowserPrincipal
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import co.datapipelines.authorization.BusinessSeedPins
+import co.datapipelines.authorization.ClientRegistry
+import co.datapipelines.authorization.ProviderRegistry
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.sun.net.httpserver.HttpServer
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.net.InetSocketAddress
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Lightweight, real-PostgreSQL replica of the #1293 registry stack under the least-privilege
+ * `dp_runtime` login, with statement counting and its own Hikari pool (no `@SpringBootTest`).
+ */
+internal class RegistryContractReplica(
+    val baseReplica: BusinessContractReplica,
+    digests: WriteAdmissionDigests,
+    encryptionKeyBase64: String,
+    val authProperties: AuthProperties =
+        AuthProperties(
+            baseUrl = "http://localhost:8080",
+            local = AuthProperties.Local(enabled = true),
+        ),
+) : AutoCloseable {
+    val statements = baseReplica.statements
+    val jdbc = baseReplica.jdbc
+    private val named = NamedParameterJdbcTemplate(baseReplica.dataSource)
+    val txManager = baseReplica.transactionManager
+    val mapper = ObjectMapper()
+    val sealer: SecretSealer = createAesSealer(mapOf(1 to Base64.getDecoder().decode(encryptionKeyBase64)), activeVersion = 1)
+    val metadataClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
+    val providerRepo = AuthProviderRepository(jdbc, mapper)
+    val userRepo = UserRepository(named)
+    val mfaRepo = MfaRepository(named)
+    val businessRegistryRepo = BusinessProviderRegistryRepository(jdbc)
+    val providerRegistry: ProviderRegistry = ProviderRegistryRuntime.create(providerRepo).providerRegistry
+    val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo).clientRegistry
+
+    private val fenceCoordinator = JdbcRegistryFenceCoordinator(named, digests, baseReplica.admissionStore)
+
+    val systemService =
+        SystemAuthProviderService(
+            repository = providerRepo,
+            userRepository = userRepo,
+            mfaRepository = mfaRepo,
+            authProperties = authProperties,
+            metadataHttpClient = metadataClient,
+            secretSealer = sealer,
+            objectMapper = mapper,
+            transactionManager = txManager,
+            fenceCoordinator = fenceCoordinator,
+        )
+
+    val businessService =
+        BusinessAuthRegistryService(
+            registryRepo = businessRegistryRepo,
+            authProviderRepo = providerRepo,
+            installationRepo = baseReplica.repositories.installation,
+            identityRepo = baseReplica.repositories.identity,
+            metadataHttpClient = metadataClient,
+            objectMapper = mapper,
+            transactionManager = txManager,
+            fenceCoordinator = fenceCoordinator,
+        )
+
+    val configImporter =
+        AuthProviderConfigImporter(
+            repository = providerRepo,
+            authProperties = authProperties,
+            metadataHttpClient = metadataClient,
+            secretSealer = sealer,
+            objectMapper = mapper,
+            transactionManager = txManager,
+        )
+
+    override fun close() {
+        // Pool lifecycle is owned by baseReplica.
+    }
+
+    companion object {
+        fun newKeyBase64(): String = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+
+        fun createAesSealer(
+            keysByVersion: Map<Int, ByteArray>,
+            activeVersion: Int,
+        ): SecretSealer =
+            object : SecretSealer {
+                private val rng = SecureRandom()
+
+                override fun seal(
+                    plaintext: String,
+                    aad: String,
+                ): ByteArray {
+                    val key = keysByVersion.getValue(activeVersion)
+                    val nonce = ByteArray(12).also(rng::nextBytes)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                    cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                    val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                    return byteArrayOf(activeVersion.toByte()) + nonce + ct
+                }
+
+                override fun open(
+                    sealed: ByteArray,
+                    aad: String,
+                ): String {
+                    require(sealed.size > 13) { "Ciphertext truncated" }
+                    val version = sealed[0].toInt() and 0xFF
+                    val key = requireNotNull(keysByVersion[version]) { "Unknown key version $version" }
+                    val nonce = sealed.copyOfRange(1, 13)
+                    val ct = sealed.copyOfRange(13, sealed.size)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                    cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                    return String(cipher.doFinal(ct), Charsets.UTF_8)
+                }
+
+                override fun currentKeyVersion(): Int = activeVersion
+            }
+    }
+}
+
+internal object RegistryContractFixtures {
+    fun seedSuperAdmin(
+        harness: BusinessMetadataContractHarness,
+        email: String = "super-${UUID.randomUUID().toString().take(8)}@registry.test",
+        mfaEpoch: Int = 1,
+    ): AuthenticatedPrincipal {
+        val id = UUID.randomUUID()
+        harness.migrator.update(
+            """
+            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash)
+            VALUES (?, ?, 'Super Admin', 'local', ?, TRUE, TRUE, 'human', '${'$'}argon2id${'$'}v=19${'$'}m=19456,t=2,p=1${'$'}stub')
+            """.trimIndent(),
+            id,
+            email,
+            "local-$id",
+        )
+        harness.migrator.update(
+            """
+            INSERT INTO public.member_authenticators (
+                member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step, enrolled_at
+            ) VALUES (?, 'ACTIVE', ?, ?, 1, 1, NOW())
+            """.trimIndent(),
+            id,
+            mfaEpoch,
+            ByteArray(40) { (it + 1).toByte() },
+        )
+        return AuthenticatedPrincipal(
+            userId = id,
+            email = email,
+            displayName = "Super Admin",
+            authMethod = AuthMethod.OIDC,
+            superAdmin = true,
+            mfaEpoch = mfaEpoch,
+        )
+    }
+
+    fun businessAdminCaller(adminId: UUID): BusinessBrowserPrincipal =
+        BusinessBrowserPrincipal(
+            subjectPrincipalId = adminId,
+            clientId = BusinessContractScenario.OPERATOR_CLIENT,
+            audience = BusinessContractScenario.AUDIENCE,
+            sessionId = UUID.randomUUID(),
+            scopeKind = "business",
+            tenantId = null,
+            contextRevision = 1L,
+            sessionRevision = 1L,
+            pageContextDigestHex = "c".repeat(64),
+            correlationId = UUID.randomUUID(),
+            grantedPermissions = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet(),
+        )
+
+    fun startMultiIssuerIdp(): MultiIssuerStubIdp = MultiIssuerStubIdp()
+}
+
+internal class MultiIssuerStubIdp : AutoCloseable {
+    private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
+
+    fun issuer(slug: String): String = "$baseUrl/$slug"
+
+    init {
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val body =
+                when {
+                    path.endsWith("/.well-known/openid-configuration") -> {
+                        val slug = path.removeSuffix("/.well-known/openid-configuration").trimStart('/')
+                        val iss = "$baseUrl/$slug"
+                        """
+                        {
+                          "issuer": "$iss",
+                          "authorization_endpoint": "$iss/auth",
+                          "token_endpoint": "$iss/token",
+                          "userinfo_endpoint": "$iss/userinfo",
+                          "jwks_uri": "$iss/jwks"
+                        }
+                        """.trimIndent()
+                    }
+
+                    path.endsWith("/jwks") -> {
+                        """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}"""
+                    }
+
+                    else -> {
+                        null
+                    }
+                }
+            if (body == null) {
+                ex.sendResponseHeaders(404, -1)
+                ex.close()
+            } else {
+                val bytes = body.toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+        }
+        server.start()
+    }
+
+    override fun close() = server.stop(0)
+}

@@ -1455,7 +1455,11 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 | `BusinessIdentityLinkStatus` | `PENDING`, `ACTIVE`, `REVOKED`, `QUARANTINED` | Lifecycle status of an `(issuer, subject)` link (`REVOKED` is a terminal tombstone; `QUARANTINED` holds pending links across restore/re-enable) |
 | `BusinessMembershipStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a tenant membership |
 | `BusinessClientKind` | `browser`, `native`, `confidential` | Registered Business OAuth/OIDC client category (`service_mappings` requires `confidential`) |
-| `BusinessClientAdmissionStatus` | `ACTIVE`, `REVOKED` | Per-client principal audience admission status |
+| `BusinessClientAdmissionStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Per-client principal audience admission status (`DISABLED` added in #1293; `REVOKED` is terminal) |
+| `RegistrySide` | `SYSTEM`, `BUSINESS` | Side discriminator for `ProviderRegistry.resolve(side, providerId)` (#1293) |
+| `ProviderProtocol` | `oidc`, `oauth2` | Supported shared identity provider protocol (`oauth2` is System-only) |
+| `ProviderState` | `ACTIVE`, `DISABLED`, `REVOKED` | Shared identity provider lifecycle state (`REVOKED` is terminal) |
+| `ServiceKeySource` | `public_jwk`, `managed_jwks` | Pinned public key source for confidential Business service clients (#1293) |
 | `BusinessScopeKind` | `tenant`, `business` | Authorization scope of a Business grant or command |
 | `BusinessRoleNamespace` | `standard`, `custom` | Role namespace distinguishing P02-portable standard roles from deployment-local custom roles |
 | `BusinessDefinitionKind` | `permission`, `standard_role`, `policy` | Portable Business definition family kind |
@@ -1495,6 +1499,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 | Transition of a reduction | `non_business_authority_namespace`, `authority_not_found`, `authority_revision_stale`, `business_command_required`, `business_command_refused`, `business_reduction_changed`, `evidence_not_ready`, `transition_failed` |
 | `IMPAIRED` | `business_disabled`, `business_not_installed`, `metadata_unavailable`, `audit_unavailable`, `role_generation_missing`, `domain_occupancy_unconfigured`, `transition_runtime_unavailable`, `approval_authority_unconfigured`, `definition_authority_unconfigured`, `acting_authority_unconfigured`, `cache_eviction_authority_unconfigured` |
 | Disabling the installation | `unsettled_business_work` |
+| Registry & post-settlement reactivation (#1293, #1325) | `settlement_pending`, `last_system_auth_method_required`, `provider_binding_required`, `provider_not_eligible`, `client_inactive`, `service_owner_inactive`, `page_context_missing`, `page_context_stale`, `acting_forbidden`, `config_drift_detected` |
 | `dp-admin` setup (`BusinessSetupException.code`) | `already_bootstrapped`, `recovery_not_eligible`, `principal_ineligible`, `principal_conflict`, `proof_invalid`, `proof_expired_or_used`, `proof_consumed`, `proof_binding_mismatch`, `admin_predicate_failed`, `identity_link_conflict`, `evidence_conflict`, `revision_mismatch`, `invalid_reviewer`, `invalid_input`, `service_disabled`, `audit_unavailable` |
 
 ---

@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 30 // 29 product tables + flyway_schema_history
+        ) shouldBe 35 // 34 product tables + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,
@@ -202,13 +202,37 @@ class BusinessMetadataStartupIntegrationTest {
         val clientId = UUID.randomUUID()
         val linkId = UUID.randomUUID()
         val sessionId = UUID.randomUUID()
-        runtime.update("INSERT INTO business_auth.principals (id, kind, status) VALUES (?, 'human', 'ACTIVE')", principalId)
-        runtime.update("INSERT INTO business_auth.clients (id, code, kind, enabled) VALUES (?, 'browser-1', 'browser', TRUE)", clientId)
+        val providerId = UUID.randomUUID()
         runtime.update(
-            "INSERT INTO business_auth.identity_links (id, principal_id, issuer, subject, status) " +
-                "VALUES (?, ?, 'https://idp.example', 'sub-1', 'PENDING')",
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, state, system_enabled, display_name,
+                issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri, user_info_uri,
+                user_name_attribute, scopes_json, picture_hosts_json, approved_redirects_json, approved_origins_json,
+                callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (
+                ?, 'idp-example', 'oidc', 'ACTIVE', TRUE, 'IdP Example',
+                'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
+                'https://idp.example/jwks', 'https://idp.example/auth', 'https://idp.example/token', 'https://idp.example/userinfo',
+                'sub', '["openid","email","profile"]'::jsonb, '[]'::jsonb,
+                '["https://dp.example/login/oauth2/code/idp-example"]'::jsonb, '["https://idp.example"]'::jsonb,
+                'https://dp.example/login/oauth2/code/idp-example', 'dp-client', 'sealed:seed:v1', 'system-seed'
+            )
+            """.trimIndent(),
+            providerId,
+        )
+        runtime.update("INSERT INTO business_auth.principals (id, kind, status) VALUES (?, 'human', 'ACTIVE')", principalId)
+        runtime.update(
+            "INSERT INTO business_auth.clients (id, code, display_name, kind, enabled, state, pkce_method, token_endpoint_auth_method) " +
+                "VALUES (?, 'browser-1', 'Browser 1', 'browser', TRUE, 'ACTIVE', 'S256', 'none')",
+            clientId,
+        )
+        runtime.update(
+            "INSERT INTO business_auth.identity_links (id, principal_id, provider_id, issuer, subject, status) " +
+                "VALUES (?, ?, ?, 'https://idp.example', 'sub-1', 'PENDING')",
             linkId,
             principalId,
+            providerId,
         )
         runtime.update(
             "INSERT INTO business_auth.sessions (sid, client_id, subject_principal_id, restore_epoch, state, expires_at) " +

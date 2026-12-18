@@ -62,6 +62,14 @@ internal object EntryDiscovery {
         }
     }
 
+    /** `RolePermissions.BUSINESS_ONLY` wire names — conditional Business routes absent when Business is off (#1293). */
+    val businessOnlyPermissions: Set<String> by lazy {
+        val type = Class.forName("co.datapipelines.auth.RolePermissions")
+        val instance = type.getField("INSTANCE").get(null)
+        val perms = type.getMethod("getBUSINESS_ONLY").invoke(instance) as Set<*>
+        perms.filterNotNull().map { it.javaClass.getMethod("getWire").invoke(it) as String }.toSet()
+    }
+
     /** The runtime's own allowlist (`PublicPaths.ENTRIES`): `pattern -> reason`, in declaration order. */
     val publicEntries: Map<String, String> by lazy {
         val type = Class.forName("co.datapipelines.auth.PublicPaths")

@@ -324,7 +324,7 @@ internal class BusinessContractScenario(
             method = "POST",
             concreteTarget = "/api/business/v1/items",
             deadline = now().plusSeconds(WRITE_DEADLINE_SECONDS),
-            fenceTargets = WriteFenceTargets.forAdmission("business", authority, grantId = holder.assignmentId.toString()),
+            fenceTargets = WriteFenceTargets.forBusinessAdmission("business", authority, grantId = holder.assignmentId.toString()),
         )
     }
 

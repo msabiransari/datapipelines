@@ -384,7 +384,7 @@ class ScheduledRunSurfacesE2eTest {
                 registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
                 registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
                 registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
+                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuerFor(name) }
                 registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
             }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }

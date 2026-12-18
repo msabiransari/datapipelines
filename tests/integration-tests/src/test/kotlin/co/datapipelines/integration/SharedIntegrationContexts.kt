@@ -214,7 +214,7 @@ private fun registerOidcProviders(
         registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
         registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
         registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-        registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { SharedApp.oidc.issuer }
+        registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { SharedApp.oidc.issuerFor(name) }
         registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
     }
 }
@@ -230,6 +230,7 @@ private val CACHE_RESET_TARGETS: List<String> =
     )
 
 private const val DATASOURCE_REGISTRY_CLASS = "co.datapipelines.datasources.DatasourceRegistry"
+private const val AUTH_PROVIDER_IMPORTER_CLASS = "co.datapipelines.auth.AuthProviderConfigImporter"
 
 /**
  * Synchronizes a live shared [ApplicationContext] with the current database state on class entry
@@ -237,12 +238,15 @@ private const val DATASOURCE_REGISTRY_CLASS = "co.datapipelines.datasources.Data
  * 1. clears the in-memory `ConcurrentHashMap` caches/windows on the six stateful cache/filter beans;
  * 2. invokes `reconcilePools()` followed by `reapRetiredPools()` on `DatasourceRegistry` so deleted
  *    or replaced datasource rows are retired synchronously from live admission while drained pools
- *    hand off to `PoolCloser`.
+ *    hand off to `PoolCloser`;
+ * 3. re-runs `AuthProviderConfigImporter.importOnceOrCheckDrift()` so a truncated shared database
+ *    re-imports the active context's configured OIDC providers (#1293).
  */
 internal fun syncApplicationStateWithDatabase(appCtx: ApplicationContext) {
     if (appCtx is ConfigurableApplicationContext && !appCtx.isActive) return
     clearCrossClassCaches(appCtx)
     reconcileDatasourcePools(appCtx)
+    resyncAuthProviderRegistry(appCtx)
 }
 
 private fun clearCrossClassCaches(appCtx: ApplicationContext) {
@@ -286,5 +290,13 @@ private fun reconcileDatasourcePools(appCtx: ApplicationContext) {
     for (registry in appCtx.getBeansOfType(registryType).values) {
         reconcile.invoke(registry)
         reap.invoke(registry)
+    }
+}
+
+private fun resyncAuthProviderRegistry(appCtx: ApplicationContext) {
+    val importerType = runCatching { Class.forName(AUTH_PROVIDER_IMPORTER_CLASS) }.getOrNull() ?: return
+    val method = importerType.getMethod("importOnceOrCheckDrift")
+    for (importer in appCtx.getBeansOfType(importerType).values) {
+        method.invoke(importer)
     }
 }

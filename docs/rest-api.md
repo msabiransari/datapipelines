@@ -2017,6 +2017,32 @@ POST /logout
 ```
 Clears the `dp_session` cookie and redirects to `/login` ([Auth §6.5](auth.md#65-logout)). This root-level browser route is outside `/api/v1`. Since #782, a `POST /logout` attested `Sec-Fetch-Site: same-origin` is exempt from the double-submit check so a stale tab can still log out. Other attestations and requests without that header keep the CSRF requirement ([Auth §8.4](auth.md#84-api-endpoints-auth-via-api-key-or-jwt)). A refused plain browser navigation renders the HTML 403 page and clears no session; API and htmx callers keep the JSON envelope. `GET /logout` never clears the session.
 
+### 16.5 Identity provider and Business authentication registry (#1293)
+
+#### System provider registry (`auth.providers.manage` — interactive System super admin with current MFA)
+
+```
+GET    /api/system/v1/admin/auth/providers        — list shared providers + registry revision and startup drift state
+GET    /api/system/v1/admin/auth/providers/{id}   — provider detail and immutable metadata version history
+POST   /api/system/v1/admin/auth/providers        — register an OIDC or OAuth2 provider (validates discovery/JWKS and seals secret)
+PUT    /api/system/v1/admin/auth/providers/{id}   — update metadata, rotate client secret, toggle state/system_enabled (CAS via expected_revision; returns 202 when F02 settlement is pending)
+DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provider (refuses last remaining System sign-in method when local recovery is unavailable; returns 202 when F02 settlement is pending)
+```
+
+Secrets are write-only and never returned in responses or audit details. All mutating routes accept `Idempotency-Key` and enforce optimistic concurrency (`expected_revision`, `409` on mismatch or revoked terminal state).
+
+#### Conditional Business authentication registry (`/api/business/v1/admin/auth/*`)
+
+Registered ONLY when `datapipelines.business.enabled=true` **and** a verified `BusinessBrowserCallerPort` is wired (unavailable in production until #1239/#1295). All routes require a non-acting verified Business browser caller, current `X-Page-Context` digest (`409 application.context_changed` on missing or stale digest), and the collection's Business permission (denied to all System roles and key kinds, returning F01 `application.*` error codes):
+
+```
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/provider-bindings[/{id}]  — providers.configure (browser/native OIDC bindings only)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/clients[/{id}]            — clients.manage (browser, native, confidential profiles)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/services[/{id}]           — services.manage (confidential service mapping + public key pins)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/admissions[/{id}]         — principals.manage (+ services.manage for service principals)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/tenant-bindings[/{id}]    — tenants.manage (per-admission tenant or Business scope bindings)
+```
+
 ---
 
 ## 17. Workspace Endpoints
