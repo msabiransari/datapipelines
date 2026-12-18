@@ -97,6 +97,7 @@ internal class RegistryDeployment(
         holdSql: String,
         first: () -> A,
         second: () -> B,
+        whileWaiting: () -> Unit = {},
     ): Pair<A, B> =
         synchronized(OUT_LOCK) {
             val captured = ByteArrayOutputStream()
@@ -104,7 +105,7 @@ internal class RegistryDeployment(
             val tee = PrintStream(TeeOutputStream(original, captured), true, StandardCharsets.UTF_8)
             System.setOut(tee)
             try {
-                harness.race(holdSql, first, second)
+                harness.race(holdSql, first, second, whileWaiting)
             } finally {
                 tee.flush()
                 System.setOut(original)

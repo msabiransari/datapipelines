@@ -92,12 +92,13 @@ internal class BusinessMetadataContractHarness(
 
     /**
      * [first] is held inside its transaction by a row that a connection of the test locks with [holdSql]; [second] starts
-     * after that and is seen waiting for [first]. Then the row is released, so [second] decides on what [first] committed.
+     * after that and is seen waiting for [first]. [whileWaiting] inspects the locks before the held row is released.
      */
     fun <A, B> race(
         holdSql: String,
         first: () -> A,
         second: () -> B,
+        whileWaiting: () -> Unit = {},
     ): Pair<A, B> =
         DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
             holder.autoCommit = false
@@ -107,8 +108,14 @@ internal class BusinessMetadataContractHarness(
             val leaderPid = awaitBlockedBy(holderPid, leader)
             val follower = CompletableFuture.supplyAsync(second)
             awaitBlockedBy(leaderPid, follower)
-            holder.rollback()
-            leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
+            val observation = try {
+                runCatching(whileWaiting)
+            } finally {
+                holder.rollback()
+            }
+            val result = leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
+            observation.getOrThrow()
+            result
         }
 
     private fun firstText(

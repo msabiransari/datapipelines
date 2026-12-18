@@ -86,7 +86,11 @@ internal class RegistryCommandEngine(
         }
     }
 
-    /** A caller the unlocked live check refuses drops the fence hint, so its restore locks nothing before the anchor (F4). */
+    /**
+     * A restore refused by the unlocked live check locks only the anchor. If authority ends after that check,
+     * the locked check returns the ordinary refusal while holding the hinted fences and no registry row lock.
+     * That refusal discloses no receipt, makes no registry write, and releases the fences on rollback (F4).
+     */
     private fun reopenHintFor(
         ledger: RegistryLedger,
         reopen: Set<FenceTarget>,
