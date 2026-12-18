@@ -377,7 +377,11 @@ internal class RegistryDeployment(
     }
 
     fun fenceLockSql(target: FenceTarget): String {
-        val hex = harness.digests.fenceKey(target).bytes().joinToString("") { "%02x".format(it) }
+        val hex =
+            harness.digests
+                .fenceKey(target)
+                .bytes()
+                .joinToString("") { "%02x".format(it) }
         return "SELECT encode(fence_key, 'hex') FROM public.write_fences WHERE fence_key = decode('$hex', 'hex') FOR UPDATE"
     }
 

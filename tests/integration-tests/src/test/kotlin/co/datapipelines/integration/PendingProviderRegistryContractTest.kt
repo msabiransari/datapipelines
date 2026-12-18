@@ -193,33 +193,40 @@ class PendingProviderRegistryContractTest {
             biz.text("SELECT revision::text FROM public.auth_providers WHERE id = ?", provider.id) shouldBe expectedRev
 
             // Second pending command whose transition fails on drift.
-            val provider2 = createProvider("a3e-fail")
-            val dep2 = humanDependant(client.client.id, aud, extraFences = setOf(sharedFence(provider2.id))).second
-            admit(dep2, r1).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-            val disable2 = ProviderUpdateCommand(provider2.revision, state = AuthProviderRow.STATE_DISABLED, idempotencyKey = "a3e-2")
-            val pending2 =
-                r1.systemService
-                    .updateProvider(superAdmin, provider2.id, disable2)
-                    .shouldBeInstanceOf<RegistryCommandOutcome.Pending>()
-            r2.systemService
-                .updateProvider(superAdmin, provider2.id, ProviderUpdateCommand(provider2.revision + 1, displayName = "Drifted"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            biz.sweep(r2.baseReplica)
-            val failed =
-                r2.systemService
-                    .updateProvider(superAdmin, provider2.id, disable2)
-                    .shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
-            failed.status shouldBe HTTP_CONFLICT
-            failed.reason shouldBe "transition_failed"
-            biz.text("SELECT state FROM public.auth_registry_commands WHERE transition_id = ?", pending2.transitionId) shouldBe "REJECTED"
-            val pendingAudits =
-                count(
-                    "public.auth_registry_audit",
-                    "provider_id = ? AND action = 'provider.update' AND outcome = 'PENDING'",
-                    provider2.id,
-                )
-            pendingAudits shouldBe 1L
+            assertDriftedPendingRepeatFails(client.client.id, aud)
         }
+    }
+
+    private fun RegistryDeployment.assertDriftedPendingRepeatFails(
+        clientId: UUID,
+        aud: String,
+    ) {
+        val provider2 = createProvider("a3e-fail")
+        val dep2 = humanDependant(clientId, aud, extraFences = setOf(sharedFence(provider2.id))).second
+        admit(dep2, r1).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        val disable2 = ProviderUpdateCommand(provider2.revision, state = AuthProviderRow.STATE_DISABLED, idempotencyKey = "a3e-2")
+        val pending2 =
+            r1.systemService
+                .updateProvider(superAdmin, provider2.id, disable2)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Pending>()
+        r2.systemService
+            .updateProvider(superAdmin, provider2.id, ProviderUpdateCommand(provider2.revision + 1, displayName = "Drifted"))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        biz.sweep(r2.baseReplica)
+        val failed =
+            r2.systemService
+                .updateProvider(superAdmin, provider2.id, disable2)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+        failed.status shouldBe HTTP_CONFLICT
+        failed.reason shouldBe "transition_failed"
+        biz.text("SELECT state FROM public.auth_registry_commands WHERE transition_id = ?", pending2.transitionId) shouldBe "REJECTED"
+        val pendingAudits =
+            count(
+                "public.auth_registry_audit",
+                "provider_id = ? AND action = 'provider.update' AND outcome = 'PENDING'",
+                provider2.id,
+            )
+        pendingAudits shouldBe 1L
     }
 
     @Test

@@ -197,7 +197,11 @@ class ClosureMatrixProviderRegistryContractTest {
             val audFence = WriteFenceTargets.clientAudience(NS, c.client.id, "aud-m-sk")
             val ctrl = dep.copy(extraFences = setOf(audFence, WriteFenceTargets.serviceKey(NS, c.client.id, "k-keep")))
             val ctrlBefore = epochsOf(ctrl)
-            val rev = requireNotNull(r1.baseReplica.repositories.identity.findServiceMappingByClient(c.client.id)).revision
+            val rev =
+                requireNotNull(
+                    r1.baseReplica.repositories.identity
+                        .findServiceMappingByClient(c.client.id),
+                ).revision
             r1.businessService
                 .updateService(caller, c.client.id, ServiceUpdateCmd(rev, retireKeyId = s.keys.single().id))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
@@ -266,10 +270,13 @@ class ClosureMatrixProviderRegistryContractTest {
 
     private fun shared(id: UUID) = WriteFenceTargets.upstreamAuthority("shared", id.toString())
 
-    private fun bindingFence(p: UUID, c: UUID, aud: String) = WriteFenceTargets.providerBinding(NS, p, c, aud)
+    private fun bindingFence(
+        p: UUID,
+        c: UUID,
+        aud: String,
+    ) = WriteFenceTargets.providerBinding(NS, p, c, aud)
 
-    private fun tripleOf(authority: ClosureScope.Authority): String =
-        authority.closed().let { "${it.namespace}|${it.kind.wire}|${it.id}" }
+    private fun tripleOf(authority: ClosureScope.Authority): String = authority.closed().let { "${it.namespace}|${it.kind.wire}|${it.id}" }
 
     private fun RegistryDeployment.epochsOf(dep: RegistryDependant): Map<FenceTarget, Long?> {
         val cmd = writeCommand(dep, r1)
@@ -289,8 +296,16 @@ class ClosureMatrixProviderRegistryContractTest {
         const val NS = RegistryDeployment.NS
         val EXPECTED_TEN_ROWS =
             listOf(
-                "provider_trust", "provider_system_policy", "provider_binding", "client", "client_audience",
-                "client_redirect", "service", "service_key", "client_admission", "admission_scope",
+                "provider_trust",
+                "provider_system_policy",
+                "provider_binding",
+                "client",
+                "client_audience",
+                "client_redirect",
+                "service",
+                "service_key",
+                "client_admission",
+                "admission_scope",
             )
     }
 }

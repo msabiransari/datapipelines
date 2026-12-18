@@ -111,11 +111,8 @@ class RegistrySingleReplicaA1IntegrationTest {
                 rig.inactiveBusiness.updateClient(op, browser.id, ClientUpdateCmd(browser.revision, audiences = listOf("aud-1")))
             },
             InactiveCase("client_redirect", "business_auth.client_redirects", redirectId, "state") {
-                rig.inactiveBusiness.updateClient(
-                    op,
-                    browser.id,
-                    ClientUpdateCmd(browser.revision, redirects = listOf("https://a1b-web.test/a")),
-                )
+                val cmd = ClientUpdateCmd(browser.revision, redirects = listOf("https://a1b-web.test/a"))
+                rig.inactiveBusiness.updateClient(op, browser.id, cmd)
             },
             InactiveCase("service", "business_auth.clients", conf.id, "state") {
                 rig.inactiveBusiness.revokeService(op, conf.id, RevokeByRevisionCmd(service.mapping.revision, "gone"))
