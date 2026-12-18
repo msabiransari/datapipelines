@@ -324,11 +324,11 @@ class BusinessRegistryInventoryE2eTest {
             }
         return BoundaryFixture(
             systemAdminId = systemAdminId,
-            businessAdminId = tuple.adminId,
-            ungrantedPrincipalId = tuple.ungrantedId,
-            clientId = tuple.clientId,
-            adminSessionId = tuple.adminSessionId,
-            ungrantedSessionId = tuple.ungrantedSessionId,
+            businessAdminId = tuple.admin,
+            ungrantedPrincipalId = tuple.ungranted,
+            clientId = tuple.client,
+            adminSessionId = tuple.adminSid,
+            ungrantedSessionId = tuple.ungrantedSid,
             pageContextHex = "ab".repeat(32),
         )
     }

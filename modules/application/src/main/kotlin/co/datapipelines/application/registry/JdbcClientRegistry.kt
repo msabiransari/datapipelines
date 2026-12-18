@@ -136,7 +136,7 @@ class JdbcClientRegistry(
 
     @Suppress("LongParameterList")
     private fun buildResolvedAdmission(
-        snap: co.datapipelines.auth.business.ClientAdmissionResolutionSnapshot,
+        snap: co.datapipelines.auth.business.BusinessClientResolutionRow,
         clientKind: BusinessClientKind,
         audience: String,
         scope: BusinessScope,
