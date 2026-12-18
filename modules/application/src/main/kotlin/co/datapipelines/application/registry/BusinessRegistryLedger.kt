@@ -86,7 +86,8 @@ internal class BusinessRegistryLedger(
         return row.authorizationRevision
     }
 
-    override fun unlockedCallerRefusal(): RegistryCommandOutcome.Rejected? = readRefusal()
+    override fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected? =
+        if (underAnchor) verifyCaller() else readRefusal()
 
     /** For a read: the same live caller check, without the anchor lock. */
     fun readRefusal(): RegistryCommandOutcome.Rejected? {
@@ -100,7 +101,8 @@ internal class BusinessRegistryLedger(
     /** Business-wide coverage, or the tenants the caller's stored assignments cover. */
     fun coverage(): Pair<Boolean, Set<UUID>> = access.coverage(caller.subjectPrincipalId, permissionCode)
 
-    override fun verifyCaller(): RegistryCommandOutcome.Rejected? {
+    /** The live caller check under the anchor lock, against the restore epoch [lockAnchor] or [readRefusal] read. */
+    private fun verifyCaller(): RegistryCommandOutcome.Rejected? {
         val epoch = restoreEpoch ?: return BusinessRegistryErrors.unavailable(BUSINESS_DISABLED)
         return access.liveCallerRefusal(caller, permissionCode, scope, epoch)?.let(BusinessRegistryErrors::of)
     }

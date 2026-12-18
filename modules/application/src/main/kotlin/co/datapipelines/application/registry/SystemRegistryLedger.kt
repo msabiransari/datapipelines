@@ -62,9 +62,8 @@ internal class SystemRegistryLedger(
 
     override fun lockAnchor(): Long = repository.lockRegistryStateForUpdate().registryRevision
 
-    override fun verifyCaller(): RegistryCommandOutcome.Rejected? = liveSuperAdminRefusal(mfaRepository, actor, forShare = true)
-
-    override fun unlockedCallerRefusal(): RegistryCommandOutcome.Rejected? = liveSuperAdminRefusal(mfaRepository, actor, forShare = false)
+    override fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected? =
+        liveSuperAdminRefusal(mfaRepository, actor, forShare = underAnchor)
 
     override fun identityKey(
         kind: String,

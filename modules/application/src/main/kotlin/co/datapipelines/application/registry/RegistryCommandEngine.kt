@@ -91,7 +91,7 @@ internal class RegistryCommandEngine(
         ledger: RegistryLedger,
         reopen: Set<FenceTarget>,
     ): Set<FenceTarget> =
-        if (reopen.isEmpty() || transactions.execute { ledger.unlockedCallerRefusal() == null } != true) emptySet() else reopen
+        if (reopen.isEmpty() || transactions.execute { ledger.callerRefusal(underAnchor = false) == null } != true) emptySet() else reopen
 
     /** One metadata transaction; [reopenHint] is locked first, before the anchor, so a restore keeps the lock order. */
     fun <T> direct(

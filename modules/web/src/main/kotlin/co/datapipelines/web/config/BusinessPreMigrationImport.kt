@@ -40,19 +40,17 @@ class BusinessPreMigrationImportConfiguration {
         objectMapper: ObjectProvider<ObjectMapper>,
     ): BusinessPreMigrationImport =
         BusinessPreMigrationImport { pool ->
-            val properties = authProperties.getIfAvailable()
-            val client = providerMetadataHttpClient.getIfAvailable()
-            val sealer = secretSealer.getIfAvailable()
-            val mapper = objectMapper.getIfAvailable()
-            if (properties != null && client != null && sealer != null && mapper != null) {
-                AuthProviderConfigImporter(
-                    repository = AuthProviderRepository(JdbcTemplate(pool), mapper),
-                    authProperties = properties,
-                    metadataHttpClient = client,
-                    secretSealer = sealer,
-                    objectMapper = mapper,
-                    transactionManager = DataSourceTransactionManager(pool),
-                ).importOnceOrCheckDrift()
-            }
+            val properties = authProperties.getIfAvailable() ?: return@BusinessPreMigrationImport
+            val client = providerMetadataHttpClient.getIfAvailable() ?: return@BusinessPreMigrationImport
+            val sealer = secretSealer.getIfAvailable() ?: return@BusinessPreMigrationImport
+            val mapper = objectMapper.getIfAvailable() ?: return@BusinessPreMigrationImport
+            AuthProviderConfigImporter(
+                repository = AuthProviderRepository(JdbcTemplate(pool), mapper),
+                authProperties = properties,
+                metadataHttpClient = client,
+                secretSealer = sealer,
+                objectMapper = mapper,
+                transactionManager = DataSourceTransactionManager(pool),
+            ).importOnceOrCheckDrift()
         }
 }

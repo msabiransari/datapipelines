@@ -136,6 +136,14 @@ class JdbcClientRegistry(
             repository.findActiveProviderBindings(clientId, audience, evaluatedAt)
         }
 
+    /** The write channels a client of [kind] may use. */
+    private fun channelsOf(kind: BusinessClientKind): Set<WriteChannel> =
+        when (kind) {
+            BusinessClientKind.BROWSER -> setOf(WriteChannel.SCREEN)
+            BusinessClientKind.NATIVE -> setOf(WriteChannel.SCREEN, WriteChannel.REST)
+            BusinessClientKind.CONFIDENTIAL -> setOf(WriteChannel.REST, WriteChannel.JOB)
+        }
+
     @Suppress("LongParameterList")
     private fun buildResolvedAdmission(
         snap: co.datapipelines.auth.business.BusinessClientResolutionRow,
@@ -164,12 +172,6 @@ class JdbcClientRegistry(
                 }
                 serviceKeys.forEach { add(WriteFenceTargets.serviceKey(ns, client.id, it.kid)) }
             }
-        val channels =
-            when (clientKind) {
-                BusinessClientKind.BROWSER -> setOf(WriteChannel.SCREEN)
-                BusinessClientKind.NATIVE -> setOf(WriteChannel.SCREEN, WriteChannel.REST)
-                BusinessClientKind.CONFIDENTIAL -> setOf(WriteChannel.REST, WriteChannel.JOB)
-            }
         return ResolvedClientAdmission(
             clientId = client.id,
             clientCode = client.code,
@@ -189,7 +191,7 @@ class JdbcClientRegistry(
             admissionId = admission.id,
             admissionScopeId = admissionScope.id,
             scope = scope,
-            allowedChannels = channels,
+            allowedChannels = channelsOf(clientKind),
             revisions =
                 RegistryRevisionVector(
                     registryRevision = snap.registryRevision,

@@ -89,7 +89,12 @@ internal object PublicJwkRules {
         val x = point.affineX
         val y = point.affineY
         val inField = x.signum() >= 0 && x < prime && y.signum() >= 0 && y < prime
-        val rhs = x.pow(CUBE).add(spec.curve.a.multiply(x)).add(spec.curve.b).mod(prime)
+        val rhs =
+            x
+                .pow(CUBE)
+                .add(spec.curve.a.multiply(x))
+                .add(spec.curve.b)
+                .mod(prime)
         return inField && y.multiply(y).mod(prime) == rhs
     }
 

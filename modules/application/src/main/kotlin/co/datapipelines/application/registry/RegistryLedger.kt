@@ -69,14 +69,13 @@ internal interface RegistryLedger {
     /** Locks the registry singleton (System) or the installation row (Business); null when the side is not serving. */
     fun lockAnchor(): Long?
 
-    /** The live caller, re-derived from stored rows under the anchor lock; null when the caller may run the command. */
-    fun verifyCaller(): RegistryCommandOutcome.Rejected?
-
     /**
-     * The same live caller check read without any lock, asked before a restore locks its fences ahead of the anchor: a caller
-     * it refuses takes no lock but the anchor's, and is refused under the anchor as before (#1293 r5 F4).
+     * The live caller, re-derived from stored rows; null when the caller may run the command. With [underAnchor] it is read
+     * under the anchor lock. Without it the same check is read without any lock, asked before a restore locks its fences
+     * ahead of the anchor: a caller it refuses takes no lock but the anchor's, and is refused under the anchor as before
+     * (#1293 r5 F4).
      */
-    fun unlockedCallerRefusal(): RegistryCommandOutcome.Rejected?
+    fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected?
 
     /** The 64-hex identity of this caller's command under [idempotencyKey]. */
     fun identityKey(
@@ -210,7 +209,7 @@ internal sealed interface RegistryReceiptCheck {
             command: RegistryCommand<*>,
         ): RegistryReceiptCheck {
             val anchor = ledger.lockAnchor() ?: return Refused(ledger.errors.unavailable(ledger.unavailableReason), null)
-            val refusal = ledger.verifyCaller() ?: command.verifyTarget()
+            val refusal = ledger.callerRefusal(underAnchor = true) ?: command.verifyTarget()
             if (refusal != null) return Refused(refusal, anchor)
             val identity = command.idempotencyKey?.let { ledger.identityKey(command.kind, command.targetId, it) }
             val receipt = identity?.let(ledger::findReceipt)

@@ -68,6 +68,7 @@ class MfaLoginCompletion(
             }
         return when (decision) {
             is ProviderSignInGate.Decision.Held -> decision.value
+
             ProviderSignInGate.Decision.Refused -> throw SessionInvalidException(
                 "Identity provider '${challenge.provider}' is no longer enabled for sign-in",
             )

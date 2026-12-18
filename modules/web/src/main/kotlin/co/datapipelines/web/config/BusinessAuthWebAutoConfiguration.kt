@@ -75,8 +75,14 @@ class BusinessAuthRegistryAutoConfiguration {
             // #1293 round 5 (R5-D5): the operator's approved origins, canonical as the registry compares them.
             trustedOrigins =
                 BusinessTrustedOrigins(
-                    managedJwks = businessProperties.auth.managedJwksOrigins.map(metadataHttpClient::canonicalizeOrigin).toSet(),
-                    nativeRedirect = businessProperties.auth.nativeRedirectOrigins.map(metadataHttpClient::canonicalizeOrigin).toSet(),
+                    managedJwks =
+                        businessProperties.auth.managedJwksOrigins
+                            .map(metadataHttpClient::canonicalizeOrigin)
+                            .toSet(),
+                    nativeRedirect =
+                        businessProperties.auth.nativeRedirectOrigins
+                            .map(metadataHttpClient::canonicalizeOrigin)
+                            .toSet(),
                 ),
         )
 }
