@@ -64,6 +64,8 @@ class BusinessRegistryAccess internal constructor(
         return session.state == ACTIVE &&
             session.expiresAt.isAfter(repos.installation.currentDbTime()) &&
             session.subjectPrincipalId == caller.subjectPrincipalId &&
+            session.actorPrincipalId == null &&
+            session.clientId == caller.clientId &&
             session.sessionRevision == caller.sessionRevision &&
             session.contextRevision == caller.contextRevision &&
             session.restoreEpoch == restoreEpoch
