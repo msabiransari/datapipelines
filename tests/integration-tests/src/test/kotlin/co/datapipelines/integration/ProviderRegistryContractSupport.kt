@@ -17,7 +17,8 @@ import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
-import co.datapipelines.authorization.BusinessSeedPins
+import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessClientKind
 import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ProviderRegistry
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -25,6 +26,7 @@ import com.sun.net.httpserver.HttpServer
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.net.InetSocketAddress
 import java.security.SecureRandom
+import java.time.Duration
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
@@ -183,20 +185,45 @@ internal object RegistryContractFixtures {
         )
     }
 
-    fun businessAdminCaller(adminId: UUID): BusinessBrowserPrincipal =
-        BusinessBrowserPrincipal(
+    /**
+     * The administrator as a live Business caller (#1293 round 2, R2-D7): admitted to the operator client with a session
+     * opened under its own assignment, so the service's check of stored rows inside the write finds them. The caller
+     * value's permission list stays empty; the service never reads it.
+     */
+    fun businessAdminCaller(
+        biz: BusinessContractScenario,
+        adminId: UUID,
+    ): BusinessBrowserPrincipal {
+        val client = BusinessContractScenario.OPERATOR_CLIENT
+        if (biz.number("SELECT count(*) FROM business_auth.clients WHERE id = '$client'") == 0L) {
+            biz.applied(BusinessAdminCommand.RegisterClient(client, "operator", BusinessClientKind.BROWSER), adminId)
+        }
+        val admitted = "SELECT count(*) FROM business_auth.client_admissions WHERE client_id = '$client' AND principal_id = '$adminId'"
+        if (biz.number(admitted) == 0L) biz.admitted(adminId, client, adminId)
+        val assignment =
+            UUID.fromString(
+                biz.text("SELECT id::text FROM business_auth.assignments WHERE principal_id = ? AND status = 'ACTIVE'", adminId),
+            )
+        val sid = UUID.randomUUID()
+        biz.approved(BusinessAdminCommand.CreateSession(sid, client, adminId, null, assignment, biz.now().plus(SESSION_LIFE)), adminId)
+        val revisions =
+            requireNotNull(biz.text("SELECT context_revision || '/' || session_revision FROM business_auth.sessions WHERE sid = ?", sid))
+        return BusinessBrowserPrincipal(
             subjectPrincipalId = adminId,
-            clientId = BusinessContractScenario.OPERATOR_CLIENT,
+            clientId = client,
             audience = BusinessContractScenario.AUDIENCE,
-            sessionId = UUID.randomUUID(),
+            sessionId = sid,
             scopeKind = "business",
             tenantId = null,
-            contextRevision = 1L,
-            sessionRevision = 1L,
+            contextRevision = revisions.substringBefore('/').toLong(),
+            sessionRevision = revisions.substringAfter('/').toLong(),
             pageContextDigestHex = "c".repeat(64),
             correlationId = UUID.randomUUID(),
-            grantedPermissions = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet(),
+            grantedPermissions = emptySet(),
         )
+    }
+
+    private val SESSION_LIFE: Duration = Duration.ofHours(1)
 
     fun startMultiIssuerIdp(): MultiIssuerStubIdp = MultiIssuerStubIdp()
 }

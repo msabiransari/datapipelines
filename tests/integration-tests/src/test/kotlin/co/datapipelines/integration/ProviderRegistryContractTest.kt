@@ -111,7 +111,7 @@ class ProviderRegistryContractTest {
         withTwoReplicas { r1, r2 ->
             val biz = BusinessContractScenario(harness, r1.baseReplica)
             val admin = biz.administrator()
-            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val caller = RegistryContractFixtures.businessAdminCaller(biz, admin)
             val providerId = SEEDED_PROVIDER_ID
 
             val clientOne = createBrowserClient(r1, caller, "app-one", "https://one.example", "https://api.example/one")
@@ -182,7 +182,7 @@ class ProviderRegistryContractTest {
                 l1.principalId shouldNotBe l2.principalId
 
                 // Client isolation: admission on client A never resolves for client B
-                val caller = RegistryContractFixtures.businessAdminCaller(admin)
+                val caller = RegistryContractFixtures.businessAdminCaller(biz, admin)
                 val cA = createBrowserClient(r1, caller, "iso-a", "https://a.example", "https://api.example/shared")
                 val cB = createBrowserClient(r1, caller, "iso-b", "https://b.example", "https://api.example/shared")
                 r1.businessService
@@ -382,7 +382,7 @@ class ProviderRegistryContractTest {
         withTwoReplicas { r1, r2 ->
             val biz = BusinessContractScenario(harness, r1.baseReplica)
             val admin = biz.administrator()
-            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val caller = RegistryContractFixtures.businessAdminCaller(biz, admin)
             val owner = biz.human(admin)
             val svcPrincipal = UUID.randomUUID()
             biz.applied(BusinessAdminCommand.CreatePrincipal(svcPrincipal, BusinessPrincipalKind.SERVICE, ownerPrincipalId = owner), admin)
@@ -633,7 +633,7 @@ class ProviderRegistryContractTest {
         withTwoReplicas { r1, r2 ->
             val biz = BusinessContractScenario(harness, r1.baseReplica)
             val admin = biz.administrator()
-            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val caller = RegistryContractFixtures.businessAdminCaller(biz, admin)
             val user1 = biz.human(admin)
             val user2 = biz.human(admin)
             val c1 = createBrowserClient(r1, caller, "race-c1", "https://r1.example", "https://api.example/r1")
@@ -750,7 +750,7 @@ class ProviderRegistryContractTest {
         withTwoReplicas { r1, r2 ->
             val biz = BusinessContractScenario(harness, r1.baseReplica)
             val admin = biz.administrator()
-            val caller = RegistryContractFixtures.businessAdminCaller(admin)
+            val caller = RegistryContractFixtures.businessAdminCaller(biz, admin)
             val user = biz.human(admin)
             biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, user), admin)
             val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)

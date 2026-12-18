@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -10,6 +12,7 @@ import co.datapipelines.authorization.BusinessDefinitionOutcome
 import co.datapipelines.authorization.BusinessError
 import co.datapipelines.authorization.BusinessGrantResolution
 import co.datapipelines.authorization.BusinessGrantResolveRequest
+import co.datapipelines.web.config.AuthorityTransitionAutoConfiguration
 import co.datapipelines.web.config.BusinessWebConfiguration
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -21,8 +24,10 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.PlatformTransactionManager
@@ -58,6 +63,9 @@ class PackagingBusinessMetadataContractTest {
         ApplicationContextRunner()
             .withBean(JdbcTemplate::class.java, { JdbcTemplate(runtimeLogin) })
             .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { DataSourceTransactionManager(runtimeLogin) })
+            .withBean(WriteAdmissionRepository::class.java, { WriteAdmissionRepository(NamedParameterJdbcTemplate(runtimeLogin)) })
+            .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { 1 }) })
+            .withConfiguration(AutoConfigurations.of(AuthorityTransitionAutoConfiguration::class.java))
             .withUserConfiguration(BusinessMetadataConfiguration::class.java, BusinessWebConfiguration::class.java)
             .withPropertyValues("datapipelines.business.enabled=true")
             .run { context ->
@@ -190,7 +198,8 @@ class PackagingBusinessMetadataContractTest {
                 "SELECT table_name FROM information_schema.tables " +
                     "WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE' ORDER BY 1",
             )
-        tables.size shouldBe 30
+        // #1292 V1 left 30; #1293 V2 adds provider_bindings, client_redirects, client_audiences, admission_scopes, service_keys.
+        tables.size shouldBe 35
         tables shouldContain "flyway_schema_history"
         queryList(conn, "SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = 'business_auth'").shouldBeEmpty()
         queryList(
@@ -340,5 +349,6 @@ class PackagingBusinessMetadataContractTest {
         /** A whole string literal in snake case: every reason code is one, and little else is. */
         val REASON_LITERAL = Regex("\"([a-z]+(?:_[a-z0-9]+)+)\"")
         const val REASON_FLOOR = 120
+        const val DIGEST_KEY_BYTES = 32
     }
 }
