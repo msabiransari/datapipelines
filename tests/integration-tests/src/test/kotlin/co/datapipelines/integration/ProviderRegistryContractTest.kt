@@ -1,10 +1,10 @@
 package co.datapipelines.integration
 
-import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.application.registry.AdmissionCreateCmd
 import co.datapipelines.application.registry.AdmissionUpdateCmd
 import co.datapipelines.application.registry.ClientCreateCmd
 import co.datapipelines.application.registry.ClientProfileView
+import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.ProviderBindingCreateCmd
 import co.datapipelines.application.registry.ProviderCreateCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
@@ -17,6 +17,7 @@ import co.datapipelines.application.registry.ServiceUpdateCmd
 import co.datapipelines.application.registry.TenantBindingCreateCmd
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
+import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -31,17 +32,17 @@ import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriterSettlementOutcome
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
-import io.restassured.RestAssured.given
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.SingleConnectionDataSource
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.time.Instant
@@ -152,6 +153,7 @@ class ProviderRegistryContractTest {
 
     @Test
     fun `equal email across two issuers resolves distinct identities and never merges across issuers or clients`() {
+        assertSecondIssuerWithTheSameEmailRefused()
         RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
             withTwoReplicas { r1, r2 ->
                 val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
@@ -201,149 +203,109 @@ class ProviderRegistryContractTest {
         }
     }
 
-    // ------------------------------------------------------------------ 3. Callback disablement, no resurrection & drift
+    /**
+     * W5 c (#1293 round 5): a person signs in through issuer A with a verified email; issuer B presenting the same verified
+     * email is refused `identity_mismatch`, audited once, and the one `users` row keeps A's provider and subject.
+     */
+    private fun assertSecondIssuerWithTheSameEmailRefused() {
+        LiveRegistryApp.uninitialize(harness)
+        OidcSignInStubIdp().use { idp ->
+            val live =
+                LiveRegistryApp(
+                    contractDb,
+                    encKey,
+                    listOf(
+                        LiveRegistryApp.Provider(ISSUER_A, idp.issuer(ISSUER_A), "client-a"),
+                        LiveRegistryApp.Provider(ISSUER_B, idp.issuer(ISSUER_B), "client-b"),
+                    ),
+                )
+            live.started().use {
+                idp.signIn(live.port, ISSUER_A, ISSUER_A, OidcSignInStubIdp.Identity("sub-a", SHARED_EMAIL, "client-a"))
+                count("public.users WHERE email = '$SHARED_EMAIL'") shouldBe 1L
+
+                val second = idp.signIn(live.port, ISSUER_B, ISSUER_B, OidcSignInStubIdp.Identity("sub-b", SHARED_EMAIL, "client-b"))
+
+                second.statusCode() shouldBe HTTP_FOUND
+                second.header("Location") shouldBe "/login?error=identity_mismatch"
+                count("public.audit_log WHERE event = 'auth.login.identity_mismatch'") shouldBe 1L
+                harness.migrator.queryForList(
+                    "SELECT provider || '/' || provider_subject FROM public.users WHERE email = ?",
+                    String::class.java,
+                    SHARED_EMAIL,
+                ) shouldBe listOf("$ISSUER_A/sub-a")
+            }
+        }
+        harness.reset()
+    }
+
+    // ------------------------------------------------------------------ 3. Callback disablement, no resurrection & drift (W5 a, W5 b)
 
     @Test
-    @Suppress("LongMethod")
-    fun `disabled provider fails closed at System callback and never resurrects on restart while recording config drift`() {
-        RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
-            val bootProps =
-                AuthProperties(
-                    baseUrl = "http://localhost:8080",
-                    local = AuthProperties.Local(enabled = true),
-                    oidc =
-                        AuthProperties.Oidc(
-                            providers =
-                                listOf(
-                                    AuthProperties.Provider(
-                                        name = "corp-boot",
-                                        clientId = "boot-cid",
-                                        clientSecret = "boot-secret",
-                                        issuerUri = idp.issuer("boot"),
-                                        displayName = "Corp Boot",
-                                    ),
-                                ),
-                        ),
-                )
-            // Start from clean uninitialized registry state to exercise first-boot import
-            harness.migrator.execute(
-                "TRUNCATE public.auth_registry_audit, public.auth_registry_commands, " +
-                    "public.auth_provider_versions, public.auth_providers CASCADE",
-            )
-            harness.migrator.execute(
-                "UPDATE public.auth_registry_state SET initialized = FALSE, initialized_at = NULL, " +
-                    "config_import_digest = NULL, config_drift_detected = FALSE, config_drift_summary = NULL " +
-                    "WHERE singleton_key = 1",
-            )
+    fun `W5 a - a disabled provider's callback sends no token request and creates nobody, and enabled it sends one`() {
+        LiveRegistryApp.uninitialize(harness)
+        OidcSignInStubIdp().use { idp ->
+            val live = LiveRegistryApp(contractDb, encKey, listOf(LiveRegistryApp.Provider(BOOT, idp.issuer(BOOT), BOOT_CLIENT)))
+            live.started().use {
+                idp.signIn(live.port, BOOT, BOOT, OidcSignInStubIdp.Identity("sub-enabled", "enabled@w5a.example", BOOT_CLIENT))
+                idp.tokenRequests(BOOT) shouldBe 1
 
-            // Boot a real System HTTP app against contractDb to prove live HTTP OAuth2 authorization + callback fail-closed
-            val liveProps =
-                mapOf(
-                    "server.port" to "0",
-                    "management.server.port" to "0",
-                    "spring.datasource.url" to contractDb.jdbcUrl,
-                    "spring.datasource.username" to MetadataLogins.RUNTIME,
-                    "spring.datasource.password" to contractDb.password,
-                    "spring.flyway.enabled" to "false",
-                    "spring.flyway.url" to contractDb.jdbcUrl,
-                    "spring.flyway.user" to MetadataLogins.MIGRATOR,
-                    "spring.flyway.password" to contractDb.password,
-                    "datapipelines.metadata.migrator.username" to MetadataLogins.MIGRATOR,
-                    "datapipelines.metadata.migrator.password" to contractDb.password,
-                    "datapipelines.metadata.runtime.username" to MetadataLogins.RUNTIME,
-                    "datapipelines.metadata.runtime.password" to contractDb.password,
-                    "datapipelines.redis.host" to SharedE2e.redisHost,
-                    "datapipelines.redis.port" to SharedE2e.redisPort.toString(),
-                    "datapipelines.redis.password" to "",
-                    "datapipelines.jwt.secret" to SharedApp.jwtSecret,
-                    "datapipelines.db.encryption-key" to encKey,
-                    "datapipelines.auth.local.enabled" to "true",
-                    "datapipelines.auth.base-url" to "http://localhost:8080",
-                    "datapipelines.auth.oidc.providers[0].name" to "corp-boot",
-                    "datapipelines.auth.oidc.providers[0].client-id" to "boot-cid",
-                    "datapipelines.auth.oidc.providers[0].client-secret" to "boot-secret",
-                    "datapipelines.auth.oidc.providers[0].issuer-uri" to idp.issuer("boot"),
-                    "datapipelines.auth.oidc.providers[0].display-name" to "Corp Boot",
-                    "datapipelines.scheduler.enabled" to "false",
-                )
-            val liveApp =
-                SpringApplicationBuilder(DatapipelinesApplication::class.java)
-                    .registerShutdownHook(false)
-                    .run(*liveProps.map { (k, v) -> "--$k=$v" }.toTypedArray())
-            try {
-                val port = requireNotNull(liveApp.environment.getProperty("local.server.port")).toInt()
-                // Begin real OAuth2 authorization -> receives redirect to stub IdP + HMAC-signed dp_oauth2_auth_req cookie
-                val startResp =
-                    given()
-                        .port(port)
-                        .redirects()
-                        .follow(false)
-                        .get("/oauth2/authorization/corp-boot")
-                startResp.statusCode() shouldBe 302
-                val cookies = startResp.cookies()
-                val stateParam =
-                    startResp
-                        .header("Location")
-                        .substringAfter("state=")
-                        .substringBefore("&")
+                val started = idp.start(live.port, BOOT, BOOT, OidcSignInStubIdp.Identity("sub-disabled", DISABLED_EMAIL, BOOT_CLIENT))
+                disableProvider(BOOT)
+                val challenges = count("public.member_mfa_challenges")
+                val refused = idp.callback(started)
 
-                withTwoReplicas(bootProps) { r1, r2 ->
-                    val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
-                    val imported = r1.providerRepo.findProviderByRegistrationId("corp-boot")!!
-
-                    // Disable provider on replica 1 -> live HTTP callback fails closed (redirects to /login?error=...)
-                    r1.systemService
-                        .updateProvider(
-                            superAdmin,
-                            imported.id,
-                            ProviderUpdateCommand(imported.revision, state = AuthProviderRow.STATE_DISABLED),
-                        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-
-                    val cbResp =
-                        given()
-                            .port(port)
-                            .redirects()
-                            .follow(false)
-                            .cookies(cookies)
-                            .queryParam("code", "fake-code")
-                            .queryParam("state", stateParam)
-                            .get("/login/oauth2/code/corp-boot")
-                    cbResp.statusCode() shouldBe 302
-                    cbResp.header("Location") shouldContain "/login?error"
-
-                    // Restart importer with mutated startup config -> disabled provider is NOT resurrected & config drift is recorded
-                    val driftedProps =
-                        bootProps.copy(
-                            oidc =
-                                AuthProperties.Oidc(
-                                    providers =
-                                        listOf(
-                                            bootProps.oidc.providers
-                                                .first()
-                                                .copy(displayName = "Corp Boot Drifted"),
-                                        ),
-                                ),
-                        )
-                    val driftedImporter =
-                        co.datapipelines.auth.AuthProviderConfigImporter(
-                            repository = r2.providerRepo,
-                            authProperties = driftedProps,
-                            metadataHttpClient = r2.metadataClient,
-                            secretSealer = r2.sealer,
-                            objectMapper = r2.mapper,
-                            transactionManager = r2.txManager,
-                        )
-                    val restartSummary = driftedImporter.importOnceOrCheckDrift()
-                    restartSummary.alreadyCompleted shouldBe true
-                    restartSummary.driftDetected shouldBe true
-                    r2.providerRepo.findProviderById(imported.id)!!.state shouldBe AuthProviderRow.STATE_DISABLED
-                    r2.providerRepo.readRegistryState().configDriftDetected shouldBe true
-                }
-            } finally {
-                liveApp.close()
+                refused.statusCode() shouldBe HTTP_FOUND
+                refused.header("Location") shouldBe "/login?error=oidc_error"
+                idp.tokenRequests(BOOT) shouldBe 1
+                count("public.users WHERE email = '$DISABLED_EMAIL'") shouldBe 0L
+                count("public.member_mfa_challenges") shouldBe challenges
             }
         }
     }
+
+    @Test
+    fun `W5 b - a restart keeps a disabled provider disabled and records drift once, and an unchanged restart records none`() {
+        LiveRegistryApp.uninitialize(harness)
+        OidcSignInStubIdp().use { idp ->
+            val configured = LiveRegistryApp.Provider(BOOT, idp.issuer(BOOT), BOOT_CLIENT, "Corp Boot")
+            // The import digest covers the base URL, so every start of this case listens on the same port.
+            val first = LiveRegistryApp(contractDb, encKey, listOf(configured))
+            first.started().close()
+            LiveRegistryApp(contractDb, encKey, listOf(configured), first.port).started().close()
+            driftFlag() shouldBe false
+            count("public.auth_registry_audit WHERE action = 'provider.config_drift'") shouldBe 0L
+
+            disableProvider(BOOT)
+            val drifted = listOf(configured.copy(displayName = "Corp Boot Drifted"))
+            LiveRegistryApp(contractDb, encKey, drifted, first.port).started().close()
+
+            providerState(BOOT) shouldBe AuthProviderRow.STATE_DISABLED
+            driftFlag() shouldBe true
+            count("public.auth_registry_audit WHERE action = 'provider.config_drift'") shouldBe 1L
+        }
+    }
+
+    private fun disableProvider(registrationId: String) {
+        withTwoReplicas { r1, _ ->
+            val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
+            val row = requireNotNull(r1.providerRepo.findProviderByRegistrationId(registrationId))
+            r1.systemService
+                .updateProvider(superAdmin, row.id, ProviderUpdateCommand(row.revision, state = AuthProviderRow.STATE_DISABLED))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        }
+    }
+
+    private fun providerState(registrationId: String): String? =
+        harness.migrator.queryForObject(
+            "SELECT state FROM public.auth_providers WHERE registration_id = ?",
+            String::class.java,
+            registrationId,
+        )
+
+    private fun driftFlag(): Boolean? =
+        harness.migrator.queryForObject("SELECT config_drift_detected FROM public.auth_registry_state", Boolean::class.java)
+
+    private fun count(from: String): Long = harness.migrator.queryForObject("SELECT count(*) FROM $from", Long::class.java) ?: -1L
 
     // ------------------------------------------------------------------ 4. SecretSealer AAD mismatch & key rotation
 
@@ -520,10 +482,10 @@ class ProviderRegistryContractTest {
         }
     }
 
-    // ------------------------------------------------------------------ 7. Real PG privileges & checkpoint/restore rehearsal
+    // ------------------------------------------------------------------ 7. Real PG privileges and the restore rehearsal (U7)
 
     @Test
-    fun `dp_runtime has DML only on V77 and V2 tables, zero DDL, and pg_dump checkpoint restores cleanly`() {
+    fun `dp_runtime has DML only on V77 and V2 tables and zero DDL`() {
         // Real PG privilege enforcement under dp_runtime
         DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { conn ->
             conn.createStatement().use { st ->
@@ -544,15 +506,16 @@ class ProviderRegistryContractTest {
                 }
             }
         }
+    }
 
-        // Checkpoint -> mutate -> pg_restore rollback rehearsal on synthetic state
-        val beforeRev =
-            harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java)!!
-        val checkpoint = harness.checkpoint()
-        harness.migrator.update("UPDATE public.auth_registry_state SET registry_revision = 42 WHERE singleton_key = 1")
-        harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java) shouldBe 42L
-        harness.restore(checkpoint)
-        harness.migrator.queryForObject("SELECT registry_revision FROM public.auth_registry_state", Long::class.java) shouldBe beforeRev
+    /**
+     * U7 (#1293 round 5): a restored backup brings back no revoked binding, no retired key and no old session; a disabled
+     * binding stays closed until a fresh session restores it at the closing epoch + 1.
+     */
+    @Test
+    fun `U7 - a restored checkpoint with the quarantine step revives no revoked binding, retired key or old session`() {
+        val checkpoint = RegistryRestoreRehearsal.checkpointed(harness)
+        RegistryRestoreRehearsal.restoredAndQuarantined(harness, checkpoint)
     }
 
     // ------------------------------------------------------------------ 8. #1325 sibling survival & post-settlement reactivation
@@ -762,6 +725,7 @@ class ProviderRegistryContractTest {
             admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/b0")
 
             val at1 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
+            val cold1 = measureColdLookup(clientOne, "https://api.example/b0", user, scope)
 
             // Seed 99 additional sibling bindings & admissions on the same principal
             for (i in 1..99) {
@@ -774,12 +738,21 @@ class ProviderRegistryContractTest {
             }
 
             val at100 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
+            val cold100 = measureColdLookup(clientOne, "https://api.example/b0", user, scope)
 
             println(
                 "event=registry.benchmark " +
                     "at1_sql=${at1.sqlPerLookup} at1_cold_ms=${at1.coldMs} at1_p50_ms=${at1.p50Ms} at1_p95_ms=${at1.p95Ms} " +
-                    "at100_sql=${at100.sqlPerLookup} at100_cold_ms=${at100.coldMs} at100_p50_ms=${at100.p50Ms} at100_p95_ms=${at100.p95Ms}",
+                    "at100_sql=${at100.sqlPerLookup} at100_cold_ms=${at100.coldMs} at100_p50_ms=${at100.p50Ms} " +
+                    "at100_p95_ms=${at100.p95Ms} " +
+                    "cold1_n=${cold1.samples} cold1_sql=${cold1.sqlPerLookup} cold1_p50_ms=${cold1.p50Ms} cold1_p95_ms=${cold1.p95Ms} " +
+                    "cold100_n=${cold100.samples} cold100_sql=${cold100.sqlPerLookup} " +
+                    "cold100_p50_ms=${cold100.p50Ms} cold100_p95_ms=${cold100.p95Ms}",
             )
+            // W6 (#1293 round 5): cold = the first lookup on a newly opened connection; no budget, a sample floor and the
+            // warm statement count.
+            listOf(cold1.samples, cold100.samples).forEach { it shouldBeGreaterThanOrEqual COLD_SAMPLES }
+            listOf(cold1.sqlPerLookup, cold100.sqlPerLookup) shouldBe listOf(at1.sqlPerLookup, at100.sqlPerLookup)
 
             // Bounded SQL count independent of sibling count (<= 5 statements per lookup, identical at 1 and 100)
             at1.sqlPerLookup shouldBeLessThanOrEqual MAX_SQL_PER_LOOKUP
@@ -834,6 +807,43 @@ class ProviderRegistryContractTest {
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    private data class ColdMetrics(
+        val samples: Int,
+        val sqlPerLookup: Int,
+        val p50Ms: Long,
+        val p95Ms: Long,
+    )
+
+    /** [COLD_SAMPLES] lookups, each the first on a connection opened for it; only the lookup is timed. */
+    private fun measureColdLookup(
+        clientId: UUID,
+        audience: String,
+        principalId: UUID,
+        scope: BusinessScope,
+    ): ColdMetrics {
+        val counts = mutableSetOf<Int>()
+        val samples =
+            (1..COLD_SAMPLES)
+                .map {
+                    DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { connection ->
+                        val counting = StatementCountingDataSource(SingleConnectionDataSource(connection, true))
+                        val registry =
+                            ClientRegistryRuntime.create(BusinessProviderRegistryRepository(JdbcTemplate(counting))).clientRegistry
+                        val t0 = System.nanoTime()
+                        registry.resolve(clientId, audience, principalId, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+                        val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+                        counts += (counting.read.get() + counting.written.get()).toInt()
+                        elapsed
+                    }
+                }.sorted()
+        return ColdMetrics(
+            samples = samples.size,
+            sqlPerLookup = counts.single(),
+            p50Ms = samples[samples.size / 2],
+            p95Ms = samples[(samples.size * 95 / 100).coerceAtMost(samples.lastIndex)],
+        )
     }
 
     private fun createOidcProvider(
@@ -904,5 +914,13 @@ class ProviderRegistryContractTest {
         const val MAX_P95_MS = 250L
         const val BENCH_CONCURRENCY = 4
         const val BENCH_ITERATIONS = 40
+        const val BOOT = "corp-boot"
+        const val BOOT_CLIENT = "boot-cid"
+        const val DISABLED_EMAIL = "disabled@w5a.example"
+        const val HTTP_FOUND = 302
+        const val COLD_SAMPLES = 30
+        const val ISSUER_A = "w5c-a"
+        const val ISSUER_B = "w5c-b"
+        const val SHARED_EMAIL = "same.person@w5c.example"
     }
 }

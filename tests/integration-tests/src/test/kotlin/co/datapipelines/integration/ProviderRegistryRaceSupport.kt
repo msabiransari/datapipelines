@@ -85,9 +85,10 @@ internal class RegistryDeployment(
     val r1: RegistryContractReplica,
     val r2: RegistryContractReplica,
     val idp: MultiIssuerStubIdp,
+    existingAdmin: UUID? = null,
 ) {
     val biz = BusinessContractScenario(harness, r1.baseReplica)
-    val admin: UUID = biz.administrator()
+    val admin: UUID = existingAdmin ?: biz.administrator()
     val caller: BusinessBrowserPrincipal = RegistryContractFixtures.businessAdminCaller(biz, admin)
     val superAdmin: AuthenticatedPrincipal = RegistryContractFixtures.seedSuperAdmin(harness)
 
@@ -427,19 +428,24 @@ internal class RegistryDeployment(
         val SEEDED_PROVIDER: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
         private val OUT_LOCK = Any()
 
+        /**
+         * Two replicas over the harness database. [reopen] is the deployment after a restore (#1293 r5 U7): the database
+         * is not reset, the replicas seal with the restored deployment's [encKey], and [reopen] names its administrator.
+         */
         fun withDeployment(
             harness: BusinessMetadataContractHarness,
             localEnabled: Boolean = true,
+            encKey: String = RegistryContractReplica.newKeyBase64(),
+            reopen: UUID? = null,
             block: RegistryDeployment.() -> Unit,
         ) {
-            harness.reset()
-            val encKey = RegistryContractReplica.newKeyBase64()
+            if (reopen == null) harness.reset()
             val props = AuthProperties(baseUrl = "http://localhost:8080", local = AuthProperties.Local(enabled = localEnabled))
             RegistryContractFixtures.startMultiIssuerIdp().use { idp ->
                 harness.onTwoReplicas { b1, b2 ->
                     RegistryContractReplica(b1, harness.digests, encKey, props).use { r1 ->
                         RegistryContractReplica(b2, harness.digests, encKey, props).use { r2 ->
-                            RegistryDeployment(harness, r1, r2, idp).block()
+                            RegistryDeployment(harness, r1, r2, idp, reopen).block()
                         }
                     }
                 }
