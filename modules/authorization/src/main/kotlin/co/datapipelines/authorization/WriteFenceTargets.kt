@@ -51,6 +51,49 @@ object WriteFenceTargets {
         providerId: String,
     ): FenceTarget = FenceTarget(namespace, FenceDimension.UPSTREAM_AUTHORITY, listOf(providerId))
 
+    /** Narrow fence for one Business `(provider, client, audience)` provider binding (#1293). */
+    fun providerBinding(
+        namespace: String,
+        providerId: UUID,
+        clientId: UUID,
+        audience: String,
+    ): FenceTarget = operationBinding(namespace, "provider_binding:$providerId", clientId.toString(), audience)
+
+    /** Narrow fence for one confidential client's `(client, kid)` service key pin (#1293). */
+    fun serviceKey(
+        namespace: String,
+        clientId: UUID,
+        kid: String,
+    ): FenceTarget = operationBinding(namespace, "service_key", clientId.toString(), kid)
+
+    /** Narrow fence for one `(client, principal, audience)` client admission (#1293, #1325). */
+    fun clientAdmission(
+        namespace: String,
+        clientId: UUID,
+        principalId: UUID,
+        audience: String,
+    ): FenceTarget = operationBinding(namespace, "client_admission:$clientId", principalId.toString(), audience)
+
+    /** Narrow fence for one `(admission, scope)` tenant or Business binding (#1293). */
+    fun admissionScope(
+        namespace: String,
+        admissionId: UUID,
+        scope: BusinessScope,
+    ): FenceTarget = operationBinding(namespace, "admission_scope", admissionId.toString(), scopeKey(scope))
+
+    /** Narrow fence for one `(principal, tenant)` membership (#1293, #1325). */
+    fun membership(
+        namespace: String,
+        principalId: UUID,
+        tenantId: UUID,
+    ): FenceTarget = operationBinding(namespace, "membership", principalId.toString(), tenantId.toString())
+
+    fun scopeKey(scope: BusinessScope): String =
+        when (scope.kind) {
+            BusinessScopeKind.BUSINESS -> "business"
+            BusinessScopeKind.TENANT -> "tenant:${requireNotNull(scope.tenantId)}"
+        }
+
     /**
      * Every fence one admission links. A delegated caller is a principal of its own, so it is fenced next to the
      * subject; a human caller already is the subject or the actor.
@@ -74,5 +117,35 @@ object WriteFenceTargets {
             add(grant(namespace, grantId))
             add(operationBinding(namespace, grantId, authority.operationId, authority.resourceId))
             addAll(upstreamAuthorityTargets)
+        }
+
+    /**
+     * Business write admission fence set (#1293, #1325): extends [forAdmission] with narrow
+     * `(client, principal, audience)` client-admission and `(principal, tenant)` membership fences
+     * so ending one admission or one tenant membership never closes the whole principal or drains
+     * sibling admissions or unrelated tenants.
+     */
+    fun forBusinessAdmission(
+        namespace: String,
+        authority: WriteAuthorityContext,
+        grantId: String = authority.roleId,
+        delegatorIds: Set<String> = emptySet(),
+        upstreamAuthorityTargets: Set<FenceTarget> = emptySet(),
+        extraTargets: Set<FenceTarget> = emptySet(),
+    ): Set<FenceTarget> =
+        buildSet {
+            addAll(forAdmission(namespace, authority, grantId, delegatorIds, upstreamAuthorityTargets))
+            val clientUuid = runCatching { UUID.fromString(authority.clientId) }.getOrNull()
+            val subjectUuid = runCatching { UUID.fromString(authority.subjectId) }.getOrNull()
+            if (clientUuid != null && subjectUuid != null) {
+                add(clientAdmission(namespace, clientUuid, subjectUuid, authority.audience))
+                if (authority.scope == WriteScopeKind.TENANT) {
+                    val tenantUuid = authority.tenantId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                    if (tenantUuid != null) {
+                        add(membership(namespace, subjectUuid, tenantUuid))
+                    }
+                }
+            }
+            addAll(extraTargets)
         }
 }

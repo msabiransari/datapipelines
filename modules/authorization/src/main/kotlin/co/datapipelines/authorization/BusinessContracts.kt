@@ -162,6 +162,7 @@ enum class BusinessClientAdmissionStatus(
     val wire: String,
 ) {
     ACTIVE("ACTIVE"),
+    DISABLED("DISABLED"),
     REVOKED("REVOKED"),
     ;
 
