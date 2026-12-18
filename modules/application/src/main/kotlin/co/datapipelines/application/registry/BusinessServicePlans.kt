@@ -157,6 +157,10 @@ internal class BusinessServicePlans(
         return RegistryPlan.Write(closure) {
             registryRepo.listServiceKeys(client.id).filter { it.state == ACTIVE }.forEach { registryRepo.retireServiceKey(it.id) }
             registryRepo.updateClientProfile(client.id, client.displayName, REVOKED, null, client.defaultAudience)
+            // As a client revoke: every redirect and audience ends with it, and so does every session on it.
+            registryRepo.revokeClientRedirects(client.id)
+            registryRepo.revokeClientAudiences(client.id)
+            identityRepo.endSessionsOfClient(client.id)
             written(client.id)
         }
     }
