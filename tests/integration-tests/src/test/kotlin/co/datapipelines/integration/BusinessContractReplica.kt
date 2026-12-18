@@ -5,14 +5,19 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.authority.AssembledAuthority
+import co.datapipelines.application.authority.AuthorityTransitionAdapters
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.authority.AuthorityTransitionSpec
+import co.datapipelines.application.authority.BusinessRegistryRepositories
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessMetadataSpec
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.application.business.BusinessRepositories
-import co.datapipelines.application.business.BusinessTransitionAdapters
 import co.datapipelines.application.business.BusinessWriteAssignments
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
@@ -34,6 +39,7 @@ import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.aop.framework.ProxyFactory
@@ -132,22 +138,39 @@ internal class BusinessContractReplica(
         private set
     lateinit var recovery: WriteRecoveryAssembly
         private set
+    private val named = NamedParameterJdbcTemplate(dataSource)
+
+    /** The one transition façade in its active form, as a lane registering the runtime would supply it (#1293 R2-D3). */
+    val authority: AuthorityTransitionRuntime =
+        AuthorityTransitionRuntime.active(
+            AuthorityTransitionSpec(
+                systemRepository = AuthProviderRepository(jdbc, jacksonObjectMapper()),
+                business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                metadataJdbc = named,
+                digests = digests,
+                assemble = ::transitionsOver,
+            ),
+        )
+
+    /** Production's form of the façade: no transition service, fences read and never opened. */
+    val inactiveAuthority: AuthorityTransitionRuntime = AuthorityTransitionRuntime.inactive(WriteAdmissionRepository(named), digests)
+
     val runtime: BusinessMetadataRuntime =
         BusinessMetadataRuntime.create(
             BusinessMetadataSpec(
                 repositories = repositories,
                 metadataTransactionManager = transactionManager,
+                fences = authority.fences,
                 domainOccupancy = BusinessDomainOccupancy { DomainOccupancyEvidence.Empty },
                 controlledAuthority = controlled,
                 assignments = { selectedAssignments[it.operationId] },
-                transitions = ::transitionsOver,
-                writeAdmissionStore = { admissionStore },
-                writeAdmissionDigests = digests,
+                transitions = authority::businessTransitions,
             ),
         )
 
     /** What production has today: no transition service, no controlled authority, no occupancy. */
-    val production: BusinessMetadataRuntime = BusinessMetadataRuntime.create(repositories, transactionManager)
+    val production: BusinessMetadataRuntime =
+        BusinessMetadataRuntime.create(repositories, transactionManager, inactiveAuthority.fences)
 
     val operators =
         BusinessOperatorFacade(
@@ -156,8 +179,7 @@ internal class BusinessContractReplica(
             transactionManager,
         )
 
-    private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
-        val named = NamedParameterJdbcTemplate(dataSource)
+    private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
         val repository = WriteAdmissionRepository(named)
         val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
         val hook = WriteRecoveryAssembly.enqueueHook(factory)
@@ -175,16 +197,18 @@ internal class BusinessContractReplica(
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
             )
-        return object : TransitionService by recovery.transitions {
-            override fun begin(
-                command: TransitionCommand,
-                verifiedContext: VerifiedTransitionContext,
-            ): TransitionOutcome =
-                recovery.transitions.begin(command, verifiedContext).also {
-                    statements.markBeginReturned()
-                    afterBegin()
-                }
-        }
+        val observed =
+            object : TransitionService by recovery.transitions {
+                override fun begin(
+                    command: TransitionCommand,
+                    verifiedContext: VerifiedTransitionContext,
+                ): TransitionOutcome =
+                    recovery.transitions.begin(command, verifiedContext).also {
+                        statements.markBeginReturned()
+                        afterBegin()
+                    }
+            }
+        return AssembledAuthority(observed, admissionStore)
     }
 
     private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {

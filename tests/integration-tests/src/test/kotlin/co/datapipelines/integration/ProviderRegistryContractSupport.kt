@@ -4,8 +4,8 @@ import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
+import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
-import co.datapipelines.application.transition.JdbcRegistryFenceCoordinator
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderConfigImporter
@@ -59,7 +59,8 @@ internal class RegistryContractReplica(
     val providerRegistry: ProviderRegistry = ProviderRegistryRuntime.create(providerRepo).providerRegistry
     val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo).clientRegistry
 
-    private val fenceCoordinator = JdbcRegistryFenceCoordinator(named, digests, baseReplica.admissionStore)
+    /** The digest key is the deployment's, so two replicas of one deployment agree on every request digest (R2-D9). */
+    private val digester = RegistryRequestDigester(digests.keyPin.bytes())
 
     val systemService =
         SystemAuthProviderService(
@@ -71,7 +72,8 @@ internal class RegistryContractReplica(
             secretSealer = sealer,
             objectMapper = mapper,
             transactionManager = txManager,
-            fenceCoordinator = fenceCoordinator,
+            authority = baseReplica.authority,
+            digester = digester,
         )
 
     val businessService =
@@ -83,7 +85,9 @@ internal class RegistryContractReplica(
             metadataHttpClient = metadataClient,
             objectMapper = mapper,
             transactionManager = txManager,
-            fenceCoordinator = fenceCoordinator,
+            authority = baseReplica.authority,
+            access = baseReplica.runtime.registryAccess,
+            digester = digester,
         )
 
     val configImporter =

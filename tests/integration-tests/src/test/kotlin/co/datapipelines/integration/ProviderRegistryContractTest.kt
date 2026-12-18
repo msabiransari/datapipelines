@@ -695,8 +695,8 @@ class ProviderRegistryContractTest {
                     .createAdmission(
                         caller,
                         AdmissionCreateCmd(c2, user2, "https://api.example/r2", idempotencyKey = "race-adm-2"),
-                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            replay.replayed shouldBe true
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            replay.state shouldBe "APPLIED"
             r2.businessService
                 .createAdmission(caller, AdmissionCreateCmd(c2, user1, "https://api.example/r2", idempotencyKey = "race-adm-2"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()

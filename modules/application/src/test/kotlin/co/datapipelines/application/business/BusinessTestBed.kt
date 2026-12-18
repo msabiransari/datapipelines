@@ -138,7 +138,7 @@ internal class BusinessTestBed private constructor(
     /** The assignment each write relies on, by its operation id. */
     val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
 
-    private val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
+    val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
@@ -158,9 +158,11 @@ internal class BusinessTestBed private constructor(
         )
     val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(authority.fences, authority::businessTransitions))
 
-    /** The same rows behind the form production has today: no transition service, fences read and never opened. */
-    val withoutTransitions: BusinessMetadataRuntime =
-        BusinessMetadataRuntime.create(spec(AuthorityTransitionRuntime.inactive(WriteAdmissionRepository(named), digests).fences, null))
+    /** The façade in the form production declares today: no transition service, fences read and never opened. */
+    val inactiveAuthority: AuthorityTransitionRuntime = AuthorityTransitionRuntime.inactive(WriteAdmissionRepository(named), digests)
+
+    /** The same rows behind the form production has today. */
+    val withoutTransitions: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(inactiveAuthority.fences, null))
 
     val operators =
         BusinessOperatorFacade(

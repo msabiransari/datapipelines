@@ -4,7 +4,6 @@ import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
 import co.datapipelines.application.business.SampleWrite
 import co.datapipelines.application.business.Sender
-import co.datapipelines.application.transition.JdbcRegistryFenceCoordinator
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -42,9 +41,9 @@ import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriterSettlementOutcome
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
-import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
@@ -77,7 +76,7 @@ class ProviderRegistryApplicationIntegrationTest {
     private lateinit var mfaRepo: MfaRepository
     private lateinit var providerRegistry: JdbcProviderRegistry
     private lateinit var clientRegistry: JdbcClientRegistry
-    private lateinit var fenceCoordinator: JdbcRegistryFenceCoordinator
+    private val callers = RegistryCallers(biz)
     private lateinit var systemService: SystemAuthProviderService
     private lateinit var businessService: BusinessAuthRegistryService
     private lateinit var stubServer: HttpServer
@@ -110,10 +109,7 @@ class ProviderRegistryApplicationIntegrationTest {
         clientRegistry = JdbcClientRegistry(businessRegistryRepo)
         stubServer = startStubIdp()
         stubBase = "http://127.0.0.1:${stubServer.address.port}"
-        val digests =
-            co.datapipelines.application.admission
-                .WriteAdmissionDigests(ByteArray(32) { (it + 1).toByte() })
-        fenceCoordinator = JdbcRegistryFenceCoordinator(namedJdbc, digests, bed.admissionStore)
+        val digester = RegistryRequestDigester(ByteArray(32) { (it + 7).toByte() })
         val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
         systemService =
             SystemAuthProviderService(
@@ -125,7 +121,8 @@ class ProviderRegistryApplicationIntegrationTest {
                 secretSealer = sealer,
                 objectMapper = mapper,
                 transactionManager = bed.transactionManager,
-                fenceCoordinator = fenceCoordinator,
+                authority = bed.authority,
+                digester = digester,
             )
         businessService =
             BusinessAuthRegistryService(
@@ -136,7 +133,9 @@ class ProviderRegistryApplicationIntegrationTest {
                 metadataHttpClient = httpClient,
                 objectMapper = mapper,
                 transactionManager = bed.transactionManager,
-                fenceCoordinator = fenceCoordinator,
+                authority = bed.authority,
+                access = bed.runtime.registryAccess,
+                digester = digester,
             )
     }
 
@@ -184,8 +183,9 @@ class ProviderRegistryApplicationIntegrationTest {
                     clientSecret = "dp-secret",
                     idempotencyKey = "idem-create-1",
                 ),
-            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
-            .replayed shouldBe true
+            ).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            .result
+            .shouldNotBeNull()
 
         systemService
             .listProviders(admin)
@@ -252,20 +252,7 @@ class ProviderRegistryApplicationIntegrationTest {
     @Suppress("LongMethod")
     fun `business registry service manages all five collections and client registry isolates sibling admissions`() {
         val adminId = biz.bootstrapAdmin()
-        val caller =
-            BusinessBrowserPrincipal(
-                subjectPrincipalId = adminId,
-                clientId = BusinessScenario.OPERATOR_CLIENT,
-                audience = BusinessScenario.AUDIENCE,
-                sessionId = UUID.randomUUID(),
-                scopeKind = "business",
-                tenantId = null,
-                contextRevision = 1L,
-                sessionRevision = 1L,
-                pageContextDigestHex = "a".repeat(64),
-                correlationId = UUID.randomUUID(),
-                grantedPermissions = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet(),
-            )
+        val caller = callers.live(adminId)
         val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
 
         // Create browser client + confidential client
@@ -305,9 +292,9 @@ class ProviderRegistryApplicationIntegrationTest {
             businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, browserClient.id, "https://api.example/b", "SSO B"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-        bindA.replayed.shouldBeFalse()
-        bindB.replayed.shouldBeFalse()
-        businessService.listProviderBindings().shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        bindA.status shouldBe RegistryCommandOutcome.HTTP_CREATED
+        bindB.status shouldBe RegistryCommandOutcome.HTTP_CREATED
+        businessService.listProviderBindings(caller).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
 
         // Confidential client forbids provider binding
         businessService
@@ -419,7 +406,7 @@ class ProviderRegistryApplicationIntegrationTest {
             .status shouldBe 400
 
         // Service admission requires services.manage
-        val noSvcCaller = caller.copy(grantedPermissions = setOf(BusinessSeedPins.PRINCIPALS_MANAGE_CODE))
+        val noSvcCaller = callers.holding(adminId, BusinessSeedPins.PRINCIPALS_MANAGE_ID)
         businessService
             .createAdmission(noSvcCaller, AdmissionCreateCmd(svcClient.id, svcPrincipal, "https://api.example/worker"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
@@ -812,8 +799,8 @@ class ProviderRegistryApplicationIntegrationTest {
                             refreshMetadata = true,
                             idempotencyKey = "corp2-upd-1",
                         ),
-                    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
-            replay.replayed shouldBe true
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            replay.status shouldBe RegistryCommandOutcome.HTTP_OK
 
             // Disable then re-enable then revoke OAuth2 provider
             val disabled =
@@ -863,20 +850,7 @@ class ProviderRegistryApplicationIntegrationTest {
     @Suppress("LongMethod")
     fun `Business registry full CRUD lifecycle - update and revoke clients, bindings, admissions, tenant bindings, and services`() {
         val adminId = biz.bootstrapAdmin()
-        val caller =
-            BusinessBrowserPrincipal(
-                subjectPrincipalId = adminId,
-                clientId = BusinessScenario.OPERATOR_CLIENT,
-                audience = BusinessScenario.AUDIENCE,
-                sessionId = UUID.randomUUID(),
-                scopeKind = "business",
-                tenantId = null,
-                contextRevision = 1L,
-                sessionRevision = 1L,
-                pageContextDigestHex = "0".repeat(64),
-                correlationId = UUID.randomUUID(),
-                grantedPermissions = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet(),
-            )
+        val caller = callers.live(adminId)
         val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
 
         // 1. Create, update, disable, re-enable, and revoke browser client
@@ -908,8 +882,9 @@ class ProviderRegistryApplicationIntegrationTest {
                     audiences = listOf("https://api.example/crud"),
                     idempotencyKey = "cli-create-1",
                 ),
-            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
-            .replayed shouldBe true
+            ).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            .result
+            .shouldNotBeNull()
         businessService
             .createClient(
                 caller,

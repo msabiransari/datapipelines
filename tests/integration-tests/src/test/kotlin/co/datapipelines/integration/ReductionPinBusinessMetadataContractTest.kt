@@ -42,7 +42,10 @@ class ReductionPinBusinessMetadataContractTest {
     )
 
     @ParameterizedTest
-    @EnumSource(BusinessReductionTarget::class)
+    @EnumSource(
+        BusinessReductionTarget::class,
+        names = ["ASSIGNMENT", "PRINCIPAL", "IDENTITY_LINK", "MEMBERSHIP", "CLIENT_ADMISSION", "CLIENT"],
+    )
     fun `each reduction stores the state and revision from its own row`(kind: BusinessReductionTarget) {
         harness.inReductionDeployment {
             val target = target(kind)
@@ -112,6 +115,14 @@ class ReductionPinBusinessMetadataContractTest {
                     "clients",
                     state = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END",
                 )
+            }
+
+            // A registry command's pin (#1293 R2-D5) is asserted by the registry contract suite, not by a #1292 command.
+            BusinessReductionTarget.PROVIDER, BusinessReductionTarget.PROVIDER_SYSTEM, BusinessReductionTarget.PROVIDER_BINDING,
+            BusinessReductionTarget.CLIENT_PROFILE, BusinessReductionTarget.CLIENT_AUDIENCE, BusinessReductionTarget.CLIENT_REDIRECT,
+            BusinessReductionTarget.SERVICE_KEY, BusinessReductionTarget.ADMISSION_SCOPE,
+            -> {
+                error("$kind is a registry target")
             }
         }
     }
