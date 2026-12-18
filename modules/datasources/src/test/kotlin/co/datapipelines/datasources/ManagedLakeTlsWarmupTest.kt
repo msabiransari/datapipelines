@@ -219,13 +219,45 @@ class ManagedLakeTlsWarmupTest {
             listOf(
                 "LOAD httpfs",
                 "LOAD aws",
-                proxySet,
                 PRELUDE_SQL,
+                proxySet,
                 VIEW_SQL,
                 CLEAR_PROXY_SQL,
                 ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL,
                 proxySet,
             ) + ManagedLakeGeneration.LOCKDOWN_STATEMENTS
+    }
+
+    @Test
+    fun `1321 - an unbundled Iceberg prelude installs its extensions before http_proxy and its view reads through it`() {
+        val pool = ProxiedIcebergPool(duckdbExtensionDirectory = null)
+        pool.initialize(spyConnection(pool.executed, onExecute = pool::onExecute))
+        pool.proxyActiveDuringView shouldBe true
+        pool.executed shouldBe
+            listOf(
+                ProxiedIcebergPool.FORBID_REPOSITORIES_SQL,
+                "INSTALL avro",
+                "LOAD avro",
+                "INSTALL iceberg",
+                "LOAD iceberg",
+                ProxiedIcebergPool.SCHEMA_SQL,
+            ) + pool.fromTheProxyOn
+    }
+
+    @Test
+    fun `1321 - a bundled Iceberg prelude loads without any INSTALL before http_proxy and its view reads through it`() {
+        val pool = ProxiedIcebergPool(duckdbExtensionDirectory = "/opt/duckdb/extensions")
+        pool.initialize(spyConnection(pool.executed, onExecute = pool::onExecute))
+        pool.proxyActiveDuringView shouldBe true
+        pool.executed.filter { it.startsWith("INSTALL") }.shouldBeEmpty()
+        pool.executed shouldBe
+            listOf(
+                ProxiedIcebergPool.FORBID_REPOSITORIES_SQL,
+                "SET extension_directory = '/opt/duckdb/extensions'",
+                "LOAD avro",
+                "LOAD iceberg",
+                ProxiedIcebergPool.SCHEMA_SQL,
+            ) + pool.fromTheProxyOn
     }
 
     @Test
@@ -253,8 +285,9 @@ class ManagedLakeTlsWarmupTest {
                 ).initialize(conn)
                 val expected =
                     buildList {
-                        addAll(adapterInit)
+                        add("LOAD httpfs")
                         add(PRELUDE_SQL)
+                        if (proxied) add(proxySet)
                         add(VIEW_SQL)
                         if (proxied) add(CLEAR_PROXY_SQL)
                         add(ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL)
@@ -283,6 +316,19 @@ class ManagedLakeTlsWarmupTest {
             assertFailClosedAt("lockdown_$index", proxySet) { sql, _ ->
                 failSqlIf(sql == lockdownSql, "injected lockdown failure at $index")
             }
+        }
+    }
+
+    @Test
+    fun `1321 - a failing initial http_proxy set aborts the build after the prelude and before any view`() {
+        val proxySet = LakeHttpBounds.proxyStatement("127.0.0.1:3128")
+        assertFailClosedAt(
+            label = "initial_http_proxy",
+            proxySet = proxySet,
+            expectedFailure = "injected initial proxy failure",
+            expectedTrace = listOf("LOAD httpfs", PRELUDE_SQL, proxySet),
+        ) { sql, seen ->
+            failSqlIf(sql == proxySet && seen.count { it == proxySet } == 1, "injected initial proxy failure")
         }
     }
 
@@ -544,9 +590,16 @@ class ManagedLakeTlsWarmupTest {
         TlsHostPortBindingGuard.verifyBindingsMap("envoy", emptyMap(), emptySet()) shouldBe "none"
     }
 
+    /**
+     * Opens an owner whose initializer fails where [onExecute] throws, and proves the fail-closed outcome. With
+     * [expectedFailure] the throwable (or a cause) must carry that text; with [expectedTrace] the statements executed
+     * must be exactly those, which is what tells an initial `SET http_proxy` from the identical restore.
+     */
     private fun assertFailClosedAt(
         label: String,
         proxySet: String,
+        expectedFailure: String? = null,
+        expectedTrace: List<String>? = null,
         onExecute: (String, List<String>) -> Unit,
     ) {
         val executed = mutableListOf<String>()
@@ -573,6 +626,10 @@ class ManagedLakeTlsWarmupTest {
             failure.shouldNotBeNull()
             closed.get() shouldBe true
             duplicateInvoked.get() shouldBe false
+            expectedFailure?.let { text ->
+                generateSequence(failure) { it.cause }.joinToString(" <- ") { it.message.orEmpty() } shouldContain text
+            }
+            expectedTrace?.let { executed shouldBe it }
         }
         // The LakeInstanceOwner.open spy checks above inject failures at `SET http_proxy = ''`, `SET http_proxy = '...'`
         // restore, and each of the 3 LOCKDOWN_STATEMENTS. Here, exercise ConnectionPoolManager.buildHikariPool on real
@@ -703,6 +760,60 @@ class ManagedLakeTlsWarmupTest {
         private const val TLS_VERIFY_ERROR = "SSL peer certificate or SSH remote key was not OK"
         private const val LOCAL_FS_DISABLED_ERROR = "File system LocalFileSystem has been disabled by configuration"
         private const val CONFIG_LOCKED_ERROR = "the configuration has been locked"
+    }
+}
+
+/**
+ * #1321: one proxied managed pool over one registered Iceberg table, with the plan the real planner emits for
+ * [duckdbExtensionDirectory]. [onExecute] models the engine's `http_proxy` value, so the view can be asked whether
+ * the proxy was set when it ran.
+ */
+private class ProxiedIcebergPool(
+    duckdbExtensionDirectory: String?,
+) {
+    val executed = mutableListOf<String>()
+    var proxyActiveDuringView = false
+        private set
+
+    private var currentProxy = ""
+    private val proxySet = LakeHttpBounds.proxyStatement(PROXY_ADDRESS)
+    private val plan =
+        LakeViewStatements.planForTables(
+            listOf(LakeRegisteredTable(listOf("lake"), "events", format = "iceberg", location = "s3://bucket/iceberg/events")),
+            LakeDialectAdapter(),
+            duckdbExtensionDirectory,
+        )
+
+    /** The proxy set and everything after it: the view, the warm-up between its clear and restore, the lockdown. */
+    val fromTheProxyOn: List<String> =
+        listOf(proxySet, VIEW_SQL, CLEAR_PROXY_SQL, ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL, proxySet) +
+            ManagedLakeGeneration.LOCKDOWN_STATEMENTS
+
+    fun onExecute(sql: String) {
+        when (sql) {
+            CLEAR_PROXY_SQL -> currentProxy = ""
+            proxySet -> currentProxy = PROXY_ADDRESS
+            VIEW_SQL -> proxyActiveDuringView = currentProxy == PROXY_ADDRESS
+        }
+    }
+
+    fun initialize(connection: Connection) {
+        LakeInstanceInitializer(
+            adapterInit = listOf(FORBID_REPOSITORIES_SQL, proxySet),
+            plan = plan,
+            datasourceName = "managed_iceberg_proxied",
+            recorder = LakeViewOutcomeRecorder.NONE,
+            lockdown = ManagedLakeGeneration.LOCKDOWN_STATEMENTS,
+        ).initialize(connection)
+    }
+
+    companion object {
+        const val FORBID_REPOSITORIES_SQL = "SET GLOBAL allow_extension_repositories = 'forbidden'"
+        const val SCHEMA_SQL = "CREATE SCHEMA IF NOT EXISTS \"lake\""
+        private const val PROXY_ADDRESS = "127.0.0.1:3128"
+        private const val CLEAR_PROXY_SQL = "SET http_proxy = ''"
+        private const val VIEW_SQL =
+            "CREATE OR REPLACE VIEW \"lake\".\"events\" AS SELECT * FROM iceberg_scan('s3://bucket/iceberg/events')"
     }
 }
 
