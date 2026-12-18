@@ -1,6 +1,5 @@
 package co.datapipelines.browser
 
-import com.microsoft.playwright.Page
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -9,7 +8,6 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
 import java.sql.Statement
-import java.util.regex.Pattern
 
 /**
  * Focused browser verification for #1293 (A01b) authentication administration navigation,
@@ -89,7 +87,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             page.fill("#system-provider-create-form [name=issuer_uri]", stub.issuer(oidc))
             page.fill("#system-provider-create-form [name=client_id]", "w3-client")
             submitProviderForm(HTTP_CREATED)
-            page.locator("[data-testid=system-providers-table] td", Page.LocatorOptions().setHasText(exactly(oidc))).waitFor()
+            page.locator(cell(oidc)).waitFor()
             providerColumns(oidc, "protocol") shouldBe listOf("oidc")
         }
 
@@ -104,7 +102,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         OAUTH2_VALUES.forEach { (name, value) -> page.fill("#system-provider-create-form [name=$name]", value) }
         page.fill("#system-provider-create-form [name=scopes]", "read:user user:email")
         submitProviderForm(HTTP_CREATED)
-        page.locator("[data-testid=system-providers-table] td", Page.LocatorOptions().setHasText(exactly(oauth2))).waitFor()
+        page.locator(cell(oauth2)).waitFor()
         providerColumns(oauth2, "protocol", *OAUTH2_VALUES.keys.toTypedArray()) shouldBe listOf("oauth2") + OAUTH2_VALUES.values
         urls.filter { "registration_id=" in it || "client_id=" in it } shouldBe emptyList()
         page.url() shouldBe "$baseUrl/admin/auth/providers"
@@ -211,8 +209,11 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             c.createStatement().use(block)
         }
 
-    /** The cell whose whole text is [text]: the callback URI cell also contains the registration id. */
-    private fun exactly(text: String): Pattern = Pattern.compile("^\\s*${Pattern.quote(text)}\\s*$")
+    /**
+     * The table cell whose whole text is [registration] (`:text-is`): the issuer cell also contains it. A Java
+     * `Pattern` would not do: Playwright runs it as a JavaScript regex, where the `Q`/`E` quoting does not exist.
+     */
+    private fun cell(registration: String): String = "[data-testid=system-providers-table] td:text-is(\"$registration\")"
 
     private fun suffix(): String = generatedPassword("s").take(SUFFIX).lowercase().filter { it.isLetterOrDigit() }
 
