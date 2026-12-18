@@ -115,17 +115,54 @@ class UserRepository(
         isAdmin: Boolean,
         kind: UserKind = UserKind.HUMAN,
         newUserNoticePending: Boolean = false,
-    ): User {
+    ): User =
+        requireNotNull(
+            insertUser(
+                NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, kind, newUserNoticePending),
+                ignoreEmailConflict = false,
+            ),
+        )
+
+    /** An email race returns no row and leaves the caller's transaction usable. Other unique violations still propagate. */
+    fun insertFirstLogin(
+        email: String,
+        displayName: String,
+        profilePictureUrl: String?,
+        provider: String,
+        providerSubject: String,
+        isAdmin: Boolean,
+    ): User? =
+        insertUser(
+            NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, UserKind.HUMAN, newUserNoticePending = true),
+            ignoreEmailConflict = true,
+        )
+
+    private data class NewUser(
+        val email: String,
+        val displayName: String,
+        val profilePictureUrl: String?,
+        val provider: String,
+        val providerSubject: String,
+        val isAdmin: Boolean,
+        val kind: UserKind,
+        val newUserNoticePending: Boolean,
+    )
+
+    private fun insertUser(
+        user: NewUser,
+        ignoreEmailConflict: Boolean,
+    ): User? {
         val params =
             MapSqlParameterSource()
-                .addValue("email", email.trim().lowercase())
-                .addValue("display_name", displayName)
-                .addValue("profile_picture_url", profilePictureUrl)
-                .addValue("provider", provider)
-                .addValue("provider_subject", providerSubject)
-                .addValue("is_admin", isAdmin)
-                .addValue("kind", kind.wire)
-                .addValue("newUserNoticePending", newUserNoticePending)
+                .addValue("email", user.email.trim().lowercase())
+                .addValue("display_name", user.displayName)
+                .addValue("profile_picture_url", user.profilePictureUrl)
+                .addValue("provider", user.provider)
+                .addValue("provider_subject", user.providerSubject)
+                .addValue("is_admin", user.isAdmin)
+                .addValue("kind", user.kind.wire)
+                .addValue("newUserNoticePending", user.newUserNoticePending)
+        val conflictClause = if (ignoreEmailConflict) "ON CONFLICT (email) DO NOTHING" else ""
         return jdbc
             .query(
                 """
@@ -133,11 +170,12 @@ class UserRepository(
                     email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind, new_user_notice_pending
                 )
                 VALUES (:email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind, :newUserNoticePending)
+                $conflictClause
                 RETURNING *
                 """.trimIndent(),
                 params,
                 ::map,
-            ).first()
+            ).firstOrNull()
     }
 
     /**

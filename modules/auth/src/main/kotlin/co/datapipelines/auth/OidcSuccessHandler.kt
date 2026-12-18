@@ -76,8 +76,7 @@ class OidcSuccessHandler(
             signIn(claims, registrationId, pin = null, request, response)
             return
         }
-        // #1293 round 5 (R5-D2): the pin the sign-in started with, compared under the provider row's share lock, which is
-        // held until the principal is written and the MFA challenge row is committed. An absent or partial pin is refused.
+        // The pin, provisioning and challenge creation share one transaction under the provider row's share lock.
         val pin =
             ProviderPin.parse(
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String,

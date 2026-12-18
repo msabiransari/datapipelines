@@ -115,6 +115,7 @@ waived-for-cost co.datapipelines.auth.business.BusinessSetupAndRepositoriesInteg
 waived-for-cost co.datapipelines.auth.ProviderRegistryRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinSignInIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.ProviderPinTransactionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.admin.DpAdminBusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.checks.PipelineCheckRunRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.compatibility.LocalWriteCompatibilityCliIntegrationTest  starts a container or context: PostgreSQLContainer

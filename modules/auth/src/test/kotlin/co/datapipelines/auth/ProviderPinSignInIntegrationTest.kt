@@ -8,6 +8,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import jakarta.servlet.http.Cookie
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.mock.web.MockHttpServletRequest
@@ -25,6 +26,9 @@ import java.util.concurrent.TimeUnit
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ProviderPinSignInIntegrationTest {
     private val fx = ProviderPinFixture("provider_pin_signin_1293")
+
+    @AfterAll
+    fun close() = fx.close()
 
     @Test
     fun `P1 - the pin travels from the callback to the challenge row, the session and the filter's principal`() {

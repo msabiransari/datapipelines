@@ -1,7 +1,6 @@
 package co.datapipelines.auth
 
 import org.springframework.transaction.PlatformTransactionManager
-import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 
@@ -9,10 +8,8 @@ import java.time.Instant
  * Decides a System sign-in through a provider against its pinned provider row (#1293 round 5, R5-D2, R5-D3).
  *
  * The row is read `FOR SHARE` in a transaction a provider change must wait for (a change takes the row `FOR UPDATE`), so
- * the change either commits first and the sign-in is refused, or waits until the sign-in's work is committed. The work
- * runs while that lock is held, with the locking transaction suspended (`PROPAGATION_NOT_SUPPORTED`): first-login
- * provisioning recovers from a lost insert race by catching a duplicate key and reading again, which only works when each
- * statement commits on its own, as it did before the pin existed.
+ * the change either commits first and the sign-in is refused, or waits until the sign-in's work is committed. The
+ * protected work and the locked read share one metadata transaction and one connection.
  */
 class ProviderSignInGate(
     private val repository: AuthProviderRepository,
@@ -20,8 +17,6 @@ class ProviderSignInGate(
     private val clock: () -> Instant = Instant::now,
 ) {
     private val locking = TransactionTemplate(transactionManager)
-    private val outside =
-        TransactionTemplate(transactionManager).apply { propagationBehavior = TransactionDefinition.PROPAGATION_NOT_SUPPORTED }
 
     /** The gate's answer: the work's value while the pin held, or a refusal before any work ran. */
     sealed interface Decision<out T> {
@@ -34,7 +29,7 @@ class ProviderSignInGate(
 
     /**
      * Runs [work] only when [pin] is complete and its row is usable for System at exactly the pinned revision (and, when
-     * given, carries [registrationId]); the row stays share-locked until [work] has returned.
+     * given, carries [registrationId]); the row stays share-locked until the transaction containing [work] ends.
      */
     fun <T> underPin(
         pin: ProviderPin?,
@@ -48,7 +43,7 @@ class ProviderSignInGate(
                 if (row == null || !matches(row, pin, registrationId)) {
                     Decision.Refused
                 } else {
-                    requireNotNull(outside.execute { Decision.Held(work()) })
+                    Decision.Held(work())
                 }
             },
         )

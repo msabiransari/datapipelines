@@ -2,6 +2,8 @@ package co.datapipelines.auth
 
 import co.datapipelines.pipeline.SearchNeedle
 import org.springframework.dao.DuplicateKeyException
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.UUID
 
 /**
@@ -65,29 +67,22 @@ class UserService(
             return Provisioned(linkIfCompatible(existing, displayName, pictureUrl, provider, providerSubject), created = false)
         }
 
-        return try {
-            Provisioned(
-                createUser(
-                    normalizedEmail = normalized,
-                    displayName = displayName,
-                    pictureUrl = pictureUrl,
-                    provider = provider,
-                    providerSubject = providerSubject,
-                    newUserNoticePending = true,
-                ),
-                created = true,
+        val created =
+            userRepository.insertFirstLogin(
+                normalized,
+                displayName,
+                pictureUrl,
+                provider,
+                providerSubject,
+                isAdmin = isBootstrapAdmin(normalized),
             )
-        } catch (_: DuplicateKeyException) {
-            // A user's two concurrent FIRST logins on different replicas both pass the
-            // find above; one wins the insert. Losing must not 500 the login (ARCH-AUDIT M6):
-            // re-read and link, exactly as if the row had already been there. Same
-            // catch-and-reread shape as LocalPasswordService.createLocalUser.
-            val winner =
-                checkNotNull(userRepository.findByEmail(normalized)) {
-                    "User $normalized lost the insert race but is absent on re-read"
-                }
-            Provisioned(linkIfCompatible(winner, displayName, pictureUrl, provider, providerSubject), created = false)
+        if (created != null) {
+            auditBootstrapGrant(created)
+            return Provisioned(created, created = true)
         }
+        // Another sign-in inserted this email. Re-read and link on the same connection.
+        val winner = checkNotNull(userRepository.findByEmail(normalized)) { "The concurrent sign-in user was absent on re-read" }
+        return Provisioned(linkIfCompatible(winner, displayName, pictureUrl, provider, providerSubject), created = false)
     }
 
     /**
@@ -146,6 +141,14 @@ class UserService(
             providerSubject = providerSubject,
         )
         authCache.invalidateUser(id)
+        // A concurrent reader can reload the prior committed row while this write is still open.
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                object : TransactionSynchronization {
+                    override fun afterCommit() = authCache.invalidateUser(id)
+                },
+            )
+        }
         return checkNotNull(userRepository.findById(id)) { "User $id vanished mid-provisioning" }
     }
 
@@ -309,11 +312,8 @@ class UserService(
     }
 
     /**
-     * The ONE path that creates a `users` row (auth.md §4.4): insert, then — and only then —
-     * the bootstrap-admin grant and its audit event. §4.2's first login and §6.1's
-     * pre-provisioning are the same act at two different moments, not two mechanisms. Only a
-     * `human` row can be the bootstrap admin: an identity's or the System actor's email is never
-     * the configured one, and the kind says so too.
+     * Inserts a provisioned account and records a bootstrap-admin grant on the winning insert.
+     * Provider sign-in applies the same rule through [findOrCreateByEmail].
      */
     private fun createUser(
         normalizedEmail: String,
@@ -322,7 +322,6 @@ class UserService(
         provider: String,
         providerSubject: String,
         kind: UserKind = UserKind.HUMAN,
-        newUserNoticePending: Boolean = false,
     ): User {
         val created =
             userRepository.insert(
@@ -333,16 +332,19 @@ class UserService(
                 providerSubject = providerSubject,
                 isAdmin = kind == UserKind.HUMAN && isBootstrapAdmin(normalizedEmail),
                 kind = kind,
-                newUserNoticePending = newUserNoticePending,
             )
+        auditBootstrapGrant(created)
+        return created
+    }
+
+    private fun auditBootstrapGrant(created: User) {
         if (created.isAdmin) {
             auditLogger.log(
                 event = "auth.user.admin_granted",
                 userId = created.id,
-                details = mapOf("actor" to "bootstrap", "email" to normalizedEmail),
+                details = mapOf("actor" to "bootstrap", "email" to created.email),
             )
         }
-        return created
     }
 
     fun updateLastLogin(id: UUID) = userRepository.updateLastLogin(id)

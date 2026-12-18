@@ -45,10 +45,8 @@ class MfaLoginCompletion(
         }
 
     /**
-     * Issues the session of a completed MFA login. A provider challenge (#1293 round 5, R5-D3) is decided against the
-     * provider row its pin names, held `FOR SHARE` until the session is issued: the row must be usable for System at exactly
-     * the pinned revision, and the session carries that pin. A provider challenge without a pin (a row written before the
-     * pin existed) is refused as a disabled provider is.
+     * Checks a provider challenge before resolving its workspace, then rechecks under the provider row's share lock.
+     * The notice claim, last login, success audit and session are issued only after that second check.
      */
     fun completeLogin(
         user: User,
@@ -62,18 +60,27 @@ class MfaLoginCompletion(
         if (challenge.loginMethod != LoginMethod.OIDC || gate == null) {
             return issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
         }
-        val decision =
+        requireHeld(challenge, gate.underPin(challenge.providerPin, registrationId = null) {})
+        val workspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)?.name
+        return requireHeld(
+            challenge,
             gate.underPin(challenge.providerPin, registrationId = null) {
-                issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
-            }
-        return when (decision) {
+                issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
+            },
+        )
+    }
+
+    private fun <T> requireHeld(
+        challenge: MfaChallenge,
+        decision: ProviderSignInGate.Decision<T>,
+    ): T =
+        when (decision) {
             is ProviderSignInGate.Decision.Held -> decision.value
 
             ProviderSignInGate.Decision.Refused -> throw SessionInvalidException(
                 "Identity provider '${challenge.provider}' is no longer enabled for sign-in",
             )
         }
-    }
 
     private fun issueLogin(
         user: User,
@@ -82,9 +89,9 @@ class MfaLoginCompletion(
         now: Instant,
         sourceIp: String?,
         userAgent: String?,
+        activeWorkspace: String? = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)?.name,
     ): CompletedSession {
-        val activeWorkspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)
-        sendPendingNotice(user, activeWorkspace?.name)
+        sendPendingNotice(user, activeWorkspace)
         userService.updateLastLogin(user.id)
         auditLogger.log(
             event = "auth.login.success",
@@ -95,13 +102,13 @@ class MfaLoginCompletion(
                 mapOf(
                     "email" to user.email,
                     "provider" to challenge.provider,
-                    "active_workspace" to activeWorkspace?.name,
+                    "active_workspace" to activeWorkspace,
                 ),
         )
         val jwt =
             jwtService.issue(
                 user = user,
-                activeWorkspace = activeWorkspace?.name,
+                activeWorkspace = activeWorkspace,
                 loginMethod = challenge.loginMethod,
                 mfaAtEpochSeconds = now.epochSecond,
                 mfaEpoch = factorEpoch,
@@ -111,7 +118,7 @@ class MfaLoginCompletion(
             )
         return CompletedSession(
             jwt = jwt,
-            activeWorkspace = activeWorkspace?.name,
+            activeWorkspace = activeWorkspace,
             returnTo = allowlistedReturnTo(challenge.returnTo),
         )
     }

@@ -6,6 +6,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import java.time.Instant
@@ -20,6 +21,9 @@ import java.util.UUID
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ProviderPinSessionIntegrationTest {
     private val fx = ProviderPinFixture("provider_pin_session_1293")
+
+    @AfterAll
+    fun close() = fx.close()
 
     @Test
     fun `P5 - completion refuses a moved, disabled or expired provider and a challenge without a pin, and issues nothing`() {

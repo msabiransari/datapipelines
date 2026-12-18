@@ -1,9 +1,12 @@
 package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
 import io.jsonwebtoken.Claims
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import jakarta.servlet.http.Cookie
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -17,6 +20,7 @@ import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken
 import org.springframework.security.oauth2.core.oidc.OidcIdToken
 import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser
+import org.springframework.transaction.support.TransactionTemplate
 import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.DriverManager
@@ -31,13 +35,19 @@ import java.util.UUID
  */
 internal class ProviderPinFixture(
     name: String,
-) {
+    poolSize: Int = 1,
+    spyRepositories: Boolean = false,
+) : AutoCloseable {
     private val ref = SharedPostgres.scratchDatabase(name)
     val owner: JdbcTemplate
-    private val dataSource: DriverManagerDataSource
+    val pool: HikariDataSource
+    val transactions: TransactionTemplate
     val providers: AuthProviderRepository
     val mfaRepository: MfaRepository
     val users: UserRepository
+    val userService: UserService
+    val authCache = AuthCache(AuthProperties())
+    val workspaces = mockk<WorkspaceService> { every { workspaceForLogin(any(), any(), any()) } returns null }
     val jwt: JwtService
     val mfa: MfaService
     val handler: OidcSuccessHandler
@@ -49,24 +59,33 @@ internal class ProviderPinFixture(
         val migrator = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
         RepoFiles.MIGRATION_PATHS.forEach { path -> migrator.execute(MetadataLogins.migration(RepoFiles.read(path))) }
         owner = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
-        dataSource = DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password)
-        val jdbc = NamedParameterJdbcTemplate(dataSource)
-        val txManager = DataSourceTransactionManager(dataSource)
+        pool =
+            HikariDataSource(
+                HikariConfig().apply {
+                    jdbcUrl = ref.jdbcUrl
+                    username = MetadataLogins.RUNTIME
+                    password = ref.password
+                    maximumPoolSize = poolSize
+                    connectionTimeout = CONNECTION_TIMEOUT_MS
+                },
+            )
+        val jdbc = NamedParameterJdbcTemplate(pool)
+        val txManager = DataSourceTransactionManager(pool)
+        transactions = TransactionTemplate(txManager)
         val props = AuthProperties()
         val audit = AuditLogger(jdbc, ObjectMapper())
-        providers = AuthProviderRepository(JdbcTemplate(dataSource), ObjectMapper())
-        mfaRepository = MfaRepository(jdbc)
-        users = UserRepository(jdbc)
+        providers = AuthProviderRepository(JdbcTemplate(pool), ObjectMapper()).let { if (spyRepositories) spyk(it) else it }
+        mfaRepository = MfaRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
+        users = UserRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))), props)
         val gate = ProviderSignInGate(providers, txManager)
-        val userService = UserService(users, AuthCache(props), props, audit)
-        val workspaces = mockk<WorkspaceService> { every { workspaceForLogin(any(), any(), any()) } returns null }
+        userService = UserService(users, authCache, props, audit)
         val completion = MfaLoginCompletion(mfaRepository, workspaces, userService, jwt, audit, txManager, signInGate = gate)
         mfa =
             MfaService(
                 repository = mfaRepository,
                 userRepository = users,
-                authCache = AuthCache(props),
+                authCache = authCache,
                 localPasswordService = mockk<LocalPasswordService>(),
                 secretHasher = mockk<SecretHasher> { every { verify(any(), any()) } returns true },
                 sealer = sealer,
@@ -80,6 +99,8 @@ internal class ProviderPinFixture(
         handler = OidcSuccessHandler(userService, audit, props, addresses, mfa, providers, gate)
         filter = JwtAuthenticationFilter(jwt, mfaRepository, props, addresses, providerRepository = providers)
     }
+
+    override fun close() = pool.close()
 
     /** An active, System-enabled OIDC provider at revision 1 with metadata valid for an hour; a unique registration id. */
     fun provider(): AuthProviderRow {
@@ -171,11 +192,12 @@ internal class ProviderPinFixture(
         pinId: String?,
         pinRevision: String?,
         subject: String = UUID.randomUUID().toString(),
+        displayName: String = "Pin Member",
     ): MockHttpServletResponse {
         val request = MockHttpServletRequest("GET", "/login/oauth2/code/$registrationId")
         pinId?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, it) }
         pinRevision?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION, it) }
-        val claims = mapOf("sub" to subject, "email" to email, "name" to "Pin Member", "email_verified" to true)
+        val claims = mapOf("sub" to subject, "email" to email, "name" to displayName, "email_verified" to true)
         val idToken = OidcIdToken("id-token", Instant.now(), Instant.now().plusSeconds(HOUR_SECONDS), claims)
         val authorities = listOf(SimpleGrantedAuthority("ROLE_USER"))
         val token = OAuth2AuthenticationToken(DefaultOidcUser(authorities, idToken), authorities, registrationId)
@@ -258,6 +280,7 @@ internal class ProviderPinFixture(
     ): Int = requireNotNull(owner.queryForObject(sql, Int::class.java, *args))
 
     companion object {
+        private const val CONNECTION_TIMEOUT_MS = 2000L
         const val HOUR_SECONDS = 3600L
         const val REFUSED = "/login?error=oidc_error"
     }
