@@ -49,11 +49,13 @@
       body: JSON.stringify(payload),
     })
       .then(function (resp) {
+        if (window.DpSession.leaveIfSignedOut(resp)) return null;
         return resp.json().then(function (body) {
           return { ok: resp.ok, status: resp.status, body: body };
         });
       })
       .then(function (res) {
+        if (!res) return;
         if (res.ok) {
           window.location.reload();
         } else {
@@ -115,12 +117,14 @@
       body: JSON.stringify(businessPayload(form)),
     })
       .then(function (resp) {
+        if (window.DpSession.leaveIfSignedOut(resp)) return null;
         return resp.json().then(
           function (body) { return { ok: resp.ok, body: body }; },
           function () { return { ok: resp.ok, body: null }; }
         );
       })
       .then(function (res) {
+        if (!res) return;
         if (res.ok) {
           form.reset();
           showFeedback('Saved.', false);
@@ -158,6 +162,7 @@
       body: JSON.stringify(payload),
     })
       .then(function (resp) {
+        if (window.DpSession.leaveIfSignedOut(resp)) return;
         if (resp.ok || resp.status === 202) {
           window.location.reload();
         } else {

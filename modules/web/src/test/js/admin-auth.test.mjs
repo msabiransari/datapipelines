@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { createContext, runInContext } from "node:vm";
 
 const script = readFileSync(new URL("../../main/resources/static/js/admin-auth.js", import.meta.url), "utf8");
+const session = readFileSync(new URL("../../main/resources/static/js/session.js", import.meta.url), "utf8");
 const systemApi = "/api/system/v1/admin/auth/providers";
 const businessApi = "/api/business/v1/admin/auth/provider-bindings";
 
@@ -20,12 +22,14 @@ function systemForm(protocol) {
   };
 }
 
-function fixture(evaluations) {
+function fixture(evaluations, status = 200) {
   const listeners = new Map();
   const requests = [];
+  const navigations = [];
+  const bodyReads = [];
   let form = systemForm("oidc");
   const context = createContext({
-    window: { location: { reload() {} } },
+    window: { location: { assign: (url) => navigations.push(url), reload() {} } },
     document: {
       getElementById: (id) => id === form.id ? form : null,
       addEventListener(type, listener) {
@@ -39,15 +43,25 @@ function fixture(evaluations) {
     },
     fetch(url, { method }) {
       requests.push({ method, url });
-      return Promise.resolve({ ok: true, json: async () => ({}) });
+      return Promise.resolve({
+        ok: status === 200,
+        status,
+        async json() {
+          bodyReads.push(url);
+          return {};
+        },
+      });
     },
   });
+  runInContext(session, context);
   for (let i = 0; i < evaluations; i += 1) {
     if (i > 0) form = systemForm("oauth2");
     runInContext(script, context);
   }
   return {
+    bodyReads,
     form,
+    navigations,
     requests,
     dispatch(type, target) {
       for (const listener of listeners.get(type) || []) listener({ target, preventDefault() {} });
@@ -95,3 +109,17 @@ test("a swapped form initializes its protocol fields on the second evaluation", 
   assert.deepEqual(fixture(1).form.groups.map((group) => group.hidden), [false, true]);
   assert.deepEqual(fixture(2).form.groups.map((group) => group.hidden), [true, false]);
 });
+
+for (const [action, type, target] of [
+  ["System create", "submit", (page) => page.form],
+  ["Business create", "submit", () => businessForm],
+  ["provider disable", "click", () => button],
+]) {
+  test(`${action} sends a signed-out user to login before reading the response body`, async () => {
+    const page = fixture(1, 401);
+    page.dispatch(type, target(page));
+    await setImmediate();
+    assert.deepEqual(page.navigations, ["/login?error=expired"]);
+    assert.deepEqual(page.bodyReads, []);
+  });
+}

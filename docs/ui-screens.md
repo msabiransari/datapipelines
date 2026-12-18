@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.258
+**Status:** v1.259
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-18
@@ -3221,7 +3221,7 @@ served (inventory only) and its menu item still links the catalog.
   - `GET /admin/auth/providers` — shared identity provider inventory; System super admins see System provider actions (`create`, `disable`, `enable`, `revoke`), while Business callers see read-only eligible OIDC providers with zero System mutation controls. The register form (#1293 round 5) has `registration_id`, `display_name`, `protocol`, `issuer_uri`, `client_id` and `client_secret`; choosing OAuth 2.0 shows the six OAuth 2.0 inputs `authorization_uri`, `token_uri`, `user_info_uri`, `user_name_attribute`, `scopes` (separated by spaces) and the optional `emails_uri`. A stale disable, enable or revoke shows the `409` message in the feedback line and changes nothing. The register form and the five Business create forms carry `method="post"` and `hx-boost="false"`: the boosted `#app-main` would otherwise also send a script-handled form as a GET navigation, which puts every field, the client secret included, in the URL.
   - `GET /admin/auth/business` — conditional Business authentication administration workspace (`business.auth.admin`), registered ONLY when `datapipelines.business.enabled=true` and a verified `BusinessBrowserCallerPort` is wired; renders provider bindings, clients, confidential services, admissions, and tenant bindings with zero System controls. Each of the five sections (#1293 round 5) renders its create form only for a holder of that collection's permission: provider bindings (`provider_id`, `client_id`, `audience`, `label`), clients (`code`, `display_name`, `kind`, `browser_origin`, `redirects` and `audiences` one per line, optional `default_audience`), services (`client_id`, `service_principal_id` and the initial key `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from`, `valid_until`), admissions (`client_id`, `principal_id`, `audience`) and tenant bindings (`admission_id`, `scope`, `tenant_id` for tenant scope). `admin-auth.js` posts each as JSON with `DP-CSRF-Token` and `X-Page-Context` from `#business-auth-root`; a refusal's message (for example the `409` `page_context_stale` after the page's proof went stale) is shown in the feedback line. Lists and per-row state changes are not on this page yet.
 
-`admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form.
+`admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
 ## 5. htmx Usage Pattern
 
@@ -3391,6 +3391,7 @@ reachability gap this round left open and the one-line fix it needs.
 | Date | Version | Author | Change |
 |---|---|---|---|
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
+| 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
 | 2026-12-17 | v1.256 | 1291 (#1291, P01b promotion transport) | **§4.17:** the line about a target without API promotion and the sentences about which keys can call a created API are retired: a target speaks envelope v1 or is refused whole, and a new API arrives staged. The table per registered family, the resume banner and the staged outcomes are the #1291 block. |
 | 2026-12-05 | v1.255 | #1190 one inventory read for a cold-cache press — renumbered at final sync after #1137's v1.248 | **§3.4 Counts:** the promoter lens behind a lensed principal's counts is asked when a view first reads a count, so a redirect asks no lens and a cold Promote press reads the target's inventory once. A lens that fails mid-render omits every count. The shell-model guard list names the redirect arm. |
