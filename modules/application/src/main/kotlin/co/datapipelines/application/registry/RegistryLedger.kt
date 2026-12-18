@@ -19,8 +19,11 @@ internal data class StoredReceipt(
 ) {
     /** The `{id, state, revision}` the receipt pins; null for a rejected receipt. */
     val result: ReceiptResult?
-        get() = resultRef?.takeUnless { state == REJECTED }?.let(BusinessReductionPin::parse)
-            ?.let { ReceiptResult(it.id, it.state, it.revision) }
+        get() =
+            resultRef
+                ?.takeUnless { state == REJECTED }
+                ?.let(BusinessReductionPin::parse)
+                ?.let { ReceiptResult(it.id, it.state, it.revision) }
 
     /** The reason a rejected receipt stores. */
     val rejectionReason: String? get() = resultRef?.takeIf { state == REJECTED }?.removePrefix(REJECTED_PREFIX)
@@ -78,7 +81,6 @@ internal interface RegistryLedger {
 
     fun findReceipt(identityKey: String): StoredReceipt?
 
-    @Suppress("LongParameterList")
     fun insertReceipt(
         identityKey: String,
         kind: String,
@@ -98,7 +100,6 @@ internal interface RegistryLedger {
     /** Moves the registry or authorization revision on by one and returns the new value. */
     fun advanceRevision(): Long
 
-    @Suppress("LongParameterList")
     fun audit(
         kind: String,
         targetId: UUID?,
@@ -111,14 +112,11 @@ internal interface RegistryLedger {
     /** The transition this command's closure recorded under [targetRef], and whether it waits for admitted writes. */
     fun recordedTransition(targetRef: String): RecordedTransition?
 
-    /** The verified context `begin` is asked with for this caller. */
-    fun context(expectedRevision: Long): VerifiedTransitionContext
-
-    /** The original binding for a repeat, after authorizing the current caller under the anchor lock. */
-    fun retryContext(
+    /** The current context for begin, or the stored session binding of a repeat already authorized under the anchor. */
+    fun context(
         expectedRevision: Long,
-        sessionId: UUID?,
-    ): VerifiedTransitionContext = context(expectedRevision)
+        originalSessionId: UUID? = null,
+    ): VerifiedTransitionContext
 }
 
 /** A closing transition as its command's receipt and audit row record it. */

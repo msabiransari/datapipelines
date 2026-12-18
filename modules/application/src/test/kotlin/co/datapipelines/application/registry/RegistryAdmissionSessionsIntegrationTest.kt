@@ -42,7 +42,8 @@ class RegistryAdmissionSessionsIntegrationTest {
         val single = biz.human(scenario.admin)
         val only = admit(scenario.operator, scenario.write.clientId, single, FIRST)
         val session = biz.opened(scenario.admin, biz.session(only.clientId, single, null))
-        registry.revokeAdmission(scenario.operator, only.id, RevokeByRevisionCmd(only.revision, "access ended"))
+        registry
+            .revokeAdmission(scenario.operator, only.id, RevokeByRevisionCmd(only.revision, "access ended"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         biz.sessionState(session) shouldBe "REVOKED"
     }
@@ -68,30 +69,41 @@ class RegistryAdmissionSessionsIntegrationTest {
         val write = scenario.write
         biz.sessionState(write.sid) shouldBe "ACTIVE"
         clientRegistry.resolve(write.clientId, FIRST, write.subject, BusinessScope.BUSINESS).shouldBeInstanceOf<ClientResolution.Denied>()
-        clientRegistry.resolve(write.clientId, SECOND, write.subject, BusinessScope.BUSINESS)
+        clientRegistry
+            .resolve(write.clientId, SECOND, write.subject, BusinessScope.BUSINESS)
             .shouldBeInstanceOf<ClientResolution.Resolved>()
-        val admitted = rig.bed.admit(write.command(rig.bed, biz.now()))
-            .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
-        rig.bed.admissionStore.recordTerminalOutcome(admitted.record.decisionId, admitted.record.commandDigest, WriterSettlementOutcome.Cancelled)
+        val admitted =
+            rig.bed
+                .admit(write.command(rig.bed, biz.now()))
+                .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        rig.bed.admissionStore.recordTerminalOutcome(
+            admitted.record.decisionId,
+            admitted.record.commandDigest,
+            WriterSettlementOutcome.Cancelled,
+        )
     }
 
     private fun scenario(): Scenario {
         val admin = biz.bootstrapAdmin()
         val operator = rig.callers.live(admin)
         val subject = biz.human(admin)
-        val client = registry.createClient(
-            operator,
-            ClientCreateCmd(
-                code = "sibling-session",
-                displayName = "Sibling session",
-                kind = "browser",
-                browserOrigin = "https://example.test",
-                redirects = listOf("https://example.test/return"),
-                audiences = listOf(FIRST, SECOND),
-            ),
-        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+        val client =
+            registry
+                .createClient(
+                    operator,
+                    ClientCreateCmd(
+                        code = "sibling-session",
+                        displayName = "Sibling session",
+                        kind = "browser",
+                        browserOrigin = "https://example.test",
+                        redirects = listOf("https://example.test/return"),
+                        audiences = listOf(FIRST, SECOND),
+                    ),
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
         listOf(FIRST, SECOND).forEach { audience ->
-            registry.createProviderBinding(operator, ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, client.id, audience, audience))
+            registry
+                .createProviderBinding(operator, ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, client.id, audience, audience))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         }
         val first = admit(operator, client.id, subject, FIRST)
@@ -109,9 +121,13 @@ class RegistryAdmissionSessionsIntegrationTest {
         subject: UUID,
         audience: String,
     ): BusinessClientAdmissionRow {
-        val admission = registry.createAdmission(operator, AdmissionCreateCmd(client, subject, audience))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>().value
-        registry.createTenantBinding(operator, TenantBindingCreateCmd(admission.id, "business"))
+        val admission =
+            registry
+                .createAdmission(operator, AdmissionCreateCmd(client, subject, audience))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
+        registry
+            .createTenantBinding(operator, TenantBindingCreateCmd(admission.id, "business"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         return admission
     }
@@ -120,7 +136,8 @@ class RegistryAdmissionSessionsIntegrationTest {
         operator: BusinessBrowserPrincipal,
         admission: BusinessClientAdmissionRow,
     ) {
-        registry.updateAdmission(operator, admission.id, AdmissionUpdateCmd(admission.revision, "DISABLED"))
+        registry
+            .updateAdmission(operator, admission.id, AdmissionUpdateCmd(admission.revision, "DISABLED"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
     }
 

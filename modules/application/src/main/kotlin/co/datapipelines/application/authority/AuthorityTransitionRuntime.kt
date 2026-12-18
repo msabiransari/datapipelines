@@ -65,9 +65,12 @@ internal sealed interface AuthorityTransitions {
             targetRef: String,
             context: (UUID?) -> VerifiedTransitionContext,
         ): TransitionOutcome {
-            val view = rows.findById(transitionId)?.view
+            val view =
+                rows.findById(transitionId)?.view?.takeIf {
+                    it.targetRef == targetRef && it.action == TransitionAction.AUTHORITY_INVALIDATION
+                }
             val closure = view?.closedAuthority?.toClosure()
-            if (view == null || closure == null || view.targetRef != targetRef || view.action != TransitionAction.AUTHORITY_INVALIDATION) {
+            if (view == null || closure == null) {
                 return TransitionOutcome.Rejected(TransitionError.UNAVAILABLE, "transition_unavailable")
             }
             return service.begin(
@@ -78,11 +81,13 @@ internal sealed interface AuthorityTransitions {
     }
 }
 
+private const val BINDING_ID_PARTS = 3
+
 private fun ClosedAuthority.toClosure(): ClosureScope.Authority? {
     if (kind != AuthorityKind.BINDING) return ClosureScope.Authority(namespace, kind, id)
     val ids = mutableListOf<String>()
     var offset = 0
-    repeat(3) {
+    repeat(BINDING_ID_PARTS) {
         val separator = id.indexOf(':', offset)
         val size = if (separator > offset) id.substring(offset, separator).toIntOrNull() else null
         val start = separator + 1

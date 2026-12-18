@@ -108,7 +108,24 @@ internal class BusinessAdmissionPlans(
         context: BusinessPlanContext,
         locked: Boolean,
     ): RegistryPlan<BusinessClientAdmissionRow> {
-        val row = findAdmission(id, locked) ?: return notFound(ADMISSION_NOT_FOUND)
+        val hint = if (cmd.status == ACTIVE) findAdmission(id, locked = false) ?: return notFound(ADMISSION_NOT_FOUND) else null
+        val parentsActive = hint?.let(::lockActiveAdmissionParents) ?: true
+        val row = findAdmission(id, locked || hint != null) ?: return notFound(ADMISSION_NOT_FOUND)
+        if (hint != null && !hint.sameAuthority(row)) {
+            return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
+        }
+        return updateAdmissionPlan(row, cmd, context, parentsActive)
+    }
+
+    private fun BusinessClientAdmissionRow.sameAuthority(other: BusinessClientAdmissionRow): Boolean =
+        principalId == other.principalId && clientId == other.clientId && audience == other.audience
+
+    private fun updateAdmissionPlan(
+        row: BusinessClientAdmissionRow,
+        cmd: AdmissionUpdateCmd,
+        context: BusinessPlanContext,
+        parentsActive: Boolean,
+    ): RegistryPlan<BusinessClientAdmissionRow> {
         val restoring = row.status == DISABLED && cmd.status == ACTIVE
         val stale = terminalOrStale(row.status, row.revision, cmd.expectedRevision)
         return when {
@@ -120,7 +137,7 @@ internal class BusinessAdmissionPlans(
                 RegistryPlan.Unchanged(row)
             }
 
-            restoring && !parentsActive(row) -> {
+            restoring && !parentsActive -> {
                 conflict("parent_inactive")
             }
 
@@ -171,10 +188,10 @@ internal class BusinessAdmissionPlans(
         }
     }
 
-    private fun parentsActive(row: BusinessClientAdmissionRow): Boolean {
+    private fun lockActiveAdmissionParents(row: BusinessClientAdmissionRow): Boolean {
+        val principalActive = registryRepo.lockActivePrincipalForShare(row.principalId)
         val client = registryRepo.findClientForShare(row.clientId)
-        val principal = identityRepo.findPrincipal(row.principalId)
-        return client != null && client.enabled && client.state == ACTIVE && principal != null && principal.status == ACTIVE
+        return principalActive && client != null && client.enabled && client.state == ACTIVE
     }
 
     private fun findAdmission(
@@ -225,13 +242,28 @@ internal class BusinessAdmissionPlans(
         context: BusinessPlanContext,
         locked: Boolean,
     ): RegistryPlan<BusinessAdmissionScopeRow> {
-        val row = findScope(id, locked) ?: return notFound(TENANT_BINDING_NOT_FOUND)
+        val hint = if (cmd.state == ACTIVE) findScope(id, locked = false) ?: return notFound(TENANT_BINDING_NOT_FOUND) else null
+        hint?.tenantId?.let(registryRepo::lockTenantForShare)
+        val admission = hint?.let { registryRepo.findClientAdmissionForShare(it.admissionId) }
+        val row = findScope(id, locked || hint != null) ?: return notFound(TENANT_BINDING_NOT_FOUND)
+        if (hint != null && (hint.admissionId != row.admissionId || scopeOf(hint) != scopeOf(row))) {
+            return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
+        }
+        return updateScopePlan(row, cmd, context, admission)
+    }
+
+    private fun updateScopePlan(
+        row: BusinessAdmissionScopeRow,
+        cmd: TenantBindingUpdateCmd,
+        context: BusinessPlanContext,
+        admission: BusinessClientAdmissionRow?,
+    ): RegistryPlan<BusinessAdmissionScopeRow> {
         val stale = terminalOrStale(row.state, row.revision, cmd.expectedRevision)
         val restoring = row.state == DISABLED && cmd.state == ACTIVE
         return when {
             stale != null -> stale
             cmd.state == row.state -> RegistryPlan.Unchanged(row)
-            restoring -> scopeRestoreRefusal(row, cmd.approvalId, context) ?: scopeStateWrite(row, cmd.state, cmd.approvalId)
+            restoring -> scopeRestoreRefusal(row, admission, cmd.approvalId, context) ?: scopeStateWrite(row, cmd.state, cmd.approvalId)
             else -> scopeStateWrite(row, cmd.state, approvalId = null)
         }
     }
@@ -239,10 +271,11 @@ internal class BusinessAdmissionPlans(
     /** A restore meets the create's checks: an active admission, a usable tenant, and an approval on the caller's own (R2-D8). */
     private fun scopeRestoreRefusal(
         row: BusinessAdmissionScopeRow,
+        admission: BusinessClientAdmissionRow?,
         approvalId: UUID?,
         context: BusinessPlanContext,
     ): RegistryPlan.Refuse? {
-        val admission = registryRepo.findClientAdmissionForShare(row.admissionId) ?: return conflict("admission_inactive")
+        if (admission == null) return conflict("admission_inactive")
         val scope = scopeOf(row)
         return parentsRefusal(admission, scope)
             ?: approvalRefusal(approvalId, admission.principalId == context.ledger.callerPrincipalId, scope, context)

@@ -76,15 +76,33 @@ internal class BusinessServicePlans(
         val client = findClient(clientId, locked)
         val mapping = client?.let { identityRepo.findServiceMappingByClient(clientId) }
         return when {
-            client == null -> notFound(CLIENT_NOT_FOUND)
-            mapping == null -> notFound(SERVICE_NOT_FOUND)
-            client.state == REVOKED -> conflict("client_revoked_is_terminal")
-            mapping.revision != cmd.expectedRevision -> conflict(REVISION_MISMATCH)
-            cmd.servicePrincipalId != null && cmd.servicePrincipalId != mapping.servicePrincipalId -> conflict("service_principal_immutable")
+            client == null -> {
+                notFound(CLIENT_NOT_FOUND)
+            }
+
+            mapping == null -> {
+                notFound(SERVICE_NOT_FOUND)
+            }
+
+            client.state == REVOKED -> {
+                conflict("client_revoked_is_terminal")
+            }
+
+            mapping.revision != cmd.expectedRevision -> {
+                conflict(REVISION_MISMATCH)
+            }
+
+            cmd.servicePrincipalId != null && cmd.servicePrincipalId != mapping.servicePrincipalId -> {
+                conflict("service_principal_immutable")
+            }
+
             cmd.addKey == null && cmd.retireKeyId == null -> {
                 RegistryPlan.Unchanged(ServiceProfileView(mapping, registryRepo.listServiceKeys(clientId)))
             }
-            else -> keyUpdate(clientId, cmd, keyOwnerActive, locked)
+
+            else -> {
+                keyUpdate(clientId, cmd, keyOwnerActive, locked)
+            }
         }
     }
 

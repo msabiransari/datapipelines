@@ -465,6 +465,17 @@ class BusinessProviderRegistryRepository(
 
     // ------------------------------------------------------------------ client_admissions & admission_scopes
 
+    /** Pins a restored admission's principal before the client and admission row are locked. */
+    fun lockActivePrincipalForShare(id: UUID): Boolean =
+        jdbc
+            .queryForList("SELECT status = 'ACTIVE' FROM business_auth.principals WHERE id = ? FOR SHARE", Boolean::class.java, id)
+            .singleOrNull() == true
+
+    /** Pins the tenant of a restored admission scope. */
+    fun lockTenantForShare(id: UUID) {
+        jdbc.queryForList("SELECT id FROM business_auth.tenants WHERE id = ? FOR SHARE", UUID::class.java, id)
+    }
+
     fun findClientAdmissionById(id: UUID): BusinessClientAdmissionRow? =
         jdbc.query("$SELECT_ADMISSION WHERE id = ?", ADMISSION_MAPPER, id).singleOrNull()
 

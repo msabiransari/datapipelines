@@ -54,11 +54,8 @@ internal class RegistryReductions(
         val written = work.written
         return when {
             refusal != null -> engine.refusedLate(ledger, command, refusal, work.anchor)
-
             unchanged != null -> RegistryCommandOutcome.Applied(unchanged.value)
-
             pending.committed && written != null -> committed(ledger, command, work, written, outcome)
-
             else -> engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
         }
     }
@@ -81,9 +78,17 @@ internal class RegistryReductions(
                 )
             }
 
-            is TransitionOutcome.Completed -> RegistryCommandOutcome.Applied(written.value, command.successStatus)
-            is TransitionOutcome.Rejected, is TransitionOutcome.Terminated -> engine.failedClosure(ledger, command, work.retryId)
-            is TransitionOutcome.Unchanged -> engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
+            is TransitionOutcome.Completed -> {
+                RegistryCommandOutcome.Applied(written.value, command.successStatus)
+            }
+
+            is TransitionOutcome.Rejected, is TransitionOutcome.Terminated -> {
+                engine.failedClosure(ledger, command, work.retryId)
+            }
+
+            is TransitionOutcome.Unchanged -> {
+                engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
+            }
         }
 
     fun repeatBegin(
@@ -95,7 +100,7 @@ internal class RegistryReductions(
             requireNotNull(pending.receipt.transitionId),
             pending.identity,
             targetRef(command, pending.identity),
-        ) { sid -> ledger.retryContext(command.expectedRevision, sid) }
+        ) { sid -> ledger.context(command.expectedRevision, sid) }
 
     private fun targetRef(
         command: RegistryCommand<*>,

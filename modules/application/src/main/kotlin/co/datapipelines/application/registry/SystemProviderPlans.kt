@@ -36,7 +36,6 @@ internal sealed interface MetadataRefresh {
  * `(shared, UPSTREAM, provider)`; turning off System use closes `(system, UPSTREAM, provider)`; restoring either reopens
  * the same fence, only once its closing transition settled. REVOKED never returns.
  */
-@Suppress("LongParameterList")
 internal class SystemProviderPlans(
     private val repository: AuthProviderRepository,
     private val userRepository: UserRepository,

@@ -33,18 +33,22 @@ class RegistryValidationIntegrationTest {
         listOf(principal, other).forEach {
             rig.biz.applied(BusinessAdminCommand.CreatePrincipal(it, BusinessPrincipalKind.SERVICE, ownerPrincipalId = admin), admin)
         }
-        val service = registry.createService(operator, ServiceCreateCmd(client.id, principal))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>().value
+        val service =
+            registry
+                .createService(operator, ServiceCreateCmd(client.id, principal))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
+                .value
         val revision = service.mapping.revision
         val command = ServiceUpdateCmd(revision, servicePrincipalId = principal, idempotencyKey = "no-key-change")
-        val key = ServiceKeyPinCmd(
-            kid = "sample-key",
-            keySource = "public_jwk",
-            publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"abc"}""",
-            ownerPrincipalId = admin,
-            validFrom = rig.biz.now().minusSeconds(60),
-            validUntil = rig.biz.now().plusSeconds(3600),
-        )
+        val key =
+            ServiceKeyPinCmd(
+                kid = "sample-key",
+                keySource = "public_jwk",
+                publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"abc"}""",
+                ownerPrincipalId = admin,
+                validFrom = rig.biz.now().minusSeconds(60),
+                validUntil = rig.biz.now().plusSeconds(3600),
+            )
         assertRefusal(registry.updateService(operator, client.id, command.copy(expectedRevision = revision + 1)), "revision_mismatch")
         val switched = command.copy(servicePrincipalId = other)
         assertRefusal(registry.updateService(operator, client.id, switched), "service_principal_immutable")
@@ -52,12 +56,19 @@ class RegistryValidationIntegrationTest {
         rig.count("business_auth.service_keys", "client_id = ?", client.id) shouldBe 0L
 
         val before = snapshot()
-        val unchanged = registry.updateService(operator, client.id, command).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
+        val unchanged =
+            registry
+                .updateService(
+                    operator,
+                    client.id,
+                    command,
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
         unchanged.status shouldBe RegistryCommandOutcome.HTTP_OK
         unchanged.value.mapping.revision shouldBe revision
         snapshot() shouldBe before
 
-        registry.revokeClient(operator, client.id, RevokeByRevisionCmd(client.revision, "ended"))
+        registry
+            .revokeClient(operator, client.id, RevokeByRevisionCmd(client.revision, "ended"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         assertRefusal(registry.updateService(operator, client.id, command), "client_revoked_is_terminal")
     }
@@ -75,13 +86,16 @@ class RegistryValidationIntegrationTest {
             rig.registryRepo.findClient(client.id) shouldBe client
         }
         val browser = client(operator, "browser")
-        val change = ClientUpdateCmd(
-            browser.revision,
-            browserOrigin = "https://other.example.test",
-            redirects = listOf("https://other.example.test/return"),
-        )
-        val updated = registry.updateClient(operator, browser.id, change)
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+        val change =
+            ClientUpdateCmd(
+                browser.revision,
+                browserOrigin = "https://other.example.test",
+                redirects = listOf("https://other.example.test/return"),
+            )
+        val updated =
+            registry
+                .updateClient(operator, browser.id, change)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
         updated.status shouldBe RegistryCommandOutcome.HTTP_OK
         updated.value.client.browserOrigin shouldBe change.browserOrigin
     }
@@ -101,17 +115,19 @@ class RegistryValidationIntegrationTest {
     private fun client(
         operator: BusinessBrowserPrincipal,
         kind: String,
-    ) = registry.createClient(
-        operator,
-        ClientCreateCmd(
-            code = "validation-$kind",
-            displayName = kind,
-            kind = kind,
-            browserOrigin = "https://example.test".takeIf { kind == "browser" },
-            redirects = if (kind == "confidential") emptyList() else listOf("https://example.test/return"),
-            audiences = listOf("validation"),
-        ),
-    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+    ) = registry
+        .createClient(
+            operator,
+            ClientCreateCmd(
+                code = "validation-$kind",
+                displayName = kind,
+                kind = kind,
+                browserOrigin = "https://example.test".takeIf { kind == "browser" },
+                redirects = if (kind == "confidential") emptyList() else listOf("https://example.test/return"),
+                audiences = listOf("validation"),
+            ),
+        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+        .value.client
 
     private companion object {
         const val HTTP_BAD_REQUEST = 400

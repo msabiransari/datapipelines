@@ -51,7 +51,12 @@ internal object RegistryHttpAnswers {
         } else {
             builder.body(
                 ApiResponse.of(
-                    mapOf("replayed" to false, "state" to "rejected", "transition_id" to transitionId.toString(), "reason" to outcome.reason),
+                    mapOf(
+                        "replayed" to false,
+                        "state" to "rejected",
+                        "transition_id" to transitionId.toString(),
+                        "reason" to outcome.reason,
+                    ),
                 ),
             )
         }

@@ -147,7 +147,10 @@ internal class RegistryCommandEngine(
     ): RegistryCommandOutcome<T> =
         executeStep(ledger, command) {
             when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
-                is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+                is RegistryReceiptCheck.Refused -> {
+                    refuse(check.rejection, check.anchor)
+                }
+
                 is RegistryReceiptCheck.Authorized -> {
                     check.receipt?.let { replay(ledger, command, check, it) } ?: refuse(missing, check.anchor)
                 }
@@ -238,7 +241,10 @@ internal class RegistryCommandEngine(
         transition: TransitionOutcome,
     ): RegistryStep.Done<Nothing> =
         when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
-            is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+            is RegistryReceiptCheck.Refused -> {
+                refuse(check.rejection, check.anchor)
+            }
+
             is RegistryReceiptCheck.Authorized -> {
                 val receipt = check.receipt?.takeIf { it.id == pending.receipt.id }
                 if (receipt == null) {

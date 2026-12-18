@@ -84,7 +84,23 @@ internal class BusinessClientPlans(
         cmd: ProviderBindingUpdateCmd,
         locked: Boolean,
     ): RegistryPlan<BusinessProviderBindingRow> {
-        val row = findBinding(id, locked) ?: return notFound(BINDING_NOT_FOUND)
+        val hint = if (cmd.state == ACTIVE) findBinding(id, locked = false) ?: return notFound(BINDING_NOT_FOUND) else null
+        val parentRefusal = hint?.let(::bindingParentsRefusal)
+        val row = findBinding(id, locked || hint != null) ?: return notFound(BINDING_NOT_FOUND)
+        if (hint != null && !hint.sameAuthority(row)) {
+            return conflict(RegistryCommandEngine.LOCK_SET_DRIFT)
+        }
+        return updateBindingPlan(row, cmd, parentRefusal)
+    }
+
+    private fun BusinessProviderBindingRow.sameAuthority(other: BusinessProviderBindingRow): Boolean =
+        providerId == other.providerId && clientId == other.clientId && audience == other.audience
+
+    private fun updateBindingPlan(
+        row: BusinessProviderBindingRow,
+        cmd: ProviderBindingUpdateCmd,
+        parentRefusal: RegistryPlan.Refuse?,
+    ): RegistryPlan<BusinessProviderBindingRow> {
         val stale = terminalOrStale(row.state, row.revision, cmd.expectedRevision)
         val target = cmd.state ?: row.state
         val label = cmd.label?.trim()?.ifEmpty { row.label } ?: row.label
@@ -92,7 +108,8 @@ internal class BusinessClientPlans(
         return when {
             stale != null -> stale
             target == row.state && label == row.label -> RegistryPlan.Unchanged(row)
-            else -> (if (restoring) bindingParentsRefusal(row) else null) ?: bindingWrite(row, target, label)
+            restoring && parentRefusal != null -> parentRefusal
+            else -> bindingWrite(row, target, label)
         }
     }
 

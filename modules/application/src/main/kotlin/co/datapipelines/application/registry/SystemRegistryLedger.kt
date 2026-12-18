@@ -128,7 +128,10 @@ internal class SystemRegistryLedger(
     override fun recordedTransition(targetRef: String): RecordedTransition? =
         repository.findTransitionId(targetRef)?.let { RecordedTransition(it, repository.transitionHasPendingWrites(it)) }
 
-    override fun context(expectedRevision: Long): VerifiedTransitionContext {
+    override fun context(
+        expectedRevision: Long,
+        originalSessionId: UUID?,
+    ): VerifiedTransitionContext {
         val userId = actor.userId.toString()
         return VerifiedTransitionContext(
             audience = TransitionAudience.SYSTEM,

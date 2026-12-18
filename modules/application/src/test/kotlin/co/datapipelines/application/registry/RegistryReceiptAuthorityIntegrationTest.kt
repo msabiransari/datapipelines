@@ -41,8 +41,11 @@ class RegistryReceiptAuthorityIntegrationTest {
         val caller = holder.copy(tenantId = target)
         val binding = tenantBinding(admin, operator, target)
         val disable = TenantBindingUpdateCmd(binding.revision, "DISABLED", idempotencyKey = "disable")
-        val disabled = registry.updateTenantBinding(caller, binding.id, disable)
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessAdmissionScopeRow>>().value
+        val disabled =
+            registry
+                .updateTenantBinding(caller, binding.id, disable)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessAdmissionScopeRow>>()
+                .value
         val restore = TenantBindingUpdateCmd(disabled.revision, "ACTIVE", idempotencyKey = "restore")
         registry.updateTenantBinding(caller, binding.id, restore).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
 
@@ -50,8 +53,10 @@ class RegistryReceiptAuthorityIntegrationTest {
         val before = receipts(principal)
         before.size shouldBe 2
         listOf(disable, restore).forEach { command ->
-            val absent = registry.updateTenantBinding(caller, UUID.randomUUID(), command.copy(idempotencyKey = "unrelated"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            val absent =
+                registry
+                    .updateTenantBinding(caller, UUID.randomUUID(), command.copy(idempotencyKey = "unrelated"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
             absent.status shouldBe HTTP_NOT_FOUND
             registry.updateTenantBinding(caller, binding.id, command) shouldBe absent
         }
@@ -69,15 +74,23 @@ class RegistryReceiptAuthorityIntegrationTest {
         val service = UUID.randomUUID()
         biz.applied(BusinessAdminCommand.CreatePrincipal(service, BusinessPrincipalKind.SERVICE, ownerPrincipalId = admin), admin)
         val create = AdmissionCreateCmd(client.id, service, "service-admission", idempotencyKey = "create")
-        val row = registry.createAdmission(holder, create).shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>().value
+        val row =
+            registry
+                .createAdmission(
+                    holder,
+                    create,
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
         val disable = AdmissionUpdateCmd(row.revision, "DISABLED", idempotencyKey = "disable")
         registry.updateAdmission(holder, row.id, disable).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
 
         revoke(serviceGrant)
         val before = receipts(holder.subjectPrincipalId)
         before.size shouldBe 2
-        val absent = registry.createAdmission(holder, create.copy(idempotencyKey = "unrelated"))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+        val absent =
+            registry
+                .createAdmission(holder, create.copy(idempotencyKey = "unrelated"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
         absent.status shouldBe HTTP_FORBIDDEN
         absent.reason shouldBe "services_manage_required"
         registry.createAdmission(holder, create) shouldBe absent
@@ -94,19 +107,27 @@ class RegistryReceiptAuthorityIntegrationTest {
         val holder = rig.callers.holding(admin, BusinessSeedPins.CLIENTS_MANAGE_ID)
         val client = client(operator, "closure-receipt", "confidential")
         val disable = ClientUpdateCmd(client.revision, state = "DISABLED", idempotencyKey = "disable")
-        val disabled = registry.updateClient(holder, client.id, disable)
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+        val disabled =
+            registry
+                .updateClient(holder, client.id, disable)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
         // Restore first so the current-revision retry also takes the reduction path.
-        val restored = registry.updateClient(operator, client.id, ClientUpdateCmd(disabled.revision, state = "ACTIVE"))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+        val restored =
+            registry
+                .updateClient(operator, client.id, ClientUpdateCmd(disabled.revision, state = "ACTIVE"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
         val changed = disable.copy(expectedRevision = restored.revision)
         val mismatch = registry.updateClient(holder, client.id, changed).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
         mismatch.status shouldBe HTTP_CONFLICT
         mismatch.reason shouldBe "idempotency_digest_mismatch"
 
         revoke(biz.assignmentOf(holder.subjectPrincipalId))
-        val absent = registry.updateClient(holder, client.id, changed.copy(idempotencyKey = "unrelated"))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+        val absent =
+            registry
+                .updateClient(holder, client.id, changed.copy(idempotencyKey = "unrelated"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
         absent.status shouldBe HTTP_FORBIDDEN
         registry.updateClient(holder, client.id, disable) shouldBe absent
         registry.updateClient(holder, client.id, changed) shouldBe absent
@@ -121,27 +142,34 @@ class RegistryReceiptAuthorityIntegrationTest {
         val client = client(operator, "tenant-receipt", "browser")
         val subject = biz.human(admin)
         biz.member(admin, tenant, subject)
-        val admission = registry.createAdmission(operator, AdmissionCreateCmd(client.id, subject, "tenant-receipt"))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>().value
-        return registry.createTenantBinding(operator, TenantBindingCreateCmd(admission.id, "tenant", tenant))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessAdmissionScopeRow>>().value
+        val admission =
+            registry
+                .createAdmission(operator, AdmissionCreateCmd(client.id, subject, "tenant-receipt"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
+        return registry
+            .createTenantBinding(operator, TenantBindingCreateCmd(admission.id, "tenant", tenant))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessAdmissionScopeRow>>()
+            .value
     }
 
     private fun client(
         operator: BusinessBrowserPrincipal,
         code: String,
         kind: String,
-    ) = registry.createClient(
-        operator,
-        ClientCreateCmd(
-            code,
-            displayName = code,
-            kind = kind,
-            browserOrigin = "https://example.test".takeIf { kind == "browser" },
-            redirects = listOf("https://example.test/return").filter { kind == "browser" },
-            audiences = listOf(code),
-        ),
-    ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+    ) = registry
+        .createClient(
+            operator,
+            ClientCreateCmd(
+                code,
+                displayName = code,
+                kind = kind,
+                browserOrigin = "https://example.test".takeIf { kind == "browser" },
+                redirects = listOf("https://example.test/return").filter { kind == "browser" },
+                audiences = listOf(code),
+            ),
+        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+        .value.client
 
     private fun grant(
         admin: UUID,

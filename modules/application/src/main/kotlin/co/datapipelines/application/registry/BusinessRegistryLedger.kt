@@ -190,17 +190,11 @@ internal class BusinessRegistryLedger(
     override fun recordedTransition(targetRef: String): RecordedTransition? =
         installation.findTransitionId(targetRef)?.let { RecordedTransition(it, installation.transitionHasPendingWrites(it)) }
 
-    override fun context(expectedRevision: Long): VerifiedTransitionContext = contextWithSession(expectedRevision, caller.sessionId)
-
-    override fun retryContext(
+    override fun context(
         expectedRevision: Long,
-        sessionId: UUID?,
-    ): VerifiedTransitionContext = contextWithSession(expectedRevision, requireNotNull(sessionId))
-
-    private fun contextWithSession(
-        expectedRevision: Long,
-        sessionId: UUID,
+        originalSessionId: UUID?,
     ): VerifiedTransitionContext {
+        val sessionId = originalSessionId ?: caller.sessionId
         val subject = caller.subjectPrincipalId.toString()
         val tenantScoped = caller.scopeKind == TENANT && caller.tenantId != null
         return VerifiedTransitionContext(

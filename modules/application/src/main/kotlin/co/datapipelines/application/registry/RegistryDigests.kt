@@ -159,7 +159,6 @@ object RegistryIdentityKeys {
         RegistryDigests.sha256Hex(listOf("system", userId.toString(), kind, targetId.orEmpty(), idempotencyKey.trim()).joinToString("|"))
 
     /** Business: caller, client, scope kind, tenant, command kind, target id and the trimmed key (as `CommandAttempt.identityKey`). */
-    @Suppress("LongParameterList")
     fun business(
         callerPrincipalId: UUID,
         clientId: UUID,
