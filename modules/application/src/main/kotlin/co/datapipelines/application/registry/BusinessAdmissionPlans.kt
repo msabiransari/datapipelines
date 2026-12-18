@@ -136,7 +136,7 @@ internal class BusinessAdmissionPlans(
         }
     }
 
-    /** A disable closes the admission's authority and ends its sessions; a restore reopens its fence once settled. */
+    /** A disable closes the audience's fence. The last active admission on the client also ends the principal's sessions. */
     private fun admissionStatusWrite(
         row: BusinessClientAdmissionRow,
         status: String,
@@ -150,7 +150,7 @@ internal class BusinessAdmissionPlans(
         return RegistryPlan.Write(closure, reopen) {
             approvalId?.let(access::consume)
             val updated = requireNotNull(registryRepo.updateClientAdmissionStatus(row.id, status))
-            if (status == DISABLED) identityRepo.endSessionsOfPrincipalOnClient(row.principalId, row.clientId)
+            if (status == DISABLED) identityRepo.endSessionsWithoutActiveAdmission(row.principalId, row.clientId)
             admissionWritten(updated)
         }
     }
@@ -166,7 +166,7 @@ internal class BusinessAdmissionPlans(
         val closure = if (row.status == ACTIVE) BusinessClientPlans.businessClosure(authority) else null
         return RegistryPlan.Write(closure) {
             val revoked = requireNotNull(registryRepo.updateClientAdmissionStatus(id, REVOKED))
-            identityRepo.endSessionsOfPrincipalOnClient(row.principalId, row.clientId)
+            identityRepo.endSessionsWithoutActiveAdmission(row.principalId, row.clientId)
             admissionWritten(revoked)
         }
     }

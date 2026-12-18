@@ -365,7 +365,7 @@ internal class BusinessAdminIdentityOps(
             reactivateFences = reactivateFences,
         ) {
             identityRepo.upsertClientAdmission(admissionId, cmd.clientId, cmd.principalId, audience, cmd.status.wire)
-            if (ending) identityRepo.endSessionsOfPrincipalOnClient(cmd.principalId, cmd.clientId)
+            if (ending) identityRepo.endSessionsWithoutActiveAdmission(cmd.principalId, cmd.clientId)
         }
     }
 

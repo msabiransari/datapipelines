@@ -72,20 +72,30 @@ internal class BusinessServicePlans(
         cmd: ServiceUpdateCmd,
         locked: Boolean,
     ): RegistryPlan<ServiceProfileView> {
-        if (cmd.addKey == null && cmd.retireKeyId == null) return unchanged(clientId)
         val keyOwnerActive = keyOwnerActive(cmd.addKey?.ownerPrincipalId, locked)
         val client = findClient(clientId, locked)
         val mapping = client?.let { identityRepo.findServiceMappingByClient(clientId) }
-        val retiring = cmd.retireKeyId?.takeIf { mapping != null }?.let { retiringKey(clientId, it, locked) }
-        val refusal =
-            when {
-                client == null -> notFound(CLIENT_NOT_FOUND)
-                mapping == null -> notFound(SERVICE_NOT_FOUND)
-                client.state == REVOKED -> conflict("client_revoked_is_terminal")
-                mapping.revision != cmd.expectedRevision -> conflict(REVISION_MISMATCH)
-                else -> keyRefusal(clientId, cmd, keyOwnerActive, retiring)
+        return when {
+            client == null -> notFound(CLIENT_NOT_FOUND)
+            mapping == null -> notFound(SERVICE_NOT_FOUND)
+            client.state == REVOKED -> conflict("client_revoked_is_terminal")
+            mapping.revision != cmd.expectedRevision -> conflict(REVISION_MISMATCH)
+            cmd.servicePrincipalId != null && cmd.servicePrincipalId != mapping.servicePrincipalId -> conflict("service_principal_immutable")
+            cmd.addKey == null && cmd.retireKeyId == null -> {
+                RegistryPlan.Unchanged(ServiceProfileView(mapping, registryRepo.listServiceKeys(clientId)))
             }
-        return refusal ?: keyWrite(clientId, cmd.addKey, retiring)
+            else -> keyUpdate(clientId, cmd, keyOwnerActive, locked)
+        }
+    }
+
+    private fun keyUpdate(
+        clientId: UUID,
+        cmd: ServiceUpdateCmd,
+        keyOwnerActive: Boolean?,
+        locked: Boolean,
+    ): RegistryPlan<ServiceProfileView> {
+        val retiring = cmd.retireKeyId?.let { retiringKey(clientId, it, locked) }
+        return keyRefusal(clientId, cmd, keyOwnerActive, retiring) ?: keyWrite(clientId, cmd.addKey, retiring)
     }
 
     /** Null when no key is added; otherwise whether its owner is an active person, read under its row lock (R2-D2). */
@@ -167,9 +177,6 @@ internal class BusinessServicePlans(
 
     fun load(clientId: UUID): ServiceProfileView? =
         identityRepo.findServiceMappingByClient(clientId)?.let { ServiceProfileView(it, registryRepo.listServiceKeys(clientId)) }
-
-    private fun unchanged(clientId: UUID): RegistryPlan<ServiceProfileView> =
-        load(clientId)?.let { RegistryPlan.Unchanged(it) } ?: notFound(SERVICE_NOT_FOUND)
 
     private fun serviceKey(
         clientId: UUID,

@@ -180,7 +180,9 @@ internal class BusinessClientPlans(
         terminalOrStale(row.state, row.revision, cmd.expectedRevision)?.let { return it }
         val change = ClientChange.of(row, cmd, redirectsOf(id, locked), audiencesOf(id, locked))
         val invalid =
-            with(change) { support.validateClientProfile(row.code, displayName, kind, browserOrigin, redirects, audiences) }
+            with(change) {
+                support.validateClientProfile(row.code, displayName, kind, cmd.browserOrigin?.trim() ?: browserOrigin, redirects, audiences)
+            }
         return when {
             invalid != null -> RegistryPlan.Refuse(invalid)
             change.isEmpty() -> RegistryPlan.Unchanged(support.clientProfileOf(row))

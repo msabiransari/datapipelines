@@ -610,6 +610,25 @@ class BusinessIdentityRepository(
             clientId,
         )
 
+    /** Ends the principal's sessions on this client after its last active admission ends. */
+    fun endSessionsWithoutActiveAdmission(
+        principalId: UUID,
+        clientId: UUID,
+    ): Int =
+        endSessions(
+            """
+            (s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ?
+            AND NOT EXISTS (
+                SELECT 1 FROM business_auth.client_admissions a
+                 WHERE a.principal_id = ? AND a.client_id = s.client_id AND a.status = 'ACTIVE'
+            )
+            """.trimIndent(),
+            principalId,
+            principalId,
+            clientId,
+            principalId,
+        )
+
     /** Ends the principal's active sessions whose selected assignment is scoped to the tenant. */
     fun endSessionsOfPrincipalInTenant(
         principalId: UUID,

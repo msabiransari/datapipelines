@@ -22,6 +22,7 @@ internal data class SampleWrite(
     val actor: UUID? = null,
     val actorAssignmentId: UUID? = null,
     val scope: BusinessScope = BusinessScope.BUSINESS,
+    val audience: String = BusinessScenario.AUDIENCE,
 ) {
     /** Names the write for the bed's assignment resolver. */
     private val operationId = "op.${UUID.randomUUID()}"
@@ -53,7 +54,7 @@ internal data class SampleWrite(
             acting = actor != null,
             actorId = actor?.toString(),
             channel = WriteChannel.REST,
-            audience = BusinessScenario.AUDIENCE,
+            audience = audience,
             scope = if (scope.kind == BusinessScopeKind.TENANT) WriteScopeKind.TENANT else WriteScopeKind.BUSINESS,
             tenantId = scope.tenantId?.toString(),
             workspaceId = null,

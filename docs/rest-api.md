@@ -2049,6 +2049,8 @@ GET/POST/PUT/DELETE /api/business/v1/admin/auth/tenant-bindings[/{id}]    — te
 
 The service repeats the authorization from stored rows inside the transaction that writes (#1293 round 2): the caller's principal, client, admission and session must be live, and an assignment must confer the collection's permission at the scope of the change; otherwise `403 application.not_allowed` and no row changes. Only a Business-scope holder manages `provider-bindings`, `clients`, `services` and `admissions`. A tenant-scope holder of `tenants.manage` lists and reads only the bindings of its tenants; any other binding answers `404` exactly as an unknown id. An admission for the caller's own principal, or a tenant binding on the caller's own admission, and enabling either of them again, needs `approval_id` in the create or replace body: an approval another person holding `APPROVAL` recorded for exactly this change (its change digest is the request without `approval_id`) (`403 approval_required` without one, `403 self_approval_refused`, `409 approval_already_used`, `503 approval_authority_unconfigured`). A dropped redirect or audience is disabled, never deleted, and listing it again restores the same row.
 
+A service `PUT` that changes `service_principal_id` receives `409 service_principal_immutable`. A native or confidential client `PUT` that sets `browser_origin` receives `400 browser_origin_forbidden`. Disabling or revoking an admission closes its audience fence. The principal's sessions on that client end when its last active admission on the client ends.
+
 ---
 
 ## 17. Workspace Endpoints
